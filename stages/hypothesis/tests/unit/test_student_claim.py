@@ -164,6 +164,19 @@ def test_the_claim_is_never_dropped_even_when_the_agent_drops_it():
         assert guard(CATALOGUE["hypothesis.select_set"], args) is None
 
 
+#: Age as a common cause, in the parts the agent states.
+AGE_PARTS = {
+    key: {"answer": answer, "sentence": "Age is fixed at birth."}
+    for key, answer in (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+}
+
+
 def remote_claim(ws: Workspace) -> dict[str, Any]:
     """An agent's claim on the student's pair, the opposite way."""
     return record_hypothesis(
@@ -184,7 +197,7 @@ def remote_claim(ws: Workspace) -> dict[str, Any]:
                     "summary_measure": "mean difference",
                 },
                 "prediction": "< 0",
-                "confounders": [{"name": "age", "column": "Age"}],
+                "confounders": [{"name": "age", "column": "Age", "parts": AGE_PARTS}],
             }
         ),
     )

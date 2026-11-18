@@ -6,6 +6,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_contract.artifacts import SettledPremise
+from logos_contract.handoff_finding import ResearchFinding
+
 from management.research.package.common import (
     BUNDLE,
     FILE_ROLES,
@@ -230,7 +233,24 @@ def _fitness_owners(snapshot: Mapping[str, Any]) -> dict[str, str]:
     return found
 
 
-def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
+def _selections(findings: Mapping[str, ResearchFinding]) -> list[dict[str, Any]]:
+    """The researcher's selection in force of each finding, as a decision record of the
+    manifest: from the run, or from the order they settled on the file in another run."""
+    return [
+        {
+            "kind": "record",
+            "by": f.selection.by,
+            "record_kind": f.selection.kind,
+            **f.selection.model_dump(mode="json", exclude={"kind", "by"}),
+        }
+        for f in findings.values()
+        if f.selection is not None
+    ]
+
+
+def _open_questions(
+    objects: Mapping[str, Any], findings: Mapping[str, ResearchFinding]
+) -> list[dict[str, str]]:
     snapshot, plan, bundle = get(objects, SNAPSHOT), get(objects, PLAN), get(objects, BUNDLE)
     asked: list[tuple[str, str, str]] = [
         (str(text), "data owner", "snapshot.table_limits")
@@ -244,9 +264,9 @@ def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
         )
         for gap in as_list(plan.get("open_gaps"))
     ]
-    findings = findings_of(objects)
     for hypothesis_id, entry in sorted((plan.get("robustness") or {}).items()):
         decisive = getattr(findings.get(hypothesis_id), "decisive", None)
+        # a column the finding asks is asked once, there; once selected, it is not open at all
         asked_once = set(decisive.columns) if decisive else set()
         for column in as_list(entry.get("timing_unconfirmed")):
             if column in asked_once:
@@ -273,7 +293,7 @@ def _open_questions(objects: Mapping[str, Any]) -> list[dict[str, str]]:
         for part in unanswered_origin(snapshot)
     ]
     for finding in findings.values():
-        if finding.decisive is not None:
+        if finding.decisive is not None and finding.selection is None:
             asked.append(
                 (f"{finding.hypothesis_id}: {finding.decisive.question}", "researcher", "finding")
             )
@@ -326,10 +346,16 @@ def manifest(
     files: Sequence[Mapping[str, Any]],
     *,
     generated_at: str | None = None,
+    answers: Sequence[Mapping[str, Any]] = (),
+    premises: Sequence[SettledPremise] = (),
 ) -> dict[str, Any]:
     """The package manifest. ``objects`` are the parsed member objects by schema id; ``files``
     describe every member (``path``, ``schema``, ``sha256``, ``size_bytes``, ``media_type``).
-    ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence agree."""
+    The findings carry the selection in force (``findings_of`` with the run's ``answers`` and the
+    researcher's ``premises``), so a selection changes the decisions, the open questions and the
+    hash. ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence
+    and one set of the researcher's answers agree."""
+    findings = findings_of(objects, answers, premises)
     members = sorted(
         (
             {
@@ -354,8 +380,8 @@ def manifest(
         "files": members,
         "inputs": _inputs(objects),
         "summary": _summary(objects),
-        "decisions": _decisions(objects),
-        "open_questions": _open_questions(objects),
+        "decisions": [*_decisions(objects), *_selections(findings)],
+        "open_questions": _open_questions(objects, findings),
     }
     return {
         **body,

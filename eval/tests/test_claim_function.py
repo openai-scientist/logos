@@ -13,7 +13,14 @@ from logos_analysis.finding import build_findings, premise_states
 from logos_analysis.finding import claim_inputs as finding_inputs
 from logos_analysis.verdict import judge_claim
 from logos_contract.handoff import AnalysisPlan
-from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, role_subject
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    COVARIATE_ROLE,
+    RoleParts,
+    RoleReading,
+    role_of,
+    role_subject,
+)
 from logos_engine.decisions import record
 from logos_execution.report.assessment import assess
 from logos_execution.report.judge import claim_inputs, settle_next_step
@@ -200,22 +207,71 @@ FINDINGS = [
         },
         (("inj", "before"), ("ref", "before")),
     ),
+    (
+        # the same run, where an independent reading of the parts calls the referral a collider:
+        # the role is contested, so no order is expected and its question comes first
+        "two open columns, the referral's role is contested",
+        ("inconclusive", 0.092, -0.111, 0.295),
+        [
+            ("H1-fork-inj", "unconfirmed_timing_column", ["inj"], "supported", 2.757, 2.457, 3.057),
+            ("H1-fork-ref", "unconfirmed_timing_column", ["ref"], "supported", 1.474, 1.265, 1.682),
+            ("H1-fork-set", "unconfirmed_timing", ["inj", "ref"], "supported", 3.291, 3.012, 3.57),
+        ],
+        {"inj": "common_cause", "ref": "contested"},
+        {
+            (("inj", "before"), ("ref", "before")): "H1-fork-set",
+            (("inj", "before"), ("ref", "after")): "H1-fork-inj",
+            (("inj", "after"), ("ref", "before")): "H1-fork-ref",
+            (("inj", "after"), ("ref", "after")): "H1-main",
+        },
+        None,
+    ),
 ]
+#: The reply each role in force expects; a contested role expects none.
+REPLY = {"common_cause": "before", "contested": None}
+
+
+def _parts(answers: str) -> RoleParts:
+    """Parts from five letters: y, n or t (cannot tell) for the four, then b or a for the time."""
+    word = {"y": "yes", "n": "no", "t": "cannot_tell", "b": "before", "a": "after"}
+    keys = ("exposure_changes_it", "outcome_changes_it", "it_changes_exposure")
+    keys += ("it_changes_outcome", "fixed")
+    return RoleParts.model_validate(
+        {k: {"answer": word[a], "sentence": "stated"} for k, a in zip(keys, answers, strict=True)}
+    )
 
 
 def _finding(main, comparisons, roles):
     held = []
     for column, role in roles.items():
-        held, _ = record(
+        subject = role_subject("sessions", "mobility", column)
+        proposal = _parts("nnyyb")
+        held, written = record(
             held,
             kind=COVARIATE_ROLE,
-            subject=role_subject("sessions", "mobility", column),
-            value=role,
+            subject=subject,
+            value=role_of(proposal),
             by="agent",
             stage="hypothesis",
             reason=f"{column} may affect both sessions and mobility",
             evidence_refs=["card:c1"],
+            parts=proposal,
         )
+        if role == "contested":
+            challenge = _parts("yynna")
+            held, _ = record(
+                held,
+                kind=COVARIATE_ROLE,
+                subject=subject,
+                value="contested",
+                by="agent",
+                stage="hypothesis",
+                reason="two readings of the parts disagree",
+                readings=[
+                    RoleReading(by="proposal", role="common_cause", parts=proposal),
+                    RoleReading(by="challenge", role=role_of(challenge), parts=challenge),
+                ],
+            )
     forks = [
         {
             "name": eid,
@@ -273,10 +329,15 @@ def test_a_conditional_finding_asks_each_column_and_each_reply_selects_its_answe
     finding = _finding(main, comparisons, roles)
     assert finding.claim == "conditional"
     assert [(q.column, q.expected, q.proposal) for q in finding.questions] == [
-        (c, "before", role) for c, role in roles.items()
+        (c, REPLY[role], role) for c, role in roles.items()
+    ]
+    assert [(q.column, len(q.readings)) for q in finding.questions if q.matters_most] == [
+        (c, 2) for c, role in roles.items() if role == "contested"
     ]
     assert {tuple(c.order.items()): c.selects for c in finding.combinations} == selects
-    assert [tuple(c.order.items()) for c in finding.combinations if c.expected] == [expected]
+    assert [tuple(c.order.items()) for c in finding.combinations if c.expected] == (
+        [expected] if expected else []
+    )
     # every answer a reply can select is one of the finding's answers, computed before the unseal
     answers = {a.experiment_id for a in finding.answers if a.estimate is not None}
     assert set(selects.values()) <= answers

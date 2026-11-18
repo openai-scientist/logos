@@ -143,8 +143,8 @@ def main(folder: Path, out: Path) -> None:
     for path in sorted((folder / "files").glob("*")) if (folder / "files").is_dir() else []:
         files.append(member(path, f"files/{path.name}", REPORT_SCHEMAS.get(path.name)))
     objects = with_findings(objects, folder)
-    built = manifest(objects, files)
     answers = saved_answers(folder)
+    built = manifest(objects, files, answers=answers)
     write(out / "research_package.json", json.dumps(built, ensure_ascii=False, indent=2) + "\n")
     write(out / "research_report.md", report_md(objects, built, answers))
     write(out / "report.html", report_html(objects, built, answers))

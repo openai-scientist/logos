@@ -6,8 +6,9 @@ with a `dedupe_key`, so writing it again adds nothing. A record holds ids, words
 the writers copy named fields and never an estimate, an interval or a p value."""
 
 import hashlib
+import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,11 +20,19 @@ from logos_contract import (
     EvidenceRecords,
 )
 from logos_contract import note_refusal as contract_note_refusal
-from logos_contract.artifacts import HypothesesArtifact, KeptAnswer
-from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, EvidenceBundle
+from logos_contract.artifacts import HypothesesArtifact, KeptAnswer, SettledPremise, carried_from
+from logos_contract.handoff import (
+    HANDOFF_SCHEMAS,
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    HypothesisSet,
+)
+from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from management.datasets.models import DatasetVersion
 from management.research.jobs.models import ResearchSeal
 from management.research.jobs.scan_rules import SCANNING_ENGINES
 from management.research.models import (
@@ -36,7 +45,13 @@ from management.research.models import (
 )
 from management.research.next_research import Proposal, build_proposals
 from management.research.pi.findings import ReviewUnreadable, latest_review
-from management.research.project_views import EXPOSURE_SCAN, EXPOSURE_SCREEN, SUBGROUP_SCAN
+from management.research.project_views import (
+    EXPOSURE_SCAN,
+    EXPOSURE_SCREEN,
+    SETTLED_KINDS,
+    SUBGROUP_SCAN,
+    settled_premises,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -676,6 +691,190 @@ def note_refusal(
     return contract_note_refusal(text, known_ids, known_claims)
 
 
+#: The hand-off objects whose decision records a premise is read from.
+_RECORD_SCHEMAS = tuple(
+    HANDOFF_SCHEMAS[model]
+    for model in (DatasetSnapshot, HypothesisSet, AnalysisPlan, EvidenceBundle)
+)
+
+
+async def file_of_run(db, run: ResearchRun) -> str | None:
+    """The sha256 of the dataset file the run reads: its snapshot, else the file it started on."""
+    snapshot = snapshot_of(run)
+    if snapshot is not None or run.dataset_version_id is None:
+        return snapshot
+    return await db.scalar(
+        select(DatasetVersion.sha256).where(DatasetVersion.id == run.dataset_version_id)
+    )
+
+
+def settles(decision: Decision) -> bool:
+    """Whether ``decision`` is a fact of the file the researcher stated in this run: confirmed by
+    them, of a kind in ``SETTLED_KINDS``, and not a record an earlier run carried in."""
+    return (
+        decision.by == "researcher"
+        and decision.status == "confirmed"
+        and decision.kind in SETTLED_KINDS
+        and carried_from(decision) is None
+    )
+
+
+async def record_premise(
+    db,
+    run: ResearchRun,
+    decision: Decision,
+    *,
+    stage_run_id: UUID | None,
+    question: str | None,
+    observed_at: datetime | None,
+    exposure: Sequence[str] = (),
+) -> bool:
+    """One premise the researcher settled on the run's dataset file: the decision record itself,
+    the question it answered when known, the run and the owner of the run. An order
+    (``column_time``) is about one exposure: it is written with the ``exposure`` it was settled
+    against, and not at all when that is not known. A newer answer on the same kind, subject and
+    exposure of the same file supersedes the newest one before it, which stays. Returns True when
+    a record was added; writing the same decision again adds nothing."""
+    against = sorted(set(exposure)) if decision.kind == COLUMN_TIME else []
+    if not settles(decision) or (decision.kind == COLUMN_TIME and not against):
+        return False
+    file = await file_of_run(db, run)
+    if file is None:
+        return False
+    on = "+".join(against)
+    key = f"premise:{run.id}:{decision.id}:{on}"[:200]
+    if await _exists(db, key):
+        return False
+    subject = f"{decision.kind}:{decision.subject}" + (f"|{on}" if on else "")
+    subject = subject[:400]
+    earlier = await db.scalar(
+        select(ProjectRecord.id)
+        .where(
+            ProjectRecord.project_id == run.project_id,
+            ProjectRecord.kind == "premise",
+            ProjectRecord.claim_key == subject,
+            ProjectRecord.snapshot_sha256 == file,
+        )
+        .order_by(ProjectRecord.observed_at.desc(), ProjectRecord.recorded_at.desc())
+        .limit(1)
+    )
+    db.add(
+        _record(
+            run,
+            "premise",
+            {
+                "stage_key": decision.stage,
+                "decision": decision.model_dump(mode="json"),
+                "question": question,
+                "owner": str(run.created_by_user_id),
+                "exposure": against or None,
+            },
+            stage_run_id=stage_run_id,
+            claim_key=subject,
+            snapshot_sha256=file,
+            observed_at=observed_at,
+            supersedes=earlier,
+            source="researcher",
+            dedupe_key=key,
+        )
+    )
+    await db.flush()
+    return True
+
+
+async def _question_of(db, run: ResearchRun, column: str) -> str | None:
+    """The question of the researcher's newest answer in the run that named ``column`` in its
+    words (an answer given column by column), as its gate put it."""
+    rows = await db.scalars(
+        select(StageDecision)
+        .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageDecision.action == "answer_gate",
+            StageDecision.actor == "user",
+        )
+        .order_by(StageDecision.decided_at.desc(), StageDecision.id.desc())
+    )
+    for decision in rows.all():
+        payload = decision.payload or {}
+        if column in _words_of(payload.get("params")) and isinstance(payload.get("question"), str):
+            return payload["question"]
+    return None
+
+
+async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> None:
+    """The premises the researcher settled that the hand-off object a stage run published holds
+    (``settles``): one project record each, for the later runs on the same file. Only the
+    researcher's records are read; an agent's or code's never become one."""
+    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED"):
+        return
+    for schema in _RECORD_SCHEMAS:
+        try:
+            raw = json.loads(await _body(app_state, await _latest(db, stage, schema)) or b"{}")
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for item in raw.get("decisions") or []:
+            try:
+                decision = Decision.model_validate(item)
+            except ValidationError:
+                continue
+            if not settles(decision):
+                continue
+            # an order is written once for each exposure it was settled against; a fact of the
+            # file once
+            for exposure in exposures_of(raw, decision) if decision.kind == COLUMN_TIME else [[]]:
+                await record_premise(
+                    db,
+                    run,
+                    decision,
+                    stage_run_id=stage.id,
+                    question=await _question_of(db, run, decision.subject),
+                    observed_at=stage.finished_at,
+                    exposure=exposure,
+                )
+
+
+def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
+    """The exposures a researcher's order of a column in a published object was settled
+    against: in a plan, the exposure of each hypothesis whose timing answers hold the column; in
+    a dataset snapshot, the exposure columns of its question map. Empty when the object does not
+    say, and then the order is not carried."""
+    column = decision.subject
+    found: list[list[str]] = []
+    robustness = raw.get("robustness") if isinstance(raw.get("robustness"), dict) else {}
+    for hypothesis in raw.get("hypotheses") or []:
+        if not isinstance(hypothesis, dict):
+            continue
+        entry = robustness.get(str(hypothesis.get("id"))) or {}
+        program = hypothesis.get("program") or {}
+        exposure = [e for e in program.get("exposure") or [] if isinstance(e, str)]
+        if exposure and column in (entry.get("timing_answers") or {}):
+            found.append(exposure)
+    if decision.stage == "dataset":
+        exposure = [
+            str(row["column"])
+            for row in raw.get("question_map") or []
+            if isinstance(row, dict) and row.get("kind") == "exposure" and row.get("column")
+        ]
+        if exposure:
+            found.append(exposure)
+    unique = {tuple(sorted(set(e))) for e in found}
+    return [list(e) for e in sorted(unique)]
+
+
+async def run_premises(db, run: ResearchRun) -> list[SettledPremise]:
+    """The premises in force on the run's dataset file for the run's owner, from every run of the
+    project, this one included: what the package of the run reads its findings under."""
+    rows = await db.scalars(
+        select(ProjectRecord).where(
+            ProjectRecord.project_id == run.project_id, ProjectRecord.kind == "premise"
+        )
+    )
+    return settled_premises(rows.all(), await file_of_run(db, run), str(run.created_by_user_id))
+
+
 async def _known_references(db, project_id: UUID) -> tuple[set[str], set[str]]:
     """The record ids and the claim keys of a project: what a note's tokens may name."""
     records = {
@@ -779,6 +978,7 @@ async def backfill_project(db, app_state, project_id: UUID) -> None:
                 await record_stage_end(db, run, stage)
                 await record_stage_tests(db, app_state, run, stage)
                 await record_plan(db, app_state, run, stage)
+                await record_premises(db, app_state, run, stage)
         except Exception:
             logger.exception("project record of stage run %s failed", stage.id)
     for run in runs.values():

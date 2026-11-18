@@ -88,6 +88,7 @@ from .hypothesis import (
 )
 from .project import (
     ANSWER_KEPT,
+    CARRIED,
     PROJECT_VIEWS,
     ClaimVerdict,
     ClaimView,
@@ -96,7 +97,10 @@ from .project import (
     ProjectRecordView,
     ProjectViews,
     RivalView,
+    SettledPremise,
     TriedCount,
+    carried_from,
+    carried_ref,
 )
 from .signals import (
     BLIND_END_ACCEPTED_PARAM,
@@ -132,6 +136,7 @@ __all__ = [
     "Validity",
     "marks_of",
     "ANSWER_KEPT",
+    "CARRIED",
     "PROJECT_VIEWS",
     "ClaimVerdict",
     "ClaimView",
@@ -140,7 +145,10 @@ __all__ = [
     "ProjectRecordView",
     "ProjectViews",
     "RivalView",
+    "SettledPremise",
     "TriedCount",
+    "carried_from",
+    "carried_ref",
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
     "AccessRecord",

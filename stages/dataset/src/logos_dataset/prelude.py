@@ -25,7 +25,7 @@ from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
-from logos_engine.harness import Actor, Workspace, policy_for
+from logos_engine.harness import Actor, Workspace, load_views, policy_for
 from logos_engine.harness.schedule import Unit
 from logos_tables.harmonise import is_numeric, level_set
 from logos_tables.masks import TOKEN_ANOMALY
@@ -38,6 +38,7 @@ from pydantic import ValidationError
 from logos_dataset import (
     confirmations,
     documents,
+    ledger,
     local,
     population,
     population_ask,
@@ -117,6 +118,12 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    # what the researcher settled on this same file in earlier runs: their records, before any
+    # record of this run. Only facts of the file: an order holds for the exposure it was settled
+    # against, which this stage does not know before its question map, so Design applies it.
+    views = load_views(ctx)
+    facts = [p.record for p in views.premises if not p.exposure] if views is not None else []
+    ledger.carry(ws, facts)
 
 
 def _extra_sources(ctx: RunContext) -> list[ExtraSource]:
@@ -693,7 +700,13 @@ def _primary(
         AccessRecord(actor="code", what="data checks and missingness patterns", rows="all")
     )
     put(ws, "data_card", card, Actor.code)
-    put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
+    carried = ledger.held(ws)
+    put(
+        ws,
+        "dictionary",
+        [ledger.with_carried(_row(v), carried) for v in read.variables],
+        Actor.code,
+    )
     put(ws, "sensitive", {"marks": code_marks(read.variables), "answers": {}}, Actor.code)
     put(ws, "repeated_units", _repeated(read.variables, surveyed["quality"]), Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
@@ -923,7 +936,7 @@ _CARD_OBJECTS = (
 #: written once the screening is under way, never beside it. With ``concurrency`` 1 the units run in
 #: this order, one at a time, and the question comes after the reading, as it did before.
 PRELUDE_UNITS = [
-    _unit("prelude_intent", prelude_intent, writes=("intent", "limits")),
+    _unit("prelude_intent", prelude_intent, writes=("intent", "limits", "decisions")),
     _unit("read", _begin, writes=("sources", "columns", "identifiers")),
     _unit(
         "survey",

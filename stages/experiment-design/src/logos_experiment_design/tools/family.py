@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMILY
+from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
+    EXPOSURE_FORM,
+    FAMILY,
+    RoleParts,
+    parts_words,
+)
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
@@ -90,12 +96,20 @@ def _gaps(ws: Any, hid: str) -> list[str]:
     ]
 
 
-ORDER_REASONS_HELP = (
+ORDER_PARTS_HELP = (
     "For each column in covariates whose order with the exposure nobody confirmed (the researcher "
-    "answered unknown, or was not asked): the column name and one plain sentence, at least 20 "
-    "characters, on why it came before the exposure, from how it is made or when it is recorded. "
-    "A column the researcher said the exposure could have changed is refused whatever the reason."
+    "answered unknown, or was not asked): the column name and its role in parts, each with one "
+    "sentence from how the column is made or when it is recorded, and the ref it is known from or "
+    "none when you assume it: can the exposure change it, can the outcome change it, can it "
+    "change the exposure, can it change the outcome, and when is it fixed relative to the "
+    "exposure. Code derives the role; cannot_tell is a valid answer. A column the researcher said "
+    "the exposure could have changed is refused whatever the parts say."
 )
+
+
+def order_reasons(given: dict[str, RoleParts]) -> dict[str, str]:
+    """The parts of each column in words: the agent's reason for its order."""
+    return {column: parts_words(parts) for column, parts in given.items()}
 
 
 class TryArgs(BaseModel):
@@ -105,9 +119,9 @@ class TryArgs(BaseModel):
         "table that are not a key, not a near copy of the outcome and placed before the exposure. "
         "An empty list tries the design with no adjustment."
     )
-    order_reasons: dict[str, str] = Field(
+    order_parts: dict[str, RoleParts] = Field(
         default_factory=dict,
-        description=ORDER_REASONS_HELP,
+        description=ORDER_PARTS_HELP,
     )
 
 
@@ -123,9 +137,9 @@ class SetArgs(BaseModel):
         "example which column made the model fail to compute, or why a column is a step on the "
         "way and not a common cause. Never a reason about the size of the estimate.",
     )
-    order_reasons: dict[str, str] = Field(
+    order_parts: dict[str, RoleParts] = Field(
         default_factory=dict,
-        description=ORDER_REASONS_HELP,
+        description=ORDER_PARTS_HELP,
     )
 
 
@@ -153,7 +167,8 @@ def describe_adjustment(args: SetArgs) -> str:
         f"The agent's reason: {args.reason.strip()}"
     )
     ws = current_workspace()
-    for column, why in _open_reasons(ws, args.hypothesis_id, columns, args.order_reasons).items():
+    given = order_reasons(args.order_parts)
+    for column, why in _open_reasons(ws, args.hypothesis_id, columns, given).items():
         said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
     left = placed_before_left_out(ws, args.hypothesis_id, columns)
     return f"{said} {_against_timing(left)}" if left else said
@@ -172,12 +187,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
-    orders = _open_reasons(ws, hid, columns, args.order_reasons)
+    stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))
+    # the order the parts place before the exposure; a column they place elsewhere, or cannot
+    # place, gets no order of the agent's
+    orders = {c: r for c, r in stated.items() if args.order_parts[c].fixed.answer == "before"}
     if why := ledger.order_refusal(ws, orders):
         return refuse(
             f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "
             "column out, or let the researcher place it"
         )
+    for column in stated:
+        # the role the parts give, for each pair of the hypothesis, and the order they place
+        ledger.agent_role(ws, hypothesis, column, args.order_parts[column])
     for column, reason in orders.items():
         # the order the set rests on is a premise of the plan, with the agent's reason
         ledger.agent_order(ws, column, reason)

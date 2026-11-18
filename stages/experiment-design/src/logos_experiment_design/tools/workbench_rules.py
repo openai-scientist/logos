@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from logos_contract.handoff_decisions import parts_words
 from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
@@ -46,11 +47,8 @@ class Call:
     levels: tuple[str, ...] = ()
     low: float | None = None
     high: float | None = None
+    #: The parts of the role of each open column, in words.
     order_reasons: tuple[tuple[str, str], ...] = ()
-
-
-#: The fewest characters of the agent's reason for the order of a column it adjusts for.
-MIN_ORDER_REASON = 20
 
 
 def _known(call: Call) -> bool:
@@ -121,14 +119,14 @@ def _not_barred(call: Call) -> str | None:
         hid, outcome = call.hypothesis_id, hypothesis["outcome"][0]
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
-            if len(reasons.get(name, "").strip()) >= MIN_ORDER_REASON:
+            if name in reasons:
                 continue
             return (
                 f"{name} has no order with the exposure that anyone confirmed: to adjust for it, "
-                f"send order_reasons with the key {name!r} and one plain sentence of at least "
-                f"{MIN_ORDER_REASON} characters on why it came before the exposure (how it is "
-                "made, when it is recorded). The plan then rests on your reason and says the "
-                "researcher did not confirm the order"
+                f"send order_parts with the key {name!r} and its role in parts (can the exposure "
+                "change it, can the outcome change it, can it change the exposure, can it change "
+                "the outcome, when it is fixed), each with one sentence. The plan then shows your "
+                "parts as a proposal the researcher did not confirm"
             )
         if why:
             return f"{name} cannot adjust: {why}"
@@ -278,9 +276,9 @@ NOT_ENDS = ToolRule(
 NOT_BARRED = ToolRule(
     "No adjustment column is a key, a near copy of the outcome, a copy of the exposure or a "
     "column the exposure could have changed. A column whose order with the exposure nobody "
-    "confirmed needs your reason for the order in order_reasons.",
+    "confirmed needs its role in parts in order_parts.",
     _not_barred,
-    "leave that column out, or give a column whose order is open its reason in order_reasons",
+    "leave that column out, or give a column whose order is open its parts in order_parts",
 )
 HAS_GROUPS = ToolRule(
     "The exposure has groups; a numeric exposure is compared per unit and has no order to set.",
@@ -396,5 +394,8 @@ def call_of(ws: Workspace, args: Any) -> Call:
         levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
         low=getattr(args, "min", None),
         high=getattr(args, "max", None),
-        order_reasons=tuple((getattr(args, "order_reasons", None) or {}).items()),
+        order_reasons=tuple(
+            (column, parts_words(parts))
+            for column, parts in (getattr(args, "order_parts", None) or {}).items()
+        ),
     )

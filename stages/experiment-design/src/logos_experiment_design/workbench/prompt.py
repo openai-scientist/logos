@@ -81,8 +81,10 @@ The answers of confirm_timing, try_adjustment and set_adjustment carry an "outlo
 the plan as built is foreseen to make, by the rules that judge the result, with the premises it
 rests on and the estimate under each comparison the plan holds. It states; it does not choose.
 Choose what to adjust for by the order of each column with the exposure, never by which claim a
-design would allow: for each column that moves the estimate, state its order with your reason
-(order_reasons of set_adjustment), or say you cannot tell. Your order is a proposal: unless a
+design would allow: for each column that moves the estimate, state its role in parts
+(order_parts of set_adjustment): can the exposure change it, can the outcome change it, can it
+change the exposure, can it change the outcome, when it is fixed; cannot_tell is an answer.
+Code derives the role, and your order is the time the parts give. It is a proposal: unless a
 file the dataset stage read or the researcher states it, the column stays out of the main
 program, its comparison is locked beside it, and your order is shown as your expectation. A
 claim that turns on an open order carries the answer under each order, and the researcher's

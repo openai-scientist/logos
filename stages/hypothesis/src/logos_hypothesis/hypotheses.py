@@ -18,6 +18,7 @@ from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
 from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, RivalKind, Stakes
 from logos_contract.handoff_dataset import Timeline
+from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
@@ -112,17 +113,15 @@ class Confounder(BaseModel):
         description="A column of the dataset dictionary outside the claim whose role is covariate "
         "or other, that measures this confounder, when no card of the cell reports it.",
     )
-    role: Literal["common_cause", "mediator", "collider"] = Field(
-        default="common_cause",
-        description="What it is to the pair: common_cause (fixed before the exposure, it changes "
-        "both), mediator (the exposure changes it, and it changes the outcome) or collider "
-        "(both change it). The role places its column in time: before, between or after.",
-    )
-    reason: str = Field(
-        default="",
-        description="Why you read it so, in one or two sentences: what it measures, when it was "
-        "fixed and what the adjustment evidence or the cards show. With a reason the role and "
-        "the order stand as your premise for the later stages until the researcher objects.",
+    parts: RoleParts | None = Field(
+        default=None,
+        description="What it is to the pair, in its parts, each with one sentence and the ref it "
+        "is known from or none when you assume it: can the exposure change it, can the outcome "
+        "change it, can it change the exposure, can it change the outcome, and when is it fixed "
+        "relative to the exposure. Code derives the role from the parts (a common cause changes "
+        "both and is changed by neither; a mediator is changed by the exposure and changes the "
+        "outcome; a collider is changed by both). cannot_tell is a valid answer. A role without "
+        "its parts is refused.",
     )
 
 
@@ -670,6 +669,25 @@ def _confounder_problems(
     return []
 
 
+def parts_problems(ws: Workspace, confounders: list[Confounder]) -> list[str]:
+    """Why the role of a third column the agent names is not argued in its parts: a column whose
+    role comes without its parts, or a part known from a source the stage never read. What the
+    parts say is the agent's: this checks the shape of the argument, never its content. A
+    confounder only cards name, with no column, needs no parts."""
+    problems = []
+    for c in confounders:
+        if c.parts is None and c.column is None:
+            continue
+        if c.parts is None:
+            missing = ", ".join(missing_parts(None))
+            problems.append(
+                f"confounder {c.name!r} gives its role as a bare word: state its parts ({missing})"
+            )
+            continue
+        problems += [f"confounder {c.name!r}: {why}" for why in ledger.source_problems(ws, c.parts)]
+    return problems
+
+
 def rival_confounders(
     ws: Workspace,
     h: dict[str, Any],
@@ -1057,6 +1075,8 @@ def _draft(
         **({"exploration": trace} if trace is not None else {}),
     }
     if problems := hypothesis_problems(stored, ws):
+        return {"error": "; ".join(problems)}
+    if not user and (problems := parts_problems(ws, args.confounders)):
         return {"error": "; ".join(problems)}
     if refusal := _column_risks(ws, stored, user):
         return {"error": refusal}

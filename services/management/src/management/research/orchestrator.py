@@ -136,6 +136,7 @@ from management.research.project_record import (
     gate_question,
     record_decision,
     record_kept_answer,
+    record_premises,
     record_stage_tests,
 )
 from management.research.reviews import validate_gate_action
@@ -839,6 +840,11 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 await record_stage_tests(db, app_state, run, stage_run)
         except Exception:
             logger.exception("project tests of stage run %s failed", stage_run.id)
+        try:  # what the researcher settled on the file, for the later runs on it
+            async with db.begin_nested():
+                await record_premises(db, app_state, run, stage_run)
+        except Exception:
+            logger.exception("premises of stage run %s failed", stage_run.id)
     if (
         changed
         and stage_run.status == "COMPLETED"

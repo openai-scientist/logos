@@ -109,6 +109,11 @@ class ColumnQuestion(ContractModel):
     proposal: str | None = None
     reason: str = ""
     record_id: str | None = None
+    #: For a column whose role is ``contested``: the two readings of its role, one sentence each,
+    #: the proposal first. No reply is expected then.
+    readings: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The question whose answer matters most: two readings of the column's role disagree.
+    matters_most: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AnswerCombination(ContractModel):
@@ -187,6 +192,8 @@ class FindingReview(ContractModel):
     #: known risk or left open at the lock) or ``not_recorded``.
     outcome: Literal["repaired", "rejected", "open", "not_recorded"]
     action: str = ""
+    #: The decision record the finding challenges, when the deciding agent left it unanswered.
+    record_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingProvenance(ContractModel):
@@ -357,8 +364,16 @@ def _per_column_words(finding: ResearchFinding) -> str:
             f"{_combination_words(expected, by_id)}."
         )
     else:
-        unproposed = [q.column for q in finding.questions if q.expected is None]
-        lead += f" No agent proposed an order for {', '.join(unproposed)}."
+        contested = [q.column for q in finding.questions if q.readings]
+        unproposed = [q.column for q in finding.questions if q.expected is None and not q.readings]
+        if contested:
+            lead += (
+                f" Two readings of what {', '.join(contested)} "
+                f"{'is' if len(contested) == 1 else 'are'} to the pair disagree, so no order is "
+                "expected."
+            )
+        if unproposed:
+            lead += f" No agent proposed an order for {', '.join(unproposed)}."
     others = [_combination_words(c, by_id) for c in finding.combinations if not c.expected]
     return f"{lead} Under each other order, locked before the results were opened: " + (
         "; ".join(others) + "."
@@ -366,11 +381,16 @@ def _per_column_words(finding: ResearchFinding) -> str:
 
 
 def question_words(finding: ResearchFinding) -> str:
-    """The order questions of a conditional finding, each with the agent's expectation."""
+    """The order questions of a conditional finding, each with the agent's expectation; the
+    question whose answer matters most first, with the two readings of its column's role."""
     parts = []
-    for q in finding.questions:
+    for q in sorted(finding.questions, key=lambda q: not q.matters_most):
         said = q.question
-        if q.expected is not None:
+        if q.matters_most:
+            said = f"First, the answer that matters most: {said}"
+        if q.readings:
+            said += " " + " ".join(q.readings) + " No order is expected."
+        elif q.expected is not None:
             why = f": {q.reason}" if q.reason else ""
             said += f" The agent expects {q.expected} ({q.proposal}{why}); nobody confirmed it."
         parts.append(said)

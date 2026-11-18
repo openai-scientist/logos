@@ -11,9 +11,11 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from logos_contract.base import PROJECT_VIEWS, ContractModel
+from logos_contract.handoff_decisions import Decision
 
 __all__ = [
     "ANSWER_KEPT",
+    "CARRIED",
     "PROJECT_VIEWS",
     "ClaimView",
     "ClaimVerdict",
@@ -22,7 +24,10 @@ __all__ = [
     "ProjectRecordView",
     "ProjectViews",
     "RivalView",
+    "SettledPremise",
     "TriedCount",
+    "carried_from",
+    "carried_ref",
 ]
 
 RecordKind = Literal[
@@ -116,6 +121,42 @@ class EarlierAnswer(ContractModel):
     earlier_words: list[str] = Field(default_factory=list)
 
 
+#: The start of the evidence ref of a record the researcher settled in an earlier run and the
+#: Platform carried into this one: ``carried:<run id>:<project record id>``.
+CARRIED = "carried:"
+
+
+def carried_ref(run_id: str, record_id: str) -> str:
+    return f"{CARRIED}{run_id}:{record_id}"
+
+
+def carried_from(record: Decision) -> str | None:
+    """The run a carried record was settled in; None for a record written in this run."""
+    ref = next((r for r in record.evidence_refs if r.startswith(CARRIED)), None)
+    return ref.removeprefix(CARRIED).split(":", 1)[0] if ref else None
+
+
+class SettledPremise(ContractModel):
+    """A premise the researcher settled on this run's dataset file in an earlier run of the
+    project: what a column means, its unit or its measure, facts of the file; or when a column was
+    recorded relative to an ``exposure``, which holds only for that exposure. ``record`` is their
+    decision as a stage takes it into its records: confirmed, by the researcher, citing
+    ``carried_ref(run_id, record_id)``. A stage does not ask it again where it holds; a new answer
+    of the researcher supersedes it."""
+
+    record: Decision
+    run_id: str
+    #: The project record that holds it.
+    record_id: str
+    #: The question it answered, as its gate put it, when the Platform knows it.
+    question: str | None = None
+    settled_at: str
+    #: The exposure columns an order (``column_time``) was settled against: it holds for a
+    #: hypothesis with this exposure, and for another it is only the researcher's earlier word.
+    #: Empty for a fact of the file (meaning, unit, measure).
+    exposure: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
 class RivalView(ContractModel):
     """A rival explanation an accepted plan of an earlier run named, and whether that plan
     handled it. A label and a lead: never a reason to drop or keep a hypothesis."""
@@ -192,5 +233,8 @@ class ProjectViews(ContractModel):
     earlier_answers: list[EarlierAnswer] = Field(default_factory=list)
     #: The rivals earlier accepted plans named, on any file.
     rivals: list[RivalView] = Field(default_factory=list)
+    #: The premises the same researcher settled on this run's dataset file in other runs of the
+    #: project, the newest per kind and subject; empty while the run has no file.
+    premises: list[SettledPremise] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: Why the views are incomplete, for example when building them failed.
     gaps: list[str] = Field(default_factory=list)

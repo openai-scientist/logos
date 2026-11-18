@@ -9,10 +9,10 @@ the closed list of ``evidence.rivals``. Code checks the answer, decides whether 
 each rival from its hypothesis and, for a rival whose columns code can adjust for, runs that check
 on the exploration rows; the check is logged as a scan, so the project record counts it. An answer
 that still fails its checks after one retry gives way, for that hypothesis, to the two rivals code
-writes itself, and the failure is kept as a gap. What the call says of the third columns (the
-columns of its confounder rivals, the candidates it calls no confounder) is recorded as a proposal
-(``ledger.record_rivals``). The stakes are computed by code at the selection question and at the
-hand-off (``evidence.stakes``). No step says which rival is right."""
+writes itself, and the failure is kept as a gap. The call names third columns and gives them no
+role: the role of each column of a confounder rival is read in its parts (``roles``). The stakes
+are computed by code at the selection question and at the hand-off (``evidence.stakes``). No step
+says which rival is right."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import exploration, ledger, snapshot_view, time_order
+from logos_hypothesis import exploration, roles, snapshot_view, time_order
 from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import GapType
@@ -192,9 +192,6 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             "findings": [*failed, *partial],
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
-        if kept and entry is not None:
-            # the call's reading of the third columns, a proposal beside the agent's premises
-            ledger.record_rivals(ws, h, kept, entry.not_confounders)
     confounders_from_rivals(ws, records, ids)
     return ids
 
@@ -230,12 +227,14 @@ def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
     question that puts the set to the researcher then shows them."""
     if "selected_set" in keys:
         write_rivals(ctx, ws)
+        roles.challenge(ctx, ws)
 
 
 def before_handoff(ctx: RunContext, ws: Workspace) -> None:
-    """Write the rivals of a hypothesis still without them before the Skeptic reads the set and
-    the hand-off carries it."""
+    """Write the rivals of a hypothesis still without them, and read the roles of the third
+    columns independently, before the Skeptic reads the set and the hand-off carries it."""
     write_rivals(ctx, ws)
+    roles.challenge(ctx, ws)
 
 
 def rival_findings(ws: Workspace) -> list[str]:

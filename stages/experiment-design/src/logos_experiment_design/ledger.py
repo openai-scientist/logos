@@ -22,9 +22,13 @@ from logos_contract.handoff_decisions import (
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
+    ROLE_PARTS,
     ROWS_KEPT,
     Decision,
+    RoleParts,
     in_force,
+    parts_words,
+    role_of,
     role_subject,
 )
 from logos_engine.decisions import OBJECT, DecisionRefused, note, of_workspace, record
@@ -207,6 +211,25 @@ def agent_order(ws: Workspace, column: str, reason: str) -> None:
     """The design agent's order of ``column`` before the exposure, on its stated reason: a
     proposal, since the reason names no ground code can check."""
     write(ws, kind=COLUMN_TIME, subject=column, value="before", by="agent", reason=reason)
+
+
+def agent_role(ws: Workspace, hypothesis: dict[str, Any], column: str, parts: RoleParts) -> None:
+    """The design agent's role of ``column`` for each pair of ``hypothesis``, derived from the
+    parts it stated: a proposal, as any role an agent argues."""
+    for e in hypothesis.get("exposure") or []:
+        for o in hypothesis.get("outcome") or []:
+            write(
+                ws,
+                kind=COVARIATE_ROLE,
+                subject=role_subject(e, o, column),
+                value=role_of(parts),
+                by="agent",
+                reason=parts_words(parts),
+                evidence_refs=[
+                    getattr(parts, k).source for k in ROLE_PARTS if getattr(parts, k).source
+                ],
+                parts=parts,
+            )
 
 
 def order_refusal(ws: Workspace, columns: dict[str, str]) -> str | None:

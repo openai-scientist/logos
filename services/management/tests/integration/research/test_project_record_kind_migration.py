@@ -1,4 +1,4 @@
-"""The migration that lets the project record keep rivals allows the kinds the model allows."""
+"""The newest migration of the project record's kinds allows the kinds the model allows."""
 
 import importlib.util
 import re
@@ -6,11 +6,11 @@ from pathlib import Path
 
 from management.research.models import ProjectRecord
 
-PATH = Path(__file__).parents[3] / "alembic/versions/20261116_0068_project_record_rival.py"
+PATH = Path(__file__).parents[3] / "alembic/versions/20261119_0069_project_record_premise.py"
 
 
 def _load():
-    spec = importlib.util.spec_from_file_location("project_record_rival_migration", PATH)
+    spec = importlib.util.spec_from_file_location("project_record_kind_migration", PATH)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     return migration
@@ -48,6 +48,6 @@ def test_the_migration_allows_the_kinds_of_the_model_and_goes_back(monkeypatch):
     migration.upgrade()
     assert _kinds(op.checks[-1]) == _kinds(model)
     migration.downgrade()
-    # positive control: the kinds before the migration lack the rival, so the check can fail
-    assert _kinds(op.checks[-1]) == _kinds(model) - {"rival"}
-    assert any("kind = 'rival'" in sql for sql in op.executed)
+    # positive control: the kinds before the migration lack the premise, so the check can fail
+    assert _kinds(op.checks[-1]) == _kinds(model) - {"premise"}
+    assert any("kind = 'premise'" in sql for sql in op.executed)

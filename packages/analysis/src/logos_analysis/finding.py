@@ -20,9 +20,12 @@ from logos_contract.handoff_decisions import (
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
+    ROLE_PARTS,
     ROWS_KEPT,
     Decision,
+    differing_parts,
     in_force,
+    part_words,
     role_subject,
 )
 from logos_contract.handoff_finding import (
@@ -66,6 +69,8 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 #: changed by it. An expectation, shown as the agent's recommendation, never a premise.
 REPLY_OF_ROLE = {"common_cause": "before", "mediator": "after", "collider": "after"}
 REPLY_OF_TIER = {"before": "before", "concurrent": "after", "after": "after"}
+#: The role of a column two readings of its parts disagree on: no order is expected.
+CONTESTED = "contested"
 #: The one rule of the main program, stated in every conditional finding.
 MAIN_RULE = (
     "The main program adjusts only for columns whose order with the exposure the researcher "
@@ -275,16 +280,35 @@ def agent_expectation(
     """The order reply an agent's proposal for ``column`` implies, and the record it comes from:
     the role in force for a pair of the hypothesis (``REPLY_OF_ROLE``), else the tier in force
     (``REPLY_OF_TIER``); (None, None) when no agent proposed either. It is the agent's
-    recommendation for the question, never a premise of the claim."""
+    recommendation for the question, never a premise of the claim. A ``contested`` role expects
+    no order: (None, the contested record)."""
     for e in exposure:
         for o in outcome:
             role = in_force(records, COVARIATE_ROLE, role_subject(e, o, column))
+            if role is not None and role.by == "agent" and role.value == CONTESTED:
+                return None, role
             if role is not None and role.by == "agent" and role.value in REPLY_OF_ROLE:
                 return REPLY_OF_ROLE[role.value], role
     tier = in_force(records, COLUMN_TIME, column)
     if tier is not None and tier.by == "agent" and tier.value in REPLY_OF_TIER:
         return REPLY_OF_TIER[tier.value], tier
     return None, None
+
+
+_READER = {"proposal": "The agent's proposal", "challenge": "An independent reading"}
+
+
+def readings_words(column: str, record: Decision) -> list[str]:
+    """The two readings of a contested role, one sentence each: the role each gives and the
+    parts on which they differ, with each reading's own words."""
+    first, second = record.readings[0].parts, record.readings[-1].parts
+    keys = differing_parts(first, second) or list(ROLE_PARTS)
+    return [
+        f"{_READER[r.by]} reads {column} as a {r.role.replace('_', ' ')}: "
+        + "; ".join(part_words(k, getattr(r.parts, k)).rstrip(".") for k in keys)
+        + "."
+        for r in record.readings
+    ]
 
 
 def _questions(
@@ -303,7 +327,15 @@ def _questions(
     for column in columns:
         reply, record = agent_expectation(records, exposure, outcome, column)
         said: dict[str, Any] = {}
-        if record is not None:
+        if record is not None and record.value == CONTESTED:
+            said = {
+                "proposal": CONTESTED,
+                "reason": record.reason,
+                "record_id": record.id,
+                "readings": readings_words(column, record),
+                "matters_most": True,
+            }
+        elif record is not None:
             said = {
                 "expected": reply,
                 "proposal": str(record.value),
@@ -656,6 +688,27 @@ def _stated(
     ]
 
 
+def unanswered_challenges(
+    records: Sequence[Decision], rests_on: set[str | None]
+) -> list[FindingReview]:
+    """Each challenge of a review nobody answered, on a record the finding rests on."""
+    return [
+        FindingReview(
+            stage=c.stage,
+            finding_id=c.id,
+            severity=c.severity or "major",
+            issue=c.issue,
+            outcome="open",
+            action="the deciding agent did not answer it; the record stands as it was",
+            record_id=r.id,
+        )
+        for r in records
+        if r.id in rests_on
+        for c in r.challenges
+        if c.state == "open"
+    ]
+
+
 def build_findings(
     plan: Mapping[str, Any],
     bundle: Mapping[str, Any],
@@ -713,6 +766,14 @@ def build_findings(
         codes = [str(c) for c in _list(assessment.get("codes"))]
         reading, missing = _reading(bundle, hid)
         cited = [a.experiment_id for a in answers if a.experiment_id]
+        premises = _premises(
+            plan,
+            hid,
+            records,
+            decisive.columns if decisive else [],
+            _stated(plan, bundle, hid, experiment_id, records),
+        )
+        rests_on = {p.record_id for p in premises} | {q.record_id for q in questions}
         found.append(
             ResearchFinding(
                 hypothesis_id=hid,
@@ -726,19 +787,13 @@ def build_findings(
                 decisive=decisive,
                 questions=questions,
                 combinations=combinations,
-                premises=_premises(
-                    plan,
-                    hid,
-                    records,
-                    decisive.columns if decisive else [],
-                    _stated(plan, bundle, hid, experiment_id, records),
-                ),
+                premises=premises,
                 sizes=_sizes(bundle, hid, experiment_id),
                 limits=[
                     *_limits(plan, bundle, snapshot, hid, codes, state),
                     *([FindingLimit(text=MAIN_RULE, source="plan")] if conditional else []),
                 ],
-                reviews=list(reviews),
+                reviews=[*reviews, *unanswered_challenges(records, rests_on - {None})],
                 provenance=FindingProvenance(
                     spec_hash=lock.get("spec_hash"),
                     program_hash=lock.get("program_hash"),

@@ -222,13 +222,14 @@ the evidence against a direction is stronger than the evidence for it, and say w
   the claim will speak for other rows (the row is not confirmed, or names no level, so the design
   runs every row), say so in the population and why. Never widen it silently.
 - Argue the confounders from the cards or a third column. They state what the claim assumes
-  away, and the design stage's reviewers read them. You do not choose the covariates. Read the
-  object "adjustment_evidence" before you argue them: for each pair it holds the crude estimate
-  and, column by column, the estimate with that column added and whether the column relates to
-  the exposure and to the outcome. A column that relates to both and moves the estimate is a
-  candidate common cause, but only its place in time and the mechanism say whether it is one: a
-  column the exposure could have changed is on the path or a collider, and adjusting for it
-  biases the estimate. Name the strongest common cause and say what it does to the estimate.
+  away, and the design stage's reviewers read them. You do not choose the covariates. State the
+  role of each one in its parts: can the exposure change it, can the outcome change it, can it
+  change the exposure, can it change the outcome, and when is it fixed relative to the exposure.
+  Answer each from how the column is made and when it is recorded, with the card or passage you
+  read it from, or say you assume it; cannot_tell is a valid answer. Code derives the role from
+  the parts, and a second reading that never sees yours states the same parts: where the two
+  give two roles, the finding asks the researcher. A column the exposure or the outcome can
+  change is a mediator or a collider, never a common cause, however the estimate moves with it.
 - A causal claim on observational data is an effect under stated assumptions: state them.
 
 When the object "student_claim" has status stated, code stores that claim as the first

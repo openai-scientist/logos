@@ -23,7 +23,7 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
 from logos_contract.handoff_finding import FindingReview
-from logos_engine.decisions import DecisionRefused, record
+from logos_engine.decisions import DecisionRefused, attach_findings, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
@@ -322,6 +322,9 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
         )
     records = bundle_records(plan.decisions, bundle)
+    # a confirmed finding of this stage's review about a record is an open challenge on it
+    review = ws.get(REVIEW) if isinstance(ws.get(REVIEW), Mapping) else {}
+    records, _ = attach_findings(records, review.get("findings") or [], names.ENGINE_KEY)
     case = (ws.ctx.params or {}).get("case") or {}
     findings = build_findings(
         plan.model_dump(mode="json"),

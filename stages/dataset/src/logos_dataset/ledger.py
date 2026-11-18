@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_contract.artifacts import carried_from
 from logos_contract.handoff_dataset import Claim, ClaimEvidence
 from logos_contract.handoff_decisions import (
     COLUMN_MEANING,
@@ -70,6 +71,34 @@ def _note(ws: Workspace, **fields: Any) -> None:
         return  # a weaker decider leaves the record in force as it is
 
 
+def carry(ws: Workspace, carried: Sequence[Decision]) -> None:
+    """Take into the records the premises the researcher settled on this file in earlier runs, as
+    the Platform sent them: each the researcher's, confirmed, citing the run it came from. Only
+    a record of the researcher is taken; a new answer of theirs supersedes it like any other."""
+    found = [r for r in carried if r.by == "researcher" and r.status == "confirmed"]
+    have = {r.id for r in held(ws)}
+    new = [r for r in found if r.id not in have]
+    if new:
+        ws.put(
+            decisions.OBJECT,
+            [r.model_dump(mode="json") for r in [*held(ws), *new]],
+            Actor.code,
+        )
+
+
+def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, Any]:
+    """A dictionary row with every attribute the researcher settled in an earlier run (a record
+    of theirs carried in and in force) set to their value and marked as theirs, so the stage does
+    not ask it again."""
+    marks = dict(row.get("source_marks") or {})
+    for attr, kind in ROW_KINDS.items():
+        found = in_force(records, kind, row["column"])
+        if found is not None and found.by == "researcher" and carried_from(found) is not None:
+            row = {**row, attr: found.value}
+            marks[attr] = "researcher"
+    return {**row, "source_marks": marks}
+
+
 def _row_fact(row: Mapping[str, Any], attr: str) -> tuple[Any, ...]:
     marks = row.get("source_marks") or {}
     reasons = row.get("reasons") or {}
@@ -84,6 +113,10 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
         return
     mark = (row.get("source_marks") or {}).get(attr) or "code"
     by = _BY_MARK.get(mark, "code")
+    current = in_force(held(ws), ROW_KINDS[attr], row["column"])
+    if by == "researcher" and current is not None and (current.by, current.value) == (by, value):
+        return  # the researcher's word in force already: an earlier answer carried in, or this one
+
     # the agent's reason for its reading; a researcher's answer needs none
     reasons = row.get("reasons") or {}
     stated = row.get("measure_reason") if attr == "measure" else reasons.get(attr)

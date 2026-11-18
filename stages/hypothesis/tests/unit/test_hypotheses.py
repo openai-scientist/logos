@@ -395,6 +395,19 @@ def wide_workspace(wanted: int | None = None, journal: Journal | None = None) ->
     return ws
 
 
+#: The third column as a common cause, in the parts the agent states.
+OTHER_PARTS = {
+    key: {"answer": answer, "sentence": "It is fixed before the exposure and drives both."}
+    for key, answer in (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+}
+
+
 def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "> 0") -> None:
     variables = {
         "exposure": [COLUMNS[exposure]],
@@ -412,7 +425,13 @@ def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "
             card_ids=[],
             prediction=prediction,
             variables=variables,
-            confounders=[{"name": "other", "column": "OrgSize" if exposure == "age" else "Age"}],
+            confounders=[
+                {
+                    "name": "other",
+                    "column": "OrgSize" if exposure == "age" else "Age",
+                    "parts": OTHER_PARTS,
+                }
+            ],
             constructs=[],
         ),
     )

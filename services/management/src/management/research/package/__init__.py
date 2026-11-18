@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_contract.artifacts import SettledPremise
+
 from management.research.package.common import (
     BUNDLE,
     HYPOTHESES,
@@ -55,21 +57,36 @@ __all__ = [
 
 TITLE = "Research report"
 Answers = Sequence[Mapping[str, Any]]
+#: The premises the researcher settled on the run's file, from any run of theirs.
+Premises = Sequence[SettledPremise]
 
 
-def report_md(objects: Mapping[str, Any], pkg: Mapping[str, Any], answers: Answers = ()) -> str:
+def report_md(
+    objects: Mapping[str, Any],
+    pkg: Mapping[str, Any],
+    answers: Answers = (),
+    premises: Premises = (),
+) -> str:
     """The report in Markdown, top to bottom, with no model call. Text a model wrote is marked
     ``Model-written:``; the figures are referenced as the files ``figure_files`` returns."""
-    return to_markdown(build(objects, pkg, answers), TITLE)
+    return to_markdown(build(objects, pkg, answers, premises), TITLE)
 
 
-def report_html(objects: Mapping[str, Any], pkg: Mapping[str, Any], answers: Answers = ()) -> str:
+def report_html(
+    objects: Mapping[str, Any],
+    pkg: Mapping[str, Any],
+    answers: Answers = (),
+    premises: Premises = (),
+) -> str:
     """The same report as one page with its figures inline: no script, no external request."""
-    return to_html(build(objects, pkg, answers), TITLE)
+    return to_html(build(objects, pkg, answers, premises), TITLE)
 
 
 def figure_files(
-    objects: Mapping[str, Any], pkg: Mapping[str, Any], answers: Answers = ()
+    objects: Mapping[str, Any],
+    pkg: Mapping[str, Any],
+    answers: Answers = (),
+    premises: Premises = (),
 ) -> dict[str, str]:
     """The figures of the report as SVG text, by the path the Markdown report references."""
-    return {p.path: p.draft.svg for p in build(objects, pkg, answers).figures}
+    return {p.path: p.draft.svg for p in build(objects, pkg, answers, premises).figures}

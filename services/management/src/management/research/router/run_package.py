@@ -7,10 +7,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
-from logos_contract.handoff_decisions import ANSWER_SELECTED, Decision
+from logos_contract.handoff_decisions import ANSWER_SELECTED, COLUMN_TIME, Decision
 from logos_contract.handoff_finding import ResearchFinding, order_words, with_selection
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import lock_project_scope, require_project_access
@@ -31,9 +31,15 @@ from management.research.package import (
     report_html,
     report_md,
 )
-from management.research.package.finding import findings_of
+from management.research.package.finding import (
+    asked_columns,
+    findings_of,
+    hypothesis_exposure,
+    selects_under,
+)
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
+from management.research.project_record import record_premise, run_premises
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
 
@@ -176,13 +182,20 @@ async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]
     ]
 
 
+async def _answered(db: AsyncSession, run: ResearchRun) -> dict[str, Any]:
+    """What the researcher said that the package reads its findings under: the run's own
+    answers and the premises in force on its file (``findings_of``)."""
+    return {"answers": await run_answers(db, run), "premises": await run_premises(db, run)}
+
+
 async def _built(
     db: AsyncSession, store: FileStore, project_id: UUID, run_id: UUID, principal: Principal
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
+    said = await _answered(db, run)
     objects, files, blobs = await build_package(db, store, run)
-    return objects, manifest(objects, files), blobs, await run_answers(db, run)
+    return objects, manifest(objects, files, **said), blobs, said
 
 
 @router.get(
@@ -220,10 +233,10 @@ async def get_report(
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
-    objects, built, _, answers = await _built(db, store, project_id, run_id, principal)
+    objects, built, _, said = await _built(db, store, project_id, run_id, principal)
     if report_format == "html":
-        return Response(report_html(objects, built, answers), media_type="text/html; charset=utf-8")
-    return Response(report_md(objects, built, answers), media_type="text/markdown; charset=utf-8")
+        return Response(report_html(objects, built, **said), media_type="text/html; charset=utf-8")
+    return Response(report_md(objects, built, **said), media_type="text/markdown; charset=utf-8")
 
 
 @router.get(
@@ -241,15 +254,15 @@ async def export_package(
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
-    objects, built, blobs, answers = await _built(db, store, project_id, run_id, principal)
+    objects, built, blobs, said = await _built(db, store, project_id, run_id, principal)
     stamped = {**built, "generated_at": datetime.now(UTC).isoformat()}
     spool = io.BytesIO()
     with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("research_package.json", json.dumps(stamped, ensure_ascii=False, indent=2))
-        archive.writestr("research_report.md", report_md(objects, built, answers))
-        archive.writestr("report.html", report_html(objects, built, answers))
+        archive.writestr("research_report.md", report_md(objects, built, **said))
+        archive.writestr("report.html", report_html(objects, built, **said))
         archive.writestr("references.bib", references_bib(objects))
-        for path, drawing in sorted(figure_files(objects, built, answers).items()):
+        for path, drawing in sorted(figure_files(objects, built, **said).items()):
             archive.writestr(path, drawing)
         for path, body in sorted(blobs.items()):
             archive.writestr(path, body)
@@ -317,8 +330,9 @@ async def start_manuscript(
             "BUDGET_OUT_OF_RANGE",
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
+    said = await _answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    package_hash = manifest(objects, files)["package_hash"]
+    package_hash = manifest(objects, files, **said)["package_hash"]
     if package_hash != body.package_hash:
         raise APIError(
             409,
@@ -388,8 +402,7 @@ def _selected(finding: ResearchFinding, body: SelectionIn) -> tuple[str, Any, st
     if body.reply is not None:
         return _by_reply(finding, body.reply)
     replies = body.replies or {}
-    decisive = finding.decisive.columns if finding.decisive else []
-    asked = [q.column for q in finding.questions] or list(decisive)
+    asked = asked_columns(finding)
     if set(replies) != set(asked):
         raise APIError(422, "NO_LOCKED_ANSWER", f"Give one reply for each of {', '.join(asked)}")
     unknown = [c for c in asked if replies[c] == "unknown"]
@@ -404,11 +417,17 @@ def _selected(finding: ResearchFinding, body: SelectionIn) -> tuple[str, Any, st
     if not finding.combinations and len(set(order.values())) == 1:
         # a finding written before the questions: one word for every column is its one reply
         return _by_reply(finding, next(iter(order.values())))
-    found = next((c for c in finding.combinations if c.order == order), None)
-    if found is None or found.selects is None:
-        missing = found.missing if found is not None else "no answer was locked for this order"
+    selects, missing = selects_under(finding, order)
+    if selects is None:
         raise APIError(422, "NO_LOCKED_ANSWER", f"No answer was computed for this order: {missing}")
-    return found.selects, order, order_words(order)
+    return selects, order, order_words(order)
+
+
+def _column_questions(finding: ResearchFinding) -> dict[str, str]:
+    """The question each asked column was put in: its own, or the decisive question."""
+    whole = finding.decisive.question if finding.decisive else None
+    own = {q.column: q.question for q in finding.questions}
+    return {c: own.get(c) or whole or "" for c in asked_columns(finding)}
 
 
 @router.post(
@@ -423,7 +442,9 @@ def _selected(finding: ResearchFinding, body: SelectionIn) -> tuple[str, Any, st
     "bundle holds no finding of the hypothesis, 409 NOT_CONDITIONAL when the finding asks no "
     "question, 422 NO_LOCKED_ANSWER when no locked answer holds under the reply (with replies: "
     "a column left unknown, or an order no locked program computed), 409 ALREADY_SELECTED when "
-    "a reply was stored already.",
+    "the same reply is the one stored already. A different reply supersedes the stored one, "
+    "which is kept. The order of each column is kept as the researcher's for every later run on "
+    "the same file, and the package, its open questions and its package_hash follow it.",
     responses={**RUN_ERRORS, **NOT_FOUND},
 )
 async def select_answer(
@@ -441,8 +462,9 @@ async def select_answer(
         raise APIError(403, "RUN_OWNER_REQUIRED", "Only the run's owner can answer for the run")
     if run.status != "completed":
         raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
+    said = await _answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    if manifest(objects, files)["package_hash"] != body.package_hash:
+    if manifest(objects, files, **said)["package_hash"] != body.package_hash:
         raise APIError(
             409,
             "PACKAGE_CHANGED",
@@ -458,23 +480,27 @@ async def select_answer(
         s for _, s in reversed(await _newest_accepted(db, run)) if s.stage_key == EXECUTION_STAGE
     )
     gate_id = f"{ANSWER_SELECTED}:{finding.hypothesis_id}"
-    taken = await db.scalar(
-        select(StageDecision.id).where(
-            StageDecision.stage_run_id == execution.id, StageDecision.gate_id == gate_id
+    stored = list(
+        await db.scalars(
+            select(StageDecision)
+            .where(
+                StageDecision.stage_run_id == execution.id,
+                or_(StageDecision.gate_id == gate_id, StageDecision.gate_id.like(f"{gate_id}#%")),
+            )
+            .order_by(StageDecision.decided_at)
         )
     )
-    if taken is not None:
-        raise APIError(409, "ALREADY_SELECTED", "A reply for this finding is stored already")
+    newest = (stored[-1].payload or {}).get(ANSWER_SELECTED) if stored else None
+    value = {"experiment_id": selects, "columns": finding.decisive.columns, "order": order}
+    if isinstance(newest, dict) and newest.get("value") == value:
+        raise APIError(409, "ALREADY_SELECTED", "This reply is the one stored already")
+    n = len(stored) + 1
     now = datetime.now(UTC)
     record = Decision(
-        id=f"{gate_id}#1",
+        id=f"{gate_id}#{n}",
         kind=ANSWER_SELECTED,
         subject=finding.hypothesis_id,
-        value={
-            "experiment_id": selects,
-            "columns": finding.decisive.columns,
-            "order": order,
-        },
+        value=value,
         by="researcher",
         reason=f"{words}. {SELECTED_AFTER}",
         status="confirmed",
@@ -484,7 +510,7 @@ async def select_answer(
     db.add(
         StageDecision(
             stage_run_id=execution.id,
-            gate_id=gate_id,
+            gate_id=gate_id if n == 1 else f"{gate_id}#{n}",
             action="answer_gate",
             actor="user",
             decided_by_user_id=principal.user.id,
@@ -499,5 +525,30 @@ async def select_answer(
             decided_at=now,
         )
     )
+    # the order of each column is a fact of the file the researcher stated: a later run on the
+    # same file takes it, and a newer statement supersedes it
+    asked = _column_questions(finding)
+    for column, word in (order if isinstance(order, dict) else dict.fromkeys(asked, order)).items():
+        await record_premise(
+            db,
+            run,
+            Decision(
+                id=f"{COLUMN_TIME}:{column}#{record.id}",
+                kind=COLUMN_TIME,
+                subject=column,
+                value=word,
+                by="researcher",
+                reason=record.reason,
+                evidence_refs=[record.id],
+                status="confirmed",
+                stage="platform",
+                at=now.isoformat(),
+            ),
+            stage_run_id=execution.id,
+            question=asked.get(column),
+            observed_at=now,
+            # the order is about this hypothesis's exposure, and holds only for it
+            exposure=hypothesis_exposure(objects, finding.hypothesis_id),
+        )
     await db.commit()
     return ok(with_selection(finding, record), "Answer selected")

@@ -7,7 +7,11 @@ from uuid import UUID
 import httpx
 import pytest
 from logos_contract import HYPOTHESIS_HYPOTHESES, PLATFORM_DATASET, PLATFORM_EXPERIMENT_RESULT
-from logos_contract.artifacts import DATASET_DATA_CARD, EXPERIMENT_DESIGN_EXPERIMENT_INDEX
+from logos_contract.artifacts import (
+    DATASET_DATA_CARD,
+    EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+    PROJECT_VIEWS,
+)
 from logos_contract.base import REVIEW_FINDINGS
 from sqlalchemy import select
 
@@ -200,6 +204,26 @@ class Flow:
         assert response.status_code == 201, response.text
         run_id = response.json()["data"]["id"]
         self.projects[run_id] = project["id"]
+        self.version = version
+        return run_id
+
+    async def visit_again(self, earlier: str) -> str:
+        """A new run in the project of ``earlier``, on the same dataset file."""
+        project = self.projects[earlier]
+        response = await self.client.post(
+            f"{PROJECTS}/{project}/runs",
+            json={
+                "pipeline": "research",
+                "domains": ["education"],
+                "dataset_version_id": self.version["id"],
+                "problem": "Does study time affect exam performance?",
+                "intent": {"kind": "test", "text": "Check whether study time explains scores"},
+            },
+            headers=self.headers,
+        )
+        assert response.status_code == 201, response.text
+        run_id = response.json()["data"]["id"]
+        self.projects[run_id] = project
         return run_id
 
     async def newest(self, run_id, key):
@@ -419,6 +443,106 @@ CONDITIONAL = {
 }
 
 
+async def manifest_of(flow, run_id) -> dict:
+    response = await flow.client.get(flow.url(run_id, "/research-package"))
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def selected(manifest: dict, hypothesis_id: str) -> list[dict]:
+    """The selection records in force the manifest lists for one hypothesis."""
+    return [
+        d
+        for d in manifest["decisions"]
+        if d.get("record_kind") == "answer_selected" and d.get("subject") == hypothesis_id
+    ]
+
+
+async def premises_sent(flow, run_id) -> list[dict]:
+    """The settled premises in the project views the first stage of ``run_id`` was given."""
+    request = next(
+        r for r in reversed(flow.fakes["dataset"].requests) if r.platform_run_id == run_id
+    )
+    (ref,) = [a for a in request.inputs.artifacts if a.schema_id == PROJECT_VIEWS]
+    async with flow.harness.factory() as db:
+        artifact = await db.get(RunArtifact, UUID(ref.artifact_id))
+        store = flow.harness.app.state.file_store
+        body = b"".join([c async for c in store.open(artifact.storage_key)])
+    return json.loads(body).get("premises", [])
+
+
+async def test_two_visits_a_settled_order_carries_to_the_next_run_and_back_to_the_earlier_one(
+    flow,
+):
+    """Visit one ends with a conditional finding and the researcher's selection. Visit two, on
+    the same file, starts from that order as the researcher's record, and its package reads the
+    finding settled; an order settled in visit two settles visit one's finding too, with no new
+    computation. An order holds for the exposure it was settled against: both hypotheses here
+    are about ``hours``."""
+    second_hypothesis = {
+        "id": "H2",
+        "statement": "More hours go with higher scores, adjusted.",
+        "program": {"experiment_id": "H2-main", "exposure": ["hours"], "outcome": ["score"]},
+        "decision_rule": {"sesoi": 1.0, "direction": "> 0"},
+    }
+    plan = {"hypotheses": [*PLAN["hypotheses"], second_hypothesis]}
+    flow.fakes["experiment_design"].primary_content = blob(plan)
+    flow.fakes["execution"].primary_content = blob(CONDITIONAL)
+    first = await flow.start("research")
+    await flow.through_execution(first)
+    selection = await flow.client.post(
+        flow.url(first, "/research-package/selection"),
+        json={"package_hash": await flow.package(first), "hypothesis_id": "H1", "reply": "before"},
+        headers=flow.headers,
+    )
+    assert selection.status_code == 201, selection.text
+
+    second = await flow.visit_again(first)
+    (carried,) = await premises_sent(flow, second)
+    record = carried["record"]
+    assert (record["kind"], record["subject"], record["value"]) == (
+        "column_time",
+        "sleep",
+        "before",
+    )
+    assert (record["by"], record["status"], carried["run_id"]) == ("researcher", "confirmed", first)
+    assert carried["exposure"] == ["hours"]
+    assert record["evidence_refs"][0] == f"carried:{first}:{carried['record_id']}"
+
+    await flow.through_execution(second)
+    (in_force,) = selected(await manifest_of(flow, second), "H1")
+    assert in_force["value"]["experiment_id"] == "H1-fork"
+    assert in_force["evidence_refs"] == [record["evidence_refs"][0]]
+    assert not selected(await manifest_of(flow, second), "H2")
+
+    async def artifacts_of(run_id):
+        async with flow.harness.factory() as db:
+            rows = await db.scalars(
+                select(RunArtifact.id).where(RunArtifact.run_id == UUID(run_id))
+            )
+            return len(list(rows))
+
+    before, requests = await artifacts_of(first), len(flow.fakes["execution"].requests)
+    earlier_hash = await flow.package(first)
+    replies = await flow.client.post(
+        flow.url(second, "/research-package/selection"),
+        json={
+            "package_hash": await flow.package(second),
+            "hypothesis_id": "H2",
+            "replies": {"a": "before", "b": "after"},
+        },
+        headers=flow.headers,
+    )
+    assert replies.status_code == 201, replies.text
+    revisited = await manifest_of(flow, first)
+    (h2,) = selected(revisited, "H2")
+    assert h2["value"]["experiment_id"] == "H2-fork-a"
+    assert all(ref.startswith(f"carried:{second}:") for ref in h2["evidence_refs"])
+    assert revisited["package_hash"] != earlier_hash
+    assert await artifacts_of(first) == before
+    assert len(flow.fakes["execution"].requests) == requests
+
+
 async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_nothing(flow):
     flow.fakes["execution"].primary_content = blob(CONDITIONAL)
     source = await flow.start("research")
@@ -427,7 +551,8 @@ async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_no
     url = flow.url(source, "/research-package/selection")
 
     async def post(**body):
-        payload = {"package_hash": package_hash, "hypothesis_id": "H1", "reply": "before"} | body
+        now = await flow.package(source)
+        payload = {"package_hash": now, "hypothesis_id": "H1", "reply": "before"} | body
         return await flow.client.post(url, json=payload, headers=flow.headers)
 
     async def counts():
@@ -465,7 +590,14 @@ async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_no
         "confirmed",
     )
     assert record["value"] == {"experiment_id": "H1-fork", "columns": ["sleep"], "order": "before"}
-    again = await post()
+    # the manifest follows the selection: its record is a decision, its question is no longer open
+    settled = await manifest_of(flow, source)
+    assert settled["package_hash"] != package_hash
+    assert [d["value"] for d in settled["decisions"] if d.get("subject") == "H1"] == [
+        record["value"]
+    ]
+    assert not [q for q in settled["open_questions"] if "Was sleep recorded" in q["question"]]
+    again = await post()  # the same reply once more
     assert again.status_code == 409 and again.json()["error"]["code"] == "ALREADY_SELECTED"
 
     async with flow.harness.factory() as db:
@@ -499,7 +631,30 @@ async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_no
         "columns": ["a", "b"],
         "order": {"a": "before", "b": "after"},
     }
+    # a different reply supersedes the stored one, and both are kept
+    first_reading = await manifest_of(flow, source)
+    changed = await per_column(a="before", b="before")
+    assert changed.status_code == 201, changed.text
+    assert changed.json()["data"]["selection"]["value"]["experiment_id"] == "H2-fork-ab"
+    now = await manifest_of(flow, source)
+    assert now["package_hash"] != first_reading["package_hash"]
+    assert [d["value"]["experiment_id"] for d in now["decisions"] if d.get("subject") == "H2"] == [
+        "H2-fork-ab"
+    ]
+    async with flow.harness.factory() as db:
+        kept = await db.scalars(
+            select(StageDecision.payload)
+            .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+            .where(
+                StageRun.research_run_id == UUID(source),
+                StageDecision.gate_id.like("answer_selected:H2%"),
+            )
+            .order_by(StageDecision.decided_at)
+        )
+        assert [p["answer_selected"]["value"]["experiment_id"] for p in kept] == [
+            "H2-fork-a",
+            "H2-fork-ab",
+        ]
     assert await counts() == before
     assert {key: len(fake.requests) for key, fake in flow.fakes.items()} == requests
     assert await flow.run_status(source) == "completed"
-    assert await flow.package(source) == package_hash

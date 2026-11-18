@@ -1,6 +1,6 @@
 """What a claim's estimate does when one column joins it: code computes, on the exploration rows
-alone, one table per exposure-outcome pair of the question map, and the agent reads it before it
-argues the confounders of a claim.
+alone, one table per exposure-outcome pair of the question map, which the agent may read. The
+role of a third column is argued in its parts (``ledger.role_fields``), never from this table.
 
 For each column a hypothesis may adjust for (``rivals.adjustable``) the table holds the estimate of
 the exposure on the outcome with that one column added, beside the crude estimate, each with its 95%

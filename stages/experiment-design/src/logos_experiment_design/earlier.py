@@ -1,21 +1,24 @@
 """The answers the researcher gave earlier on the same dataset file, in an earlier run or in an
 earlier stage run of this run, used again.
 
-The Platform sends them in the project views (``earlier_answers``). An answer is the researcher's
-own: when this run asks the same thing on the same file, code takes the earlier answer as the
-answer, says so in the plan and in the lock question with where it was given, and the researcher
-can still change it. A timing answer is about one column and the exposures it was asked against,
-so it is used column by column: a column never asked, or asked against other exposures, is asked,
-with the earlier word shown beside it. A column whose answer changed between runs says so, so the
-researcher sees the change."""
+The Platform sends them in the project views: the order of a column settled in an earlier run as
+a premise with the exposure it was settled against (``premises``), the rest as answers
+(``earlier_answers``). An answer is the researcher's own: when this run asks the same thing on the
+same file, code takes the earlier answer as the answer, says so in the plan and in the lock
+question with where it was given, and the researcher can still change it. An order is about one
+column and one exposure, so it is used column by column: a settled order holds for a hypothesis
+with the same exposure, whatever question it answered; a column never asked, or settled against
+another exposure, is asked, with the earlier word shown beside it. A column whose answer changed
+between runs says so, so the researcher sees the change."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.artifacts import EarlierAnswer
+from logos_contract.artifacts import EarlierAnswer, SettledPremise
+from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, Workspace, earlier_answers_of, where_answered
+from logos_engine.harness import Actor, Workspace, earlier_answers_of, load_views, where_answered
 
 from logos_experiment_design.workspace import margin_said
 
@@ -26,9 +29,66 @@ MARGIN = "margin"
 CARRIED = "carried_answers"
 
 
+#: The researcher's word on the timing question for each tier a settled order holds.
+WORD_OF_TIER = {"before": "before", "after": "changed"}
+
+
+def settled_orders(ctx: RunContext) -> list[SettledPremise]:
+    """The orders the researcher settled on this file in earlier runs, each with the exposure it
+    was settled against, oldest first; empty without views."""
+    views = load_views(ctx)
+    if views is None:
+        return []
+    found = [
+        p
+        for p in views.premises
+        if p.record.kind == COLUMN_TIME and p.record.value in WORD_OF_TIER and p.exposure
+    ]
+    return sorted(found, key=lambda p: p.settled_at)
+
+
+def as_answer(premise: SettledPremise) -> EarlierAnswer:
+    """A settled order as the earlier answer it is: the word, where it was settled, and the
+    question it answered, or the exposure it was about when the question is not known."""
+    column = premise.record.subject
+    about = f"when {column} was recorded relative to {', '.join(premise.exposure)}"
+    return EarlierAnswer(
+        topic=TIMING,
+        column=column,
+        word=WORD_OF_TIER[str(premise.record.value)],
+        run_id=premise.run_id,
+        record_id=premise.record_id,
+        question=premise.question or about,
+    )
+
+
+def settled_for(
+    premises: list[SettledPremise], column: str, exposures: list[list[str]]
+) -> EarlierAnswer | None:
+    """The researcher's settled order of ``column`` when it holds for every exposure in
+    ``exposures`` with one word: an order settled against another exposure never holds here."""
+    if not exposures:
+        return None
+    held = {
+        tuple(sorted(p.exposure)): p for p in premises if p.record.subject == column
+    }  # the newest per exposure
+    found = [held.get(tuple(sorted(e))) for e in exposures]
+    if any(p is None for p in found):
+        return None
+    chosen = [p for p in found if p is not None]
+    if len({p.record.value for p in chosen}) != 1:
+        return None
+    return as_answer(max(chosen, key=lambda p: p.settled_at))
+
+
 def earlier_timing(ctx: RunContext) -> dict[str, EarlierAnswer]:
-    """The newest earlier timing answer of each column; empty on a first run or without views."""
-    return earlier_answers_of(ctx, TIMING)
+    """The researcher's earlier word on the order of each column on this file, to show beside a
+    question: an answer given earlier in this run, else the newest order they settled in an
+    earlier run, whatever exposure it was about. Whether it settles the question is decided
+    elsewhere: an earlier run's order only for its own exposure (``settled_for``). Empty on a
+    first run or without views."""
+    carried = {p.record.subject: as_answer(p) for p in settled_orders(ctx)}
+    return carried | earlier_answers_of(ctx, TIMING)
 
 
 def earlier_margins(ctx: RunContext) -> dict[str, EarlierAnswer]:

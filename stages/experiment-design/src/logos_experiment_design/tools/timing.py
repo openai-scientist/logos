@@ -27,7 +27,8 @@ from itertools import product
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.artifacts import EarlierAnswer
+from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
+from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -51,6 +52,8 @@ from logos_experiment_design.earlier import (
     earlier_timing,
     note_carried,
     offered,
+    settled_for,
+    settled_orders,
 )
 from logos_experiment_design.timing import (
     BEFORE,
@@ -496,19 +499,37 @@ def _about(ws: Workspace, item: Ranked, orders: set[str]) -> str:
 
 
 def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, EarlierAnswer]:
-    """The researcher's earlier answers on this file that this run can use, column by column: a
-    word of the question, given to a question that held the same sentence about that column (the
-    same exposures, or the same order). A column with no such answer is asked: a changed exposure
-    or a column never asked is the researcher's to answer."""
+    """The researcher's earlier answers on this file that this run can use, column by column. The
+    records in force come first: an order the researcher stated in this run (a Dataset-stage
+    answer) wins over one of an earlier run, which is then not used. Else an order they settled
+    in an earlier run against the same exposures as this column's hypotheses, whatever question
+    it answered; then a word given earlier in this run to a question that held the same sentence
+    about that column (the same exposures, or the same order). A column with none is asked: a
+    changed exposure or a column never asked is the researcher's to answer."""
     earlier = earlier_timing(ctx)
+    settled = settled_orders(ctx)
     orders = {item.column for item in open_orders(ws)}
     found = {}
     for item in listed:
-        answer = earlier.get(item.column)
+        current = in_force(ledger.records(ws), COLUMN_TIME, item.column)
+        own = current is not None and current.by == "researcher" and carried_from(current) is None
+        exposures = [
+            list((hypothesis_of(ws, hid) or {}).get("exposure") or []) for hid in item.hypotheses
+        ]
+        held = (
+            None if own or item.column in orders else settled_for(settled, item.column, exposures)
+        )
+        answer = held or earlier.get(item.column)
+        if (
+            held is None
+            and answer is not None
+            and answer.record_id in {p.record_id for p in settled}
+        ):
+            answer = None  # an order settled against another exposure is shown, never used
         if (
             answer is not None
             and answer.word in WORDS
-            and _about(ws, item, orders) in (answer.question or "")
+            and (held is not None or _about(ws, item, orders) in (answer.question or ""))
         ):
             found[item.column] = answer
     return found
@@ -715,9 +736,17 @@ def _record(
     drop_carried(ws, TIMING)
     for column, answer in carried.items():
         note_carried(ctx, ws, TIMING, column, answer)
+    premises = {p.record_id for p in settled_orders(ctx)}
     for item in ranked:
         if item.column not in order_names and whose.get(item.column) == "researcher":
-            ledger.researcher_order(ws, item.column, words.get(item.column, ""))
+            answer = carried.get(item.column)
+            # an order settled in an earlier run cites it, so it is never settled anew here
+            refs = (
+                [carried_ref(answer.run_id, answer.record_id)]
+                if answer is not None and answer.record_id in premises
+                else []
+            )
+            ledger.researcher_order(ws, item.column, words.get(item.column, ""), refs=refs)
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)

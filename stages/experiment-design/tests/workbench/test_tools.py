@@ -14,6 +14,17 @@ LOCK_PLAN_ACTION = ActionType(name=LOCK_PLAN, group=ActionGroup.pinned)
 
 
 REASON = "Country is fixed at birth, so it was recorded before the exposure."
+#: Country as a common cause fixed before the exposure, in the parts the agent states.
+PARTS = {
+    key: {"answer": answer, "sentence": REASON}
+    for key, answer in (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+}
 
 
 def _open_country(tmp_path, word):
@@ -33,7 +44,7 @@ def _open_country(tmp_path, word):
 def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_the_reason(tmp_path):
     ctx, ws, columns = _open_country(tmp_path, "changed")
     send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
-    result = world.call(ctx, ws, "set_adjustment", **send, order_reasons={"Country": REASON})
+    result = world.call(ctx, ws, "set_adjustment", **send, order_parts={"Country": PARTS})
     assert "error" in result
     assert ws.get(state.ADJUSTMENT) is None
 

@@ -666,7 +666,7 @@ async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_non
         **H1,
         "direction_reason": "the cited cards report higher satisfaction",
         "confounders": [
-            {"name": c.lower(), "column": c, "reason": f"{c} is fixed before work"} for c in columns
+            {"name": c.lower(), "column": c, "parts": common_cause_parts(c)} for c in columns
         ],
     }
     monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (argued, H2)])
@@ -698,13 +698,25 @@ def brief_of(exposure: str, outcome: str, third: list[dict[str, Any]], direction
     }
 
 
+def common_cause_parts(name: str) -> dict[str, Any]:
+    """The parts that make ``name`` a common cause of the pair."""
+    said = f"{name} drives both the work setting and the outcome"
+    answers = (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+    return {key: {"answer": answer, "sentence": said} for key, answer in answers}
+
+
 def third(concept: str, column: str | None, title: str) -> dict[str, Any]:
     return {
         "concept": concept,
-        "role": "common_cause",
+        "parts": common_cause_parts(concept),
         "column": column,
         "card_ids": [card_id(title)],
-        "reason": f"{concept} drives both the work setting and the outcome",
     }
 
 
@@ -805,6 +817,12 @@ async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_i
         "agent",
         "proposed",
         [cards[TITLES[0]]],
+    )
+    # the role is derived from the parts the agent stated, and the record carries them
+    age = in_force(records, roles[0], roles[1] + "Age")
+    assert age.parts is not None and age.parts.fixed.answer == "before"
+    assert (
+        age.parts.it_changes_outcome.answer == "yes" and age.parts.it_changes_outcome.source == ""
     )
     assert held(roles[0], roles[1] + "OrgSize")[2] == "proposed"
     assert held(roles[0], roles[1] + "personality")[2] == "proposed"

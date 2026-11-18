@@ -62,6 +62,7 @@ async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews |
             token_budget=run.token_budget,
             brief_chars=settings.project_brief_chars,
             lesson_min_runs=settings.project_lesson_min_runs,
+            owner=str(run.created_by_user_id),
         )
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)

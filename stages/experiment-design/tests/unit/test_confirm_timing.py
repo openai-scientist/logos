@@ -2,10 +2,13 @@
 model's answer and auto mode confirm nothing."""
 
 import pytest
+from logos_contract.artifacts import PROJECT_VIEWS, carried_from
+from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 
+from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble
 from tests.support import world
-from tests.support.world import call
+from tests.support.world import call, input_file
 
 #: The columns the screen relates to the exposure of both adjusting hypotheses, strongest first.
 RANK = ["Country", "WorkExp", "Age", "EdLevel", "OrgSize"]
@@ -63,3 +66,64 @@ def test_a_model_answer_and_auto_mode_confirm_nothing(at_timing, by, option, tex
         entry = entry_of(ws, hid)
         assert entry["timing_confirmed"] is False and entry["timing_source"] == "not_confirmed"
         assert {f"timing_{c}" for c in RANK} <= set(fork_names(ws, hid))
+
+
+EARLIER_RUN = "run-earlier-0001"
+
+
+def settled(column: str, exposure: str) -> dict:
+    """An order the researcher settled in an earlier run by selecting an answer, against
+    ``exposure``: its question is not the one this tool puts."""
+    return {
+        "record": {
+            "id": f"column_time:{column}#sel@{EARLIER_RUN}",
+            "kind": "column_time",
+            "subject": column,
+            "value": "before",
+            "by": "researcher",
+            "status": "confirmed",
+            "stage": "platform",
+            "at": "2026-11-18T10:00:00",
+            "evidence_refs": [f"carried:{EARLIER_RUN}:rec-{column}"],
+        },
+        "run_id": EARLIER_RUN,
+        "record_id": f"rec-{column}",
+        "question": f"Was {column} recorded before {exposure}?",
+        "settled_at": "2026-11-18T10:00:00",
+        "exposure": [exposure],
+    }
+
+
+@pytest.mark.parametrize(
+    ("exposure", "own_word", "asked_again"),
+    [
+        ("RemoteWork", None, []),  # the exposure of H1 and H2: settled, whatever question it was
+        ("AISelect", None, RANK),  # another exposure: shown, never confirmed, asked
+        ("RemoteWork", "changed", ["Age"]),  # this run's own answer wins over the earlier one
+    ],
+)
+def test_an_order_settled_in_an_earlier_run_holds_only_for_its_exposure(
+    at_timing, tmp_path, exposure, own_word, asked_again
+):
+    ctx, ws = at_timing
+    views = {
+        "schema": PROJECT_VIEWS,
+        "run_id": ctx.run_id,
+        "premises": [settled(c, exposure) for c in RANK],
+    }
+    ctx.inputs = [*ctx.inputs, input_file(tmp_path, PROJECT_VIEWS, "views.json", views)]
+    if own_word:
+        ledger.researcher_order(ws, "Age", own_word)
+    script(ctx, world.timing_reply(ws, columns=list(asked_again)))
+    before = len(ctx.asked)
+
+    result = call(ctx, ws, "confirm_timing")
+
+    assert (len(ctx.asked) > before) is bool(asked_again)
+    assert sorted(result.get("carried", [])) == sorted(set(RANK) - set(asked_again))
+    for column in RANK:
+        record = in_force(ledger.records(ws), COLUMN_TIME, column)
+        assert (record.by, record.status) == ("researcher", "confirmed")
+        carried = column not in asked_again
+        assert (carried_from(record) == EARLIER_RUN) is carried
+        assert (column in result.get("carried", [])) is carried

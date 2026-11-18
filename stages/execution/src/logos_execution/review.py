@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_engine.decisions import REVIEW_NOTE, review_view
 from logos_engine.harness import Workspace, object_guard
 
 from logos_execution.handoff import build_bundle
@@ -22,7 +23,7 @@ DUTY = (
     "verdict and the grade that code gave; that every deviation and every robustness check that "
     "failed or could not be computed is disclosed in the deviation log or the robustness list "
     "and not passed over; and that a candidate from the exploration, which is a hypothesis and "
-    "not a result, is not described as confirmed unless its tier says so."
+    "not a result, is not described as confirmed unless its tier says so. " + REVIEW_NOTE
 )
 _ORDER = (
     "verdicts",
@@ -42,8 +43,9 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     """The bundle's judged parts; ``None`` before the unseal."""
     if ws.get("unseal") is None:
         return None
-    built = build_bundle(ws).model_dump(mode="json")
-    return {key: built[key] for key in _ORDER}
+    bundle = build_bundle(ws)
+    built = bundle.model_dump(mode="json")
+    return {**{key: built[key] for key in _ORDER}, "records": review_view(bundle.decisions)}
 
 
 SKEPTIC = object_guard(

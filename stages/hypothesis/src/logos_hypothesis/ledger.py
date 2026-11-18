@@ -3,12 +3,11 @@
 - A proposed hypothesis: why it is proposed (``new``, ``replicate`` or ``sharpen``) and the
   predicted direction, each with the reason the agent gave; the mechanism of a theory hypothesis;
   the margin its cited cards suggest (code's). Each third column the agent argues for the pair is
-  its proposal of the column's role (common cause, mediator or collider), with the agent's reason
-  and the evidence it read: the adjustment table's row of that column and the cards it cites.
-  Neither says when the table recorded the column, so the role stays a proposal and places
-  nothing on the timeline.
-- The rivals call is a one-shot reading: its confounders and the columns it calls no confounder are
-  proposals.
+  its proposal of the column's role, derived by code from the parts the agent states
+  (``logos_contract.handoff_decisions.role_of``), with the parts in words as its reason and the
+  cards and sources it cites. It stays a proposal and places nothing on the timeline.
+- An independent reading of the same parts (``roles``) may contest the proposal; a column only the
+  rivals named takes that reading as a one-shot proposal.
 - The gaps the review works on, the researcher's or code's.
 
 A researcher's hypothesis records the researcher's decisions, confirmed. The hand-off fills the
@@ -26,15 +25,17 @@ from logos_contract.handoff_decisions import (
     HYPOTHESIS_AIM,
     MARGIN,
     MECHANISM,
+    ROLE_PARTS,
     Decision,
+    RoleParts,
+    parts_words,
+    role_of,
     role_subject,
 )
 from logos_engine import decisions
 from logos_engine.harness import Workspace
 
 STAGE = "hypothesis"
-#: The evidence ref of one row of the adjustment table: what the estimate does with the column.
-EVIDENCE_PREFIX = "adjustment_evidence"
 
 
 def upstream(ws: Workspace) -> list[dict[str, Any]]:
@@ -56,16 +57,34 @@ def note(ws: Workspace, **fields: Any) -> str | None:
     return None
 
 
-def evidence_refs(ws: Workspace, exposure: str, outcome: str, column: str) -> list[str]:
-    """The row of the adjustment table for ``column`` on the pair, when the agent could read it."""
-    tables = (ws.get(EVIDENCE_PREFIX) or {}).get("pairs") or []
-    found = any(
-        t["exposure"] == exposure
-        and t["outcome"] == outcome
-        and any(r["column"] == column for r in t.get("columns") or [])
-        for t in tables
-    )
-    return [f"{EVIDENCE_PREFIX}:{role_subject(exposure, outcome, column)}"] if found else []
+def readable_refs(ws: Workspace) -> set[str]:
+    """The sources a part of a role may cite: a stored card, or a passage a record of the
+    snapshot rests on."""
+    cards = {f"card:{c['card_id']}" for c in ws.get("cards") or []}
+    return cards | {ref for r in held(ws) for ref in r.evidence_refs if ref.startswith("passage:")}
+
+
+def source_problems(ws: Workspace, parts: RoleParts) -> list[str]:
+    """The parts known from a source the stage does not hold."""
+    known = readable_refs(ws)
+    return [
+        f"{key} is known from {getattr(parts, key).source!r}, which is no card or passage the "
+        "stage holds; cite one, or leave the source empty when you assume it"
+        for key in ROLE_PARTS
+        if getattr(parts, key).source and getattr(parts, key).source not in known
+    ]
+
+
+def role_fields(parts: RoleParts, cards: Sequence[str] = ()) -> dict[str, Any]:
+    """The fields of a ``covariate_role`` record derived from its parts: the role, the parts in
+    words as its reason, and the cards and sources it rests on."""
+    sources = [getattr(parts, k).source for k in ROLE_PARTS if getattr(parts, k).source]
+    return {
+        "value": role_of(parts),
+        "reason": parts_words(parts),
+        "evidence_refs": list(dict.fromkeys([*cards, *sources])),
+        "parts": parts,
+    }
 
 
 def _pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
@@ -78,23 +97,26 @@ def _pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
-    """Record each third column the hypothesis argues and its role; the refusals."""
+    """Record each third column the hypothesis argues and the role its parts give; the refusals.
+    An agent's role of a column is derived from its parts; a confounder only cards name, and the
+    researcher's, are common causes on the cards or the researcher's word. A column code took from
+    the rivals carries no parts: its role is the independent reading's (``roles``)."""
     refused: list[str] = []
     for entry in h.get("confounders") or []:
-        role = entry.get("role") or "common_cause"
-        reason = str(entry.get("reason") or "")
         cards = [f"card:{c}" for c in entry.get("card_ids") or []]
-        column = entry.get("column")
+        if entry.get("parts"):
+            fields = role_fields(RoleParts.model_validate(entry["parts"]), cards)
+        elif by == "researcher" or not entry.get("column"):
+            fields = {"value": "common_cause", "evidence_refs": cards}
+        else:
+            continue
         for exposure, outcome in _pairs(h):
-            refs = [*evidence_refs(ws, exposure, outcome, column), *cards] if column else cards
             found = note(
                 ws,
                 kind=COVARIATE_ROLE,
-                subject=role_subject(exposure, outcome, column or entry["name"]),
-                value=role,
+                subject=role_subject(exposure, outcome, entry.get("column") or entry["name"]),
                 by=by,
-                reason=reason,
-                evidence_refs=refs,
+                **fields,
             )
             refused += [found] if found else []
     return refused
@@ -141,38 +163,6 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             )
         )
     return [r for r in refused if r] + _premises(ws, h, by)
-
-
-def record_rivals(
-    ws: Workspace,
-    h: dict[str, Any],
-    rivals: Sequence[dict[str, Any]],
-    not_confounders: Sequence[str],
-) -> None:
-    """Record what a one-shot rivals call said of the third columns of ``h``: each column of a
-    confounder rival a common cause, each column it named no confounder not a cause."""
-    named = {c: r for r in rivals if r.get("kind") == "confounder" for c in r.get("columns") or []}
-    for exposure, outcome in _pairs(h):
-        for column, rival in named.items():
-            note(
-                ws,
-                kind=COVARIATE_ROLE,
-                subject=role_subject(exposure, outcome, column),
-                value="common_cause",
-                by="agent",
-                reason=str(rival.get("statement") or ""),
-                evidence_refs=[f"card:{c}" for c in rival.get("card_ids") or []],
-                guess=True,
-            )
-        for column in not_confounders:
-            note(
-                ws,
-                kind=COVARIATE_ROLE,
-                subject=role_subject(exposure, outcome, column),
-                value="not_a_cause",
-                by="agent",
-                guess=True,
-            )
 
 
 def record_gaps(ws: Workspace, chosen: dict[str, Any]) -> None:

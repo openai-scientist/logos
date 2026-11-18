@@ -12,6 +12,20 @@ from logos_hypothesis.hypotheses import (
 )
 
 
+def _part(answer: str) -> dict[str, str]:
+    return {"answer": answer, "sentence": "Age is fixed at birth."}
+
+
+#: Age as a common cause, in the parts the agent states.
+AGE_PARTS = {
+    "exposure_changes_it": _part("no"),
+    "outcome_changes_it": _part("no"),
+    "it_changes_exposure": _part("yes"),
+    "it_changes_outcome": _part("yes"),
+    "fixed": _part("before"),
+}
+
+
 def proposal(
     outcome: str = "readmitted",
     column: str = "Readmitted",
@@ -36,7 +50,7 @@ def proposal(
                 "summary_measure": "risk difference",
             },
             "prediction": "< 0",
-            "confounders": [{"name": "age", "column": "Age"}],
+            "confounders": [{"name": "age", "column": "Age", "parts": AGE_PARTS}],
             **over,
         }
     )

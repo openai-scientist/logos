@@ -3,14 +3,19 @@ timing answer column by column, the margin and the rivals of an accepted plan. A
 offered back only on the same dataset file, and nothing computed in a plan is copied."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+from logos_contract import Intent
 from logos_contract.artifacts import ANSWER_KEPT, KeptAnswer
 from logos_contract.events import EventEnvelope
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
+from logos_contract.handoff_decisions import Decision
 
+from management.identity.models import User
+from management.projects.models import Project
+from management.research.case import new_case
 from management.research.models import StageDecision, StageRun
-from management.research.orchestrator import apply_engine_event
-from management.research.project_record import gate_question, record_decision
+from management.research.orchestrator import apply_engine_event, start_research_run
 
 # ``world`` is the fixture of the project record tests: a finished first run and a second run
 from tests.integration.research.test_project_record import (
@@ -25,13 +30,9 @@ from tests.integration.research.test_project_record import (
 from tests.integration.research.test_project_record import world as world  # noqa: F401
 
 DESIGN = "experiment_design"
-TIMING_QUESTION = (
-    "Did each exposure come before its outcome? Could education_num have changed each of these "
-    "columns?"
-)
 
 
-def plan_body(carried: str = "") -> dict:
+def plan_body(carried: str = "", decisions: list[Decision] = ()) -> dict:
     hypothesis = {
         "id": "H1",
         "claim_key": "education|hours|>0",
@@ -49,12 +50,14 @@ def plan_body(carried: str = "") -> dict:
             {"kind": "confounder", "columns": ["sex"], "handled": True, "statement": "Sex."},
         ],
     }
-    return AnalysisPlan(id="plan", version=1, hypotheses=[hypothesis]).model_dump(
-        mode="json", by_alias=True
-    )
+    return AnalysisPlan(
+        id="plan", version=1, hypotheses=[hypothesis], decisions=list(decisions)
+    ).model_dump(mode="json", by_alias=True)
 
 
-async def design_stage(harness, db, run, *, status="ACCEPTED", carried="") -> StageRun:
+async def design_stage(
+    harness, db, run, *, status="ACCEPTED", carried="", decisions=(), more=None
+) -> StageRun:
     stage = StageRun(
         research_run_id=run.id,
         stage_key=DESIGN,
@@ -64,36 +67,114 @@ async def design_stage(harness, db, run, *, status="ACCEPTED", carried="") -> St
     )
     db.add(stage)
     await db.flush()
-    await publish_json(harness, db, run, stage, HANDOFF_SCHEMAS[AnalysisPlan], plan_body(carried))
+    body = plan_body(carried, list(decisions))
+    if more:
+        body = {**body, "hypotheses": body["hypotheses"] + more["hypotheses"]}
+        body["robustness"] = more["robustness"]
+    await publish_json(harness, db, run, stage, HANDOFF_SCHEMAS[AnalysisPlan], body)
     return stage
 
 
-async def timing_answer(db, run, stage, words: dict[str, str]) -> None:
-    gate = {"header": "Timing", "prompt": f"Decision: {TIMING_QUESTION}\nThe data shows: ..."}
-    decision = StageDecision(
-        stage_run_id=stage.id,
-        gate_id=f"ask-{len(words)}-{next(iter(words.values()))}",
-        action="answer_gate",
-        payload={"action": "answer", "option_id": "answer", "params": words} | gate_question(gate),
-        actor="user",
+def order(column: str, by: str, **more) -> Decision:
+    status = "confirmed" if by == "researcher" else "standing"
+    return Decision(
+        id=f"column_time:{column}#1",
+        kind="column_time",
+        subject=column,
+        value="before",
+        by=by,
+        status=status,
+        stage=DESIGN,
+        at="2026-11-19",
+        **more,
     )
-    db.add(decision)
-    await db.flush()
-    record_decision(db, run, stage, decision)
-    await db.flush()
 
 
-async def test_positive_control_an_answer_on_another_file_is_never_offered(world):
-    """The same records as above, but the second run reads another file: nothing is offered."""
+async def run_of(harness, db, project, user):
+    """Another run of the project, started by ``user``, on the first file."""
+    run = await start_research_run(
+        db,
+        harness.app.state,
+        project=project,
+        principal=SimpleNamespace(user=user),
+        case=new_case(
+            intent=Intent(kind="compare", text="Choose a retrieval method to use"),
+            problem="Compare two retrieval methods",
+            context="",
+            constraints=[],
+            references=[],
+            domains=["ml"],
+            dataset_version_id=None,
+        ),
+        interaction_mode="light",
+        token_budget=4_000_000,
+        pipeline_key="default",
+    )
+    run.research_case = run.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
+    await db.flush()
+    return run
+
+
+async def test_only_the_researchers_own_settled_order_is_carried_never_an_agents_or_another_owners(
+    world,
+):
+    """The researcher's own order on the file reaches the next run as a confirmed record of
+    theirs, for the exposure it was settled against (the positive control). An agent's order,
+    though it stands on a passage, an order another user of the project settled in a run of
+    theirs, and the same order for another exposure of the plan never do."""
+    harness, db, first, second, fakes = world
+    agent = order(
+        "sex", "agent", reason="the codebook says so", evidence_refs=["passage:codebook:4"]
+    )
+    # every order below was answered for H1 (exposure education_num); H2 has another exposure
+    plan = {
+        "hypotheses": [
+            {
+                "id": "H2",
+                "claim_key": "age|hours|>0",
+                "statement": "Older people work more hours.",
+                "program": {"exposure": ["capital_gain"], "outcome": ["hours_per_week"]},
+            }
+        ],
+        "robustness": {
+            "H1": {"timing_answers": {"age": "before", "sex": "before", "income": "before"}}
+        },
+    }
+    await design_stage(harness, db, first, decisions=[order("age", "researcher"), agent], more=plan)
+    project = await db.get(Project, first.project_id)
+    second.status = "completed"  # one run at a time in a project
+    other = User(email="other@example.com", email_normalized="other@example.com")
+    db.add(other)
+    await db.flush()
+    theirs = await run_of(harness, db, project, other)
+    theirs.status = "completed"
+    await design_stage(harness, db, theirs, decisions=[order("income", "researcher")], more=plan)
+    owner = await db.get(User, first.created_by_user_id)
+
+    viewer = await run_of(harness, db, project, owner)
+    row = await start_design(harness, db, viewer)
+    views = await views_sent(harness, db, row, fakes)
+
+    found = [(p.record.subject, p.record.by, p.record.status, p.exposure) for p in views.premises]
+    # settled for exposure A (education_num), never for exposure B (capital_gain)
+    assert found == [("age", "researcher", "confirmed", ["education_num"])]
+    assert views.premises[0].run_id == str(first.id)
+
+
+async def test_a_premise_settled_on_another_file_is_never_carried(world):
+    """The researcher's own order, as in the test above (where it is carried on the same file),
+    but the second run reads another file: no premise reaches it."""
     harness, db, first, second, fakes = world  # second is on SECOND_SNAPSHOT
-    stage = await design_stage(harness, db, first)
-    await timing_answer(db, first, stage, {"occupation": "before"})
+    plan = {
+        "hypotheses": [],
+        "robustness": {"H1": {"timing_answers": {"age": "before"}}},
+    }
+    await design_stage(harness, db, first, decisions=[order("age", "researcher")], more=plan)
 
     row = await start_design(harness, db, second)
     views = await views_sent(harness, db, row, fakes)
 
-    assert views.earlier_answers == []
-    assert "Earlier answers of the researcher" not in views.brief
+    assert views.premises == []
     # a rival is an idea about the question, not a result on rows: it still carries
     assert any(r.status == "open" for r in views.rivals)
 

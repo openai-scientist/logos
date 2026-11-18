@@ -9,6 +9,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_contract.artifacts import SettledPremise
 from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, of_kind
 from logos_contract.handoff_finding import ResearchFinding, first_screen
 
@@ -165,12 +166,13 @@ class _Builder:
         objects: Mapping[str, Any],
         pkg: Mapping[str, Any],
         answers: Sequence[Mapping[str, Any]],
+        premises: Sequence[SettledPremise] = (),
     ):
         self.objects, self.pkg, self.answers = objects, pkg, answers
         self.bundle = get(objects, BUNDLE)
         self.report = Report()
         self.summary = list(pkg.get("summary") or [])
-        self.findings = findings_of(objects, answers)
+        self.findings = findings_of(objects, answers, premises)
 
     # ---- figures ------------------------------------------------------------------------
 
@@ -202,7 +204,11 @@ class _Builder:
         for hid, finding in self.findings.items():
             if len(self.findings) > 1:
                 r.add("h", 3, f"{hid}. {MODEL}{self.hypothesis(hid).get('statement')}")
-            r.add("cover", first_screen(finding))
+            screen = first_screen(finding)
+            if finding.selection is not None:
+                # where the order that selects the answer was stated, and when
+                screen.insert(2, ("The order", finding.selection.reason))
+            r.add("cover", screen)
             self.place(fig.specification_figure(self.objects, self.hypothesis(hid)))
 
     def done(self) -> None:
@@ -959,9 +965,12 @@ def _spec_state(row: Mapping[str, Any]) -> str:
 
 
 def build(
-    objects: Mapping[str, Any], pkg: Mapping[str, Any], answers: Sequence[Mapping[str, Any]] = ()
+    objects: Mapping[str, Any],
+    pkg: Mapping[str, Any],
+    answers: Sequence[Mapping[str, Any]] = (),
+    premises: Sequence[SettledPremise] = (),
 ) -> Report:
-    builder = _Builder(objects, pkg, answers)
+    builder = _Builder(objects, pkg, answers, premises)
     builder.cover()
     builder.done()
     builder.results()

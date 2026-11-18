@@ -13,10 +13,11 @@ on the table's scale (a correlation or a standardized mean difference), and the 
 suggests, or the reason there is none. The agent never writes a number.
 
 Each role and each direction is a decision record (``logos_engine.decisions``) with its cards as
-evidence. A role stands only where the dataset timeline places its column as the role needs (a
-common cause before the exposure, a mediator between the exposure and the outcome, a collider not
-before the outcome); a rival no column measures, a column the timeline does not place, and a
-direction the field has not settled stay proposed."""
+evidence; the agent states a role in its parts and code derives it. A role stands only where the
+dataset timeline places its column as the role needs (a common cause before the exposure, a
+mediator between the exposure and the outcome, a collider not before the outcome); a rival no
+column measures, a column the timeline does not place, and a direction the field has not settled
+stay proposed."""
 
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     DIRECTION,
     Decision,
+    RoleParts,
+    missing_parts,
     role_subject,
 )
 from logos_engine import Tool, decisions
@@ -61,14 +64,18 @@ _NO_SIZE = (
 
 class ThirdVariable(BaseModel):
     concept: str = Field(min_length=1, description="What the field calls it, in its words.")
-    role: Literal["common_cause", "mediator", "collider"]
+    parts: RoleParts | None = Field(
+        None,
+        description="What it is to the pair, in its parts, each with one sentence and the card "
+        "it is known from (card:<id>) or no source when you assume it. Code derives the role "
+        "(common cause, mediator, collider) from them; a role without its parts is refused.",
+    )
     column: str | None = Field(
         None,
         description="The dataset column that measures it; leave empty when the table does not "
         "measure it, and it is kept as a rival the table cannot rule out.",
     )
     card_ids: list[str] = Field(min_length=1, description="The cards that name it.")
-    reason: str = Field(min_length=1, description="What the cards say it does to the relation.")
 
 
 class FieldDirection(BaseModel):
@@ -180,7 +187,7 @@ def _placed(ws: Workspace, role: str, column: str | None, exposure: str, outcome
     if any(t is None for t in tiers):
         return False
     e, c, o = tiers
-    return bool(_PLACED[role](e, c, o))
+    return role in _PLACED and bool(_PLACED[role](e, c, o))
 
 
 def _write(ws: Workspace, **fields: Any) -> tuple[str | None, str | None]:
@@ -214,6 +221,15 @@ def _refusal(ws: Workspace, args: WriteBriefArgs) -> str | None:
         if unknown := sorted({c for c in cited if c not in cards}):
             problems.append(f"{name}: these cards do not exist: {', '.join(unknown)}")
         for v in pair.third_variables:
+            if v.parts is None:
+                problems.append(
+                    f"{name}: {v.concept} gives its role as a bare word: state its parts "
+                    f"({', '.join(missing_parts(None))})"
+                )
+            else:
+                problems += [
+                    f"{name}: {v.concept}: {p}" for p in ledger.source_problems(ws, v.parts)
+                ]
             if v.column is not None and v.column not in known:
                 problems.append(f"{name}: {v.column} is not a column of the dataset")
             elif v.column in own:
@@ -240,17 +256,18 @@ def _entry(ws: Workspace, pair: PairBrief) -> tuple[dict[str, Any], list[str]]:
     entry: dict[str, Any] = pair.model_dump(mode="json")
     for variable, stored in zip(pair.third_variables, entry["third_variables"], strict=True):
         stored["records"], stored["placed"] = [], []
+        assert variable.parts is not None  # the refusal asks for the parts first
+        fields = ledger.role_fields(variable.parts, [f"card:{c}" for c in variable.card_ids])
+        stored["role"] = fields["value"]
         for e, o in _column_pairs(ws, pair.exposure, pair.outcome):
-            placed = _placed(ws, variable.role, variable.column, e, o)
+            placed = _placed(ws, fields["value"], variable.column, e, o)
             found, why = _write(
                 ws,
                 kind=COVARIATE_ROLE,
                 subject=role_subject(e, o, variable.column or variable.concept),
-                value=variable.role,
                 by="agent",
-                reason=variable.reason,
-                evidence_refs=[f"card:{c}" for c in variable.card_ids],
                 guess=not placed,
+                **fields,
             )
             stored["records"] += [found] if found else []
             stored["placed"].append(placed)

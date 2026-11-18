@@ -21,8 +21,18 @@ from logos_contract.artifacts import (
     ProjectRecordView,
     ProjectViews,
     RivalView,
+    SettledPremise,
     TriedCount,
+    carried_ref,
 )
+from logos_contract.handoff_decisions import (
+    COLUMN_MEANING,
+    COLUMN_MEASURE,
+    COLUMN_TIME,
+    COLUMN_UNIT,
+    Decision,
+)
+from pydantic import ValidationError
 
 #: Payload keys a view shows of every record.
 ALWAYS_SHOWN = (
@@ -46,6 +56,12 @@ SUBGROUP_SCAN = "subgroup_scan"
 #: The test kind of a screen of every exposure, counted per test, and the diagnostic that holds it.
 EXPOSURE_SCAN = "exposure_scan"
 EXPOSURE_SCREEN = "exposure_screen"
+#: The topic of the answers that say, column by column, what the exposure could have changed.
+TIMING = "timing"
+#: The kinds of a researcher's record that state a fact of the dataset file, true for every later
+#: run on it: when a column was recorded, what it means, its unit and its measure. The role of a
+#: column is not one: it belongs to the question of a run.
+SETTLED_KINDS = (COLUMN_TIME, COLUMN_MEANING, COLUMN_UNIT, COLUMN_MEASURE)
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
 
@@ -275,9 +291,10 @@ def earlier_answers(
     """The researcher's newest answer per topic and column in the project on the viewing run's
     dataset file, with the different words given before it. The answers of the viewing run itself
     count too: a stage run that starts again inside the run gets the answers an earlier stage run
-    of the run was given. An answer made on another file, or with no file known, is never offered:
-    the same column name may hold other data. ``run_files`` names the file each run was started
-    on, for the records made before a snapshot was known."""
+    of the run was given. A timing answer of another run is not here: what it settled reaches the
+    run as a premise (``settled_premises``). An answer made on another file, or with no file
+    known, is never offered: the same column name may hold other data. ``run_files`` names the
+    file each run was started on, for the records made before a snapshot was known."""
     files = run_files or {}
     viewer = viewer_snapshot or files.get(run_id)
     if viewer is None:
@@ -291,6 +308,7 @@ def earlier_answers(
             and r.source == "researcher"
             and file_of(r, files) == viewer
             and all(isinstance(v, str) and v for v in (topic, column, word))
+            and (topic != TIMING or str(r.run_id) == run_id)
         ):
             groups[(topic, column)].append(r)
     found = []
@@ -310,6 +328,76 @@ def earlier_answers(
                 earlier_words=list(
                     dict.fromkeys(r.payload["word"] for r in rows if r.payload["word"] != word)
                 ),
+            )
+        )
+    return found
+
+
+def premise_of(record: Any) -> Decision | None:
+    """The researcher's decision a ``premise`` record holds, when it is one a later run may take:
+    confirmed by the researcher, of a kind in ``SETTLED_KINDS``."""
+    if record.kind != "premise" or record.source != "researcher":
+        return None
+    try:
+        decision = Decision.model_validate((record.payload or {}).get("decision"))
+    except ValidationError:
+        return None
+    settled = decision.by == "researcher" and decision.status == "confirmed"
+    return decision if settled and decision.kind in SETTLED_KINDS else None
+
+
+def exposure_of(record: Any) -> list[str]:
+    """The exposure columns a premise record's order was settled against, sorted."""
+    found = (record.payload or {}).get("exposure")
+    return sorted(e for e in found if isinstance(e, str)) if isinstance(found, list) else []
+
+
+def settled_premises(
+    records: Sequence[Any],
+    viewer_file: str | None,
+    owner: str | None,
+    other_than: str | None = None,
+) -> list[SettledPremise]:
+    """The newest premise per kind, subject and exposure that the researcher ``owner`` settled
+    on the dataset file ``viewer_file`` in the runs of the project (but the run ``other_than``),
+    each as the record a later run takes: confirmed, by the researcher, citing the run and the
+    project record it came from. An order keeps the exposure it was settled against; one with no
+    exposure is never here. A premise of another owner, of another file or of no known file is
+    never here, nor anything an agent or code wrote."""
+    if viewer_file is None or owner is None:
+        return []
+    newest: dict[tuple[str, str, tuple[str, ...]], tuple[Any, Decision]] = {}
+    for r in ordered(records):
+        decision = premise_of(r)
+        exposure = tuple(exposure_of(r))
+        if (
+            decision is None
+            or str(r.run_id) == other_than
+            or r.snapshot_sha256 != viewer_file
+            or (r.payload or {}).get("owner") != owner
+            or (decision.kind == COLUMN_TIME) != bool(exposure)
+        ):
+            continue
+        newest[(decision.kind, decision.subject, exposure)] = (r, decision)
+    found = []
+    for (_kind, _subject, exposure), (r, decision) in sorted(newest.items()):
+        question = (r.payload or {}).get("question")
+        found.append(
+            SettledPremise(
+                exposure=list(exposure),
+                record=decision.model_copy(
+                    update={
+                        "id": f"{decision.id}@{_short(r.id)}",
+                        "evidence_refs": [
+                            carried_ref(str(r.run_id), str(r.id)),
+                            *decision.evidence_refs,
+                        ],
+                    }
+                ),
+                run_id=str(r.run_id),
+                record_id=str(r.id),
+                question=question if isinstance(question, str) else None,
+                settled_at=r.observed_at.isoformat(),
             )
         )
     return found
@@ -339,20 +427,6 @@ def rival_views(records: Sequence[Any], run_id: str) -> list[RivalView]:
         )
         for (pair, topic, columns), rows in sorted(groups.items())
     ]
-
-
-def answer_lines(answers: Sequence[EarlierAnswer], run_id: str = "") -> list[str]:
-    """One line per earlier answer: the researcher's word, where it was given, and that a stage
-    offers it as their answer only to the same question on the same file."""
-    lines = []
-    for a in answers:
-        changed = f"; before that: {', '.join(a.earlier_words)}" if a.earlier_words else ""
-        where = "earlier in this run" if a.run_id == run_id else f"run {_short(a.run_id)}"
-        lines.append(
-            f"{a.topic} of {a.column}: {a.word} ({where}{changed}); the researcher's own answer, "
-            "to be shown as theirs and asked again when the question or the table differs"
-        )
-    return lines
 
 
 def rival_lines(rivals: Sequence[RivalView]) -> list[str]:
@@ -385,7 +459,6 @@ def render_brief(
     dead_ends: Sequence[tuple[Any, str]],
     found_lessons: Sequence[str],
     decisions: Sequence[str],
-    answers: Sequence[str] = (),
     rivals: Sequence[str] = (),
     tokens_used: int,
     token_budget: int,
@@ -436,11 +509,10 @@ def render_brief(
     for line in decisions:
         ranked.append((age, 5, line))
         age += 1
-    # the answers and rivals carried to this run are its newest facts: they are cut last
-    for section, lines in ((6, answers), (7, rivals)):
-        for line in lines:
-            ranked.append((age, section, line))
-            age += 1
+    # the rivals carried to this run are its newest facts: they are cut last
+    for line in rivals:
+        ranked.append((age, 6, line))
+        age += 1
     titles = [
         "Claims by status",
         "Open work",
@@ -448,7 +520,6 @@ def render_brief(
         "Tried before",
         "Lessons",
         "Decisions of the researcher",
-        "Earlier answers of the researcher on this file",
         "Rival explanations earlier plans named",
     ]
 
@@ -483,10 +554,14 @@ def build_views(
     brief_chars: int,
     lesson_min_runs: int,
     run_files: Mapping[str, str] | None = None,
+    owner: str | None = None,
 ) -> ProjectViews:
     """All the views of one project for one run, from its records. ``run_files`` names the
-    dataset file each run of the project was started on (``earlier_answers``)."""
-    rows = ordered(records)
+    dataset file each run of the project was started on (``earlier_answers``); ``owner`` is the
+    user who started the viewing run, whose settled premises it takes (``settled_premises``)."""
+    every = ordered(records)
+    # a premise reaches the run as a record it takes, never as a line of the records view
+    rows = [r for r in every if r.kind != "premise"]
     claims = claim_views(rows, viewer_snapshot)
     tried = tried_counts(rows)
     work = open_work(rows, claims)
@@ -501,7 +576,6 @@ def build_views(
         dead_ends=_dead_ends(rows),
         found_lessons=found,
         decisions=decisions_of(rows),
-        answers=answer_lines(answers, run_id),
         rivals=rival_lines(rivals),
         tokens_used=tokens_used,
         token_budget=token_budget,
@@ -520,4 +594,7 @@ def build_views(
         records=[record_view(r, viewer_snapshot) for r in rows],
         earlier_answers=answers,
         rivals=rivals,
+        premises=settled_premises(
+            every, viewer_snapshot or (run_files or {}).get(run_id), owner, other_than=run_id
+        ),
     )
