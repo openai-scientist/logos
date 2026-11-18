@@ -1099,11 +1099,14 @@ def verdict_rows(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def check_facts(saved: Saved) -> tuple[Check, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+def check_facts(
+    saved: Saved, last_stage: str = STAGES[-1]
+) -> tuple[Check, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     title = "Facts per stage and the source of each verdict"
     facts = stage_facts(saved)
     verdicts = verdict_rows(saved.objects)
-    silent = [key for key, f in facts.items() if not f["events"]]
+    scope = STAGES[: STAGES.index(last_stage) + 1]
+    silent = [key for key, f in facts.items() if not f["events"] and key in scope]
     detail = {"stages": facts, "verdicts": verdicts}
     if silent:
         reason = f"the timeline has no event of: {', '.join(silent)}"
@@ -1187,7 +1190,7 @@ def build_proof(
 ) -> dict[str, Any]:
     saved = load_saved(out)
     info = provenance(Path(__file__), frozen, saved.run.get("commit"))
-    facts_check, facts, verdicts = check_facts(saved)
+    facts_check, facts, verdicts = check_facts(saved, last_stage)
     checks = [
         check_stages(saved.run, last_stage),
         check_hash_chain(saved.objects),

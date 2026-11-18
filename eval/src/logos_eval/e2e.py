@@ -974,7 +974,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)
     second = ["--validation-file", str(args.validation_file)] if args.validation_file else []
-    recompute.main(["--out", str(args.out), "--csv", str(args.file), *second])
+    recompute.main(
+        [
+            "--out",
+            str(args.out),
+            "--csv",
+            str(args.file),
+            "--last-stage",
+            args.last_stage,
+            *second,
+        ]
+    )
     proof = json.loads((args.out / checks.PROOF_JSON).read_text(encoding="utf-8"))
     for check in proof["checks"]:
         print(f"{check['status']:9} {check['title']}: {check['reason']}")
