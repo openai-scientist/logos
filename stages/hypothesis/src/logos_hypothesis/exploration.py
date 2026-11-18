@@ -25,6 +25,7 @@ from typing import Any
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
@@ -155,10 +156,19 @@ def _answers(
     version = info.get("dataset_version_id") or primary.get("dataset_version_id")
     if not version or not sha256:
         raise _NoAnswer("the run names no dataset version")
-    result = ctx.run_job_blocking(
-        JobRequest(kind="table", dataset_version_id=version, snapshot_sha256=sha256, table=ask),
-        timeout_seconds=int(ctx.settings.exploration_job_timeout_seconds),
-    )
+    try:
+        result = ctx.run_job_blocking(
+            JobRequest(kind="table", dataset_version_id=version, snapshot_sha256=sha256, table=ask),
+            timeout_seconds=int(ctx.settings.exploration_job_timeout_seconds),
+        )
+    except PlatformClosed:
+        raise
+    except PlatformError as exc:
+        # a refusal the Platform names (its scan rules, a dataset it does not hold) means the read
+        # could not be made; an unreachable Platform names none and still stops the step
+        if exc.code is None:
+            raise
+        raise _NoAnswer(str(exc)) from exc
     if result.status != "done" or not result.table or len(result.table) != len(argses):
         raise _NoAnswer(result.error or f"the data host answered {result.status}")
     return result.table

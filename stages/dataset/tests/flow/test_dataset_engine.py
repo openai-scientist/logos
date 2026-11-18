@@ -22,6 +22,7 @@ from logos_contract.artifacts.discovery import (
 )
 from logos_contract.handoff import DatasetSnapshot
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.decisions import in_force
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.engine import build_spec
@@ -55,6 +56,7 @@ MAP = {
     ],
 }
 MODEL = "model"
+WORKEXP_REASON = "Years of work accumulate before the present work setting is chosen."
 
 
 def row(column: str, **fields: Any) -> dict[str, Any]:
@@ -84,7 +86,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                 ("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"}),
                 write_rows(
                     row("RemoteWork", time_axis="before"),
-                    row("WorkExp", time_axis="before"),
+                    row("WorkExp", time_axis="before", reason=WORKEXP_REASON),
                     row("Employment", time_axis="before"),
                     row("JobSat", time_axis="after"),
                     row("YearsCode", time_axis="before"),
@@ -443,6 +445,51 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
     # the key meaning, the outcome and who the question is about; the refused join asked nothing
     assert asked == 3
+
+
+async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them(tmp_path):
+    h, _, _ = await flow(tmp_path)
+    snapshot = DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
+    records = snapshot.decisions
+    assert records and {r.stage for r in records} == {"dataset"}
+
+    def chain(kind: str, subject: str) -> list[Any]:
+        return [r for r in records if (r.kind, r.subject) == (kind, subject)]
+
+    # the researcher answered what the key means: their record is in force, the earlier reading
+    # is kept beside it, overruled when they gave another meaning
+    *earlier, answered = chain("column_meaning", "ResponseId")
+    assert (answered.by, answered.status) == ("researcher", "confirmed")
+    assert earlier and all(
+        r.status == ("overruled" if r.value != answered.value else r.status) for r in earlier
+    )
+    assert all(r.overruled_by == answered.id for r in earlier if r.status == "overruled")
+    meaning = next(r for r in snapshot.dictionary if r["column"] == "ResponseId")
+    assert meaning["meaning"] == answered.value and meaning["origin"]["meaning"] == "researcher"
+    # a tier the agent gives a reason for stands; one without a reason stays a proposal
+    stated = chain("column_time", "WorkExp")[-1]
+    assert (stated.value, stated.by, stated.status, stated.reason) == (
+        "before",
+        "agent",
+        "standing",
+        WORKEXP_REASON,
+    )
+    guessed = chain("column_time", "JobSat")[-1]
+    assert (guessed.value, guessed.by, guessed.status) == ("after", "agent", "proposed")
+    # the timeline is the record in force of each tier
+    assert snapshot.timeline is not None
+    for column, claim in snapshot.timeline.columns.items():
+        held = in_force(records, "column_time", column)
+        assert claim.value == (held.value if held and held.value != "unknown" else None), column
+    # the researcher said who the question is about: the agent's population row is overruled,
+    # kept, and the map's row is the researcher's record
+    mapped, replaced = chain("question_column", "population:employed")
+    assert (mapped.status, mapped.overruled_by) == ("overruled", replaced.id)
+    assert (replaced.by, replaced.status, replaced.value) == ("researcher", "confirmed", None)
+    (said,) = chain("question_column", "population:who the question is about")
+    (row,) = [r for r in snapshot.question_map if r["kind"] == "population"]
+    assert {"column": row["column"], "coverage": row["coverage"]} == said.value
+    assert (row["coverage_by"], said.status) == ("researcher", "confirmed")
 
 
 def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:

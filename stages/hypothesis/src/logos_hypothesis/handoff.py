@@ -29,9 +29,10 @@ from logos_contract.handoff import (
     PopulationScope,
     content_hash,
 )
+from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps
+from logos_hypothesis import exposure_listing, gaps, ledger
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
@@ -157,7 +158,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         new_reason=RESEARCHER_REASON if by_researcher else None,
         basis=h.get("basis"),
         map_label=map_label(ws, h),
-        mechanism=h.get("mechanism"),
+        mechanism=ledger.value_of(ledger.held(ws), MECHANISM, h["id"]),
         population=population_of(ws),
     )
 
@@ -455,6 +456,7 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         bibtex=_bibtex(cited),
         references=references_of(cited, cards),
         chosen_gaps=chosen_gaps_of(ws),
+        decisions=[r for r in ledger.held(ws) if r.kind == GAP],
     )
 
 
@@ -503,11 +505,15 @@ def _entry(
     primary: str,
     cards: list[dict[str, Any]],
     appraisals: list[dict[str, Any]],
+    records: list[Decision],
     family: int = 1,
 ) -> HypothesisEntry:
+    """One hypothesis of the set; its prediction, mechanism and confounders are the records in
+    force."""
     variables = h["variables"]
     columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
     cited = [c for c in cards if c["card_id"] in h["card_ids"]]
+    prediction = ledger.value_of(records, DIRECTION, h["id"], h["prediction"])
     return HypothesisEntry(
         id=h["id"],
         statement=h["statement"],
@@ -520,15 +526,15 @@ def _entry(
         exposure=list(variables["exposure"]),
         outcome=list(variables["outcome"]),
         covariates=list(variables["covariates"]),
-        prediction=h["prediction"],
+        prediction=prediction,
         constructs=[c["concept"] for c in h["constructs"]],
         construct_fit=[dict(c) for c in h["constructs"]] or None,
-        confounders=h["confounders"],
+        confounders=ledger.confounders(records, h),
         prior_effect_range=h["prior_effect_range"],
         sesoi_suggestion=h.get("sesoi_suggestion"),
         literature_summary=(
             literature_summary(
-                cited, h["exposure"], h["outcome"], h["prediction"], falling_is_good(ws, h)
+                cited, h["exposure"], h["outcome"], prediction, falling_is_good(ws, h)
             )
             if cited
             else None
@@ -542,7 +548,7 @@ def _entry(
         ),
         basis=h.get("basis"),
         map_label=map_label(ws, h),
-        mechanism=h.get("mechanism"),
+        mechanism=ledger.value_of(records, MECHANISM, h["id"]),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
         inquiry=inquiry_of(ws, h, family),
         population=population_of(ws),
@@ -558,6 +564,7 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
     base = build_literature_base(ws)
     appraisals = ws.get("appraisals") or []
+    records = ledger.held(ws)
     return HypothesisSet(
         id=HYPOTHESIS_SET_ID,
         version=1,
@@ -569,9 +576,11 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
                 selection["primary"],
                 ws.get("cards") or [],
                 appraisals,
+                records,
                 len(selection["ids"]),
             )
             for i in selection["ids"]
         ],
         not_studied=list(selection.get("not_studied") or []),
+        decisions=records,
     )

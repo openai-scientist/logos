@@ -16,6 +16,7 @@ from logos_contract.artifacts import StageStory
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.decisions import in_force
 from logos_engine.harness import Budgets, CheckResult
 from logos_engine.harness.loop import TIME_LIMIT
 from logos_engine.quotes import normalise_quote
@@ -116,7 +117,14 @@ INCLUDED = [TITLES[0], TITLES[1], TITLES[2], TITLES[5]]
 
 def paper(title: str) -> Paper:
     doi = f"10.1000/so.{TITLES.index(title) + 1}"
-    return Paper(paper_id="", title=title, year=2021, abstract=STUDIES[title][0], doi=doi)
+    return Paper(
+        paper_id="",
+        title=title,
+        year=2021,
+        abstract=STUDIES[title][0],
+        doi=doi,
+        pub_type="journal-article",
+    )
 
 
 def card_id(title: str) -> str:
@@ -615,6 +623,78 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         # the question for the student's claim, the gaps, then the selection
         assert h.platform.types().count("run.gate_opened") == 3
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]  # no claim
+
+
+def tier(column: str, value: str, by: str) -> dict[str, Any]:
+    """A record of the dataset stage placing ``column`` on the timeline."""
+    status = "confirmed" if by == "researcher" else "proposed"
+    return {
+        "id": f"column_time:{column}#1",
+        "kind": "column_time",
+        "subject": column,
+        "value": value,
+        "by": by,
+        "status": status,
+        "stage": "dataset",
+        "at": "2026-11-18",
+    }
+
+
+def common_cause(column: str) -> dict[str, str]:
+    return {"name": column.lower(), "column": column, "reason": f"{column} is fixed before work"}
+
+
+async def test_the_set_carries_the_snapshots_decisions_with_its_own_premises(tmp_path, monkeypatch):
+    """The agent argues three columns as common causes: one whose tier the snapshot proposes
+    otherwise, one whose tier it proposes the same, one whose tier the researcher confirmed
+    otherwise. The set carries every record, the researcher's still in force."""
+    with_records = assessed_snapshot()
+    with_records["decisions"] = [
+        tier("Age", "concurrent", "agent"),
+        tier("OrgSize", "before", "agent"),
+        tier("YearsCode", "after", "researcher"),
+    ]
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_records)
+    argued = {
+        **H1,
+        "direction_reason": "the cited cards report higher satisfaction",
+        "confounders": [common_cause(c) for c in ("Age", "OrgSize", "YearsCode")],
+    }
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (argued, H2)])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+    selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+    records = selected.decisions
+
+    def chain(kind: str, subject: str) -> list[Any]:
+        found = [r for r in records if (r.kind, r.subject) == (kind, subject)]
+        return [(r.by, r.status, r.value, r.stage) for r in found]
+
+    # a proposed tier the agent argues otherwise, with a reason, is overruled and kept
+    assert chain("column_time", "Age") == [
+        ("agent", "overruled", "concurrent", "dataset"),
+        ("agent", "standing", "before", "hypothesis"),
+    ]
+    # a proposed tier the agent argues the same now stands on the agent's reason
+    assert chain("column_time", "OrgSize") == [
+        ("agent", "proposed", "before", "dataset"),
+        ("agent", "standing", "before", "hypothesis"),
+    ]
+    assert in_force(records, "column_time", "OrgSize").reason == "OrgSize is fixed before work"
+    # the researcher's tier holds: the agent's premise against it is not recorded
+    assert chain("column_time", "YearsCode") == [("researcher", "confirmed", "after", "dataset")]
+    # the gaps the researcher chose
+    assert chain("gap", "gaps")[0][:2] == ("researcher", "confirmed")
+    # the wire fields are the records in force
+    entry = next(e for e in selected.hypotheses if e.id == "H1")
+    assert entry.prediction == in_force(records, "direction", "H1").value == "> 0"
+    named = {c["column"]: c for c in entry.confounders}
+    for column in ("Age", "OrgSize", "YearsCode"):
+        held = in_force(records, "covariate_role", f"RemoteWork->JobSat:{column}")
+        assert (held.value, held.status) == ("common_cause", "standing")
+        assert (named[column]["reason"], named[column]["status"]) == (held.reason, held.status)
 
 
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):

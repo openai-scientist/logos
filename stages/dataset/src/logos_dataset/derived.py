@@ -21,6 +21,7 @@ from logos_contract.handoff_dataset import (
     SensitivityRequest,
     Timeline,
 )
+from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.derive import current_derivations
@@ -29,7 +30,7 @@ from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import screen, table_profile, tables
+from logos_dataset import ledger, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
@@ -50,7 +51,6 @@ from logos_dataset.data.recipe import (
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     CROSS_PREFIX,
-    MARKS,
     PRIMARY,
     anomalies_of,
     complete_columns,
@@ -1069,19 +1069,12 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
     )
 
 
-def _time_claim(row: dict[str, Any]) -> Claim:
-    """When one column was fixed, as far as its source goes. Code cannot tell whether a passage
-    speaks of time or fits the tier a model chose, so a passage is evidence for the researcher.
-    This stage never confirms a tier: the time order is asked of the researcher only after there
-    are hypotheses, in a later stage, so every tier here is proposed."""
-    axis = row.get("time_axis")
-    if axis not in TIME_TIERS:
-        # no answer yet is code's report; an unknown names who wrote it
-        mark = (row.get("source_marks") or {}).get("time_axis")
-        source = "code" if axis is None else (mark if mark in MARKS else "model")
-        return Claim(source=source, status="unknown")
-    claim = row.get("time_claim") or {"source": "model"}
-    return Claim(value=axis, status="proposed", **claim)
+def time_claim(records: list[Decision], column: str) -> Claim:
+    """When one column was fixed, from the record in force of its tier. Code cannot tell whether a
+    passage speaks of time or fits the tier a model chose, so a passage is evidence for the
+    researcher. A tier stays a proposal until the researcher confirms it; who stands behind it is
+    in the record."""
+    return ledger.time_claim(ledger.in_force(records, COLUMN_TIME, column))
 
 
 def timeline_of(ws: Workspace) -> Timeline | None:
@@ -1089,7 +1082,9 @@ def timeline_of(ws: Workspace) -> Timeline | None:
     rows = dictionary_of(ws)
     if not rows:
         return None
-    return Timeline(tiers=list(TIME_TIERS), columns={r["column"]: _time_claim(r) for r in rows})
+    records = ledger.held(ws)
+    columns = {r["column"]: time_claim(records, r["column"]) for r in rows}
+    return Timeline(tiers=list(TIME_TIERS), columns=columns)
 
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:

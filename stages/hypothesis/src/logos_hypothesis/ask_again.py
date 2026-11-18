@@ -17,7 +17,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import earlier, gap_choice, gaps
+from logos_hypothesis import earlier, gap_choice, gaps, ledger
 from logos_hypothesis.hypotheses import STUDENT, _hypotheses, known_gaps
 from logos_hypothesis.student_claim import KEY, ask_claim_again, student_hypothesis
 
@@ -50,6 +50,7 @@ def _replace_student(ws: Any) -> list[str]:
     else:
         kept = [*_hypotheses(ws), stored]
     ws.put("hypotheses", kept, Actor.code)
+    ledger.record_hypothesis(ws, stored, "researcher")  # the student's new claim
     known_gaps(ws)
     return [stored["id"]]
 

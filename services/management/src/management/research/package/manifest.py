@@ -15,6 +15,7 @@ from management.research.package.common import (
     PLAN,
     SNAPSHOT,
     as_list,
+    decision_records,
     freshness,
     get,
     main_id,
@@ -133,9 +134,24 @@ def _straight_line(bundle: Mapping[str, Any], hid: Any) -> dict[str, Any]:
     }
 
 
+def _records(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each decision record of the run as the manifest lists it: who, what, why and its status."""
+    return [
+        {
+            "kind": "record",
+            "by": r.by,
+            "record_kind": r.kind,
+            **r.model_dump(mode="json", exclude={"kind", "by"}),
+        }
+        for r in decision_records(objects)
+    ]
+
+
 def _decisions(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
     plan, lock, bundle = get(objects, PLAN), get(objects, LOCK), get(objects, BUNDLE)
-    found: list[dict[str, Any]] = []
+    # the records the objects carry first; the plan and the bundle carry none yet, so their
+    # decisions are read from their own fields
+    found: list[dict[str, Any]] = _records(objects)
     for hypothesis_id, entry in sorted((plan.get("robustness") or {}).items()):
         if entry.get("timing_confirmed"):
             for column, tier in sorted((entry.get("timing_answers") or {}).items()):

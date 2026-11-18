@@ -32,6 +32,7 @@ from logos_hypothesis import (
     earlier,
     exposure_listing,
     gaps,
+    ledger,
     snapshot_view,
     time_order,
 )
@@ -103,13 +104,25 @@ Rules, all checked by code:
 
 
 class Confounder(BaseModel):
-    name: str
+    name: str = Field(description="A short name of the third variable, a few words.")
     #: The cards that report this confounder for the cell.
     card_ids: list[str] = Field(default_factory=list)
     column: str | None = Field(
         default=None,
         description="A column of the dataset dictionary outside the claim whose role is covariate "
         "or other, that measures this confounder, when no card of the cell reports it.",
+    )
+    role: Literal["common_cause", "mediator", "collider"] = Field(
+        default="common_cause",
+        description="What it is to the pair: common_cause (fixed before the exposure, it changes "
+        "both), mediator (the exposure changes it, and it changes the outcome) or collider "
+        "(both change it). The role places its column in time: before, between or after.",
+    )
+    reason: str = Field(
+        default="",
+        description="Why you read it so, in one or two sentences: what it measures, when it was "
+        "fixed and what the adjustment evidence or the cards show. With a reason the role and "
+        "the order stand as your premise for the later stages until the researcher objects.",
     )
 
 
@@ -155,7 +168,24 @@ class ProposeArgs(BaseModel):
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
-    confounders: list[Confounder] = Field(default_factory=list)
+    direction_reason: str = Field(
+        default="",
+        description="Why the prediction points this way, in one sentence: the cards, the "
+        "mechanism or what the question states.",
+    )
+    aim: Literal["new", "replicate", "sharpen"] = Field(
+        default="new",
+        description="replicate: test a claim an earlier run tested again; sharpen: narrow it (a "
+        "subgroup, a mechanism, a rival left open); new: any other claim.",
+    )
+    aim_reason: str = Field(
+        default="", description="Why this aim, in one sentence, when it is replicate or sharpen."
+    )
+    confounders: list[Confounder] = Field(
+        default_factory=list,
+        description="Each third variable you argue for the pair: a common cause, a mediator or a "
+        "collider, each with its reason.",
+    )
     constructs: list[Construct] = Field(default_factory=list)
     scan_rank: int | None = Field(
         default=None,
@@ -974,6 +1004,9 @@ def _draft(
         "variables": args.variables.model_dump(mode="json"),
         "draft_estimand": args.draft_estimand.model_dump(mode="json"),
         "prediction": args.prediction,
+        "direction_reason": args.direction_reason.strip(),
+        "aim": args.aim,
+        "aim_reason": args.aim_reason.strip(),
         "falsify": falsification(
             args.prediction,
             args.variables.exposure or [args.exposure],
@@ -1035,11 +1068,19 @@ def record_hypothesis(
     if "error" in stored:
         return stored
     found = _hypotheses(ws)
-    if any(_is_revised(h, stored) for h in found):
+    revised = any(_is_revised(h, stored) for h in found)
+    if revised:
         ws.put("hypotheses", [stored if _is_revised(h, stored) else h for h in found], actor)
-        return {"id": stored["id"], "claim_key": stored["claim_key"], "revised": True}
-    ws.put("hypotheses", [*found, stored], actor)
-    return {"id": stored["id"], "claim_key": stored["claim_key"]}
+    else:
+        ws.put("hypotheses", [*found, stored], actor)
+    refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
+    return {
+        "id": stored["id"],
+        "claim_key": stored["claim_key"],
+        **({"revised": True} if revised else {}),
+        # a premise that may not overrule the one in force is not recorded; the hypothesis stands
+        **({"premises_not_recorded": refused} if refused else {}),
+    }
 
 
 def _is_revised(h: dict[str, Any], stored: dict[str, Any]) -> bool:

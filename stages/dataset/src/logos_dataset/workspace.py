@@ -18,6 +18,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_tables.quality import names_small, suppress_counts, suppress_together
 from logos_tables.screening.model import NOT_ROWS
 
+from logos_dataset import ledger
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.settings import DatasetSettings
 
@@ -50,8 +51,11 @@ _FOUND_BY_SCREENING = "structured_missingness"
 
 
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
-    """Write a new version of ``name``; the value goes through ``to_jsonable``."""
+    """Write a new version of ``name``; the value goes through ``to_jsonable``. The decisions the
+    write makes are recorded with it (``ledger``)."""
+    old = ws.get(name)
     ws.put(name, to_jsonable(value), actor)
+    ledger.after_put(ws, name, old, ws.get(name), actor)
 
 
 def limits_of(ws: Workspace) -> DatasetSettings:

@@ -105,7 +105,7 @@ ENGINE = (
     ),
     Rule(
         "A time axis stays a proposal until the researcher confirms it",
-        "derived:_time_claim",
+        "derived:time_claim",
     ),
     Rule(
         "A level the column does not hold is refused unless it is marked codebook.",
@@ -924,8 +924,11 @@ BOUNDARIES = (
     # The agent proposes a check; code validates its shape and its columns and runs it.
     Boundary("data_checks.checks", "check", "tools.cleaning:CHECK_RULES"),
     # Every tier stays proposed in this stage: a passage code found that names the column is kept
-    # as evidence for the researcher, who is asked about the order only in a later stage.
+    # as evidence for the researcher, who is asked about the order only in a later stage. The
+    # tier is the record in force; an agent's reason makes it stand behind the proposal.
     Boundary("timeline", "derive", "derived:timeline_of"),
+    # Each judgment is recorded when the workspace stores it, with who made it and why.
+    Boundary("decisions", "derive", "ledger:after_put"),
     Boundary("timeline", "bound", "items:check_dictionary"),
     # A finding is measured by code; a rule only a model states adds one, never a value.
     Boundary("findings", "derive", "workspace:put_findings"),

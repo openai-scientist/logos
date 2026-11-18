@@ -1,0 +1,172 @@
+"""The one way a stage writes and reads decision records (``logos_contract.handoff_decisions``).
+
+The records are a list in order of writing. ``record`` appends one and settles what it does to the
+records already there for the same kind and subject:
+
+- the same value: the new record stands beside the earlier ones (an agent's reason for a proposed
+  order, the researcher's confirmation); a record that adds no authority, status or reason is not
+  written again;
+- another value: the earlier records of another value become ``overruled`` and name the new one.
+  A decider never overrules one with more authority (researcher over agent over code), nor one
+  with a stronger status unless it revises its own reading in its own stage (a one-shot model
+  reading never does), and an agent overrules a standing record of an earlier stage's agent only
+  with a reason and evidence. Such a write is refused (``DecisionRefused``) and changes nothing.
+
+``in_force`` is the record a later reader acts on: of the records not overruled, the one with the
+strongest status, then the most authority, then the latest. It lives beside the record in the
+contract, so the Platform and the analysis package read with the same rule; this module re-exports
+it. A stage keeps its list in the workspace object ``decisions``, starting from the records of the
+objects it was built on."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from logos_contract.handoff_decisions import (
+    AUTHORITY,
+    STATUS_RANK,
+    Decision,
+    DecisionBy,
+    in_force,
+    of_kind,
+)
+
+from logos_engine.harness import Actor, Workspace
+
+__all__ = [
+    "OBJECT",
+    "DecisionRefused",
+    "in_force",
+    "note",
+    "of_kind",
+    "of_workspace",
+    "overrule",
+    "record",
+    "status_for",
+]
+
+#: The workspace object that holds a stage's records.
+OBJECT = "decisions"
+
+
+class DecisionRefused(ValueError):
+    """A record that may not overrule the one in force; nothing was written."""
+
+
+def status_for(by: DecisionBy, reason: str, *, derived: bool = False, guess: bool = False) -> str:
+    """The status a new record takes: the researcher's is confirmed; an agent's stands on a stated
+    reason, unless it is a one-shot model reading (``guess``), which only proposes; code's stands
+    only when it derived the value from a confirmed fact (``derived``)."""
+    if by == "researcher":
+        return "confirmed"
+    if by == "agent":
+        return "standing" if reason.strip() and not guess else "proposed"
+    return "standing" if derived else "proposed"
+
+
+def _rank(record: Decision) -> tuple[int, int]:
+    return (STATUS_RANK[record.status], AUTHORITY[record.by])
+
+
+def overrule(records: Sequence[Decision], target: str, by: str) -> list[Decision]:
+    """``records`` with the record ``target`` overruled by the record ``by``."""
+    return [
+        r.model_copy(update={"status": "overruled", "overruled_by": by}) if r.id == target else r
+        for r in records
+    ]
+
+
+def _refusal(current: Decision, new: Decision, guess: bool) -> str | None:
+    if AUTHORITY[new.by] < AUTHORITY[current.by]:
+        return f"{new.by} may not overrule the {current.by}'s {current.kind} of {current.subject}"
+    # a decider revises its own reading in its own stage; a one-shot reading never overrules one
+    # that stands
+    revises = (new.by, new.stage) == (current.by, current.stage) and not guess
+    if STATUS_RANK[new.status] < STATUS_RANK[current.status] and not revises:
+        return (
+            f"a {new.status} {current.kind} of {current.subject} may not overrule a "
+            f"{current.status} one"
+        )
+    if (
+        new.by == current.by == "agent"
+        and current.status == "standing"
+        and new.stage != current.stage
+        and not (new.reason.strip() and new.evidence_refs)
+    ):
+        return (
+            f"the {current.stage} agent's {current.kind} of {current.subject} is overruled only "
+            "with a reason and evidence"
+        )
+    return None
+
+
+def record(
+    records: Sequence[Decision],
+    *,
+    kind: str,
+    subject: str,
+    value: Any,
+    by: DecisionBy,
+    stage: str,
+    reason: str = "",
+    evidence_refs: Sequence[str] = (),
+    derived: bool = False,
+    guess: bool = False,
+    at: str | None = None,
+) -> tuple[list[Decision], Decision]:
+    """``records`` with a new decision, and the record in force for its subject afterwards.
+    ``derived`` and ``guess`` set its status (``status_for``). Raises ``DecisionRefused`` when it
+    may not overrule the record in force."""
+    found = list(records)
+    current = in_force(found, kind, subject)
+    n = len(of_kind(found, kind, subject)) + 1
+    new = Decision(
+        id=f"{kind}:{subject}#{n}",
+        kind=kind,
+        subject=subject,
+        value=value,
+        by=by,
+        reason=reason.strip(),
+        evidence_refs=list(evidence_refs),
+        status=status_for(by, reason, derived=derived, guess=guess),  # type: ignore[arg-type]
+        stage=stage,
+        # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
+        # answers on one day publish the same records
+        at=at or datetime.now(UTC).date().isoformat(),
+    )
+    if current is not None and current.value == value:
+        same = (current.by, current.status, current.reason, current.evidence_refs)
+        if _rank(new) < _rank(current) or same == (
+            new.by,
+            new.status,
+            new.reason,
+            new.evidence_refs,
+        ):
+            return found, current  # it adds nothing to the record in force
+        return [*found, new], new
+    if current is not None and (why := _refusal(current, new, guess)):
+        raise DecisionRefused(why)
+    for earlier in of_kind(found, kind, subject):
+        if earlier.status != "overruled" and earlier.value != value:
+            found = overrule(found, earlier.id, new.id)
+    return [*found, new], new
+
+
+def of_workspace(ws: Workspace, upstream: Iterable[Any] = ()) -> list[Decision]:
+    """The records a stage holds; before its first record, those of the objects it was built on
+    (``upstream``: records or their dumps)."""
+    stored = ws.get(OBJECT)
+    source = stored if stored is not None else upstream
+    return [Decision.model_validate(r) for r in source]
+
+
+def note(ws: Workspace, upstream: Iterable[Any] = (), **fields: Any) -> Decision:
+    """Write one decision into the stage's records (``record``'s fields); the record in force for
+    its subject afterwards. Raises ``DecisionRefused`` as ``record`` does, and writes nothing."""
+    held = of_workspace(ws, upstream)
+    found, current = record(held, **fields)
+    if found != held or ws.get(OBJECT) is None:
+        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+    return current

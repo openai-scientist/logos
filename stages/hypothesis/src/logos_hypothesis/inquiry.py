@@ -9,8 +9,10 @@ the closed list of ``evidence.rivals``. Code checks the answer, decides whether 
 each rival from its hypothesis and, for a rival whose columns code can adjust for, runs that check
 on the exploration rows; the check is logged as a scan, so the project record counts it. An answer
 that still fails its checks after one retry gives way, for that hypothesis, to the two rivals code
-writes itself, and the failure is kept as a gap. The stakes are computed by code at the
-selection question and at the hand-off (``evidence.stakes``). No step says which rival is right."""
+writes itself, and the failure is kept as a gap. What the call says of the third columns (the
+columns of its confounder rivals, the candidates it calls no confounder) is recorded as a proposal
+(``ledger.record_rivals``). The stakes are computed by code at the selection question and at the
+hand-off (``evidence.stakes``). No step says which rival is right."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import exploration, snapshot_view, time_order
+from logos_hypothesis import exploration, ledger, snapshot_view, time_order
 from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import GapType
@@ -188,10 +190,11 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             "surprise": surprises(ws, h),
             "by": "model" if kept else "code",
             "findings": [*failed, *partial],
-            "candidate_confounders": candidates[h["id"]],
-            "not_confounders": list(entry.not_confounders) if kept and entry else [],
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
+        if kept and entry is not None:
+            # the call's reading of the third columns, a proposal beside the agent's premises
+            ledger.record_rivals(ws, h, kept, entry.not_confounders)
     confounders_from_rivals(ws, records, ids)
     return ids
 

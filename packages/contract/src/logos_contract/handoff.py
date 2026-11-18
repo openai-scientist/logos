@@ -14,6 +14,7 @@ from .handoff_dataset import (
     SensitivityRequest,
     Timeline,
 )
+from .handoff_decisions import Decision
 
 
 class Coverage(StrEnum):
@@ -94,6 +95,9 @@ class NextStepKind(StrEnum):
     replicate = "replicate"
     write_paper = "write_paper"
     revise_plan = "revise_plan"
+    #: The researcher confirms the order of a column with the exposure, which selects between
+    #: the answers of a conditional claim locked before the unseal.
+    confirm_order = "confirm_order"
 
 
 def content_hash(obj: ContractModel) -> str:
@@ -190,6 +194,9 @@ class DatasetSnapshot(HandoffObject):
     #: What each search of public data looked for and what it found. Left out when empty, for the
     #: same reason.
     public_search: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: The decisions of the stage, each with who made it, why and how far it stands. Left out when
+    #: empty, for the same reason.
+    decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -221,6 +228,9 @@ class LiteratureBase(HandoffObject):
     chosen_gaps: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The decisions of the review (the gaps it works on), with who made them and why. Left out
+    #: when empty, for the same reason.
+    decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="before")
     @classmethod
@@ -403,6 +413,9 @@ class HypothesisSet(HandoffObject):
     not_studied: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: Every decision so far: those of the snapshot and the literature base, with their present
+    #: status, then this stage's own. Left out when empty, so a set saved without it keeps its hash.
+    decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:

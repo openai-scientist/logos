@@ -329,6 +329,12 @@ class SetRowArgs(BaseModel):
         "proposal until the researcher confirms it.",
     )
     key_scope: Literal["within_source", "across_sources"] | None = None
+    reason: str = Field(
+        "",
+        description="Why you read the meaning, role or time axis of this entry so, in one "
+        "sentence. With a reason your reading stands as your judgment, and later stages act on it "
+        "until the researcher objects; without one it stays a proposal nobody stands behind.",
+    )
 
 
 _ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
@@ -725,11 +731,15 @@ def _row_schema(ws: Workspace) -> dict[str, Any]:
 
 def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
     new, marks = dict(row), dict(row["source_marks"])
+    reasons = dict(row.get("reasons") or {})
     for attr in _ATTRIBUTES:
         value = getattr(args, attr)
         if value is not None:
             new[attr] = value.strip() if isinstance(value, str) else value
             marks[attr] = "model"
+            # the reason of this entry is the reason of each reading it sets, and of no other
+            reasons[attr] = args.reason.strip()
+    new["reasons"] = {k: v for k, v in reasons.items() if v}
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
     if args.time_axis is not None:

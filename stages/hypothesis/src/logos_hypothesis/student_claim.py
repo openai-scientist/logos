@@ -21,7 +21,7 @@ from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
-from logos_hypothesis import earlier
+from logos_hypothesis import earlier, ledger
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
@@ -274,6 +274,7 @@ def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
         return {"error": "the student's claim is stored already"}
     stored = student_hypothesis(ws, claim)
     ws.put("hypotheses", [*_hypotheses(ws), stored], Actor.code)
+    ledger.record_hypothesis(ws, stored, "researcher")  # the student stated it
     known_gaps(ws)
     return {"id": stored["id"], "claim_key": stored["claim_key"]}
 

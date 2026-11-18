@@ -22,6 +22,7 @@ from logos_contract.artifacts import (
 )
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
+from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
 from logos_engine import StepError
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
@@ -35,6 +36,7 @@ from logos_dataset import (
     kinds,
     label_groups,
     leads,
+    ledger,
     method_notes,
     orders,
     record,
@@ -53,7 +55,7 @@ from logos_dataset.derived import (
 )
 from logos_dataset.figure import flow_svg
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.sensitive import answers_of, marks_of, standing_marks
+from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.fitness import signal_not_fit
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
@@ -78,16 +80,26 @@ SNAPSHOT_ID = "dataset-snapshot"
 _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
 #: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
-#: What of a dictionary row stays in the workspace: the timeline publishes the time order.
-_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
+#: What of a dictionary row stays in the workspace: the timeline publishes the time order, and the
+#: decisions publish who read each attribute and why.
+_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks", "reasons")
 #: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
 #: ``origin``, the source mark of each (code, model, file, codebook or researcher).
 _ORIGIN_FIELDS = ("type", "meaning", "unit", "role", "measure")
 
 
-def _published_row(row: dict[str, Any]) -> dict[str, Any]:
-    marks = row.get("source_marks") or {}
-    origin = {f: marks[f] for f in _ORIGIN_FIELDS if marks.get(f)}
+def _mark(row: dict[str, Any], field: str, records: list[Decision]) -> str | None:
+    """Who the record in force names for one attribute of the row. A write the record refused
+    (an agent's reading over the researcher's) leaves the row's own mark, so the origin never
+    names a decider for a value they did not give."""
+    found = ledger.in_force(records, ledger.ROW_KINDS[field], row["column"])
+    if found is not None and found.value == row.get(field):
+        return ledger.mark_of(found)
+    return (row.get("source_marks") or {}).get(field)
+
+
+def _published_row(row: dict[str, Any], records: list[Decision]) -> dict[str, Any]:
+    origin = {f: mark for f in _ORIGIN_FIELDS if (mark := _mark(row, f, records))}
     return {
         **{k: v for k, v in row.items() if k not in _WORKING_FIELDS},
         **({"origin": origin} if origin else {}),
@@ -262,19 +274,17 @@ def build_final_card(ws: Workspace) -> dict[str, Any]:
 
 def _accepted(
     ws: Workspace, computed: tuple[Fitness, list[str], list[str]] | None
-) -> dict[str, Any] | None:
-    """The researcher's stored acceptance when it accepted the verdict code computes now. A verdict
-    accepted before the question map, the split, the attributes or the recipe changed is no longer
-    the one published, so its acceptance does not carry over; the verdict is never accepted for the
-    researcher by anyone else."""
-    stored = ws.get("fitness")
-    if stored is None or computed is None or not stored.get("accepted"):
-        return None
-    if stored.get("accepted_by") != "researcher":
+) -> Decision | None:
+    """The researcher's record of the verdict when it accepted the verdict code computes now. A
+    verdict accepted before the question map, the split, the attributes or the recipe changed is
+    no longer the one published, so its acceptance does not carry over; the verdict is never
+    accepted for the researcher by anyone else."""
+    found = ledger.in_force(ledger.held(ws), FITNESS, "table")
+    if found is None or computed is None or found.by != "researcher":
         return None
     kind, reasons, rules = computed
-    same = (stored["verdict"], stored["reasons"], stored["rules"]) == (kind.value, reasons, rules)
-    return stored if same else None
+    same = found.value == {"verdict": kind.value, "reasons": reasons, "rules": rules}
+    return found if same else None
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
@@ -393,8 +403,25 @@ def _with_kind(
     return found
 
 
+def _covered(row: dict[str, Any], records: list[Decision]) -> dict[str, Any]:
+    """A row of the question map with the column, the coverage and who answered for it from the
+    record in force for its requirement."""
+    found = ledger.in_force(records, QUESTION_COLUMN, ledger.requirement_subject(row))
+    if found is None or found.value is None:
+        return row
+    return {**row, **found.value, "coverage_by": found.by}
+
+
+def _origin(records: list[Decision]) -> dict[str, Any]:
+    """Where the data came from, each part as the researcher's record in force states it."""
+    parts = dict.fromkeys(r.subject for r in records if r.kind == ORIGIN_PART)
+    found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
+    return record.origin_of({p: r.value for p, r in found.items() if r is not None} or None)
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
+    records = ledger.held(ws)
     kinds_of = kinds.records(ws)
     outcome = outcome_column(ws)
     attributes = ws.get("source_attributes")
@@ -407,7 +434,6 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
-    answered = answers_of(ws)
     sources = [
         {
             **s,
@@ -427,14 +453,15 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             ),
             **population_counts(ws, r),
         }
-        for r in question_rows(ws)
+        for r in (_covered(r, records) for r in question_rows(ws))
     ]
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
         "dictionary": [
-            _with_kind(_published_row(r), kinds_of, orders.encodings(ws)) for r in dictionary_of(ws)
+            _with_kind(_published_row(r, records), kinds_of, orders.encodings(ws))
+            for r in dictionary_of(ws)
         ],
         "cleaning_recipe": {
             **(ws.get("cleaning_recipe") or {}),
@@ -445,18 +472,19 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": computed[1] if computed else [],
         "data_checks": _data_checks(ws),
-        "sensitive_columns": {m.column: m.kind for m in standing_marks(ws)},
+        "sensitive_columns": ledger.sensitive_columns(records),
         "findings": findings_of(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
         "leads": [x.model_dump(mode="json") for x in leads.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
-        "origin": record.origin_of(ws.get("provenance")),
+        "origin": _origin(records),
         "table_profile": table_profile.published(ws, split_inputs(ws)),
         "fitness_verdict": _verdict_of(computed, accepted),
-        "sensitive_assumed": [m.column for m in standing_marks(ws) if m.column not in answered],
+        "sensitive_assumed": ledger.sensitive_assumed(records),
         "public_search": search_record(ws),
+        "decisions": [r.model_dump(mode="json") for r in records],
     }
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 

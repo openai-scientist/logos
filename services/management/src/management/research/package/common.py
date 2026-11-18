@@ -9,6 +9,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from logos_contract.handoff_decisions import Decision
+
 PACKAGE_SCHEMA = "platform.research_package/v1"
 
 SNAPSHOT = "dataset.snapshot/v1"
@@ -55,6 +57,32 @@ def as_list(value: Any) -> list[Any]:
 
 def as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def decision_records(objects: Mapping[str, Any]) -> list[Decision]:
+    """The decision records of the run: those of the latest member that carries them (the
+    hypothesis set holds the snapshot's with their present status). A run whose objects carry
+    none reads as none, and the package falls back to its other readers."""
+    for schema in (HYPOTHESES, SNAPSHOT):
+        if found := as_list(get(objects, schema).get("decisions")):
+            return [Decision.model_validate(r) for r in found]
+    return []
+
+
+def claim_columns(objects: Mapping[str, Any]) -> set[str]:
+    """The exposure and outcome columns of the claims: no premise places them against
+    themselves."""
+    found = {
+        str(c)
+        for h in as_list(get(objects, HYPOTHESES).get("hypotheses"))
+        for c in [*as_list(h.get("exposure")), *as_list(h.get("outcome"))]
+    }
+    found |= {
+        str(r["column"])
+        for r in as_list(get(objects, SNAPSHOT).get("question_map"))
+        if r.get("kind") in ("exposure", "outcome") and r.get("column")
+    }
+    return found
 
 
 def plan_hypotheses(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
