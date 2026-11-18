@@ -23,15 +23,21 @@ GRADED = (
     "claim",
     "conditional_names_question",
     "report_first",
+    "ground_found",
+    "ground_false",
+    "single_answer_right",
+    "single_answer_wrong",
 )
 #: Cuts of the family a rate is also given for: an axis of the structure, or the researcher's
 #: knowledge of the order of the columns.
-CUTS = ("knowledge", "effect", "confounding", "exposure", "shape", "population")
+CUTS = ("knowledge", "docs", "effect", "confounding", "exposure", "shape", "population")
 
 
 def _cut_value(row: dict[str, Any], cut: str) -> str:
     if cut == "knowledge":
         return str(row.get("knowledge") or "scripted")
+    if cut == "docs":
+        return str(row.get("docs") or "none")
     value = (row.get("axes") or {}).get(cut)
     return "?" if value is None else str(value)
 
@@ -74,15 +80,15 @@ def markdown(report: dict[str, Any]) -> str:
         )
         + ".",
         "",
-        "| Run | Structure | Knowledge | Reached | " + " | ".join(GRADED) + " |",
-        "| --- | --- | --- | --- | " + " | ".join("---" for _ in GRADED) + " |",
+        "| Run | Structure | Knowledge | Docs | Reached | " + " | ".join(GRADED) + " |",
+        "| --- | --- | --- | --- | --- | " + " | ".join("---" for _ in GRADED) + " |",
     ]
     for row in rows:
         by = {s["score"]: s for s in row["scores"]}
         cells = " | ".join(_cell(by.get(name)) for name in GRADED)
         lines.append(
             f"| {row['run']} | {row['structure']} | {row.get('knowledge') or 'scripted'} | "
-            f"{row['reached']} | {cells} |"
+            f"{row.get('docs') or 'none'} | {row['reached']} | {cells} |"
         )
     lines += ["", "## Rates", ""]
     for name, cuts in report["rates"].items():

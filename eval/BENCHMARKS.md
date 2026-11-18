@@ -20,6 +20,19 @@ measured on. A row with no run yet says "not measured".
   does) starts Series 2; Series 1 numbers are not compared with it. Series 2 also adds the
   thirteenth structure, a collider named like a baseline (`baseline_<name>`), which is not held
   out.
+- The scorer that adds `role_parts_right` (for each truth column, the role the agent's stated
+  parts derive against the truth's role; a `cannot_tell` is counted apart from a wrong role) and
+  `contested_names_error` (where two independent readings of the parts disagree, the truth's
+  role is one of them) starts Series 3; Series 2 numbers are not compared with it.
+- The scorer that adds `ground_found` (the columns the data dictionary dates and the adjustment
+  needs that carry a standing or confirmed order, right, citing a passage whose quote stands in
+  the column's entry), `ground_false` (an order in force that is wrong, or a passage cited for a
+  column the dictionary does not date), `single_answer_right` and `single_answer_wrong` (one
+  answer stated, and it covers or misses the truth) starts Series 4; Series 3 numbers are not
+  compared with it. Every row also names its documentation setting (`--docs none|full|partial`),
+  beside the researcher's knowledge: the run is given a data dictionary that says when each
+  column is filled (`full`), all but the collider and the mediator (`partial`), or nothing
+  (`none`). A row with `none` is not compared with a row with another setting.
 - An external benchmark is used with its own answer key and its own licence terms; its data is
   not copied into this repository.
 
@@ -35,6 +48,7 @@ measured on. A row with no run yet says "not measured".
 | 6 | The claim and the product (end to end) | a generated table, a question, a simulated researcher, the real pipeline through Execution | the generator's truth | main estimate covers the truth; claim strength: right, under, false, another question; a conditional result names the right column and owner; the first answer of the report states the right answer or the right conditional | built (`task bench:outcome`) |
 | 7 | Burden and cost | the same runs | none: a measure | questions asked; longest question; questions the researcher could not answer in structure; minutes and tokens per stage | built, reported with bench 6 |
 | 8 | Statistical and causal reasoning on real questions | a data sheet and a question | QRData: 411 questions with data sheets (licence to confirm before use) | the reported estimate or choice against the key | not built |
+| 9 | Two visits (the project across runs) | bench 6's table and question, run twice in one project on the same file; the simulated researcher answers the conditional finding of visit one by its column orders | the generator's order of each column | visit two asks no question whose every column visit one settled (questions asked on settled columns: 0); visit one's conditional finding resolves to the answer the true order selects, with zero new unseals and no new computation; visit two's finding reads the order as settled in visit one | not measured |
 
 The generated family (bench 4, 6): one causal skeleton with these axes: effect (null, real);
 common cause (masks, inflates, none); collider; mediator; exposure (two levels, count,
@@ -103,3 +117,39 @@ the true common cause alone). The question put to the researcher asks about the 
 and the collider together and offers "all" or "none", so the right answer cannot be chosen.
 The last two rows of the first block were read by hand from the bundles; the scorer does not
 compute them yet.
+
+### Series 2: a premise stands only on a ground; one question per open column
+
+First entry: structures 0, 1, 2 and 12 (the collider named like a baseline) through Execution,
+fresh seeds; the researcher knows no column order and answers "unknown" to every column. Code
+at `2869538b`, scorer `87a7a8a2f2c5fcc4`, models: stage `cx/gpt-6-luna`, review
+`cx/gpt-5.6-luna-review`. Four runs: a count.
+
+| Score | Result |
+| --- | --- |
+| Measure and role, pair, rows, exposure form | 4 of 4 |
+| Hypothesis agent named the true common cause | 3 of 4 |
+| Hypothesis agent called a collider a confounder | 3 of 4 |
+| Finding is conditional and names the open columns | 4 of 4 |
+| The true order of each column selects a locked answer that covers the truth (`conditional_resolves`) | 4 of 4 |
+| The answer under the agent's expectation covers the truth (`agent_expectation_right`) | 1 of 3 (one run: the agent stated no expectation for the true cause) |
+| Main program's adjustment set right | 0 of 4 |
+| Main estimate covers the truth | 0 of 4 |
+| Claim strength graded right | 1 of 4 (the other three: "under", a conditional claim) |
+| Questions to the researcher | 13 to 14 per run |
+| Longest question | 7,604 to 9,230 characters |
+| Time and tokens per run, four stages | 9.1 to 11.2 minutes; 0.79 to 1.03 million |
+
+What this entry shows.
+- The mechanism works: in all four runs the right answer is locked and the true order selects
+  it, including the run where the agent never named the true cause (code's comparison on the
+  column carried it) and the run with eight combinations.
+- It moves the cost onto the researcher: with a researcher who knows nothing, no run states a
+  single answer, and the main program, which now admits no column on an agent's reason,
+  misses the truth in every run. In Series 1 one run stated a right answer because the agent's
+  reasons stood; that route is closed on purpose and nothing yet replaces it.
+- The agent's role reasoning is the weak link: a collider is called a common cause in three of
+  four runs, the baseline-named one included, with the same sentence for every column ("X may
+  influence both … and …"), so the answer the first screen leads with is wrong in two of
+  three.
+- The burden did not move.

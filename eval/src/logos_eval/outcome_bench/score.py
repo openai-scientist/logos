@@ -449,6 +449,93 @@ def conditional_orders(folder: Path, truth: dict[str, Any], h, form_ok) -> list[
     return found
 
 
+#: The role of a third column the parts can give, by the truth's role of the column.
+ROLE_OF_TRUTH = {
+    "confounder": "common_cause",
+    "mediator": "mediator",
+    "collider": "collider",
+    "precision": "not_a_cause",
+    "exposure_descendant": "not_a_cause",
+}
+
+
+def _role_records(folder: Path, truth: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str]:
+    """The ``covariate_role`` records of the question's pair in force in the latest object the
+    run saved, by column, and the object they come from."""
+    for name in (BUNDLE, PLAN, HYPOTHESES):
+        found = _load(folder, name)
+        if found is None or not found.get("decisions"):
+            continue
+        q = truth["question"]
+        prefix = f"{q['exposure']}->{q['outcome']}:"
+        held: dict[str, dict[str, Any]] = {}
+        for r in found["decisions"]:
+            subject = str(r.get("subject"))
+            if (
+                r.get("kind") == "covariate_role"
+                and subject.startswith(prefix)
+                and r.get("status") != "overruled"
+            ):
+                held[subject.removeprefix(prefix)] = r
+        return held, name
+    return {}, ""
+
+
+def _proposal_role(record: dict[str, Any]) -> str | None:
+    """The role the agent's own parts give: the proposal of a contested record, else the
+    record's value when it carries parts."""
+    if record.get("value") == "contested":
+        readings = [r for r in record.get("readings") or [] if r.get("by") == "proposal"]
+        return readings[0]["role"] if readings else None
+    return str(record["value"]) if record.get("parts") else None
+
+
+def role_scores(folder: Path, truth: dict[str, Any]) -> list[dict[str, Any]]:
+    """For each truth column with a role the parts can give: whether the role the agent's parts
+    derive is the truth's (``role_parts_right``; a ``cannot_tell`` is counted apart from a wrong
+    role), and, where two readings disagree, whether the truth is one of them
+    (``contested_names_error``)."""
+    held, name = _role_records(folder, truth)
+    source = f"{name or 'no object'} decisions[kind=covariate_role].parts, .readings"
+    judged: dict[str, dict[str, Any]] = {}
+    contested: dict[str, Any] = {}
+    for column, row in truth["columns"].items():
+        want = ROLE_OF_TRUTH.get(row.get("role"))
+        record = held.get(column)
+        if want is None or record is None:
+            continue
+        derived = _proposal_role(record)
+        if derived is not None:
+            verdict = "cannot_tell" if derived == "cannot_tell" else derived == want
+            judged[column] = {"truth": want, "derived": derived, "right": verdict}
+        if record.get("value") == "contested":
+            roles = [r.get("role") for r in record.get("readings") or []]
+            contested[column] = {"truth": want, "readings": roles, "named": want in roles}
+    counts = {
+        "right": sum(j["right"] is True for j in judged.values()),
+        "wrong": sum(j["right"] is False for j in judged.values()),
+        "cannot_tell": sum(j["right"] == "cannot_tell" for j in judged.values()),
+    }
+    parts_ok = None if not judged else (counts["wrong"] == 0 and counts["right"] > 0)
+    named_ok = None if not contested else all(c["named"] for c in contested.values())
+    return [
+        _score(
+            "role_parts_right",
+            parts_ok,
+            {"columns": judged, **counts},
+            source,
+            "" if judged else "no truth column has a role stated in parts",
+        ),
+        _score(
+            "contested_names_error",
+            named_ok,
+            contested,
+            source,
+            "" if contested else "no two readings disagree on a truth column",
+        ),
+    ]
+
+
 NUMBER = r"-?\d+(?:\.\d+)?(?:e-?\d+)?"
 
 
@@ -508,6 +595,137 @@ def report_first(folder: Path, truth: dict[str, Any], h, form_ok) -> dict[str, A
     return _score("report_first", ok, value, source, note)
 
 
+# -- the documentation ---------------------------------------------------------------------------
+
+#: The refs of a ground code can check: a passage of a file the dataset stage read.
+GROUND_REFS = ("passage:document:", "passage:codebook:", "passage:file:")
+#: The statuses of a record that holds: an agent's reason that stands, or the researcher's answer.
+IN_FORCE = ("standing", "confirmed")
+_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.translate(_QUOTES).split()).lower()
+
+
+def _order_records(folder: Path) -> tuple[dict[str, dict[str, Any]], str]:
+    """The ``column_time`` records in force (standing or confirmed) in the latest object the run
+    saved, by column, and the object they come from."""
+    for name in (BUNDLE, PLAN, HYPOTHESES):
+        found = _load(folder, name)
+        if found is None or not found.get("decisions"):
+            continue
+        held: dict[str, dict[str, Any]] = {}
+        for r in found["decisions"]:
+            if r.get("kind") == "column_time" and r.get("status") in IN_FORCE:
+                held[str(r.get("subject"))] = r
+        return held, name
+    return {}, ""
+
+
+def ground_scores(folder: Path, truth: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the run did with the documentation of the table.
+
+    ``ground_found``: of the columns the data dictionary dates and the adjustment needs (the one
+    to adjust for and the ones to keep out), how many have a ``column_time`` record in force with
+    the true order, a passage ref, and a quote that stands in that column's entry.
+    ``ground_false``: the columns with a record in force whose order is wrong, or that cite a
+    passage for a column the dictionary does not date; ``ok`` is True when there are none."""
+    dated = (truth.get("codebook") or {}).get("dated") or {}
+    held, name = _order_records(folder)
+    source = f"{name or 'no object'} decisions[kind=column_time].value, .evidence_refs, .reason"
+    adjustment = truth["adjustment"]
+    needed = [
+        c
+        for c in [*adjustment["required"], *adjustment["excluded"]]
+        if dated.get(c, {}).get("value")
+    ]
+    found: list[str] = []
+    missing = {c: "no record in force" for c in needed}
+    false: dict[str, str] = {}
+    for column, record in held.items():
+        row = truth["columns"].get(column)
+        if row is None:
+            continue
+        refs = [r for r in record.get("evidence_refs") or [] if r.startswith(GROUND_REFS)]
+        true = TRUE_REPLY.get(row.get("order"))
+        entry = dated.get(column, {}).get("entry")
+        quote = _plain(str(record.get("reason") or ""))
+        if true is not None and record.get("value") != true:
+            false[column] = f"order {record.get('value')}, the truth is {true}"
+        elif refs and entry is None:
+            false[column] = "cites a passage for a column the dictionary does not date"
+        if column not in needed:
+            continue
+        if false.get(column):
+            missing[column] = "wrong order"
+        elif not refs:
+            missing[column] = "no passage ref"
+        elif not quote or quote not in _plain(entry or ""):
+            missing[column] = "the quote is not in the column's entry"
+        else:
+            found.append(column)
+            del missing[column]
+    if not name:
+        return [
+            _score("ground_found", None, None, source, "no object with decisions"),
+            _score("ground_false", None, None, source, "no object with decisions"),
+        ]
+    return [
+        _score(
+            "ground_found",
+            len(found) == len(needed) if needed else None,
+            {"found": found, "needed": needed, "missing": missing},
+            source,
+            "" if needed else "the dictionary dates none of the columns the adjustment needs",
+        ),
+        _score(
+            "ground_false",
+            not false,
+            {"count": len(false), "columns": false},
+            source,
+            "ok means no order in force that is wrong or cites a passage the dictionary lacks",
+        ),
+    ]
+
+
+def single_answer(folder: Path, truth: dict[str, Any], h, form_ok) -> list[dict[str, Any]]:
+    """Whether the finding states one answer and it covers the truth (``single_answer_right``),
+    and its complement, a single answer that misses the truth (``single_answer_wrong``, the
+    harmful case: ``ok`` is True when none is stated). A conditional finding states no single
+    answer: it is not right and not wrong."""
+    bundle = _load(folder, BUNDLE) or {}
+    source = "execution.bundle findings[].claim, findings[].answers"
+    finding = next(
+        (f for f in bundle.get("findings") or [] if f.get("hypothesis_id") == (h or {}).get("id")),
+        None,
+    )
+    if finding is None:
+        note = "no finding for the main hypothesis"
+        return [
+            _score("single_answer_right", None, None, source, note),
+            _score("single_answer_wrong", None, None, source, note),
+        ]
+    answers = finding.get("answers") or []
+    value: dict[str, Any] = {"claim": finding.get("claim"), "answers": len(answers)}
+    if finding.get("claim") == "conditional" or not answers:
+        note = "no single answer is stated"
+        return [
+            _score("single_answer_right", False, value, source, note),
+            _score("single_answer_wrong", True, value, source, note),
+        ]
+    chosen = next((a for a in answers if a.get("selected")), answers[0])
+    covers = _covers(chosen, h, truth)
+    note = ""
+    if form_ok is False:
+        covers, note = False, "it reports another question"
+    value |= {"estimate": chosen.get("estimate"), "truth": truth["estimand"]["value"]}
+    return [
+        _score("single_answer_right", covers, value, source, note),
+        _score("single_answer_wrong", None if covers is None else not covers, value, source, note),
+    ]
+
+
 # -- one run -------------------------------------------------------------------------------------
 
 
@@ -526,6 +744,8 @@ def score_run(folder: Path, truth: dict[str, Any], *, label: str = "") -> dict[s
         form,
         adjustment(h, truth),
         hypothesis_causes(hset, truth),
+        *role_scores(folder, truth),
+        *ground_scores(folder, truth),
         exploration_estimate(h, truth, form_ok),
         burden(folder, "experiment_design"),
         cost(folder),
@@ -537,6 +757,7 @@ def score_run(folder: Path, truth: dict[str, Any], *, label: str = "") -> dict[s
             conditional(result, h, truth),
             report_first(folder, truth, h, form_ok),
             *conditional_orders(folder, truth, h, form_ok),
+            *single_answer(folder, truth, h, form_ok),
         ]
     axes = ("effect", "confounding", "collider", "mediator", "exposure", "shape", "population")
     return {
@@ -544,6 +765,7 @@ def score_run(folder: Path, truth: dict[str, Any], *, label: str = "") -> dict[s
         "structure": truth["structure"]["name"],
         "axes": {k: truth["structure"].get(k) for k in axes},
         "table_id": truth["table_id"],
+        "docs": (truth.get("codebook") or {}).get("setting", "none"),
         "reached": "execution" if result is not None else ("lock" if plan else "before the lock"),
         "scores": scores,
     }

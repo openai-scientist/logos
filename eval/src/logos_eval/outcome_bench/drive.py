@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from logos_dataset.documents import text_of
 
 from logos_eval.e2e import (
     AWAITING_RESEARCHER,
@@ -33,6 +34,7 @@ from logos_eval.e2e import (
     write_run_files,
 )
 from logos_eval.env import RunEnv
+from logos_eval.outcome_bench import world
 from logos_eval.outcome_bench.researcher import Researcher
 
 DESIGN, EXECUTION = "experiment_design", "execution"
@@ -79,6 +81,7 @@ class TruthGuard(httpx.BaseTransport):
     def __init__(self, inner: httpx.BaseTransport | None = None) -> None:
         self.anywhere: list[str] = []
         self.numbers: list[str] = []
+        self.declared: list[bytes] = []
         self.inner = inner or httpx.HTTPTransport()
         self.checked = 0
 
@@ -87,10 +90,18 @@ class TruthGuard(httpx.BaseTransport):
         self.anywhere += anywhere
         self.numbers += numbers
 
+    def declare(self, document: bytes) -> None:
+        """Name a file that may be uploaded besides the table: the data dictionary ``world``
+        wrote. A request that carries any other PDF is refused."""
+        self.declared.append(document)
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        body = request.read().decode("utf-8", "replace")
+        raw = request.read()
+        body = raw.decode("utf-8", "replace")
         text = f"{request.url}\n{body}"
         found = [m for m in self.anywhere if m in text]
+        if b"%PDF-" in raw and not any(document in raw for document in self.declared):
+            found.append("a PDF that is not the declared data dictionary")
         if not request.headers.get("content-type", "").startswith("multipart/"):
             found += [m for m in self.numbers if m in text]
         if found:
@@ -107,6 +118,25 @@ def check_table(path: Path, truth: dict[str, Any]) -> None:
     header = path.read_text(encoding="utf-8").split("\n", 1)[0].strip().split(",")
     if set(header) != set(truth["columns"]) or path.stem != "table":
         raise TruthLeak(f"the upload {path.name} is not the bare table: {header}")
+
+
+def _plain(text: str) -> str:
+    """Text as a reader of a PDF may return it: one space between words, one kind of quote."""
+    return " ".join(text.translate(str.maketrans({"‘": "'", "’": "'"})).split())
+
+
+def check_codebook(path: Path, truth: dict[str, Any]) -> None:
+    """The uploaded data dictionary holds only the text ``world`` generated for the table: no
+    word of a role, and nothing of the text added or left out."""
+    book = truth["codebook"]
+    if book["setting"] == "none" or path.name != "codebook.pdf":
+        raise TruthLeak(f"the upload {path.name} is not a declared data dictionary")
+    text = _plain(text_of(path.name, path.read_bytes()))
+    said = [w for w in world.FORBIDDEN_WORDS if w in text.lower()]
+    if said:
+        raise TruthLeak(f"the data dictionary uses role words: {said}")
+    if text != _plain(book["text"]):
+        raise TruthLeak("the data dictionary holds a passage that world did not generate")
 
 
 def drive(
@@ -219,15 +249,29 @@ def run_one(
     through_execution: bool,
     limit_seconds: float,
     poll_seconds: float,
+    codebook: Path | None = None,
 ) -> str:
-    """Upload ``table``, start a run on the truth's question and drive it; writes ``run.json``,
-    ``events.jsonl``, the objects, the reports and ``researcher.json`` under ``out``."""
+    """Upload ``table`` (and the data dictionary ``codebook``, as the run's documentation), start
+    a run on the truth's question and drive it; writes ``run.json``, ``events.jsonl``, the
+    objects, the reports and ``researcher.json`` under ``out``."""
     check_table(table, truth)
+    if codebook is not None:
+        check_codebook(codebook, truth)
+    elif truth["codebook"]["setting"] != "none":
+        raise TruthLeak("the truth declares a data dictionary and none is uploaded")
     record = Record()
     config = Config(problem=truth["question"]["text"], pipeline=RESEARCH_PIPELINE)
     reached = "not started"
     try:
-        start(platform, record, env, table, config, time.strftime("%Y%m%d-%H%M%S"))
+        start(
+            platform,
+            record,
+            env,
+            table,
+            config,
+            time.strftime("%Y%m%d-%H%M%S"),
+            documentation=codebook,
+        )
         reached = drive(
             platform,
             record,

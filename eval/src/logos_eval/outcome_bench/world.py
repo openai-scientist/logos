@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import textwrap
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -515,8 +516,286 @@ def _estimand(s: Structure, d: Domain, rng: np.random.Generator) -> dict[str, An
     return out
 
 
-def build(s: Structure, seed: int, n: int = N_ROWS) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """The table of ``s`` drawn with ``seed``, and its truth."""
+#: What a run is given to read besides the table: nothing, a data dictionary that says when every
+#: column is filled, or one that says it for every column but the two the exposure could have
+#: changed. It is an axis of what is known about the table; the table and its truth do not change.
+DOCS = ("none", "full", "partial")
+#: Words a data dictionary never uses: it says when a field is filled, and the step from that to
+#: an order against the exposure is the reader's.
+FORBIDDEN_WORDS = (
+    "confounder",
+    "collider",
+    "mediator",
+    "common cause",
+    "exposure",
+    "outcome",
+    "causes",
+    "caused",
+    "precision",
+)
+#: The reply to an order question that each true order of a column gives.
+ORDER_VALUE = {"before": "before", "changed": "after"}
+
+
+@dataclass(frozen=True)
+class Register:
+    """When and by whom a register fills its fields, in its own words: at the first contact, over
+    the period between the contacts, and at the last."""
+
+    first: str
+    first_by: str
+    between: str
+    between_by: str
+    last: str
+    last_by: str
+
+
+REGISTERS = {
+    "clinic": Register(
+        "at the first visit",
+        "the intake nurse",
+        "during the six weeks between the first visit and the review",
+        "the clinic coordinator",
+        "at the six-week review",
+        "the treating therapist",
+    ),
+    "school": Register(
+        "on the autumn enrolment form",
+        "the school office",
+        "during the months between enrolment and the reading test",
+        "the programme coordinator",
+        "at the spring reading test",
+        "the class teacher",
+    ),
+    "farm": Register(
+        "in the spring plan",
+        "the farm adviser",
+        "during the season between the plan and the harvest",
+        "the field's operator",
+        "at the harvest weigh-in",
+        "the district inspector",
+    ),
+    "shop": Register(
+        "in the plan set in January",
+        "the regional manager",
+        "during the year between the January plan and the December close",
+        "the store manager",
+        "when the sales were closed in December",
+        "the finance office",
+    ),
+    "factory": Register(
+        "at the start of the quarter",
+        "the plant planner",
+        "during the quarter",
+        "the maintenance crew lead",
+        "at the quality audit at the quarter's end",
+        "the quality auditor",
+    ),
+}
+#: What each non-exposure column of a field means, as a data dictionary would say it.
+MEANINGS = {
+    "clinic": {
+        "key": "the patient's reference number in the register",
+        "place": "the clinic where the patient was treated",
+        "covariate": "the patient's age in years",
+        "cause": "how severe the patient's injury was judged to be",
+        "population": "whether the patient was referred to the clinic by their family doctor",
+        "mediator": "the patient's pain rating at week six",
+        "collider": "whether the patient was referred on to a specialist",
+        "outcome": "the patient's mobility score",
+    },
+    "school": {
+        "key": "the pupil's identifier in the district record",
+        "place": "the school the pupil attends",
+        "covariate": "the pupil's age in months",
+        "cause": "the level of reading support the pupil's teachers judged the pupil to need",
+        "population": "whether the pupil receives free school meals",
+        "mediator": "an index of the books the pupil borrowed",
+        "collider": "whether the pupil was given extra support",
+        "outcome": "the pupil's reading score",
+    },
+    "farm": {
+        "key": "the field's code in the survey",
+        "place": "the district the field lies in",
+        "covariate": "the field's area in hectares",
+        "cause": "the soil quality of the field, as graded by the survey",
+        "population": "whether the field is certified organic",
+        "mediator": "an index of the nitrogen in the crop's leaves",
+        "collider": "whether the field was flagged for inspection",
+        "outcome": "the field's yield index",
+    },
+    "shop": {
+        "key": "the store's number in the chain's file",
+        "place": "the sales region of the store",
+        "covariate": "the store's age in years",
+        "cause": "how strong the competition around the store is",
+        "population": "whether the store is in a shopping centre",
+        "mediator": "an index of how many of the store's staff stayed in post",
+        "collider": "whether the store was selected for an audit",
+        "outcome": "the store's sales index",
+    },
+    "factory": {
+        "key": "the machine's tag",
+        "place": "the plant the machine stands in",
+        "covariate": "the tenure of the machine's operator in years",
+        "cause": "the age band of the machine",
+        "population": "whether the machine is on a high-volume line",
+        "mediator": "the machine's vibration level",
+        "collider": "whether the machine was flagged for review",
+        "outcome": "the output quality score of the machine",
+    },
+}
+#: The columns of a partial dictionary that carry no recording time: the ones whose order against
+#: the exposure is the hardest to guess.
+UNDATED_WHEN_PARTIAL = ("collider", "mediator")
+
+
+def _coding(s: Structure, d: Domain, column: str, row: dict[str, str]) -> str:
+    role = row["role"]
+    if role == "key":
+        return "a running number"
+    if column == d.place:
+        return "one of " + ", ".join(d.place_levels)
+    if column == d.cause:
+        return "one of " + ", ".join(d.cause_levels)
+    if role in ("population", "collider"):
+        return "yes or no"
+    if role == "exposure":
+        return {
+            "binary": "yes or no",
+            "count": "a whole number",
+            "continuous": "a number in steps of 0.5",
+        }[s.exposure]
+    if column == d.covariate:
+        return "a whole number"
+    return "a score to one decimal"
+
+
+def _meaning(s: Structure, d: Domain, column: str, row: dict[str, str]) -> str:
+    say = MEANINGS[d.name]
+    if row["role"] == "exposure":
+        exposure = getattr(d, s.exposure)
+        return {
+            "binary": f"whether the {d.unit} {exposure.words}",
+            "count": f"the number of {exposure.words} the {d.unit} had",
+            "continuous": f"the {exposure.words}, for the {d.unit}",
+        }[s.exposure]
+    for name, key in (
+        (d.key, "key"),
+        (d.place, "place"),
+        (d.covariate, "covariate"),
+        (d.cause, "cause"),
+        (d.population, "population"),
+        (d.mediator, "mediator"),
+        (collider_of(s, d), "collider"),
+        (d.outcome, "outcome"),
+    ):
+        if column == name:
+            return say[key]
+    raise ValueError(f"no meaning for {column}")
+
+
+def _recorded(register: Register, order: str) -> str:
+    """The sentence that says when and by whom a column of this order is filled."""
+    if order in ("before", "key"):
+        return f"Recorded by {register.first_by} {register.first}."
+    if order == "exposure":
+        return f"Recorded by {register.between_by} {register.between}."
+    return f"Set by {register.last_by} {register.last}."
+
+
+def codebook(s: Structure, truth: dict[str, Any], setting: str) -> dict[str, Any]:
+    """The data dictionary of the table of ``s`` under ``setting``, and what the scorer needs of
+    it: the whole text, and for each column it dates, the entry and the sentence that dates it
+    with the order (``before`` or ``after`` the exposure) that sentence gives."""
+    if setting not in DOCS:
+        raise ValueError(f"unknown documentation setting {setting}")
+    if setting == "none":
+        return {"setting": "none", "text": "", "dated": {}, "undated": []}
+    d = domain_of(s)
+    register = REGISTERS[d.name]
+    undated_roles = (
+        {"collider", "mediator", "exposure_descendant"} if setting == "partial" else set()
+    )
+    entries, dated, undated = [], {}, []
+    for column, row in truth["columns"].items():
+        meaning = _meaning(s, d, column, row)
+        parts = [
+            f"{column}: {meaning[:1].upper()}{meaning[1:]}.",
+            f"Coding: {_coding(s, d, column, row)}.",
+        ]
+        if row["role"] in undated_roles:
+            undated.append(column)
+        else:
+            sentence = _recorded(register, row["order"])
+            parts.append(sentence)
+            dated[column] = {
+                "value": ORDER_VALUE.get(row["order"]),
+                "passage": sentence,
+            }
+        entry = " ".join(parts)
+        if column in dated:
+            dated[column]["entry"] = entry
+        entries.append("\n".join(parts))
+    text = "\n\n".join(["Data dictionary", d.origin, *entries]) + "\n"
+    return {"setting": setting, "text": text, "dated": dated, "undated": undated}
+
+
+def pdf_of(text: str) -> bytes:
+    """``text`` as a plain PDF: one Helvetica font, no compression, no dates, so the same text
+    always gives the same bytes. A line is one sentence and stays whole when it fits; a paragraph
+    (blank-line separated) never splits across pages."""
+    if not text.isascii():
+        raise ValueError("the dictionary text must be plain ASCII")
+    blocks = [
+        [w for line in p.split("\n") for w in textwrap.wrap(line, 105) or [""]]
+        for p in text.strip().split("\n\n")
+    ]
+    per_page = 52
+    pages: list[list[str]] = [[]]
+    for block in blocks:
+        if pages[-1] and len(pages[-1]) + len(block) + 1 > per_page:
+            pages.append([])
+        pages[-1] += [*block, ""]
+    objects: list[bytes] = [b"", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for lines in pages:
+        shown = "".join(
+            "(" + line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ") Tj T*\n"
+            for line in lines
+        )
+        stream = f"BT /F1 9 Tf 12 TL 54 738 Td\n{shown}ET".encode("ascii")
+        content = len(objects) + 2
+        kids.append(f"{len(objects) + 1} 0 R")
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content} 0 R "
+            "/Resources << /Font << /F1 3 0 R >> >> >>".encode("ascii")
+        )
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream"
+        )
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode("ascii")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode("ascii")
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    ).encode("ascii")
+    return bytes(out)
+
+
+def build(
+    s: Structure, seed: int, n: int = N_ROWS, docs: str = "none"
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """The table of ``s`` drawn with ``seed``, and its truth. ``docs`` is the documentation the
+    run will be given; it changes only the truth's ``codebook``."""
     d = domain_of(s)
     rng = np.random.default_rng(seed)
     frame = _frame(s, d, _draw(s, rng, n))
@@ -536,6 +815,7 @@ def build(s: Structure, seed: int, n: int = N_ROWS) -> tuple[pd.DataFrame, dict[
         "columns": _columns(s, d),
         "origin": d.origin,
     }
+    truth["codebook"] = codebook(s, truth, docs)
     return frame, truth
 
 
@@ -553,3 +833,15 @@ def write(frame: pd.DataFrame, truth: dict[str, Any], out: Path) -> tuple[Path, 
     truth_path.parent.mkdir(parents=True, exist_ok=True)
     truth_path.write_text(json.dumps(truth, indent=2), encoding="utf-8")
     return table, truth_path
+
+
+def write_codebook(truth: dict[str, Any], out: Path) -> Path | None:
+    """Write the data dictionary of the truth as a PDF under ``out/docs/<id>/codebook.pdf``, outside
+    the folder of the table; None when the setting gives the run none."""
+    book = truth["codebook"]
+    if book["setting"] == "none":
+        return None
+    path = out / "docs" / truth["table_id"] / "codebook.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pdf_of(book["text"]))
+    return path

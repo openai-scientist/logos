@@ -2,12 +2,16 @@
 
     python -m logos_eval.outcome_bench family   --out DIR [--count 12]
     python -m logos_eval.outcome_bench run      --out DIR [--count 6] [--execution 2]
-                                                [--structures 0,3,7] [--orders none] ...
+                                                [--structures 0,3,7] [--orders none]
+                                                [--docs none|full|partial] ...
+    python -m logos_eval.outcome_bench codebook --out DIR [--structure 5]
     python -m logos_eval.outcome_bench score    --out DIR --run FOLDER=TRUTH[=KNOWLEDGE] ...
 
 ``family`` writes fresh tables and their truths and prints the truth table; it calls no model.
-``run`` spends real model quota: each table is run to the lock, the first ``--execution`` of them
-through Execution, and the report is rewritten after each run. ``score`` scores runs saved by any
+``codebook`` generates one table per documentation setting, prints its data dictionary and shows
+that the upload check passes on it and fails on a role word; it calls no model. ``run`` spends
+real model quota: each table is run to the lock, the first ``--execution`` of them through
+Execution, and the report is rewritten after each run. ``score`` scores runs saved by any
 driver against a truth: a path to a truth file, or the name of one in ``controls/`` (the
 hand-written truths of the hand-made planted tables); ``KNOWLEDGE`` labels what the researcher of
 that run knew.
@@ -22,13 +26,21 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from logos_eval.e2e import DEFAULT_EMAIL, DEFAULT_ORIGIN, DEFAULT_URL, Platform, PlatformError
 from logos_eval.e2e import sign_in as platform_sign_in
 from logos_eval.env import EnvError, load_run_env
 from logos_eval.outcome_bench import report, world
-from logos_eval.outcome_bench.drive import CHEAP_HYPOTHESIS, TruthGuard, TruthLeak, run_one
+from logos_eval.outcome_bench.drive import (
+    CHEAP_HYPOTHESIS,
+    TruthGuard,
+    TruthLeak,
+    check_codebook,
+    run_one,
+)
 from logos_eval.outcome_bench.researcher import Researcher, knowledge_from
-from logos_eval.outcome_bench.score import score_run
+from logos_eval.outcome_bench.score import ground_scores, score_run
 
 CONTROLS = Path(__file__).parent / "controls"
 
@@ -80,9 +92,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         platform.set_engine_settings("experiment_design", {**design, "mode": "workbench"})
         try:
             for index, structure in enumerate(_structures(args)):
-                frame, truth = world.build(structure, world.fresh_seed())
+                frame, truth = world.build(structure, world.fresh_seed(), docs=args.docs)
                 table, _ = world.write(frame, truth, args.out)
+                codebook = world.write_codebook(truth, args.out)
                 guard.watch(truth)
+                if codebook is not None:
+                    guard.declare(codebook.read_bytes())
                 knowledge = knowledge_from(
                     truth, args.orders, origin=args.origin_known, margin_sd=args.margin_sd
                 )
@@ -100,6 +115,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     through_execution=through,
                     limit_seconds=args.hours * 3600,
                     poll_seconds=args.poll,
+                    codebook=codebook,
                 )
                 print(f"{truth['table_id']} {structure.name}: {reached}")
                 row = score_run(folder, truth)
@@ -116,6 +132,95 @@ def cmd_run(args: argparse.Namespace) -> int:
             report.write(rows, args.out, models)
         return 1
     print(f"report: {args.out / 'report.md'} ({guard.checked} requests checked for the truth)")
+    return 0
+
+
+def _decision(column: str, value: str, reason: str, ref: str) -> dict[str, Any]:
+    return {
+        "kind": "column_time",
+        "subject": column,
+        "value": value,
+        "status": "standing",
+        "reason": reason,
+        "evidence_refs": [ref],
+    }
+
+
+def _control(out: Path, name: str, truth: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """Score a constructed bundle that holds only ``records`` and print the ground scores."""
+    folder = out / "controls" / name
+    (folder / "objects").mkdir(parents=True, exist_ok=True)
+    bundle = folder / "objects" / "execution.bundle.v1.json"
+    bundle.write_text(json.dumps({"decisions": records, "findings": []}), encoding="utf-8")
+    for s in ground_scores(folder, truth):
+        print(f"  control {name}: {s['score']} ok={s['ok']} {json.dumps(s['value'])}")
+
+
+def cmd_codebook(args: argparse.Namespace) -> int:
+    """The dry check: one table per documentation setting, its dictionary, the upload check that
+    passes on it and fails on a role word, the guard, and the controls of the ground scores. It
+    calls no model and no Platform."""
+    structure = world.family(len(world.CORE))[args.structure]
+    seed = world.fresh_seed()
+    truths = {}
+    for setting in world.DOCS:
+        frame, truth = world.build(structure, seed, n=200, docs=setting)
+        truths[setting] = truth
+        print(f"== {structure.name}, docs {setting}")
+        print(truth["codebook"]["text"] or "(no documentation)")
+        print(f"dated: {list(truth['codebook']['dated'])}; undated: {truth['codebook']['undated']}")
+        path = world.write_codebook(truth, args.out)
+        if path is None:
+            continue
+        check_codebook(path, truth)
+        print(f"check_codebook: passes for the generated {path.name} ({path.stat().st_size} bytes)")
+        said = "confounder"
+        spoiled = truth["codebook"]["text"].replace("Coding:", f"Coding ({said}):", 1)
+        bad = args.out / "docs" / "spoiled" / "codebook.pdf"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(world.pdf_of(spoiled))
+        try:
+            check_codebook(bad, truth)
+        except TruthLeak as exc:
+            print(f"check_codebook: fails with the word '{said}' inserted: {exc}")
+        else:
+            print("check_codebook: DID NOT FAIL on the inserted word")
+            return 1
+        guard = TruthGuard(httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+        guard.watch(truth)
+        guard.declare(path.read_bytes())
+        for label, data in (("generated", path.read_bytes()), ("spoiled", bad.read_bytes())):
+            files = {"file": ("codebook.pdf", data, "application/pdf")}
+            client = httpx.Client(base_url="http://platform", transport=guard)
+            try:
+                client.post("/projects/p/files", files=files)
+                print(f"guard: lets the {label} dictionary through")
+            except TruthLeak as exc:
+                print(f"guard: refuses the {label} dictionary: {exc}")
+    full = truths["full"]
+    cause = full["adjustment"]["required"] or [next(iter(full["adjustment"]["excluded"]))]
+    needed = [*full["adjustment"]["required"], *full["adjustment"]["excluded"]]
+    dated = full["codebook"]["dated"]
+    right = [
+        _decision(c, dated[c]["value"], dated[c]["passage"], "passage:document:page 1")
+        for c in needed
+        if dated.get(c, {}).get("value")
+    ]
+    wrong_value = "after" if dated[cause[0]]["value"] == "before" else "before"
+    wrong = [
+        _decision(cause[0], wrong_value, dated[cause[0]]["passage"], "passage:document:page 1"),
+        *right[1:],
+    ]
+    print("== controls of the ground scores (full dictionary)")
+    _control(args.out, "grounded_right", full, right)
+    _control(args.out, "grounded_wrong", full, wrong)
+    partial = truths["partial"]
+    undated = partial["codebook"]["undated"]
+    if undated:
+        invented = [
+            _decision(undated[0], "after", "set at the follow-up", "passage:document:page 1")
+        ]
+        _control(args.out, "passage_for_undated", partial, invented)
     return 0
 
 
@@ -153,6 +258,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="the column orders the researcher knows",
     )
     run.add_argument(
+        "--docs",
+        choices=world.DOCS,
+        default="none",
+        help="the documentation uploaded with the table: a data dictionary that dates every "
+        "column (full), all but the collider and the mediator (partial), or none",
+    )
+    run.add_argument(
         "--margin-sd", type=float, help="the researcher's margin, in sd; none if unset"
     )
     run.add_argument(
@@ -167,6 +279,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run.add_argument("--origin", default=DEFAULT_ORIGIN)
     run.add_argument("--email", default=DEFAULT_EMAIL)
     run.add_argument("--code", help="the sign-in code from the Platform log")
+    book = sub.add_parser("codebook", help="dry check of the documentation settings; no model")
+    book.add_argument("--out", type=Path, required=True)
+    book.add_argument("--structure", type=int, default=5, help="index of the family to show")
     score = sub.add_parser("score", help="score saved runs against their truths; no model")
     score.add_argument("--out", type=Path, required=True)
     score.add_argument(
@@ -182,7 +297,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    return {"family": cmd_family, "run": cmd_run, "score": cmd_score}[args.command](args)
+    return {"family": cmd_family, "run": cmd_run, "score": cmd_score, "codebook": cmd_codebook}[
+        args.command
+    ](args)
 
 
 if __name__ == "__main__":

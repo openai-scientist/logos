@@ -222,6 +222,15 @@ class Platform:
             )
         return envelope["meta"]["upload"]["version_id"]
 
+    def upload_file(self, project_id: str, path: Path) -> str:
+        """The id of the project file (a PDF that documents the dataset)."""
+        with path.open("rb") as handle:
+            return self.data(
+                "POST",
+                f"/projects/{project_id}/files",
+                files={"file": (path.name, handle, "application/pdf")},
+            )["id"]
+
     def start_run(
         self,
         project_id: str,
@@ -231,6 +240,7 @@ class Platform:
         validation_version_id: str | None = None,
         mode: str = "light",
         pipeline: str = FULL_PIPELINE,
+        documentation_file_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         body = {
             "pipeline": pipeline,
@@ -240,6 +250,8 @@ class Platform:
             "domains": domains,
             "interaction_mode": mode,
         }
+        if documentation_file_ids:
+            body["documentation_file_ids"] = documentation_file_ids
         if validation_version_id is not None:
             body["validation_dataset_version_id"] = validation_version_id
         return self.data("POST", f"/projects/{project_id}/runs", json=body)
@@ -773,6 +785,7 @@ def start(
     tag: str,
     validation_path: Path | None = None,
     project_id: str | None = None,
+    documentation: Path | None = None,
 ) -> None:
     """Start a run: in a new project, or with ``project_id`` in an existing one, so the run reads
     what the earlier runs of that project recorded."""
@@ -793,6 +806,7 @@ def start(
         validation_id,
         config.mode,
         config.pipeline,
+        [platform.upload_file(record.project_id, documentation)] if documentation else None,
     )
     if run.get("pipeline_key") != config.pipeline:
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
