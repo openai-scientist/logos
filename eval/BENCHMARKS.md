@@ -153,3 +153,37 @@ What this entry shows.
   influence both … and …"), so the answer the first screen leads with is wrong in two of
   three.
 - The burden did not move.
+
+### Series 4: the run is given a data dictionary
+
+First entry: structures 0, 1, 2 and 12 through Execution, fresh seeds, `--docs full` (every
+column's entry says when and by whom it is recorded); the researcher knows no column order.
+Code at `815d1af1`, scorer `ba5dd1adc3ec8ec1`, models: stage `cx/gpt-6-luna`, review
+`cx/gpt-5.6-luna-review`. Four runs: a count.
+
+| Score | Result |
+| --- | --- |
+| Measure and role, pair, rows, exposure form | 4 of 4 |
+| Hypothesis agent named the true common cause | 4 of 4 |
+| A needed column dated from the dictionary, right, citing its passage (`ground_found`) | 0 of 4 |
+| An order in force that is wrong or cites a passage the dictionary lacks (`ground_false`) | 0 in 4 runs |
+| One answer stated and it covers the truth (`single_answer_right`) | 0 of 4 |
+| One answer stated and it misses the truth (`single_answer_wrong`) | 0 in 4 runs |
+| The true order of each column selects a locked answer that covers the truth | 4 of 4 |
+| The answer under the agent's expectation covers the truth | 3 of 3 (one run: no such set of replies) |
+| Role the stated parts derive, over truth columns | right 3, wrong 2, cannot tell 3 |
+| Main program's adjustment set right; main estimate covers the truth | 0 of 4; 0 of 4 |
+| Claim strength graded right | 1 of 4 (the other three: "under", a conditional claim) |
+| Questions to the researcher | 12 to 15 per run |
+| Longest question | 7,043 to 11,822 characters |
+
+What this entry shows.
+- The dictionary was not used. No column was dated from it in any run: every order is the
+  agent's proposal with no evidence. The first reading of the columns is shown no
+  documentation, and nothing leads the agent to attach a passage later. The route on which an
+  order stands without the researcher exists in code and was taken 0 times in 4.
+- The role parts help where they are stated: no collider was derived a common cause (one reads
+  "cannot tell", three were given no role), and the answer the first screen leads with covers the truth in 3 of 3. Two
+  columns that cause nothing were derived common causes.
+- No independent second reading disagreed on any truth column in any run.
+- The burden did not move.
