@@ -1,7 +1,7 @@
 """Store the computation capabilities reported by local runners.
 
-Revision ID: 20261113_0070
-Revises: 20261111_0069
+Revision ID: 20261117_0072
+Revises: 20261117_0071
 Create Date: 2026-11-13
 """
 
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261113_0070"
-down_revision = "20261111_0069"
+revision = "20261117_0072"
+down_revision = "20261117_0071"
 branch_labels = None
 depends_on = None
 

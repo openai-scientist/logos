@@ -1,7 +1,7 @@
 """Remove the retired Local Node pairing-code table.
 
-Revision ID: 20261117_0072
-Revises: 20261113_0071
+Revision ID: 20261117_0074
+Revises: 20261117_0073
 Create Date: 2026-11-17
 """
 
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261117_0072"
-down_revision = "20261113_0071"
+revision = "20261117_0074"
+down_revision = "20261117_0073"
 branch_labels = None
 depends_on = None
 

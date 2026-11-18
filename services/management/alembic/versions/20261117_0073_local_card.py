@@ -1,7 +1,7 @@
 """Store verified data cards of local dataset versions.
 
-Revision ID: 20261113_0071
-Revises: 20261113_0070
+Revision ID: 20261117_0073
+Revises: 20261117_0072
 Create Date: 2026-11-13
 """
 
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261113_0071"
-down_revision = "20261113_0070"
+revision = "20261117_0073"
+down_revision = "20261117_0072"
 branch_labels = None
 depends_on = None
 

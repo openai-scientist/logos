@@ -1,7 +1,7 @@
 """Local Node pairing codes, node keys, signed releases and release review.
 
-Revision ID: 20261111_0068
-Revises: 20261109_0067
+Revision ID: 20261117_0070
+Revises: 20261111_0069
 Create Date: 2026-11-11
 """
 
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261111_0068"
-down_revision = "20261109_0067"
+revision = "20261117_0070"
+down_revision = "20261111_0069"
 branch_labels = None
 depends_on = None
 
