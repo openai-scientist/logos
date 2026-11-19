@@ -1,7 +1,7 @@
 """Export the Platform's HTTP API (OpenAPI) for the frontend to diff after a wire change.
 
-Writes `services/management/contract/openapi/platform-openapi.json`. With `--check`, exits 1 when the
-file differs from the API the code serves now.
+Writes `services/management/contract/openapi/platform-openapi.json`. With `--check`, exits 1
+when the file differs from the API the code serves now.
 """
 
 import argparse
