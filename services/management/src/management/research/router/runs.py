@@ -16,6 +16,7 @@ from management.access.service import (
     require_project_access,
 )
 from management.audit.service import record_audit
+from management.configuration.store import head, snapshot_of
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
@@ -30,7 +31,9 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.projects.models import ProjectFile
+from management.projects.settings_service import get_snapshot
 from management.research import gateway
+from management.research.admission import resolve
 from management.research.case import new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
@@ -63,6 +66,7 @@ from management.research.run_event_stream import RunEventHub, event_item, run_ev
 from management.research.sample_input import sample_artifacts, sample_case, starts_from_results
 from management.research.schemas.runs import (
     RUN_ERRORS,
+    ConfigSnapshotItem,
     GateAnswer,
     RunCreate,
     RunEventItem,
@@ -205,9 +209,17 @@ async def create_run(
     await ensure_can_start_run(db, principal.user.id)
 
     platform = await load_platform_settings(db)
-    budget = (
-        body.token_budget if body.token_budget is not None else platform.run_default_token_budget
-    )
+    # Without a budget of its own the run takes the one its project saved, under the Platform's
+    # ceiling; a project that saved none takes the Platform's default.
+    sections, _ = resolve(platform, (await get_snapshot(db, project_id)).sections)
+    saved = await head(db, "project", str(project_id))
+    budget = body.token_budget
+    if budget is None:
+        budget = (
+            sections["runs"]["token_budget"]
+            if saved and "token_budget" in saved.values.get("runs", {})
+            else platform.run_default_token_budget
+        )
     if not 0 < budget <= platform.run_max_token_budget:
         raise APIError(
             422,
@@ -391,6 +403,36 @@ async def get_run_route(
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id)
     return ok(await _item(db, await get_run(db, project_id, run_id), request.app.state))
+
+
+@router.get(
+    "/{run_id}/config-snapshot",
+    response_model=ApiResponse[ConfigSnapshotItem],
+    summary="Get the configuration a run was admitted with",
+    responses={404: RUN_ERRORS[404]},
+)
+async def get_config_snapshot(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[ConfigSnapshotItem]:
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    snapshot = await snapshot_of(db, run.id)
+    if snapshot is None:
+        raise APIError(404, "NOT_FOUND", "This run was admitted before snapshots were kept")
+    return ok(
+        ConfigSnapshotItem(
+            id=str(snapshot.id),
+            run_id=str(run.id),
+            versions=snapshot.versions,
+            values=snapshot.values,
+            capped=snapshot.capped,
+            digest=snapshot.digest,
+            created_at=snapshot.created_at,
+        )
+    )
 
 
 @router.get(

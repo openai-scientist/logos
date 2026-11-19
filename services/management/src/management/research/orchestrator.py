@@ -58,8 +58,8 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
-from management.projects.settings_service import effective_section
 from management.research import gateway
+from management.research.admission import admit, run_settings
 from management.research.case import (
     connection_provenance,
     explores_dataset,
@@ -292,6 +292,7 @@ async def start_research_run(
     )
     db.add(run)
     await db.flush()
+    await admit(db, run)
     if sample_input:
         await attach_sample(db, app_state, run)
         # The results come with the charter of the run that produced them: none is asked for.
@@ -1317,6 +1318,7 @@ async def start_manuscript_run(
     )
     db.add(run)
     await db.flush()
+    await admit(db, run)
     origin = {
         "origin": PACKAGE_ORIGIN,
         "source_run_id": str(source.id),
@@ -2070,14 +2072,15 @@ async def send_back(
     config, _, pipeline = _pipeline_config(app_state, run, stage_run.stage_key)
     if target_stage_key not in {*config.loop_back_to, stage_run.stage_key}:
         raise APIError(422, "LOOP_BACK_NOT_DECLARED", "Stage cannot loop back to that stage")
-    if run.iteration >= (await load_platform_settings(db)).max_iterations:
+    admitted, _ = await run_settings(db, run.id, run.project_id)
+    if run.iteration >= admitted.max_iterations:
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     # A send-back out of a stage that published evidence records starts a new evidence round.
     # A refine of that stage itself does not.
     starts_round = target_stage_key != stage_run.stage_key and await has_evidence_records(
         db, stage_run
     )
-    if starts_round and run.round >= (await load_platform_settings(db)).max_rounds:
+    if starts_round and run.round >= admitted.max_rounds:
         raise APIError(
             409,
             "MAX_ROUNDS_REACHED",
@@ -2460,7 +2463,7 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
     on where it waits; its stage gets the tokens the run has left now."""
     if run.pipeline_key is None or not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
-    max_budget = (await load_platform_settings(db)).run_max_token_budget
+    max_budget = (await run_settings(db, run.id, run.project_id))[0].run_max_token_budget
     await ensure_token_limits(db, run.created_by_user_id)
     floor = max(run.token_budget, run.tokens_used)
     if token_budget <= floor or token_budget > max_budget:
@@ -2863,13 +2866,14 @@ async def enforce_stage_limits(app_state) -> None:
         )
         limits: dict = {}
         for stage_id, run_id, engine_key, engine_run_id, created_at, asked_at, project_id in rows:
-            if project_id not in limits:
-                limits[project_id] = (await effective_section(db, project_id, "runs"))[
+            # The stage limit the run was admitted with, not the one set since.
+            if run_id not in limits:
+                limits[run_id] = (await run_settings(db, run_id, project_id))[1]["runs"][
                     "stage_limit"
                 ]
-            if limits[project_id] == "none":
+            if limits[run_id] == "none":
                 continue
-            minutes = int(limits[project_id])
+            minutes = int(limits[run_id])
             candidate = (stage_id, run_id, engine_key, engine_run_id, minutes)
             if asked_at is not None:
                 grace = timedelta(seconds=platform.stage_finish_grace_seconds)

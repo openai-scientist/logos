@@ -610,6 +610,33 @@
         "title": "ApiResponse[CommentItem]",
         "type": "object"
       },
+      "ApiResponse_ConfigSnapshotItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConfigSnapshotItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ConfigSnapshotItem]",
+        "type": "object"
+      },
       "ApiResponse_ConnectionItem_": {
         "properties": {
           "data": {
@@ -4106,6 +4133,60 @@
           "to"
         ],
         "title": "ComparisonWindow",
+        "type": "object"
+      },
+      "ConfigSnapshotItem": {
+        "description": "The effective configuration a run was admitted with; it never changes afterwards.",
+        "properties": {
+          "capped": {
+            "additionalProperties": true,
+            "description": "Project fields the Platform ceiling lowered, keyed `<section>.<field>`: `{set, ceiling}`.",
+            "title": "Capped",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "digest": {
+            "description": "sha256 of `values`.",
+            "title": "Digest",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": true,
+            "description": "`platform`: the Platform settings; `project`: the project's settings sections with the Platform ceilings applied.",
+            "title": "Values",
+            "type": "object"
+          },
+          "versions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Configuration version in force per scope (`platform`, `project`); 0 means the defaults.",
+            "title": "Versions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "versions",
+          "values",
+          "capped",
+          "digest",
+          "created_at"
+        ],
+        "title": "ConfigSnapshotItem",
         "type": "object"
       },
       "ConnectionItem": {
@@ -28281,6 +28362,69 @@
         "summary": "Edit your own comment",
         "tags": [
           "comments"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/config-snapshot": {
+      "get": {
+        "operationId": "get_config_snapshot_api_v1_projects__project_id__runs__run_id__config_snapshot_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigSnapshotItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get the configuration a run was admitted with",
+        "tags": [
+          "runs"
         ]
       }
     },

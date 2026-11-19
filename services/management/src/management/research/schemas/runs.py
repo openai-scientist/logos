@@ -145,6 +145,27 @@ class Quality(BaseModel):
     )
 
 
+class ConfigSnapshotItem(BaseModel):
+    """The effective configuration a run was admitted with; it never changes afterwards."""
+
+    id: str
+    run_id: str
+    versions: dict[str, int] = Field(
+        description="Configuration version in force per scope (`platform`, `project`); 0 means "
+        "the defaults."
+    )
+    values: dict[str, Any] = Field(
+        description="`platform`: the Platform settings; `project`: the project's settings "
+        "sections with the Platform ceilings applied."
+    )
+    capped: dict[str, Any] = Field(
+        description="Project fields the Platform ceiling lowered, keyed `<section>.<field>`: "
+        "`{set, ceiling}`."
+    )
+    digest: str = Field(description="sha256 of `values`.")
+    created_at: datetime
+
+
 class CurrentStage(BaseModel):
     stage_run_id: str
     stage_key: str
