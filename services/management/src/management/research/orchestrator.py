@@ -99,6 +99,7 @@ from management.research.jobs.prior_unseals import (
 from management.research.jobs.stage_models import stage_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
+    FINISHED_RUN_STATUSES,
     ResearchRun,
     RunArtifact,
     RunEvent,
@@ -448,6 +449,14 @@ async def build_resume_request(db, app_state, stage, *, run, token_budget=None) 
 
     The stage holds what the engine is given, which may be less than the run has left when the
     project or the Platform has fewer tokens free; with none free it raises 409."""
+    if not await _data_still_allowed(db, run):
+        raise APIError(
+            403,
+            "DATA_USE_DENIED",
+            "This run's dataset may be used only under a data-use grant in force, and there is "
+            "none now. A Project Manager can approve a new grant; then resume the run.",
+            reason="M04.NO_ACTIVE_GRANT",
+        )
     caps = await engine_capabilities(app_state, stage.engine_key)
     models, integrations = await _engine_keys(db, app_state, caps)
     left = tokens_left(run) if token_budget is None else token_budget
@@ -458,6 +467,75 @@ async def build_resume_request(db, app_state, stage, *, run, token_budget=None) 
     return RunResumeRequest(
         models=models, integrations=integrations, token_budget=left if left > 0 else None
     )
+
+
+async def live_runs(db, *, project_id=None, dataset_id=None) -> list:
+    """Runs whose current stage is on an engine now, optionally of one project or one dataset."""
+    query = select(ResearchRun.id).where(
+        ResearchRun.status.not_in((*FINISHED_RUN_STATUSES, "paused"))
+    )
+    if project_id is not None:
+        query = query.where(ResearchRun.project_id == project_id)
+    if dataset_id is not None:
+        versions = select(DatasetVersion.id).where(DatasetVersion.dataset_id == dataset_id)
+        query = query.where(
+            or_(
+                ResearchRun.dataset_version_id.in_(versions),
+                ResearchRun.validation_dataset_version_id.in_(versions),
+            )
+        )
+    return list(await db.scalars(query))
+
+
+async def pause_for_withdrawal(app_state, run_ids, code: str, message: str) -> int:
+    """Pause each live run because something it runs on was withdrawn (a model key revoked, a
+    data-use grant revoked). Pausing keeps the stage as it is, so the researcher decides what
+    follows; a resume is refused until the key or the grant is in force again. Returns how many
+    runs were paused. Each run is its own transaction: one failure does not keep the others."""
+    paused = 0
+    for run_id in run_ids:
+        async with app_state.session_factory() as db:
+            app_state.notification_hub.bind(db)
+            app_state.run_event_hub.bind(db)
+            run = await _relock(db, ResearchRun, run_id)
+            if run is None or run.status in (*FINISHED_RUN_STATUSES, "paused"):
+                continue
+            stage = await current_stage(db, run)
+            if stage is None or stage.status not in {"PENDING", "RUNNING"}:
+                continue
+            if code == "DATA_USE_DENIED" and await _data_still_allowed(db, run):
+                continue  # another grant still covers it
+            run.status = "paused"
+            append_run_event(db, run, None, "run.status", {"status": "paused"}, actor="system")
+            append_run_event(
+                db,
+                run,
+                stage,
+                "attention.required",
+                {
+                    "stage_run_id": str(stage.id),
+                    "kind": "paused_by_platform",
+                    "reason": code,
+                    "message": message,
+                },
+            )
+            await notify_project_members(
+                db,
+                run.project_id,
+                "run_awaiting_review",
+                run_id=run.id,
+                roles=(ProjectRole.MANAGER, ProjectRole.RESEARCHER),
+            )
+            engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
+            await db.commit()
+            paused += 1
+        if not engine_run_id:
+            continue
+        try:
+            await gateway.pause(app_state, engine_key, engine_run_id)
+        except Exception:  # noqa: BLE001 - the run is paused here; a resume is refused anyway
+            logger.warning("Engine run %s could not be paused", engine_run_id, exc_info=True)
+    return paused
 
 
 async def _data_still_allowed(db, run: ResearchRun) -> bool:

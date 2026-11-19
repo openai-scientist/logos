@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.research.jobs import envelope, scan_rules, service
@@ -51,6 +52,7 @@ async def submit(
         raise APIError(403, "SCAN_NOT_ALLOWED", why)
     # The level of disclosure comes from the dataset version, never from the engine's body.
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
+    await ensure_data_use(db, run.project_id, version.dataset_id)
     body = body.model_copy(update={"disclosure": version.disclosure})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=body)
     await db.flush()

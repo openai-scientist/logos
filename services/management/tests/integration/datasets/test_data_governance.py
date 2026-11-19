@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+from management.research.withdrawals import apply_withdrawals
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code
@@ -52,6 +53,15 @@ async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_fo
             f"{base}/data-use-grants/{grant['id']}/revoke", headers=pm_headers
         )
         assert revoke.json()["data"]["state"] == "revoked"
+        # The run already on an engine is paused, with the reason named, and cannot resume.
+        assert await apply_withdrawals(harness.app.state) == 1
+        run_url = f"{base}/runs/{started.json()['data']['id']}"
+        assert (await res_client.get(run_url)).json()["data"]["status"] == "paused"
+        events = (await res_client.get(f"{run_url}/events")).json()["data"]
+        told = [e["payload"] for e in events if e["type"] == "attention.required"]
+        assert (told[-1]["kind"], told[-1]["reason"]) == ("paused_by_platform", "DATA_USE_DENIED")
+        resumed = await res_client.post(f"{run_url}/resume", headers=res_headers)
+        assert code(resumed) == (403, "DATA_USE_DENIED")
         again = await start_run(
             res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
         )

@@ -101,6 +101,7 @@ from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
+from management.research.withdrawals import withdrawals_forever
 from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
@@ -240,6 +241,7 @@ def create_app(
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))
+        withdrawals = asyncio.create_task(withdrawals_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         try:
@@ -248,6 +250,7 @@ def create_app(
             audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
+            withdrawals.cancel()
             set_sink(None)
             await alert_webhook.drain()
             try:
