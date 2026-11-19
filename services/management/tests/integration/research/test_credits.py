@@ -27,6 +27,13 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
         )
         assert asked.json()["data"]["cap"] is None
         request_id = asked.json()["data"]["allocations"][0]["approval_request_id"]
+        # Lowering takes effect at once, so only a Project Manager may do it.
+        lowered = await res_client.post(
+            f"{account}/allocations",
+            json={"amount": -1},
+            headers=mutation_headers(res["csrf_token"]),
+        )
+        assert lowered.status_code == 403, lowered.text
         approvals = (await pm_client.get(f"{PROJECTS}/{project['id']}/approvals")).json()["data"]
         digest = next(a["subject_digest"] for a in approvals if a["id"] == request_id)
         vote = await pm_client.post(

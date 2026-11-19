@@ -124,7 +124,11 @@ async def allocate(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AccountOut]:
     await lock_project_scope(db, project_id)
-    await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    # A raise waits for another person's approval; a lowering takes effect at once, so it is
+    # the Project Manager's alone.
+    await require_project_access(
+        db, principal, project_id, contribute=True, manage=body.amount < 0, lock=True
+    )
     if body.amount == 0:
         raise APIError(422, "VALIDATION_FAILED", "Give a non-zero amount")
     row_id, approval_id = uuid4(), None
