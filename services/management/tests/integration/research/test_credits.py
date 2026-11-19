@@ -34,6 +34,11 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
             headers=mutation_headers(res["csrf_token"]),
         )
         assert lowered.status_code == 403, lowered.text
+        # Nothing is approved yet, so there is no cap to lower.
+        no_cap = await pm_client.post(
+            f"{account}/allocations", json={"amount": -1}, headers=pm_headers
+        )
+        assert (no_cap.status_code, no_cap.json()["error"]["reason"]) == (409, "M10.NO_CAP")
         approvals = (await pm_client.get(f"{PROJECTS}/{project['id']}/approvals")).json()["data"]
         digest = next(a["subject_digest"] for a in approvals if a["id"] == request_id)
         vote = await pm_client.post(
@@ -63,3 +68,7 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
             f"{account}/allocations", json={"amount": -100}, headers=pm_headers
         )
         assert lowered.json()["data"]["cap"] == 900
+        below = await pm_client.post(
+            f"{account}/allocations", json={"amount": -901}, headers=pm_headers
+        )
+        assert (below.status_code, below.json()["error"]["reason"]) == (422, "M10.CAP_BELOW_ZERO")

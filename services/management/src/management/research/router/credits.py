@@ -131,6 +131,19 @@ async def allocate(
     )
     if body.amount == 0:
         raise APIError(422, "VALIDATION_FAILED", "Give a non-zero amount")
+    if body.amount < 0:
+        cap = await credits.cap(db, project_id)
+        if cap is None:
+            raise APIError(
+                409, "INVALID_STATE", "The project has no cap to lower", reason="M10.NO_CAP"
+            )
+        if cap + body.amount < 0:
+            raise APIError(
+                422,
+                "VALIDATION_FAILED",
+                f"The cap is {cap} credits: it can be lowered by at most that",
+                reason="M10.CAP_BELOW_ZERO",
+            )
     row_id, approval_id = uuid4(), None
     if body.amount > 0:
         approval = await request_approval(
