@@ -826,6 +826,33 @@
         "title": "ApiResponse[GooglePickerCredentials]",
         "type": "object"
       },
+      "ApiResponse_GrantItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GrantItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[GrantItem]",
+        "type": "object"
+      },
       "ApiResponse_HealthStatus_": {
         "properties": {
           "data": {
@@ -1013,6 +1040,33 @@
           "meta"
         ],
         "title": "ApiResponse[LogEventDetail]",
+        "type": "object"
+      },
+      "ApiResponse_ManifestItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ManifestItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ManifestItem]",
         "type": "object"
       },
       "ApiResponse_ManuscriptStarted_": {
@@ -2109,6 +2163,37 @@
         "title": "ApiResponse[list[DeliveryItem]]",
         "type": "object"
       },
+      "ApiResponse_list_GrantItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/GrantItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[GrantItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_IntegrationItem__": {
         "properties": {
           "data": {
@@ -2200,6 +2285,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[LogEventOut]]",
+        "type": "object"
+      },
+      "ApiResponse_list_ManifestItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ManifestItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ManifestItem]]",
         "type": "object"
       },
       "ApiResponse_list_MonitoringServiceOut__": {
@@ -7504,6 +7620,99 @@
         "title": "GoogleSheetsConfig",
         "type": "object"
       },
+      "GrantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "recipient_user_id": {
+            "format": "uuid",
+            "title": "Recipient User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient_user_id",
+          "expires_at"
+        ],
+        "title": "GrantIn",
+        "type": "object"
+      },
+      "GrantItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "downloads": {
+            "title": "Downloads",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_download_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Download At"
+          },
+          "manifest_id": {
+            "title": "Manifest Id",
+            "type": "string"
+          },
+          "recipient_user_id": {
+            "title": "Recipient User Id",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "state": {
+            "description": "`active`, `revoked` or `expired`.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "manifest_id",
+          "recipient_user_id",
+          "state",
+          "expires_at",
+          "created_at",
+          "revoked_at",
+          "downloads",
+          "last_download_at"
+        ],
+        "title": "GrantItem",
+        "type": "object"
+      },
       "HealthStatus": {
         "properties": {
           "status": {
@@ -9102,6 +9311,120 @@
           "route"
         ],
         "title": "LogEventOut",
+        "type": "object"
+      },
+      "ManifestIn": {
+        "additionalProperties": false,
+        "properties": {
+          "package_hash": {
+            "description": "The `package_hash` of the package you read.",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Package Hash",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Members that may leave.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Paths",
+            "type": "array"
+          },
+          "purpose": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "package_hash",
+          "paths",
+          "purpose"
+        ],
+        "title": "ManifestIn",
+        "type": "object"
+      },
+      "ManifestItem": {
+        "properties": {
+          "approval_request_id": {
+            "title": "Approval Request Id",
+            "type": "string"
+          },
+          "assets": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Assets",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_user_id": {
+            "title": "Created By User Id",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "excluded": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Excluded",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "package_hash": {
+            "title": "Package Hash",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "state": {
+            "description": "`in_review` until the data_release approval closes, then `approved`, `rejected`, `withdrawn` or `superseded`.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "package_hash",
+          "assets",
+          "excluded",
+          "purpose",
+          "digest",
+          "state",
+          "approval_request_id",
+          "created_by_user_id",
+          "created_at"
+        ],
+        "title": "ManifestItem",
         "type": "object"
       },
       "ManuscriptIn": {
@@ -26784,6 +27107,277 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/releases": {
+      "get": {
+        "operationId": "list_manifests_api_v1_projects__project_id__releases_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ManifestItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List the project's release manifests",
+        "tags": [
+          "releases"
+        ]
+      },
+      "post": {
+        "operationId": "create_manifest_api_v1_projects__project_id__releases_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManifestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ManifestItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Propose which members of a run's package may leave the project",
+        "tags": [
+          "releases"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/releases/{manifest_id}/grants": {
+      "get": {
+        "operationId": "list_grants_api_v1_projects__project_id__releases__manifest_id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "manifest_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Manifest Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_GrantItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List the shares of a manifest",
+        "tags": [
+          "releases"
+        ]
+      },
+      "post": {
+        "operationId": "create_grant_api_v1_projects__project_id__releases__manifest_id__grants_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "manifest_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Manifest Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_GrantItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Share an approved manifest with one signed-in person until a date",
+        "tags": [
+          "releases"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/releases/{manifest_id}/grants/{grant_id}/revoke": {
+      "post": {
+        "operationId": "revoke_grant_api_v1_projects__project_id__releases__manifest_id__grants__grant_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "manifest_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Manifest Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_GrantItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Revoke a share; the next download is refused",
+        "tags": [
+          "releases"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/reopen": {
       "post": {
         "description": "Project Manager only. The status goes back to what the project's data shows.",
@@ -31171,6 +31765,82 @@
         "summary": "Make another member the project owner",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/shares": {
+      "get": {
+        "operationId": "my_shares_api_v1_shares_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_GrantItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Shares given to you, with their state",
+        "tags": [
+          "releases"
+        ]
+      }
+    },
+    "/api/v1/shares/{grant_id}/assets/{path}": {
+      "get": {
+        "operationId": "download_api_v1_shares__grant_id__assets__path__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Download one member of a manifest shared with you",
+        "tags": [
+          "releases"
         ]
       }
     },

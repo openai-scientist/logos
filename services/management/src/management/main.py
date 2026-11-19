@@ -84,6 +84,7 @@ from management.research.router.admin_models import router as admin_models_route
 from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
+from management.research.router.releases import router as releases_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
 from management.research.router.run_package import router as run_package_router
@@ -123,6 +124,7 @@ v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_package_router)
+v1_router.include_router(releases_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
 v1_router.include_router(notifications_router)

@@ -97,6 +97,7 @@ layers = [
 ignore_imports = [
     "management.** -> management.*.models",
     "management.** -> management.research.jobs.models",
+    "management.** -> management.research.release.models",
     "management.db.models_registry -> management.research.jobs.models",
 ]
 
