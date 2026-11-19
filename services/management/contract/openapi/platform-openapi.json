@@ -775,6 +775,33 @@
         "title": "ApiResponse[ApprovalItem]",
         "type": "object"
       },
+      "ApiResponse_AssignmentItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AssignmentItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[AssignmentItem]",
+        "type": "object"
+      },
       "ApiResponse_ClassificationOut_": {
         "properties": {
           "data": {
@@ -1856,6 +1883,33 @@
         "title": "ApiResponse[RunItem]",
         "type": "object"
       },
+      "ApiResponse_RunPreview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RunPreview"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[RunPreview]",
+        "type": "object"
+      },
       "ApiResponse_RunnerCreated_": {
         "properties": {
           "data": {
@@ -2294,6 +2348,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[ApprovalItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_AssignmentItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AssignmentItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[AssignmentItem]]",
         "type": "object"
       },
       "ApiResponse_list_AuditItem__": {
@@ -3608,6 +3693,119 @@
           "download_url"
         ],
         "title": "ArtifactRef",
+        "type": "object"
+      },
+      "AssignIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reviewer_user_id": {
+            "format": "uuid",
+            "title": "Reviewer User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewer_user_id"
+        ],
+        "title": "AssignIn",
+        "type": "object"
+      },
+      "AssignmentItem": {
+        "properties": {
+          "approval_request_id": {
+            "title": "Approval Request Id",
+            "type": "string"
+          },
+          "assigned_by_user_id": {
+            "title": "Assigned By User Id",
+            "type": "string"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reviewer_user_id": {
+            "title": "Reviewer User Id",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "snapshot": {
+            "additionalProperties": true,
+            "title": "Snapshot",
+            "type": "object"
+          },
+          "state": {
+            "description": "assigned, declined, withdrawn (a conflict), replaced, closed",
+            "title": "State",
+            "type": "string"
+          },
+          "subject_digest": {
+            "description": "The digest of the snapshot the review is asked on.",
+            "title": "Subject Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "run_id",
+          "reviewer_user_id",
+          "assigned_by_user_id",
+          "state",
+          "subject_digest",
+          "snapshot",
+          "approval_request_id",
+          "reason",
+          "created_at",
+          "closed_at"
+        ],
+        "title": "AssignmentItem",
         "type": "object"
       },
       "AttemptCount": {
@@ -8256,7 +8454,7 @@
                 "type": "null"
               }
             ],
-            "description": "`open_gate.digest` of the gate you answer. When the gate changed since, the answer is refused with 409 RECEIPT_STALE.",
+            "description": "`open_gate.digest` of the gate you answer. When the gate changed since, the answer is refused with 409 RECEIPT_STALE. Required for the lock of a plan (a gate whose `data` holds `records`): 422 M05.GATE_DIGEST_REQUIRED without it.",
             "title": "Gate Digest"
           },
           "option_id": {
@@ -13235,6 +13433,21 @@
         "title": "ReaderLag",
         "type": "object"
       },
+      "ReasonIn": {
+        "properties": {
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ReasonIn",
+        "type": "object"
+      },
       "ReauthorizeConnection": {
         "additionalProperties": false,
         "properties": {
@@ -15145,6 +15358,93 @@
           "updated_at"
         ],
         "title": "RunItem",
+        "type": "object"
+      },
+      "RunPreview": {
+        "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunPreviewBlock"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first check that would refuse the run, as POST .../runs would answer."
+          },
+          "ready": {
+            "description": "True when the same body sent to POST .../runs would start.",
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "run_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "exploratory or confirmatory, from the intent.",
+            "title": "Run Mode"
+          },
+          "token_budget": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The budget the run would take.",
+            "title": "Token Budget"
+          }
+        },
+        "required": [
+          "ready",
+          "blocked",
+          "token_budget",
+          "run_mode"
+        ],
+        "title": "RunPreview",
+        "type": "object"
+      },
+      "RunPreviewBlock": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "reason",
+          "message"
+        ],
+        "title": "RunPreviewBlock",
         "type": "object"
       },
       "RunnerCreate": {
@@ -30089,6 +30389,60 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/runs/preview": {
+      "post": {
+        "description": "Runs every check of POST .../runs on the same body and writes nothing.",
+        "operationId": "preview_run_api_v1_projects__project_id__runs_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RunPreview_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Check a run before starting it",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/runs/{run_id}": {
       "get": {
         "operationId": "get_run_route_api_v1_projects__project_id__runs__run_id__get",
@@ -32740,6 +33094,266 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/runs/{run_id}/review-assignments": {
+      "get": {
+        "operationId": "list_run_assignments_api_v1_projects__project_id__runs__run_id__review_assignments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_AssignmentItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Run Assignments",
+        "tags": [
+          "review"
+        ]
+      },
+      "post": {
+        "operationId": "assign_reviewer_api_v1_projects__project_id__runs__run_id__review_assignments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AssignmentItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Assign Reviewer",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/review-assignments/{assignment_id}/conflict": {
+      "post": {
+        "operationId": "declare_conflict_api_v1_projects__project_id__runs__run_id__review_assignments__assignment_id__conflict_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "assignment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Assignment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AssignmentItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Declare Conflict",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/review-assignments/{assignment_id}/decline": {
+      "post": {
+        "operationId": "decline_assignment_api_v1_projects__project_id__runs__run_id__review_assignments__assignment_id__decline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "assignment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Assignment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AssignmentItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Decline Assignment",
+        "tags": [
+          "review"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/runs/{run_id}/stages": {
       "get": {
         "operationId": "list_stages_api_v1_projects__project_id__runs__run_id__stages_get",
@@ -33922,6 +34536,38 @@
         "summary": "Make another member the project owner",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/review-assignments": {
+      "get": {
+        "description": "The snapshots you are asked to review, open ones first, in projects you still belong to.",
+        "operationId": "my_assignments_api_v1_review_assignments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_AssignmentItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "My Assignments",
+        "tags": [
+          "review"
         ]
       }
     },

@@ -30,6 +30,28 @@ async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_fo
             res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
         )
         assert code(refused) == (403, "DATA_USE_DENIED")
+        run_body = {
+            "problem": "Does study time affect exam performance?",
+            "intent": {"kind": "test", "text": "Check whether study time explains exam scores"},
+            "domains": ["education"],
+            "review_mode": "light",
+            "dataset_version_id": version["id"],
+        }
+
+        async def preview():
+            answer = await res_client.post(
+                f"{base}/runs/preview", json=run_body, headers=res_headers
+            )
+            return answer.json()["data"]
+
+        # A preview answers what the start would, and starts nothing.
+        blocked = await preview()
+        assert (blocked["ready"], blocked["blocked"]["status"], blocked["blocked"]["code"]) == (
+            False,
+            403,
+            "DATA_USE_DENIED",
+        )
+        assert (await res_client.get(f"{base}/runs")).json()["data"] == []
 
         later = (datetime.now(UTC) + timedelta(days=30)).isoformat()
         asked = await res_client.post(
@@ -45,6 +67,9 @@ async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_fo
             headers=pm_headers,
         )
         assert vote.status_code == 200, vote.text
+        ready = await preview()
+        assert (ready["ready"], ready["blocked"], ready["run_mode"]) == (True, None, "confirmatory")
+        assert (await res_client.get(f"{base}/runs")).json()["data"] == []
         started = await start_run(
             res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
         )

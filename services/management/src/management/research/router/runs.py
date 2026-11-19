@@ -1,11 +1,12 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_contract import Intent, InteractionMode, Reference
+from logos_contract import Intent, InteractionMode, Reference, ResearchCase
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,11 +32,11 @@ from management.datasets.governance import ensure_data_use
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.projects.models import ProjectFile
+from management.projects.models import Project, ProjectFile
 from management.projects.settings_service import get_snapshot
 from management.research import gateway
 from management.research.admission import resolve
-from management.research.case import new_case
+from management.research.case import CONFIRMATORY_INTENTS, new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
@@ -169,40 +170,33 @@ async def list_runs(
     )
 
 
-@router.post(
-    "",
-    response_model=ApiResponse[RunItem],
-    status_code=201,
-    summary="Start a run",
-    description=(
-        "Starts a research run from a research case on the configured engines. Answers "
-        "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
-        "the case has no problem and the intent is not explore_dataset, and 422 "
-        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
-        "validation_dataset_version_id names a second uploaded file of the project as the "
-        "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
-        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
-        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
-        "DOCUMENTATION_NOT_PDF say what to change."
-    ),
-    responses=RUN_ERRORS,
-)
-async def create_run(
-    project_id: UUID,
-    body: RunCreate,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[RunItem]:
+@dataclass(slots=True)
+class _Admission:
+    project: Project
+    case: ResearchCase
+    budget: int
+    sample_input: bool
+    cleaned_domains: list[str]
+    dataset_version: DatasetVersion | None
+    dataset: Dataset | None
+    validation_version: DatasetVersion | None
+    documentation_files: list
+
+
+async def _admit(
+    db: AsyncSession, request: Request, principal: Principal, project_id: UUID, body, *, lock: bool
+) -> _Admission:
+    """Every check a run must pass before it starts, in the order `create_run` applies them.
+    Writes nothing; the first check that fails raises its APIError."""
     settings: Settings = request.app.state.settings
-    request_id = getattr(request.state, "request_id", None)
     if not settings.engines:
         raise APIError(
             503, "ENGINE_NOT_CONFIGURED", "No research engine is configured on this server"
         )
 
-    await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    if lock:
+        await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=lock)
     ensure_writable_project(project)
     if project.status == "completed":
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
@@ -347,6 +341,95 @@ async def create_run(
                     "rows. Send a codebook table inside the .zip of the dataset instead.",
                 )
             documentation_files.append(found_file)
+    return _Admission(
+        project=project,
+        case=case,
+        budget=budget,
+        sample_input=sample_input,
+        cleaned_domains=cleaned_domains,
+        dataset_version=dataset_version,
+        dataset=dataset,
+        validation_version=validation_version,
+        documentation_files=documentation_files,
+    )
+
+
+class RunPreviewBlock(BaseModel):
+    status: int
+    code: str
+    reason: str | None
+    message: str
+
+
+class RunPreview(BaseModel):
+    ready: bool = Field(description="True when the same body sent to POST .../runs would start.")
+    blocked: RunPreviewBlock | None = Field(
+        description="The first check that would refuse the run, as POST .../runs would answer."
+    )
+    token_budget: int | None = Field(description="The budget the run would take.")
+    run_mode: str | None = Field(description="exploratory or confirmatory, from the intent.")
+
+
+@router.post(
+    "/preview",
+    response_model=ApiResponse[RunPreview],
+    summary="Check a run before starting it",
+    description="Runs every check of POST .../runs on the same body and writes nothing.",
+)
+async def preview_run(
+    project_id: UUID,
+    body: RunCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RunPreview]:
+    await require_project_access(db, principal, project_id)
+    try:
+        admitted = await _admit(db, request, principal, project_id, body, lock=False)
+    except APIError as exc:
+        await db.rollback()
+        block = RunPreviewBlock(
+            status=exc.status_code, code=exc.code, reason=exc.reason, message=exc.message
+        )
+        return ok(RunPreview(ready=False, blocked=block, token_budget=None, run_mode=None))
+    await db.rollback()
+    kind = admitted.case.intent.kind
+    mode = "confirmatory" if kind in CONFIRMATORY_INTENTS else "exploratory"
+    return ok(RunPreview(ready=True, blocked=None, token_budget=admitted.budget, run_mode=mode))
+
+
+@router.post(
+    "",
+    response_model=ApiResponse[RunItem],
+    status_code=201,
+    summary="Start a run",
+    description=(
+        "Starts a research run from a research case on the configured engines. Answers "
+        "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
+        "the case has no problem and the intent is not explore_dataset, and 422 "
+        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
+        "validation_dataset_version_id names a second uploaded file of the project as the "
+        "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
+        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
+        "DOCUMENTATION_NOT_PDF say what to change."
+    ),
+    responses=RUN_ERRORS,
+)
+async def create_run(
+    project_id: UUID,
+    body: RunCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RunItem]:
+    request_id = getattr(request.state, "request_id", None)
+    admitted = await _admit(db, request, principal, project_id, body, lock=True)
+    project, case, budget = admitted.project, admitted.case, admitted.budget
+    sample_input, cleaned_domains = admitted.sample_input, admitted.cleaned_domains
+    dataset_version, dataset = admitted.dataset_version, admitted.dataset
+    validation_version = admitted.validation_version
+    documentation_files = admitted.documentation_files
 
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
