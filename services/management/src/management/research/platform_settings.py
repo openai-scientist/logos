@@ -229,10 +229,16 @@ def drop_stale_overrides(
 
 
 async def effective_engine_settings(
-    db: AsyncSession, engine_key: str, schema: dict[str, Any]
+    db: AsyncSession,
+    engine_key: str,
+    schema: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Defaults of the engine's schema, then the admin's overrides on top.
+    """Defaults of the engine's schema, then the admin's overrides on top: ``overrides`` when
+    given (a run's admission snapshot), else those in force.
 
     An override the engine no longer declares is dropped, so it cannot fail the run."""
-    saved = drop_stale_overrides(engine_key, await engine_overrides(db, engine_key), schema)
+    if overrides is None:
+        overrides = await engine_overrides(db, engine_key)
+    saved = drop_stale_overrides(engine_key, overrides, schema)
     return {**schema_defaults(schema), **saved}

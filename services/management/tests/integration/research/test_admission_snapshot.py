@@ -1,9 +1,12 @@
 from uuid import UUID
 
 from management.projects.settings_service import patch_section
+from management.research.admission import engine_overrides_of_run
 from management.research.platform_settings import (
     PlatformSettings,
+    effective_engine_settings,
     load_platform_settings,
+    save_engine_overrides,
     save_platform_settings,
 )
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
@@ -48,6 +51,9 @@ async def test_the_platform_ceiling_wins_and_the_snapshot_stays_as_admitted(tmp_
                 )
                 await db.commit()
             await _publish_platform(harness, user_id, run_max_token_budget=40_000_000)
+            async with harness.factory() as db:
+                await save_engine_overrides(db, "hypothesis", {"rounds": 3}, user_id)
+                await db.commit()
 
             created = await client.post(
                 f"{PROJECTS}/{project['id']}/runs",
@@ -59,7 +65,12 @@ async def test_the_platform_ceiling_wins_and_the_snapshot_stays_as_admitted(tmp_
             assert run["token_budget"] == 40_000_000
             url = f"{PROJECTS}/{project['id']}/runs/{run['id']}/config-snapshot"
             admitted = (await client.get(url)).json()["data"]
-            assert admitted["versions"] == {"platform": 1, "project": 1}
+            assert admitted["versions"] == {
+                "platform": 1,
+                "project": 1,
+                "engine:hypothesis": 1,
+            }
+            assert admitted["values"]["engines"] == {"hypothesis": {"rounds": 3}}
             assert admitted["capped"] == {
                 "runs.token_budget": {"set": 50_000_000, "ceiling": 40_000_000}
             }
@@ -67,3 +78,16 @@ async def test_the_platform_ceiling_wins_and_the_snapshot_stays_as_admitted(tmp_
 
             await _publish_platform(harness, user_id, max_iterations=1)
             assert (await client.get(url)).json()["data"] == admitted
+
+            # A later engine change reaches new runs only: this run's stages keep what it admitted.
+            schema = {"type": "object", "properties": {"rounds": {"type": "integer", "default": 1}}}
+            async with harness.factory() as db:
+                await save_engine_overrides(db, "hypothesis", {"rounds": 9}, user_id)
+                await db.commit()
+                admitted_overrides = await engine_overrides_of_run(
+                    db, UUID(run["id"]), "hypothesis"
+                )
+                settings = await effective_engine_settings(
+                    db, "hypothesis", schema, admitted_overrides
+                )
+            assert settings == {"rounds": 3}

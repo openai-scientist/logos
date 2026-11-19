@@ -60,7 +60,7 @@ from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
 from management.research import credits, gateway
-from management.research.admission import admit, run_settings
+from management.research.admission import admit, engine_overrides_of_run, run_settings
 from management.research.case import (
     connection_provenance,
     explores_dataset,
@@ -589,7 +589,12 @@ async def start_stage(
     platform = await load_platform_settings(db)
     remaining = tokens_left(run)
     engine_settings = {
-        **await effective_engine_settings(db, stage.engine, caps.settings_schema),
+        **await effective_engine_settings(
+            db,
+            stage.engine,
+            caps.settings_schema,
+            await engine_overrides_of_run(db, run.id, stage.engine),
+        ),
         **stage.settings,
     }
     profile = _engine_profile(run, caps)

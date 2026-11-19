@@ -4856,7 +4856,7 @@
           },
           "values": {
             "additionalProperties": true,
-            "description": "`platform`: the Platform settings; `project`: the project's settings sections with the Platform ceilings applied.",
+            "description": "`platform`: the Platform settings; `project`: the project's settings sections with the Platform ceilings applied; `engines`: each engine's administrator overrides, which the run's stages use.",
             "title": "Values",
             "type": "object"
           },
@@ -4864,7 +4864,7 @@
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "Configuration version in force per scope (`platform`, `project`); 0 means the defaults.",
+            "description": "Configuration version in force per scope (`platform`, `project`, and `engine:<key>` for each engine an administrator configured); 0 means the defaults.",
             "title": "Versions",
             "type": "object"
           }

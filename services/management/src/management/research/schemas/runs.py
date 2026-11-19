@@ -151,12 +151,13 @@ class ConfigSnapshotItem(BaseModel):
     id: str
     run_id: str
     versions: dict[str, int] = Field(
-        description="Configuration version in force per scope (`platform`, `project`); 0 means "
-        "the defaults."
+        description="Configuration version in force per scope (`platform`, `project`, and "
+        "`engine:<key>` for each engine an administrator configured); 0 means the defaults."
     )
     values: dict[str, Any] = Field(
         description="`platform`: the Platform settings; `project`: the project's settings "
-        "sections with the Platform ceilings applied."
+        "sections with the Platform ceilings applied; `engines`: each engine's administrator "
+        "overrides, which the run's stages use."
     )
     capped: dict[str, Any] = Field(
         description="Project fields the Platform ceiling lowered, keyed `<section>.<field>`: "

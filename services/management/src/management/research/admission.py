@@ -8,10 +8,11 @@ reads its limits from its snapshot, so a later settings change does not change a
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.configuration import store
-from management.configuration.models import ConfigSnapshot
+from management.configuration.models import ConfigSnapshot, ConfigVersion
 from management.projects.settings_service import get_snapshot
 from management.research.platform_settings import (
     PlatformSettings,
@@ -39,16 +40,34 @@ def resolve(platform: PlatformSettings, sections: dict[str, dict[str, Any]]):
     return resolved, capped
 
 
+async def _engine_heads(db: AsyncSession) -> dict[str, ConfigVersion]:
+    """Each engine's overrides in force; an engine with none runs on its own defaults."""
+    heads: dict[str, ConfigVersion] = {}
+    for row in await db.scalars(select(ConfigVersion).where(ConfigVersion.scope_type == "engine")):
+        if row.scope_id not in heads or row.version > heads[row.scope_id].version:
+            heads[row.scope_id] = row
+    return heads
+
+
 async def admit(db: AsyncSession, run) -> ConfigSnapshot:
     """Take the run's snapshot. Called once, in the transaction that creates the run."""
     platform = await load_platform_settings(db)
     project = await get_snapshot(db, run.project_id)
     sections, capped = resolve(platform, project.sections)
-    values = {"platform": platform.model_dump(mode="json"), "project": sections}
+    engines = await _engine_heads(db)
+    values = {
+        "platform": platform.model_dump(mode="json"),
+        "project": sections,
+        "engines": {key: dict(row.values) for key, row in engines.items()},
+    }
     snapshot = ConfigSnapshot(
         run_id=run.id,
         project_id=run.project_id,
-        versions={"platform": await platform_version(db), "project": project.version},
+        versions={
+            "platform": await platform_version(db),
+            "project": project.version,
+            **{f"engine:{key}": row.version for key, row in engines.items()},
+        },
         values=values,
         capped=capped,
         digest=store.digest_of(values),
@@ -69,3 +88,12 @@ async def run_settings(db: AsyncSession, run_id: UUID, project_id: UUID):
         {k: v for k, v in snapshot.values["platform"].items() if k in PlatformSettings.model_fields}
     )
     return platform, snapshot.values["project"]
+
+
+async def engine_overrides_of_run(db: AsyncSession, run_id: UUID, engine_key: str):
+    """The admin's overrides for ``engine_key`` the run was admitted with; None for a run admitted
+    before engine settings were part of the snapshot (it reads the overrides in force)."""
+    snapshot = await store.snapshot_of(db, run_id)
+    if snapshot is None or "engines" not in snapshot.values:
+        return None
+    return snapshot.values["engines"].get(engine_key, {})
