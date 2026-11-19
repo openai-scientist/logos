@@ -91,7 +91,8 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
         actions = (
             await db.scalars(select(AuditEvent.action).where(AuditEvent.resource_id == pdf["id"]))
         ).all()
-    assert sorted(actions) == ["project_file.deleted", "project_file.uploaded"]
+    # The download is a delivery of the file and is audited too.
+    assert sorted(actions) == ["data.delivered", "project_file.deleted", "project_file.uploaded"]
 
 
 @pytest.mark.asyncio

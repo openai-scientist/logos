@@ -112,3 +112,15 @@ async def ensure_data_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) 
         f"This dataset is {level}: a run may use it only under an approved data-use grant.",
         reason="M04.NO_ACTIVE_GRANT",
     )
+
+
+async def ensure_versions_allowed(db: AsyncSession, project_id: UUID, version_ids) -> None:
+    """403 DATA_USE_DENIED when any dataset behind these versions may not be used now."""
+    if await versions_allowed(db, project_id, version_ids):
+        return
+    raise APIError(
+        403,
+        "DATA_USE_DENIED",
+        "The data behind these results may no longer be used: its data-use grant is not in force.",
+        reason="M04.NO_ACTIVE_GRANT",
+    )

@@ -217,6 +217,15 @@ def posture_error(intent: Intent, charter: Charter | None) -> str | None:
     )
 
 
+def run_posture(run) -> str:
+    """``exploratory`` or ``confirmatory``: the charter's posture when the PI wrote one, else
+    the intent's (only a test or a compare is confirmatory)."""
+    case = load(run)
+    if case.charter is not None:
+        return case.charter.risk_posture
+    return "confirmatory" if case.intent.kind in CONFIRMATORY_INTENTS else "exploratory"
+
+
 def profile_domain(case: ResearchCase) -> str | None:
     """The research domain engines and the PI use: the case's first domain, lower case."""
     return case.domains[0].strip().lower() if case.domains else None

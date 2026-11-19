@@ -26,7 +26,7 @@ from management.db.outbox import emit
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
-from management.research.package_build import package_now
+from management.research.package_build import ensure_labelled, package_now
 from management.research.release.models import ReleaseManifest, ShareGrant
 from management.research.service import get_run
 
@@ -147,7 +147,7 @@ async def create_manifest(
 ) -> ApiResponse[ManifestItem]:
     await require_project_access(db, principal, project_id, contribute=True)
     run = await get_run(db, project_id, body.run_id)
-    _, package, _, _ = await package_now(db, store, run)
+    objects, package, _, said = await package_now(db, store, run)
     if package["package_hash"] != body.package_hash:
         raise APIError(
             409,
@@ -161,6 +161,7 @@ async def create_manifest(
         raise APIError(
             422, "VALIDATION_FAILED", f"Not members of the package: {', '.join(unknown)}"
         )
+    ensure_labelled(objects, package, said)
     chosen = sorted(set(body.paths))
     assets = [{"path": p, "sha256": members[p]} for p in chosen]
     excluded = [{"path": p, "reason": "not chosen"} for p in sorted(set(members) - set(chosen))]
@@ -401,7 +402,7 @@ async def download(
             reason="M04.NO_ACTIVE_GRANT",
         )
     grant_key = grant.id
-    _, package, blobs, _ = await package_now(db, store, run)
+    objects, package, blobs, said = await package_now(db, store, run)
     body = blobs.get(path)
     if package["package_hash"] != manifest.package_hash or body is None:
         raise APIError(
@@ -410,6 +411,7 @@ async def download(
             "The package changed since this release was approved.",
             reason="M07.PACKAGE_REPLACED",
         )
+    ensure_labelled(objects, package, said)
     # The package was read outside a transaction; check the grant again and count the download.
     grant = await db.get(ShareGrant, grant_key, with_for_update=True, populate_existing=True)
     if _grant_state(grant, datetime.now(UTC)) != "active":

@@ -12,6 +12,8 @@ from typing import Any
 from logos_contract.handoff_decisions import Decision
 
 PACKAGE_SCHEMA = "platform.research_package/v1"
+#: Shown on every claim, figure and table of a package from an exploratory run.
+EXPLORATORY_LABEL = "Exploratory, not a confirmatory test"
 
 SNAPSHOT = "dataset.snapshot/v1"
 HYPOTHESES = "hypothesis.set/v1"

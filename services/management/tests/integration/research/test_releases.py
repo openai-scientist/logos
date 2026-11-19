@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code
-from tests.helpers.research import ready_project, start_run
+from tests.helpers.research import ready_project, report, start_run
 from tests.integration.research.test_research_package import BUNDLE, PLAN, blob
 from tests.integration.research.test_run_export import add_artifact, add_stage
 
@@ -88,3 +88,41 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
         refused = await guest_client.get(f"{url}/files/results.md")
         assert code(refused) == (403, "FORBIDDEN")
         assert refused.json()["error"]["reason"] == "M07.SHARE_REVOKED"
+
+
+async def test_a_package_of_an_exploratory_run_is_labelled_everywhere_it_leaves(
+    harness: Harness,
+) -> None:
+    import io
+    import zipfile
+
+    from management.research.package.common import EXPLORATORY_LABEL
+
+    async with harness.client() as pm_client:
+        pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
+        project, version = await ready_project(pm_client, pm)
+        base = f"{PROJECTS}/{project['id']}"
+        explain = {"kind": "explain", "text": "Understand what relates to exam scores"}
+        explored = (
+            await start_run(pm_client, pm, project["id"], version["id"], intent=explain)
+        ).json()["data"]
+        await _package(harness, explored["id"])
+        await report(pm_client, explored["id"], status="completed")
+        tested = (await start_run(pm_client, pm, project["id"], version["id"])).json()["data"]
+        await _package(harness, tested["id"])
+
+        package = (await pm_client.get(f"{base}/runs/{explored['id']}/research-package")).json()
+        built = package["data"]
+        assert (built["run_mode"], built["label"]) == ("exploratory", EXPLORATORY_LABEL)
+        assert built["summary"] and all(r["label"] == EXPLORATORY_LABEL for r in built["summary"])
+        export = await pm_client.get(f"{base}/runs/{explored['id']}/research-package/export")
+        assert export.status_code == 200, export.text
+        with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+            assert EXPLORATORY_LABEL in archive.read("research_report.md").decode()
+            figures = [n for n in archive.namelist() if n.startswith("figures/")]
+            assert all(EXPLORATORY_LABEL in archive.read(n).decode() for n in figures)
+
+        # A test of a stated hypothesis is confirmatory: no label (positive control).
+        other = (await pm_client.get(f"{base}/runs/{tested['id']}/research-package")).json()
+        assert other["data"]["run_mode"] == "confirmatory" and other["data"]["label"] is None
+        assert all("label" not in r for r in other["data"]["summary"])

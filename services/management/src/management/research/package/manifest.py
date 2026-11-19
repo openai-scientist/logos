@@ -11,6 +11,7 @@ from logos_contract.handoff_finding import ResearchFinding
 
 from management.research.package.common import (
     BUNDLE,
+    EXPLORATORY_LABEL,
     FILE_ROLES,
     LOCK,
     OBJECT_ROLES,
@@ -57,7 +58,7 @@ _FITNESS_OWNERS = {
 }
 
 
-def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _summary(objects: Mapping[str, Any], run_mode: str | None) -> list[dict[str, Any]]:
     bundle = get(objects, BUNDLE)
     rows = []
     for hypothesis in plan_hypotheses(objects):
@@ -94,6 +95,7 @@ def _summary(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "second_computation": second_computation(result),
                 **_practical(result, outcome),
                 **_straight_line(bundle, hypothesis.get("id")),
+                **({"label": EXPLORATORY_LABEL} if run_mode == "exploratory" else {}),
             }
         )
     return rows
@@ -348,13 +350,15 @@ def manifest(
     generated_at: str | None = None,
     answers: Sequence[Mapping[str, Any]] = (),
     premises: Sequence[SettledPremise] = (),
+    run_mode: str | None = None,
 ) -> dict[str, Any]:
     """The package manifest. ``objects`` are the parsed member objects by schema id; ``files``
     describe every member (``path``, ``schema``, ``sha256``, ``size_bytes``, ``media_type``).
     The findings carry the selection in force (``findings_of`` with the run's ``answers`` and the
     researcher's ``premises``), so a selection changes the decisions, the open questions and the
     hash. ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence
-    and one set of the researcher's answers agree."""
+    and one set of the researcher's answers agree. A package of an exploratory run carries
+    ``EXPLORATORY_LABEL`` on itself and on every claim of its summary."""
     findings = findings_of(objects, answers, premises)
     members = sorted(
         (
@@ -375,11 +379,13 @@ def manifest(
     }
     pinned["reports"] = {m["path"]: m["sha256"] for m in members if m["role"] == "report"}
     body = {
+        **({"label": EXPLORATORY_LABEL} if run_mode == "exploratory" else {}),
         "schema": PACKAGE_SCHEMA,
         "pinned": pinned,
         "files": members,
         "inputs": _inputs(objects),
-        "summary": _summary(objects),
+        **({"run_mode": run_mode} if run_mode else {}),
+        "summary": _summary(objects, run_mode),
         "decisions": [*_decisions(objects), *_selections(findings)],
         "open_questions": _open_questions(objects, findings),
     }

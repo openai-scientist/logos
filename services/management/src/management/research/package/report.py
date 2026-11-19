@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from logos_contract.artifacts import SettledPremise
@@ -17,6 +18,7 @@ from management.research.package import data, tableone
 from management.research.package import figures as fig
 from management.research.package.common import (
     BUNDLE,
+    EXPLORATORY_LABEL,
     LITERATURE,
     LOCK,
     MODEL,
@@ -51,6 +53,7 @@ from management.research.package.references import (
 )
 from management.research.package.render import Placed, Report
 from management.research.package.specs import adjustment_words, covariates_of, specifications
+from management.research.package.svg import esc
 
 _WHO = {"user": "researcher", "pi": "AI PI", "system": "system", "model": "model"}
 _DIAGNOSTIC_WORDS = {
@@ -173,12 +176,16 @@ class _Builder:
         self.report = Report()
         self.summary = list(pkg.get("summary") or [])
         self.findings = findings_of(objects, answers, premises)
+        self.exploratory = pkg.get("run_mode") == "exploratory"
 
     # ---- figures ------------------------------------------------------------------------
 
     def place(self, draft: fig.Draft | None) -> None:
         if draft is None:
             return
+        if self.exploratory:
+            title = f"{EXPLORATORY_LABEL}: {draft.title}"
+            draft = replace(draft, title=title, svg=draft.svg.replace(esc(draft.title), esc(title)))
         number = len(self.report.figures) + 1
         suffix = f"-{draft.hypothesis_id}" if draft.hypothesis_id else ""
         placed = Placed(number, draft, f"figures/figure-{number}-{draft.kind}{suffix}.svg")
@@ -191,12 +198,18 @@ class _Builder:
     def table(
         self, header: Sequence[str], rows: Sequence[Sequence[Any]], caption: str | None = None
     ) -> None:
+        if self.exploratory:
+            caption = f"{EXPLORATORY_LABEL}. {caption}" if caption else f"{EXPLORATORY_LABEL}."
         self.report.add("table", list(header), [list(r) for r in rows], caption)
 
     # ---- sections -----------------------------------------------------------------------
 
     def cover(self) -> None:
         r = self.report
+        if self.exploratory:
+            r.add(
+                "p", f"{EXPLORATORY_LABEL}: every claim, figure and table below explores the data."
+            )
         r.add("h", 2, "1. The question and the answer")
         if not self.findings:
             r.add("p", NO_FINDING)

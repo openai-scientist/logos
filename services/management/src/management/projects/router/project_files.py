@@ -248,6 +248,15 @@ async def download_project_file(
     row = await _get_file(db, project_id, file_id)
     if not await store.exists(row.storage_key):
         raise APIError(404, "NOT_FOUND", "File was not found")
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="project_file",
+        resource_id=row.id,
+        project_id=project_id,
+        details={"what": "project_file"},
+    )
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
     return StreamingResponse(

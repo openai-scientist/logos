@@ -14,11 +14,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import lock_project_scope, require_project_access
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.governance import ensure_versions_allowed
 from management.db.session import get_db
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
+from management.research.case import run_posture
 from management.research.models import StageDecision
 from management.research.orchestrator import start_manuscript_run
 from management.research.package import (
@@ -38,6 +41,7 @@ from management.research.package_build import (
     EXECUTION_STAGE,
     answered,
     build_package,
+    ensure_labelled,
     newest_accepted,
     package_now,
 )
@@ -63,6 +67,15 @@ class ResearchPackage(BaseModel):
     summary: list[dict[str, Any]]
     decisions: list[dict[str, Any]]
     open_questions: list[dict[str, Any]]
+    run_mode: Literal["exploratory", "confirmatory"] | None = Field(
+        default=None,
+        description="exploratory unless the case is a test or a compare, or the PI's charter "
+        "says confirmatory.",
+    )
+    label: str | None = Field(
+        default=None,
+        description="Set on a package of an exploratory run; every summary row carries it too.",
+    )
     generated_at: str | None = None
 
 
@@ -71,6 +84,9 @@ async def _built(
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
+    await ensure_versions_allowed(
+        db, project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
     return await package_now(db, store, run)
 
 
@@ -131,7 +147,17 @@ async def export_package(
     store: FileStore = Depends(get_file_store),
 ) -> Response:
     objects, built, blobs, said = await _built(db, store, project_id, run_id, principal)
+    ensure_labelled(objects, built, said)
     stamped = {**built, "generated_at": datetime.now(UTC).isoformat()}
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="research_run",
+        resource_id=run_id,
+        project_id=project_id,
+        details={"what": "research_package", "package_hash": built["package_hash"]},
+    )
     spool = io.BytesIO()
     with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("research_package.json", json.dumps(stamped, ensure_ascii=False, indent=2))
@@ -208,7 +234,7 @@ async def start_manuscript(
         )
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    package_hash = manifest(objects, files, **said)["package_hash"]
+    package_hash = manifest(objects, files, run_mode=run_posture(run), **said)["package_hash"]
     if package_hash != body.package_hash:
         raise APIError(
             409,
@@ -340,7 +366,8 @@ async def select_answer(
         raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    if manifest(objects, files, **said)["package_hash"] != body.package_hash:
+    built = manifest(objects, files, run_mode=run_posture(run), **said)
+    if built["package_hash"] != body.package_hash:
         raise APIError(
             409,
             "PACKAGE_CHANGED",

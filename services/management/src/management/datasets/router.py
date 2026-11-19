@@ -591,6 +591,15 @@ async def download_dataset_version(
         raise dataset_is_local()
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={"what": "dataset_file", "dataset_id": str(dataset_id)},
+    )
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
     media_type = media_type_for(version.original_filename)
@@ -652,6 +661,15 @@ async def preview_dataset_version(
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={"what": "dataset_preview", "dataset_id": str(dataset_id), "limit": limit},
+    )
     await db.commit()
     columns, rows = await read_rows(store, version.storage_key, limit)
     masking = data["pii"] and data["mask"]

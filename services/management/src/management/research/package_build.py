@@ -13,8 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.infra.file_store import FileStore, safe_filename
+from management.research.case import run_posture
 from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
-from management.research.package import OBJECT_ROLES, RECORDS, STORY, manifest
+from management.research.package import (
+    OBJECT_ROLES,
+    RECORDS,
+    STORY,
+    exploratory_label_missing,
+    manifest,
+)
 from management.research.project_record import run_premises
 
 EXECUTION_STAGE = "execution"
@@ -148,4 +155,16 @@ async def package_now(db: AsyncSession, store: FileStore, run: ResearchRun):
     the researcher said. The transaction ends before the files are read."""
     said = await answered(db, run)
     objects, files, blobs = await build_package(db, store, run)
-    return objects, manifest(objects, files, **said), blobs, said
+    built = manifest(objects, files, run_mode=run_posture(run), **said)
+    return objects, built, blobs, said
+
+
+def ensure_labelled(objects, pkg, said) -> None:
+    """409 RELEASE_BLOCKED when a package of an exploratory run would leave without its label."""
+    if exploratory_label_missing(objects, pkg, **said):
+        raise APIError(
+            409,
+            "RELEASE_BLOCKED",
+            "This package comes from an exploratory run and is missing its exploratory label.",
+            reason="M07.EXPLORATORY_LABEL_MISSING",
+        )

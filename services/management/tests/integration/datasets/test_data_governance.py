@@ -4,7 +4,8 @@ from management.research.withdrawals import apply_withdrawals
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code
-from tests.helpers.research import ready_project, start_run
+from tests.helpers.research import ready_project, report, seed_artifact, start_run
+from tests.integration.research.test_releases import _package
 
 
 async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_force(
@@ -104,3 +105,67 @@ async def test_a_classification_raised_under_a_live_run_without_a_grant_pauses_i
             e["payload"] for e in events if e["payload"].get("kind") == "paused_by_platform"
         ]
         assert pause["reason"] == "DATA_USE_DENIED"
+
+
+async def test_member_exports_follow_data_use_and_every_delivery_is_audited(
+    harness: Harness,
+) -> None:
+    async with harness.client() as pm_client, harness.client() as res_client:
+        pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
+        res = await login(harness, res_client, uid="res", email="res@example.com")
+        project, version = await ready_project(pm_client, pm)
+        await add_member(pm_client, pm, project["id"], "res@example.com", "researcher")
+        base = f"{PROJECTS}/{project['id']}"
+        headers = mutation_headers(pm["csrf_token"])
+        dataset_id = version["dataset_id"]
+        later = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+        await pm_client.post(
+            f"{base}/datasets/{dataset_id}/classification",
+            json={"level": "confidential"},
+            headers=headers,
+        )
+        grant = (
+            await res_client.post(
+                f"{base}/data-use-grants",
+                json={"dataset_id": dataset_id, "purpose": "exam study", "expires_at": later},
+                headers=mutation_headers(res["csrf_token"]),
+            )
+        ).json()["data"]
+        await pm_client.post(
+            f"{base}/approvals/{grant['approval_request_id']}/votes",
+            json={"outcome": "approve", "subject_digest": grant["digest"], "version": 1},
+            headers=headers,
+        )
+        run = (
+            await start_run(
+                pm_client, pm, project["id"], version["id"], dataset_version_id=version["id"]
+            )
+        ).json()["data"]
+        await _package(harness, run["id"])
+        artifact = await seed_artifact(harness, run["id"], kind="results")
+        await report(pm_client, run["id"], status="completed")
+        run_url = f"{base}/runs/{run['id']}"
+        exports = [
+            f"{run_url}/research-package/export",
+            f"{run_url}/artifacts/export",
+            f"{run_url}/artifacts/{artifact['id']}/download",
+        ]
+        version_url = f"{base}/datasets/{dataset_id}/versions/{version['id']}"
+        for url in exports + [f"{version_url}/download", f"{version_url}/preview"]:
+            assert (await pm_client.get(url)).status_code == 200, url
+
+        audit = await pm_client.get(
+            "/api/v1/audit", params={"project_id": project["id"], "action": "data.delivered"}
+        )
+        delivered = sorted(item["details"]["what"] for item in audit.json()["data"])
+        assert delivered == [
+            "dataset_file",
+            "dataset_preview",
+            "research_package",
+            "result_file",
+            "ro_crate",
+        ]
+
+        await pm_client.post(f"{base}/data-use-grants/{grant['id']}/revoke", headers=headers)
+        for url in exports:
+            assert code(await pm_client.get(url)) == (403, "DATA_USE_DENIED"), url

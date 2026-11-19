@@ -10,9 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import require_project_access
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_principal
+from management.datasets.governance import ensure_versions_allowed
 from management.db.session import get_db
 from management.infra.file_store import FileStore, attachment_headers, get_file_store, iter_file
 from management.research.export import build_export, run_has_ended
@@ -115,6 +117,18 @@ async def export_run(
     run = await get_run(db, project_id, run_id)
     if not run_has_ended(run):
         raise APIError(409, "RUN_NOT_CLOSED", "Export is available once the run has ended.")
+    await ensure_versions_allowed(
+        db, project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="research_run",
+        resource_id=run_id,
+        project_id=project_id,
+        details={"what": "ro_crate"},
+    )
     spool, size = await build_export(db, store, run)
 
     async def body() -> AsyncIterator[bytes]:
@@ -153,6 +167,18 @@ async def download_run_artifact(
     )
     if artifact is None or not await store.exists(artifact.storage_key):
         raise APIError(404, "NOT_FOUND", "Result file was not found")
+    await ensure_versions_allowed(
+        db, project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="run_artifact",
+        resource_id=artifact.id,
+        project_id=project_id,
+        details={"what": "result_file", "run_id": str(run.id)},
+    )
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
     return StreamingResponse(

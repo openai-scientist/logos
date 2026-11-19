@@ -16,6 +16,7 @@ from logos_contract.artifacts import SettledPremise
 
 from management.research.package.common import (
     BUNDLE,
+    EXPLORATORY_LABEL,
     HYPOTHESES,
     LITERATURE,
     LOCK,
@@ -47,6 +48,7 @@ __all__ = [
     "SNAPSHOT",
     "STORY",
     "canonical",
+    "exploratory_label_missing",
     "figure_files",
     "manifest",
     "references_bib",
@@ -90,3 +92,24 @@ def figure_files(
 ) -> dict[str, str]:
     """The figures of the report as SVG text, by the path the Markdown report references."""
     return {p.path: p.draft.svg for p in build(objects, pkg, answers, premises).figures}
+
+
+def exploratory_label_missing(
+    objects: Mapping[str, Any],
+    pkg: Mapping[str, Any],
+    answers: Answers = (),
+    premises: Premises = (),
+) -> bool:
+    """True when a package of an exploratory run lacks its label on itself, a claim of its
+    summary, the report, a figure or a table."""
+    if pkg.get("run_mode") != "exploratory":
+        return False
+    if pkg.get("label") != EXPLORATORY_LABEL:
+        return True
+    if any(row.get("label") != EXPLORATORY_LABEL for row in pkg.get("summary") or []):
+        return True
+    report = build(objects, pkg, answers, premises)
+    said = any(b[0] == "p" and EXPLORATORY_LABEL in str(b[1]) for b in report.blocks)
+    tables = all(EXPLORATORY_LABEL in str(b[3] or "") for b in report.blocks if b[0] == "table")
+    drawn = all(EXPLORATORY_LABEL in placed.draft.svg for placed in report.figures)
+    return not (said and tables and drawn)
