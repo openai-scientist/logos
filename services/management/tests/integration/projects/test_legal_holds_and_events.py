@@ -1,3 +1,4 @@
+from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
@@ -15,6 +16,7 @@ async def test_a_held_project_is_not_deleted_until_a_manager_approves_the_releas
         pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
         project = await create_project(pm_client, pm)
         url = f"{PROJECTS}/{project['id']}"
+        dataset = (await upload_dataset(pm_client, pm, project["id"])).json()["data"]
         admin_headers = mutation_headers(admin["csrf_token"])
         pm_headers = mutation_headers(pm["csrf_token"])
 
@@ -24,6 +26,8 @@ async def test_a_held_project_is_not_deleted_until_a_manager_approves_the_releas
         hold = placed.json()["data"]
         assert hold["state"] == "active"
         assert code(await pm_client.delete(url, headers=pm_headers)) == (409, "LEGAL_HOLD")
+        held_dataset = f"{url}/datasets/{dataset['id']}"
+        assert code(await pm_client.delete(held_dataset, headers=pm_headers)) == (409, "LEGAL_HOLD")
 
         asked = await admin_client.post(f"{HOLDS}/{hold['id']}/release", headers=admin_headers)
         assert asked.json()["data"]["state"] == "release_requested"

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
 
+from management.projects.legal_holds import held_project_ids
 from management.research import gateway
 from management.research.engines.client import EngineRejected
 from management.research.models import (
@@ -40,6 +41,7 @@ async def queue_retention_purges(app_state) -> int:
     async with app_state.session_factory() as db:
         days = (await load_platform_settings(db)).engine_run_retention_days
         cutoff = datetime.now(UTC) - timedelta(days=days)
+        held_projects = await held_project_ids(db)
         stages = list(
             await db.scalars(
                 select(StageRun)
@@ -51,6 +53,7 @@ async def queue_retention_purges(app_state) -> int:
                     ResearchRun.finished_at.is_not(None),
                     ResearchRun.finished_at < cutoff,
                     ~active_run_filter(),
+                    ResearchRun.project_id.not_in(held_projects),
                 )
                 .limit(BATCH)
             )
@@ -93,6 +96,20 @@ async def purge_pending(app_state) -> int:
                 ).order_by(PendingPurge.created_at, PendingPurge.id)
             )
         )
+        # A hold placed after a purge was queued keeps that purge waiting until it is released.
+        held_projects = await held_project_ids(db)
+        held_runs = (
+            set(
+                await db.execute(
+                    select(StageRun.engine_key, StageRun.engine_run_id)
+                    .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+                    .where(ResearchRun.project_id.in_(held_projects))
+                )
+            )
+            if held_projects
+            else set()
+        )
+    rows = [row for row in rows if (row[1], row[2]) not in held_runs]
     done = []
     unreachable = set()
     for row_id, engine_key, target_id in rows:

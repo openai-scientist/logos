@@ -70,3 +70,39 @@ async def test_a_deleted_project_has_every_engine_run_and_consultation_deleted(t
         assert hypothesis.deleted == [engine_run_id] and hypothesis.states == {}
         assert set(env.pi.deleted) == consultation_ids
         assert await _purge_rows(env.harness) == set()
+
+
+async def test_a_legal_hold_keeps_engine_copies_from_retention_and_from_queued_purges(tmp_path):
+    from datetime import UTC, timedelta
+
+    from management.projects.models import LegalHold
+    from management.research.purges import queue_retention_purges
+
+    async with pi_env(tmp_path, "auto") as env:
+        await env.settle_charter()
+        hypothesis = env.fakes["hypothesis"]
+        (engine_run_id,) = hypothesis.states
+        project_id = UUID(env.project["id"])
+        await _end_runs(env.harness, project_id, finished_at=datetime(2000, 1, 1, tzinfo=UTC))
+        async with env.harness.factory() as db:
+            hold = LegalHold(
+                project_id=project_id,
+                reason="audit",
+                placed_by_user_id=UUID(env.session["user"]["id"]),
+                placed_at=datetime.now(UTC) - timedelta(minutes=1),
+            )
+            db.add(hold)
+            # A purge queued before the hold was placed.
+            db.add(PendingPurge(engine_key="hypothesis", engine_run_id=engine_run_id))
+            await db.commit()
+
+        assert await queue_retention_purges(env.harness.app.state) == 0
+        assert await purge_pending(env.harness.app.state) == 0
+        assert engine_run_id in hypothesis.states
+
+        async with env.harness.factory() as db:  # the hold is released: both go on
+            await db.delete(await db.get(LegalHold, hold.id))
+            await db.commit()
+        assert await queue_retention_purges(env.harness.app.state) >= 1
+        assert await purge_pending(env.harness.app.state) >= 1
+        assert hypothesis.states == {}

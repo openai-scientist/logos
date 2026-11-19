@@ -46,6 +46,15 @@ async def ensure_no_legal_hold(db: AsyncSession, project_id: UUID) -> None:
             )
 
 
+async def held_project_ids(db: AsyncSession) -> set[UUID]:
+    """Projects with a hold in force; nothing of theirs may be deleted or purged."""
+    return {
+        hold.project_id
+        for hold in await db.scalars(select(LegalHold))
+        if await hold_state(db, hold) != "released"
+    }
+
+
 router = APIRouter(prefix="/admin/legal-holds", tags=["legal holds"])
 
 

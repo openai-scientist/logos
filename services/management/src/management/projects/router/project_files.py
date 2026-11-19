@@ -29,6 +29,7 @@ from management.infra.file_store import (
     iter_file,
     safe_filename,
 )
+from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import ProjectFile
 from management.research.models import ResearchRun
 
@@ -279,6 +280,7 @@ async def delete_project_file(
 ) -> ApiResponse[None]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
+    await ensure_no_legal_hold(db, project_id)
     row = await _get_file(db, project_id, file_id)
     named = await db.scalars(
         select(ResearchRun.documentation_file_ids).where(ResearchRun.project_id == project_id)

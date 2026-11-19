@@ -68,6 +68,7 @@ from management.infra.file_store import (
     get_file_store,
 )
 from management.infra.secret_box import SecretBox, get_secret_box
+from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
 from management.research.models import ResearchRun
@@ -384,6 +385,7 @@ async def delete_dataset(
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
+    await ensure_no_legal_hold(db, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
     versions = (
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
