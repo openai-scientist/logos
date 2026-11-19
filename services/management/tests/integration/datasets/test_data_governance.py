@@ -72,3 +72,35 @@ async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_fo
         )
         assert lowered.json()["data"]["level"] == "confidential"
         assert lowered.json()["data"]["pending_level"] == "internal"
+
+
+async def test_a_classification_raised_under_a_live_run_without_a_grant_pauses_it(
+    harness: Harness,
+) -> None:
+    from management.research.withdrawals import pause_runs_without_data_use
+
+    async with harness.client() as pm_client:
+        pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
+        project, version = await ready_project(pm_client, pm)
+        base = f"{PROJECTS}/{project['id']}"
+        started = await start_run(
+            pm_client, pm, project["id"], version["id"], dataset_version_id=version["id"]
+        )
+        assert started.status_code == 201, started.text
+        run_url = f"{base}/runs/{started.json()['data']['id']}"
+        # Internal data needs no grant: the sweep leaves the run alone.
+        assert await pause_runs_without_data_use(harness.app.state) == 0
+
+        raised = await pm_client.post(
+            f"{base}/datasets/{version['dataset_id']}/classification",
+            json={"level": "confidential"},
+            headers=mutation_headers(pm["csrf_token"]),
+        )
+        assert raised.json()["data"]["level"] == "confidential"
+        assert await pause_runs_without_data_use(harness.app.state) == 1
+        assert (await pm_client.get(run_url)).json()["data"]["status"] == "paused"
+        events = (await pm_client.get(f"{run_url}/events")).json()["data"]
+        (pause,) = [
+            e["payload"] for e in events if e["payload"].get("kind") == "paused_by_platform"
+        ]
+        assert pause["reason"] == "DATA_USE_DENIED"

@@ -35,6 +35,22 @@ GRANT_REVOKED = (
     "The data-use grant for this run's dataset was revoked, so the run was paused. Resume it "
     "once a Project Manager has approved a new grant.",
 )
+DATA_NO_LONGER_ALLOWED = (
+    "DATA_USE_DENIED",
+    "This run's dataset may no longer be used without a data-use grant in force (its "
+    "classification was raised or its grant ended), so the run was paused. Resume it once a "
+    "Project Manager has approved a grant.",
+)
+
+
+async def pause_runs_without_data_use(app_state) -> int:
+    """Pause the live runs whose data may not be used now, whatever changed: a classification
+    raised above what needs no grant, a grant that expired, an event this reader missed."""
+    async with app_state.session_factory() as db:
+        run_ids = await live_runs(db)
+    if not run_ids:
+        return 0
+    return await pause_for_withdrawal(app_state, run_ids, *DATA_NO_LONGER_ALLOWED)
 
 
 async def apply_withdrawals(app_state, limit: int = 100) -> int:
@@ -134,6 +150,7 @@ async def withdrawals_forever(app_state, interval: float = 5.0) -> None:
         try:
             while await _drain(app_state):
                 pass
+            await pause_runs_without_data_use(app_state)
         except Exception:  # noqa: BLE001 - the next pass tries again from the same cursor
             logger.exception("Pausing runs after a withdrawal failed")
 
