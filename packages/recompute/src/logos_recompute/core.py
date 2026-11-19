@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 import scipy
 import statsmodels
-from scipy import stats
+from scipy import optimize, stats
 from statsmodels.discrete.discrete_model import Logit
 from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.proportion import confint_proportions_2indep
@@ -56,6 +56,10 @@ TOLERANCE = {
     "two_proportion": 1e-6,
     "pearson": 1e-6,
     "spearman": 1e-6,
+    "anova": 1e-6,
+    "kruskal": 1e-6,
+    "chi_square": 1e-6,
+    "fisher_exact": 1e-6,
 }
 #: Absolute floor of a comparison of an estimate or an interval limit. The bundle keeps ten
 #: significant digits, so a value near zero cannot be compared by ratio alone.
@@ -71,6 +75,10 @@ METRICS = {
     "two_proportion": "difference_of_proportions",
     "pearson": "pearson_r",
     "spearman": "spearman_rho",
+    "anova": "eta_squared",
+    "kruskal": "epsilon_squared",
+    "chi_square": "cramers_v",
+    "fisher_exact": "log_odds_ratio",
 }
 CONFIRMATION, EXPLORATION, RESERVE = 1, 0, 2
 _MERGED = "\x00merged"  # stands for the levels a release hides; never a real cell
@@ -898,6 +906,199 @@ def _correlation(frame: pd.DataFrame, program: dict[str, Any], method: str) -> d
     }
 
 
+def _noncentrality_limits(survival: Callable[[float], float], level: float) -> tuple[float, float]:
+    """The noncentrality parameters at which the observed statistic sits at the upper and the
+    lower tail of its distribution (the Steiger inversion). ``survival`` is the survival function
+    of the statistic at the observed value, increasing in the noncentrality. A limit the statistic
+    cannot reach is zero."""
+    tail = (1 - level) / 2
+
+    def solve(target: float) -> float:
+        if survival(0.0) >= target:
+            return 0.0
+        high = 8.0
+        while survival(high) < target and high < 1e9:
+            high *= 2
+        return float(optimize.brentq(lambda c: survival(c) - target, 0.0, high, xtol=1e-12))
+
+    return solve(tail), solve(1 - tail)
+
+
+def _k_groups(frame: pd.DataFrame, program: dict[str, Any]) -> list[np.ndarray]:
+    """The outcome of each exposure level in sorted order of the level; three levels at least."""
+    exposure = frame[program["exposure"][0]]
+    if _is_number(exposure):
+        raise Unproven("the exposure is a number, not a set of groups")
+    y = _outcome_numbers(frame, program)
+    text = exposure.astype(str).to_numpy()
+    levels = sorted(set(text))
+    if len(levels) < 3:
+        raise Unproven("the exposure shows fewer than three levels")
+    return [y[text == level] for level in levels]
+
+
+def anova(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+    """Eta squared of a one-way analysis of variance, its F test, and limits from the noncentral F
+    distribution."""
+    groups = _k_groups(frame, program)
+    n, k = sum(len(g) for g in groups), len(groups)
+    df1, df2 = k - 1, n - k
+    if df2 < 1:
+        raise Unproven("too few rows for the groups")
+    grand = np.concatenate(groups).mean()
+    ss_between = sum(len(g) * (g.mean() - grand) ** 2 for g in groups)
+    ss_within = sum(((g - g.mean()) ** 2).sum() for g in groups)
+    if ss_within == 0:
+        raise Unproven("no group has spread")
+    f = (ss_between / df1) / (ss_within / df2)
+
+    def limits(level: float) -> tuple[float, float]:
+        low, high = _noncentrality_limits(lambda c: float(stats.ncf.sf(f, df1, df2, c)), level)
+        return low / (low + n), high / (high + n)
+
+    low, high = limits(0.95)
+    low90, high90 = limits(1 - 2 * program["alpha"])
+    return {
+        "metric": "eta_squared",
+        "value": float(ss_between / (ss_between + ss_within)),
+        "ci_low": low,
+        "ci_high": high,
+        "ci90_low": low90,
+        "ci90_high": high90,
+        "p_value": float(stats.f.sf(f, df1, df2)),
+        "n_used": n,
+        "residual_df": df2,
+        "min_cell": min(len(g) for g in groups),
+    }
+
+
+def kruskal(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+    """Epsilon squared, the Kruskal-Wallis H with its tie correction over n - 1, and the chi
+    square p value. The published interval is a seeded bootstrap this script cannot repeat."""
+    groups = _k_groups(frame, program)
+    n, k = sum(len(g) for g in groups), len(groups)
+    ranks = stats.rankdata(np.concatenate(groups))
+    h, start = 0.0, 0
+    for g in groups:
+        h += ranks[start : start + len(g)].sum() ** 2 / len(g)
+        start += len(g)
+    h = 12 / (n * (n + 1)) * h - 3 * (n + 1)
+    ties = np.unique(ranks, return_counts=True)[1].astype(float)
+    correction = 1 - (ties**3 - ties).sum() / (n**3 - n)
+    if correction == 0:
+        raise Unproven("every value is the same")
+    h /= correction
+    return {
+        "metric": "epsilon_squared",
+        "value": float(h / (n - 1)),
+        "ci_low": None,
+        "ci_high": None,
+        "ci90_low": None,
+        "ci90_high": None,
+        "p_value": float(stats.chi2.sf(h, k - 1)),
+        "n_used": n,
+        "residual_df": n - k,
+        "min_cell": min(len(g) for g in groups),
+    }
+
+
+def chi_square(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+    """Cramer's V of the Pearson statistic of the exposure by outcome table, with limits from the
+    noncentral chi square distribution."""
+    exposure, outcome = frame[program["exposure"][0]], frame[program["outcome"][0]]
+    if _is_number(exposure) or _is_number(outcome):
+        raise Unproven("a chi-square table needs a categorical exposure and outcome")
+    observed = pd.crosstab(exposure.astype(str), outcome.astype(str)).to_numpy().astype(float)
+    if min(observed.shape) < 2:
+        raise Unproven("the table has fewer than two levels in a margin")
+    n = observed.sum()
+    expected = np.outer(observed.sum(axis=1), observed.sum(axis=0)) / n
+    statistic = float(((observed - expected) ** 2 / expected).sum())
+    df = (observed.shape[0] - 1) * (observed.shape[1] - 1)
+    k = min(observed.shape) - 1
+
+    def v(ncp: float) -> float:
+        return min(1.0, math.sqrt(ncp / (n * k)))
+
+    def survival(ncp: float) -> float:
+        return float(
+            stats.chi2.sf(statistic, df) if ncp == 0 else stats.ncx2.sf(statistic, df, ncp)
+        )
+
+    def limits(level: float) -> tuple[float, float]:
+        low, high = _noncentrality_limits(survival, level)
+        return v(low), v(high)
+
+    low, high = limits(0.95)
+    low90, high90 = limits(1 - 2 * program["alpha"])
+    return {
+        "metric": "cramers_v",
+        "value": v(statistic),
+        "ci_low": low,
+        "ci_high": high,
+        "ci90_low": low90,
+        "ci90_high": high90,
+        "p_value": float(min(max(stats.chi2.sf(statistic, df), 0.0), 1.0)),
+        "n_used": int(n),
+        "residual_df": None,
+        "min_cell": int(observed.min()),
+    }
+
+
+def fisher_exact(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+    """The log of the conditional maximum likelihood odds ratio of the event in the other level
+    against the reference level, the exact conditional interval, and the two-sided exact p value.
+    The count of events in the other level, given the margins, follows Fisher's noncentral
+    hypergeometric law with the odds ratio as its parameter."""
+    text, other = _two_levels(frame, program)
+    outcome = frame[program["outcome"][0]]
+    event = program.get("event_level")
+    seen = set(outcome.astype(str).unique())
+    if _is_number(outcome) or event is None or len(seen) != 2 or event not in seen:
+        raise Unproven("the outcome does not show exactly two levels including the event level")
+    happened = (outcome.astype(str) == event).to_numpy()
+    first, second = (text == other).to_numpy(), (text == program["reference_level"]).to_numpy()
+    x1, n1 = int(happened[first].sum()), int(first.sum())
+    x2, n2 = int(happened[second].sum()), int(second.sum())
+    total, events = n1 + n2, x1 + x2
+    low_end, high_end = max(0, n1 + events - total), min(n1, events)
+    if not low_end < x1 < high_end:
+        raise Unproven("the odds ratio is zero or infinite")
+    support = np.arange(low_end, high_end + 1)
+
+    def law(log_odds: float):
+        return stats.nchypergeom_fisher(total, events, n1, math.exp(log_odds))
+
+    def root(gap: Callable[[float], float]) -> float:
+        return float(optimize.brentq(gap, -40.0, 40.0, xtol=1e-13, rtol=1e-14))
+
+    value = root(lambda t: float(law(t).mean()) - x1)
+
+    def limits(level: float) -> tuple[float, float]:
+        tail = (1 - level) / 2
+        return (
+            root(lambda t: float(law(t).sf(x1 - 1)) - tail),
+            root(lambda t: float(law(t).cdf(x1)) - tail),
+        )
+
+    low, high = limits(0.95)
+    low90, high90 = limits(1 - 2 * program["alpha"])
+    null = stats.hypergeom.pmf(support, total, events, n1)
+    p = float(null[null <= null[x1 - low_end] * (1 + 1e-7)].sum())
+    return {
+        "metric": "log_odds_ratio",
+        "value": value,
+        "ci_low": low,
+        "ci_high": high,
+        "ci90_low": low90,
+        "ci90_high": high90,
+        "p_value": min(p, 1.0),
+        "n_used": total,
+        "residual_df": None,
+        "min_cell": min(x1, n1 - x1, x2, n2 - x2),
+    }
+
+
 FAMILIES: dict[str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, Any]]] = {
     "linear_regression": linear_regression,
     "logistic_regression": logistic_regression,
@@ -906,10 +1107,18 @@ FAMILIES: dict[str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, Any]]] = 
     "two_proportion": two_proportion,
     "pearson": lambda f, p: _correlation(f, p, "pearson_r"),
     "spearman": lambda f, p: _correlation(f, p, "spearman_rho"),
+    "anova": anova,
+    "kruskal": kruskal,
+    "chi_square": chi_square,
+    "fisher_exact": fisher_exact,
 }
 CLUSTERED_FAMILIES = ("linear_regression", "logistic_regression")
 #: Fields a family's published record does not carry in a comparable form.
-SKIPPED_FIELDS = {"pearson": ("min_cell",), "spearman": ("min_cell",)}
+SKIPPED_FIELDS = {
+    "pearson": ("min_cell",),
+    "spearman": ("min_cell",),
+    "kruskal": ("ci_low", "ci_high", "ci90_low", "ci90_high"),
+}
 
 
 # -- comparison --------------------------------------------------------------------------------
@@ -1105,6 +1314,11 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         found.append(
             "The bundle names the metric a12_minus_half but not how its interval is built; this "
             "script uses the Hanley and McNeil standard error."
+        )
+    if "kruskal" in families:
+        found.append(
+            "The interval of epsilon squared is a seeded bootstrap; this script cannot repeat its "
+            "draws, so it compares the estimate, the p value and the counts but not the interval."
         )
     if any("transform" in (e.get("reason") or "") for e in entries):
         found.append(
