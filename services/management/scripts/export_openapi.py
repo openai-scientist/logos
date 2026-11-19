@@ -1,6 +1,6 @@
 """Export the Platform's HTTP API (OpenAPI) for the frontend to diff after a wire change.
 
-Writes `services/management/contract/platform-openapi.json`. With `--check`, exits 1 when the
+Writes `services/management/contract/openapi/platform-openapi.json`. With `--check`, exits 1 when the
 file differs from the API the code serves now.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from management.core.config import Settings
 from management.main import create_app
 
-TARGET = Path(__file__).resolve().parents[1] / "contract" / "platform-openapi.json"
+TARGET = Path(__file__).resolve().parents[1] / "contract" / "openapi" / "platform-openapi.json"
 
 
 def render() -> str:
