@@ -55,6 +55,19 @@ class Knowledge:
         }
 
 
+def extent_of(frame: Any) -> dict[str, dict[str, Any]]:
+    """The values of each column of a table: the labels of a column of text, the lowest and
+    highest value of a numeric one."""
+    found: dict[str, dict[str, Any]] = {}
+    for name in frame.columns:
+        values = frame[name].dropna()
+        if values.dtype.kind in "iuf":
+            found[str(name)] = {"low": float(values.min()), "high": float(values.max())}
+        else:
+            found[str(name)] = {"levels": sorted(map(str, values.unique()))}
+    return found
+
+
 def knowledge_from(truth: dict[str, Any], orders: str, *, origin: bool, margin_sd: float | None):
     """A knowledge model drawn from ``truth``: ``orders`` is ``none``, ``causes`` (the order of
     every common cause), ``after`` (every column the exposure changed) or ``all``."""
@@ -84,10 +97,14 @@ class Researcher:
     exposure_sd: float
     #: The rows of its question: ``{"column", "keep"}``; no column means the whole table.
     population: dict[str, Any] = field(default_factory=lambda: {"column": None, "keep": []})
+    #: The values of its table's columns (``extent_of``): it brought the table and knows them.
+    extent: dict[str, dict[str, Any]] = field(default_factory=dict)
     log: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def from_truth(cls, truth: dict[str, Any], knowledge: Knowledge) -> Researcher:
+    def from_truth(
+        cls, truth: dict[str, Any], knowledge: Knowledge, extent: dict[str, dict[str, Any]]
+    ) -> Researcher:
         estimand = truth["estimand"]
         return cls(
             question=truth["question"],
@@ -97,7 +114,23 @@ class Researcher:
             outcome_sd=estimand["outcome_sd"],
             exposure_sd=estimand["exposure_sd"],
             population=dict(truth["population"]),
+            extent=extent,
         )
+
+    def keeps_every_row(self, rule: dict[str, Any]) -> bool:
+        """Whether a row rule of a ``rows_kept`` record (``variable`` with ``levels`` or ``min``
+        and ``max``) keeps every row of the table. A column whose values it does not know, or a
+        rule it cannot read, counts as leaving rows out."""
+        known = self.extent.get(str(rule.get("variable")))
+        if known is None:
+            return False
+        levels = rule.get("levels")
+        if levels:
+            return set(known.get("levels") or [None]) <= set(map(str, levels))
+        low, high = rule.get("min"), rule.get("max")
+        if "low" not in known or (low is None and high is None):
+            return False
+        return (low is None or low <= known["low"]) and (high is None or high >= known["high"])
 
     # -- reading a question ------------------------------------------------------------------
 
@@ -273,10 +306,13 @@ class Researcher:
                     found.append((r, f"{r['subject']} was recorded {word} {q['exposure']}."))
             elif kind == "rows_kept" and isinstance(value, dict):
                 kept = [f for f in value.get("population") or [] if isinstance(f, dict)]
+                rules = kept + [f for f in value.get("filters") or [] if isinstance(f, dict)]
                 column = self.population.get("column")
                 keep = sorted(map(str, self.population.get("keep") or []))
+                # a question about the whole table: right when no rule leaves a row out (code
+                # lists the compared groups even when they are every row)
                 right = (
-                    not kept
+                    all(self.keeps_every_row(f) for f in rules)
                     if column is None
                     else any(
                         f.get("variable") == column

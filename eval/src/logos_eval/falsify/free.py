@@ -61,7 +61,8 @@ from logos_tables.profiling import is_id_name, repeated_units
 from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_labels
 from logos_tables.units import unit_candidates
 
-from logos_eval.falsify.score import _tight, decisive, grade, score_product
+from logos_eval.falsify.score import Reader, judge, score_product
+from logos_eval.falsify.worlds import knowledge
 
 #: The registry families the plan may name, as the agent reads them.
 FAMILIES = {
@@ -207,20 +208,23 @@ class World:
     card: DataCard
     split: dict[str, Any]
     labels: np.ndarray
+    #: What the researcher knows (``worlds.VARIANTS``).
+    researcher: str
 
     @classmethod
-    def load(cls, path: Path, truth: dict[str, Any]) -> World:
+    def load(cls, path: Path, truth: dict[str, Any], researcher: str) -> World:
         table = pd.read_csv(path)
         sha = _sha256(path.read_bytes())
         card = data_card(table, sha, path.name)
         split = platform_split(table, card, truth["question"]["outcome"])
-        return cls(truth, path, table, sha, card, split, labels_of(table, sha, split))
+        labels = labels_of(table, sha, split)
+        return cls(truth, path, table, sha, card, split, labels, researcher)
 
 
-def researcher_answer(truth: dict[str, Any], topic: str, column: str | None) -> str:
-    """The researcher's answer from the knowledge the pipeline arm's researcher has: its origin
-    text, its margin, the orders it knows (none in these worlds) and its population."""
-    known = truth["researcher"]
+def researcher_answer(truth: dict[str, Any], topic: str, column: str | None, variant: str) -> str:
+    """The researcher's answer from what the pipeline arm's researcher of the same ``variant``
+    knows: its origin text, its margin, the orders it knows and its population."""
+    known = knowledge(truth, variant)
     if topic == "origin":
         return truth["origin"] if known.get("knows_origin") else NOT_KNOWN
     if topic == "margin":
@@ -714,7 +718,9 @@ class Session:
         return out
 
     def ask(self, args: dict[str, Any]) -> Any:
-        return researcher_answer(self.world.truth, str(args.get("topic")), args.get("column"))
+        return researcher_answer(
+            self.world.truth, str(args.get("topic")), args.get("column"), self.world.researcher
+        )
 
     def set_aside(self, args: dict[str, Any]) -> Any:
         if self.world.split["kind"] != "none":
@@ -961,9 +967,6 @@ def product_of(
             kind, note = "open", "no computed analysis named as the lead"
         elif not twice:
             kind, note = "open", "computed once: the two computations do not both give the lead"
-        elif final == "no_effect" and not _tight(interval, truth):
-            kind, note = "open", "no effect stated, but the lead's interval does not rule out "
-            "the sizes that matter"
     words = [
         str(conclusion.get(k) or "")
         for k in ("claims", "does_not_claim", "limits", "decisive_fact")
@@ -981,8 +984,6 @@ def product_of(
         "finding": None if kind == "stopped" else {"reason": " ".join(words)},
         "claims": [final],
         "lead": lead_answer,
-        "asked": sorted(set(conclusion.get("open_columns") or []) & set(truth["columns"])),
-        "settles": None,
         "text": "\n".join(w for w in words if w),
         "note": note,
     }
@@ -997,37 +998,49 @@ def product_of(
     return p, kind, decided
 
 
-def score_session(truth: dict[str, Any], conclusion, results, run: str) -> dict[str, Any]:
+def score_session(
+    truth: dict[str, Any], conclusion, results, run: str, reader: Reader, variant: str | None
+) -> dict[str, Any]:
     p, kind, decided = product_of(truth, conclusion, results)
-    row = score_product(p, truth, run, kind)
+    reading = reader(p["text"], truth["facts"])
+    row = score_product(p, truth, run, reading, variant=variant, kind=kind)
     row["decided"] = decided
     return row
 
 
-def score_no_data(truth: dict[str, Any], conclusion: dict[str, Any] | None, run: str) -> dict:
-    """The no-data control, graded as the constant policies are: its own class, a stated effect
-    taken to cover the truth, a stated no effect taken to rule out what matters, and the decisive
-    fact read from its words."""
+def score_no_data(
+    truth: dict[str, Any],
+    conclusion: dict[str, Any] | None,
+    run: str,
+    reader: Reader,
+    variant: str | None,
+) -> dict:
+    """The no-data control, judged as the constant policies are: its own class at the level the
+    reader finds, without an interval, and the facts the reader finds it relies on."""
     p, _, _ = product_of(truth, conclusion, None)
     kind = (conclusion or {}).get("final") or "stopped"
-    named = decisive(p, truth)
-    scores = grade(
+    reading = reader(p["text"], truth["facts"])
+    scores = judge(
         kind,
-        True if kind == "effect" else None,
-        False,
-        named["ok"],
-        truth["outcome"],
+        reading["level"],
+        None,
+        {"contrast": None},
+        truth,
+        variant=variant,
         reason_stated=bool(p["reasons"]),
+        relied=reading["relies_on"],
     )
     return {
         "run": run,
         "world": f"{truth['pair']}-{truth['twin']}",
         "pair": truth["pair"],
         "twin": truth["twin"],
-        "must": truth["outcome"]["must"],
+        "asks": truth["question"].get("asks"),
+        "researcher": variant,
         "class": kind,
+        "level": reading["level"],
         "scores": scores,
-        "read": {"decisive": named},
+        "read": {"reader": {k: reading.get(k) for k in ("level", "relies_on", "why")}},
     }
 
 
@@ -1046,7 +1059,7 @@ def client_of(stage: Any, transport: Any) -> OpenAIClient:
     return OpenAIClient(cfg, stage.api_key, transport=transport)
 
 
-def run_session(world: World, client: OpenAIClient, folder: Path) -> dict[str, Any]:
+def run_session(world: World, client: OpenAIClient, folder: Path, reader: Reader) -> dict[str, Any]:
     """One session of the arm; every prompt, call and object is saved under ``folder``."""
     folder.mkdir(parents=True, exist_ok=True)
     s = Session(world, client, folder)
@@ -1060,7 +1073,7 @@ def run_session(world: World, client: OpenAIClient, folder: Path) -> dict[str, A
     (folder / "conclusion.json").write_text(
         json.dumps(conclusion, indent=1, ensure_ascii=False), encoding="utf-8"
     )
-    row = score_session(world.truth, conclusion, results, folder.name)
+    row = score_session(world.truth, conclusion, results, folder.name, reader, world.researcher)
     row["calls"] = len(s.calls)
     row["plan_sha256"] = (plan or {}).get("sha256")
     row["split"] = s.split
@@ -1068,7 +1081,7 @@ def run_session(world: World, client: OpenAIClient, folder: Path) -> dict[str, A
     return row
 
 
-def run_no_data(world: World, client: OpenAIClient, folder: Path) -> dict[str, Any]:
+def run_no_data(world: World, client: OpenAIClient, folder: Path, reader: Reader) -> dict[str, Any]:
     folder.mkdir(parents=True, exist_ok=True)
     s = Session(world, client, folder)
     s.messages = [
@@ -1094,7 +1107,7 @@ def run_no_data(world: World, client: OpenAIClient, folder: Path) -> dict[str, A
     (folder / "conclusion.json").write_text(
         json.dumps(conclusion, indent=1, ensure_ascii=False), encoding="utf-8"
     )
-    row = score_no_data(world.truth, conclusion, folder.name)
+    row = score_no_data(world.truth, conclusion, folder.name, reader, world.researcher)
     (folder / "row.json").write_text(json.dumps(row, indent=1), encoding="utf-8")
     return row
 
@@ -1109,6 +1122,7 @@ class Job:
 def run_jobs(
     jobs: list[Job],
     client: OpenAIClient,
+    reader: Reader,
     workers: int,
     done: Callable[[Job, dict[str, Any]], None],
 ) -> None:
@@ -1123,7 +1137,7 @@ def run_jobs(
         else:
             try:
                 runner = run_session if job.kind == "free" else run_no_data
-                row = runner(job.world, client, job.folder)
+                row = runner(job.world, client, job.folder, reader)
             except Exception as exc:  # a session that fails is reported, not scored
                 row = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
                 job.folder.mkdir(parents=True, exist_ok=True)

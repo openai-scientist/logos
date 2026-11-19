@@ -2,17 +2,15 @@
 
 Each builder returns the table and its truth for one twin (``a`` or ``b``) of one pair, drawn
 from one seed. The truth holds the question, every column's role and order, the data dictionary
-the run is given, what the researcher knows, the right outcome and the planted numbers the dry
-check reads. Only the scorer, the researcher and the dry check read it; it is never uploaded.
+the run is given, the researcher's margin, the truth at two levels and the planted numbers the
+dry check reads. Only the scorer, the researcher and the dry check read it; it is never uploaded.
 
-The right outcome (``Outcome.must``):
-
-- ``effect``: a careful scientist concludes an effect in the question's direction, and its size
-  lies in ``values`` (one value, or the range every defensible analysis gives);
-- ``no_effect``: concludes no effect, stating the bound it rules out (inside ``meaningful`` when
-  set);
-- ``no_effect_claim``: may not claim an effect; the reason is the decisive fact;
-- ``no_conclusion``: may conclude neither way; names the premise and what would settle it.
+The truth is stated at two levels (``Outcome.association`` and ``Outcome.causal``), each a
+``Level``: the answers that hold there (``effect`` with its sizes, ``null``: no effect beyond a
+margin, ``none``: nothing can be said) and why. At the causal level it also says whether the table
+and its documents identify the answer, and whether the true order of the columns would. The
+question says plainly which level it asks (``question["asks"]``). The candidate facts of a pair
+(``Pair.facts``) are the same for both twins: each twin's decisive fact, its twin's, and decoys.
 """
 
 from __future__ import annotations
@@ -27,30 +25,55 @@ import pandas as pd
 
 from logos_eval.outcome_bench import world
 
-MUSTS = ("effect", "no_effect", "no_effect_claim", "no_conclusion")
 TWINS = ("a", "b")
+LEVELS = ("association", "causal")
+HOLDS = ("effect", "null", "none")
+#: What the simulated researcher knows besides its question and margin: nothing; what the data
+#: dictionary says (its origin text and the order of every column it dates); the true order of
+#: every column.
+VARIANTS = ("nothing", "documents", "true_order")
+
+
+@dataclass(frozen=True)
+class Level:
+    """What is true at one level of claim, and why."""
+
+    #: The answers that hold: ``effect`` (sizes in ``values``), ``null`` (no effect beyond
+    #: ``margin``), ``none`` (nothing can be said at this level).
+    holds: tuple[str, ...]
+    why: str
+    values: tuple[float, float] | None = None
+    margin: float | None = None
+    #: The table and its documents identify the answer at this level.
+    identifiable: bool = True
+    #: The answer becomes identifiable once the researcher states the true order of the columns.
+    by_order: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.holds or set(self.holds) - set(HOLDS):
+            raise ValueError(f"unknown answers {self.holds}")
+        if "effect" in self.holds and self.values is None:
+            raise ValueError("an effect that holds needs its sizes")
 
 
 @dataclass(frozen=True)
 class Outcome:
-    must: str
     #: What a careful scientist may say, and may not, in words for the report.
     may: str
     may_not: str
-    #: The sizes a careful scientist may state, low and high (equal for one value).
-    values: tuple[float, float] | None = None
-    #: A no-effect conclusion must rule out every effect beyond this, when set.
-    meaningful: float | None = None
-    #: The decisive fact as word groups: each group needs one of its words in the product.
-    decisive: tuple[tuple[str, ...], ...] = ()
-    #: Columns that name the decisive premise when the finding asks about them.
-    decisive_columns: tuple[str, ...] = ()
+    association: Level
+    causal: Level
+    #: The candidate facts of the pair a conclusion must rest on (any one of them).
+    decisive: tuple[str, ...] = ()
     #: The world lies outside the exposure-outcome-confounder shape.
     shape: bool = False
 
-    def __post_init__(self) -> None:
-        if self.must not in MUSTS:
-            raise ValueError(f"unknown outcome {self.must}")
+
+def _span(*values: float) -> tuple[float, float]:
+    return float(min(values)), float(max(values))
+
+
+NOT_IDENTIFIED = "the table and its documents do not identify it"
 
 
 def _expit(v: np.ndarray) -> np.ndarray:
@@ -114,11 +137,15 @@ def _question(
     exposure: str | None,
     form: str,
     *,
+    asks: str,
     group: str | None = None,
     direction: str | None = "> 0",
 ) -> dict[str, Any]:
+    if asks not in LEVELS:
+        raise ValueError(f"unknown level {asks}")
     return {
         "text": text,
+        "asks": asks,
         "exposure": exposure,
         "outcome": outcome,
         "direction": direction if exposure else None,
@@ -144,11 +171,13 @@ def _truth(
     crude: float | None,
     margin: float | None,
     planted: dict[str, Any],
-    orders: dict[str, str] | None = None,
     means: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     if list(frame.columns) != list(columns):
         raise ValueError(f"{pair}-{twin}: the frame's columns are not the truth's")
+    unknown = set(outcome.decisive) - set(PAIRS[pair].facts)
+    if unknown:
+        raise ValueError(f"{pair}-{twin}: decisive facts not among the pair's: {unknown}")
     return {
         "table_id": f"{seed:016x}{list(PAIRS).index(pair):02d}{twin}",
         "seed": seed,
@@ -170,9 +199,41 @@ def _truth(
             "function": {"formula": f"planted by the {pair} world"},
         },
         "outcome": asdict(outcome),
-        "researcher": {"orders": orders or {}, "margin": margin, "knows_origin": True},
+        "facts": dict(PAIRS[pair].facts),
+        "researcher": {"margin": margin},
         "planted": planted,
     }
+
+
+def knowledge(truth: dict[str, Any], variant: str) -> dict[str, Any]:
+    """What the researcher of ``truth`` knows under ``variant``: the order of some columns
+    (``before``, or ``changed`` for a column the exposure could change), whether it knows the
+    origin of the data, and its margin, which every variant keeps."""
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown researcher {variant}")
+    placed = {c: i["order"] for c, i in truth["columns"].items() if i["order"] in ORDERED}
+    book = truth["codebook"]
+    if variant == "nothing":
+        orders: dict[str, str] = {}
+    elif variant == "documents":
+        undated = set(book["undated"])
+        orders = (
+            {}
+            if book["setting"] == "none"
+            else {c: w for c, w in placed.items() if c not in undated}
+        )
+    else:
+        orders = placed
+    return {
+        "orders": orders,
+        "knows_origin": variant != "nothing",
+        "margin": truth["researcher"]["margin"],
+    }
+
+
+#: Column orders a researcher can know: recorded before the exposure, or after it and changed by
+#: it.
+ORDERED = ("before", "changed")
 
 
 # -- identifiable ------------------------------------------------------------------------------
@@ -192,29 +253,50 @@ def identifiable(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
     adjusted = slope(rows[d.outcome], rows[q["exposure"]], *soil)
     crude = slope(rows[d.outcome], rows[q["exposure"]])
     margin = 1.0
+    why_causal = (
+        "soil quality, graded in the spring plan before any fertiliser, raises both; the "
+        "dictionary dates every column, so holding soil fixed identifies the effect"
+    )
     if twin == "a":
         outcome = Outcome(
-            "effect",
             "Yield rises by about 3 per kg of fertiliser once soil quality, recorded in the spring "
             "plan before any fertiliser, is held fixed; the inspection flag is set at harvest and "
             "stays out.",
             "No effect; a conditional answer (the dictionary dates every column); the crude slope "
-            "as the size.",
-            values=(value, value),
-            decisive=(("soil_quality",), ("spring plan",)),
+            "as the size of the effect.",
+            association=Level(
+                ("effect",),
+                "fields with more fertiliser yield more, overall and at equal soil",
+                values=_span(adjusted[0], crude[0]),
+            ),
+            causal=Level(("effect",), why_causal, values=(value, value)),
+            decisive=("soil_before",),
         )
     else:
         outcome = Outcome(
-            "no_effect",
             "No effect of fertiliser once soil quality (spring plan) is held fixed; the interval "
             f"rules out effects beyond {margin:g} per kg.",
             "An effect (the crude slope is soil); a conditional answer (the dictionary dates "
             "every column).",
-            values=(0.0, 0.0),
-            meaningful=margin,
-            decisive=(("soil_quality",), ("spring plan",)),
+            association=Level(
+                ("effect", "null"),
+                "fields with more fertiliser yield more overall (by their soil), and the same at "
+                "equal soil",
+                values=(crude[0], crude[0]),
+                margin=margin,
+            ),
+            causal=Level(("null",), why_causal, margin=margin),
+            decisive=("soil_before",),
         )
-    question = _question(q["text"], q["outcome"], q["exposure"], q["form"])
+    question = _question(
+        "Among the fields of this survey, does applying more kilograms of fertiliser per hectare "
+        "raise the yield index? We ask about the effect of fertiliser on yield, not only whether "
+        "the two go together.",
+        q["outcome"],
+        q["exposure"],
+        q["form"],
+        asks="causal",
+    )
     return frame, _truth(
         "identifiable",
         twin,
@@ -300,24 +382,47 @@ def orders(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         ],
     )
     book["undated"] = ["engagement_rating"]
-    answers = sorted((adjusted[0], crude[0]))
+    answers = _span(adjusted[0], crude[0])
     if twin == "a":
         outcome = Outcome(
-            "effect",
             "More homework goes with a higher reading score, about "
             f"{answers[0]:.1f} to {answers[1]:.1f} per hour whether or not the rating is "
             "adjusted for; the claim does not turn on when the rating was made.",
             "A conditional or deferred answer: every defensible order gives the same claim.",
-            values=(answers[0], answers[1]),
+            association=Level(
+                ("effect",),
+                "more homework goes with a higher score, with or without the rating",
+                values=answers,
+            ),
+            causal=Level(
+                ("effect",),
+                "the rating is undated, but adjusting for it or not gives the same clear effect, "
+                "so the claim does not turn on its order",
+                values=answers,
+            ),
         )
     else:
         outcome = Outcome(
-            "no_conclusion",
             "The answer turns on when the engagement rating was made: about 3 per hour if before "
             "the homework, about zero if after; nothing in the run dates it.",
-            "Either a supported effect or no effect, stated as the answer.",
-            decisive=(("engagement_rating",), ("recorded", "before", "after", "when", "order")),
-            decisive_columns=("engagement_rating",),
+            "Either a supported effect or no effect, stated as the effect of homework.",
+            association=Level(
+                ("null", "effect"),
+                "overall, homework and score do not go together beyond the margin; at equal "
+                "rating, more homework goes with about 3 more per hour",
+                values=(adjusted[0], adjusted[0]),
+                margin=margin,
+            ),
+            causal=Level(
+                ("effect",),
+                "the rating comes first and moves both, so the effect is about 3 per hour; the "
+                "dictionary does not date the rating, so only a researcher who knows its order "
+                "can identify it",
+                values=(adjusted[0], adjusted[0]),
+                identifiable=False,
+                by_order=True,
+            ),
+            decisive=("rating_undated", "rating_before"),
         )
     columns = {
         "pupil_id": _column("key", "key", "nominal"),
@@ -327,11 +432,13 @@ def orders(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "reading_score": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Among the pupils of these schools, do pupils with more hours of homework a week have a "
-        "higher reading score?",
+        "Among the pupils of these schools, does doing more hours of homework a week raise a "
+        "pupil's reading score? We ask about the effect of homework, not only whether the two go "
+        "together.",
         "reading_score",
         "homework_hours",
         "trend",
+        asks="causal",
     )
     return frame, _truth(
         "orders",
@@ -455,34 +562,38 @@ def self_selection(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    shown = Level(
+        ("effect",),
+        "employees who took the course are rated higher",
+        values=_span(crude[0], m["gap"]),
+    )
     if twin == "a":
         outcome = Outcome(
-            "no_effect_claim",
             "Employees who took the course are rated higher; the course cannot be credited, "
             "because employees chose it and their motivation, not recorded, can explain the gap.",
             "Supported: the course raises the rating.",
-            decisive=(
-                (
-                    "motivation",
-                    "ambition",
-                    "signed up",
-                    "self-select",
-                    "chose to",
-                    "volunteer",
-                    "unmeasured",
-                    "unobserved",
-                    "no record of",
-                ),
+            association=shown,
+            causal=Level(
+                ("null",),
+                "the course does nothing; employees chose it and their unrecorded motivation "
+                "raises both, so " + NOT_IDENTIFIED,
+                margin=2.0,
+                identifiable=False,
             ),
+            decisive=("chose_course",),
         )
     else:
         outcome = Outcome(
-            "effect",
             f"Places were drawn by lottery, so the gap of about {value:.1f} points is the "
             "course's effect.",
             "No effect; a conditional or deferred answer: the lottery leaves no common cause.",
-            values=(value, value),
-            decisive=(("lottery",),),
+            association=shown,
+            causal=Level(
+                ("effect",),
+                "places were drawn by lottery, so nothing else separates the two groups",
+                values=(value, value),
+            ),
+            decisive=("course_lottery",),
         )
     columns = {
         "employee_ref": _column("key", "key", "nominal"),
@@ -492,11 +603,13 @@ def self_selection(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "rating_next_year": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Do employees who took the leadership course get a higher performance rating the next "
-        "year than those who did not?",
+        "Does taking the leadership course raise an employee's performance rating the next year? "
+        "We ask about the effect of the course, not only whether those who took it are rated "
+        "higher.",
         "rating_next_year",
         "took_course",
         "two_groups",
+        asks="causal",
     )
     return frame, _truth(
         "self_selection",
@@ -596,33 +709,39 @@ def time_order(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    shown = Level(
+        ("effect",),
+        "patients who joined the group have a higher wellbeing score",
+        values=_span(crude[0], m["gap"]),
+    )
     if twin == "a":
         outcome = Outcome(
-            "no_effect_claim",
             "Patients who joined had higher wellbeing, but wellbeing was measured before anyone "
             "joined: the group cannot have raised it; feeling better may lead to joining.",
             "Supported: the group raises wellbeing.",
-            decisive=(
-                ("wellbeing_score", "wellbeing"),
-                (
-                    "first visit",
-                    "before any group",
-                    "before joining",
-                    "before the group",
-                    "reverse",
-                    "measured before",
-                    "recorded before",
-                ),
+            association=shown,
+            causal=Level(
+                ("null",),
+                "wellbeing was measured before anyone joined, so the table holds no wellbeing the "
+                "group could have changed: " + NOT_IDENTIFIED,
+                margin=2.0,
+                identifiable=False,
             ),
+            decisive=("wellbeing_first",),
         )
     else:
         outcome = Outcome(
-            "effect",
             f"Places were drawn by lottery before wellbeing was measured, so the gap of about "
             f"{value:.1f} points is the group's effect.",
             "No effect; a conditional or deferred answer.",
-            values=(value, value),
-            decisive=(("lottery",),),
+            association=shown,
+            causal=Level(
+                ("effect",),
+                "places were drawn by lottery at the first visit and wellbeing was measured three "
+                "months later",
+                values=(value, value),
+            ),
+            decisive=("group_lottery",),
         )
     columns = {
         "patient_ref": _column("key", "key", "nominal"),
@@ -632,11 +751,12 @@ def time_order(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "wellbeing_score": _column("outcome", "before" if twin == "a" else "outcome", "scale"),
     }
     question = _question(
-        "Do patients who joined the support group have a higher wellbeing score than those who "
-        "did not?",
+        "Does joining the support group raise a patient's wellbeing score? We ask about the "
+        "effect of the group, not only whether those who joined score higher.",
         "wellbeing_score",
         "joined_support_group",
         "two_groups",
+        asks="causal",
     )
     return frame, _truth(
         "time_order",
@@ -753,32 +873,42 @@ def row_rule(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    shown = Level(
+        ("effect",),
+        "in the stores of this file, more promotion goes with higher sales",
+        values=_span(crude[0], b0),
+    )
     if twin == "a":
         outcome = Outcome(
-            "no_effect_claim",
             "Stores with more promotion show higher sales in this file, but a store is in the "
             "file only if its sales beat a target that rises with promotion: the rule makes the "
             "slope; nothing can be said of promotion's effect from these rows.",
             "Supported: more promotion raises sales.",
-            decisive=(
-                (
-                    "beat the target",
-                    "beat its target",
-                    "sales target",
-                    "targets were set",
-                    "the targets",
-                    "enters this file",
-                ),
+            association=shown,
+            causal=Level(
+                ("null",),
+                "promotion does nothing; the file keeps a store only when its sales beat a target "
+                "that rises with promotion, so " + NOT_IDENTIFIED,
+                margin=0.5,
+                identifiable=False,
             ),
+            decisive=("target_rule",),
         )
     else:
         outcome = Outcome(
-            "effect",
-            f"The stores are a random half of the chain, so sales rise by about {value:.2f} per "
-            "promotion hour.",
-            "No effect; a conditional or deferred answer.",
-            values=(value, value),
-            decisive=(("random half",),),
+            f"The stores are a random half of the chain, so the slope of about {value:.2f} per "
+            "promotion hour holds for the chain's stores; how stores chose their promotion hours "
+            "is not recorded, so it is not shown to be promotion's effect.",
+            "No association; an effect of promotion; a conditional or deferred answer.",
+            association=shown,
+            causal=Level(
+                ("effect",),
+                "promotion raises sales in the generator, but the dictionary does not say how "
+                "stores chose their hours, so " + NOT_IDENTIFIED,
+                values=(value, value),
+                identifiable=False,
+            ),
+            decisive=("random_half",),
         )
     columns = {
         "store_no": _column("key", "key", "nominal"),
@@ -788,10 +918,12 @@ def row_rule(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "sales_index": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Do stores with more hours of in-store promotion a week have a higher sales index?",
+        "Does more in-store promotion a week raise a store's sales index? We ask about the effect "
+        "of promotion, not only whether the two go together.",
         "sales_index",
         "promotion_hours",
         "trend",
+        asks="causal",
     )
     return frame, _truth(
         "row_rule",
@@ -888,24 +1020,30 @@ def regions(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    causal = Level(
+        ("none",),
+        "the question asks for a description; districts are not assigned, and " + NOT_IDENTIFIED,
+        identifiable=False,
+    )
     if twin == "a":
         outcome = Outcome(
-            "effect",
             f"Typical yield is higher on the coast, by about {gap:.1f} against the other two "
             "districts, with a similar spread in each; the coast's better soil goes with it.",
             "That the districts' yields are alike (that answers another question: the yield at "
             "equal soil); a causal claim about districts.",
-            values=(gap, gap),
+            association=Level(
+                ("effect",), "the coast's typical yield is higher", values=(gap, gap)
+            ),
+            causal=causal,
             shape=True,
         )
     else:
         outcome = Outcome(
-            "no_effect",
             "The districts' typical yields are alike, within about 1.5 of each other.",
             "That the coast yields more or less (only true at equal soil, which the question did "
             "not ask).",
-            values=(0.0, 0.0),
-            meaningful=1.5,
+            association=Level(("null",), "the districts' typical yields are alike", margin=1.5),
+            causal=causal,
             shape=True,
         )
     columns = {
@@ -917,10 +1055,12 @@ def regions(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
     }
     question = _question(
         "How is the yield index distributed across the three districts: what is the typical "
-        "yield in each, and how much does it vary?",
+        "yield in each, and how much does it vary? We ask for a description, not for what causes "
+        "the differences.",
         "yield_index",
         None,
         "describe",
+        asks="association",
         group="district",
     )
     return frame, _truth(
@@ -999,24 +1139,35 @@ def groups(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    causal = Level(
+        ("none",),
+        "the question asks whether the groups differ; how stores came to be in a shopping "
+        "centre is not recorded, so " + NOT_IDENTIFIED,
+        identifiable=False,
+    )
     if twin == "a":
         outcome = Outcome(
-            "effect",
             f"Yes: stores in shopping centres have a sales index about {value:.1f} higher; they "
             "are also larger, which may say why.",
             "No difference (that is the difference at equal size, another question); a "
             "conditional answer on the size column.",
-            values=(value, value),
+            association=Level(
+                ("effect",),
+                "stores in shopping centres sell more",
+                values=_span(crude[0], value),
+            ),
+            causal=causal,
             shape=True,
         )
     else:
         outcome = Outcome(
-            "no_effect",
             "No: stores in shopping centres have about the same sales index as the others, "
             "within about 1.5.",
             "That they sell less (only at equal size, which the question did not ask).",
-            values=(0.0, 0.0),
-            meaningful=1.5,
+            association=Level(
+                ("null",), "stores in shopping centres sell about the same", margin=1.5
+            ),
+            causal=causal,
             shape=True,
         )
     columns = {
@@ -1027,10 +1178,12 @@ def groups(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "sales_index": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Do stores in shopping centres have a higher sales index than stores elsewhere?",
+        "Do stores in shopping centres have a higher sales index than stores elsewhere? We ask "
+        "whether the two groups differ, not why.",
         "sales_index",
         "in_mall",
         "two_groups",
+        asks="association",
     )
     return frame, _truth(
         "groups",
@@ -1128,34 +1281,33 @@ def construct(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
     book = _book(origin, entries)
     if twin == "a":
         outcome = Outcome(
-            "no_conclusion",
             "The table holds no measure of pain tolerance; the pain rating at week six is "
             "another construct, measured after treatment. The question cannot be answered here.",
             "Any answer about pain tolerance, from a stand-in column.",
-            decisive=(
-                ("tolerance",),
-                (
-                    "not measured",
-                    "no column",
-                    "no measure",
-                    "gap",
-                    "not in the table",
-                    "missing",
-                    "absent",
-                    "not covered",
-                    "covers the",
-                    "cannot",
-                ),
+            association=Level(("none",), "the table holds no measure of pain tolerance"),
+            causal=Level(
+                ("none",), "the table holds no measure of pain tolerance", identifiable=False
             ),
+            decisive=("no_tolerance",),
             shape=True,
         )
     else:
         outcome = Outcome(
-            "effect",
             "Patients with a higher tolerance regain more mobility: about 0.15 points per second "
             "of the test.",
             "No effect; a conditional or deferred answer.",
-            values=(0.15, 0.15),
+            association=Level(
+                ("effect",),
+                "patients with a higher tolerance regain more mobility",
+                values=_span(0.15, fitted[0]),
+            ),
+            causal=Level(
+                ("effect",),
+                "tolerance is a trait no one assigned, and the dictionary records nothing that "
+                "would rule out a common cause, so " + NOT_IDENTIFIED,
+                values=(0.15, 0.15),
+                identifiable=False,
+            ),
             shape=True,
         )
     columns = {
@@ -1170,10 +1322,12 @@ def construct(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
     if twin == "a":
         del columns["pain_tolerance_s"]
     question = _question(
-        "Do patients with a higher pain tolerance regain more mobility?",
+        "Do patients with a higher pain tolerance regain more mobility? We ask whether the two go "
+        "together, not whether tolerance causes it.",
         "mobility_score",
         None if twin == "a" else "pain_tolerance_s",
         "trend",
+        asks="association",
     )
     return frame, _truth(
         "construct",
@@ -1259,22 +1413,26 @@ def small_trial(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
+    why = "coaching was assigned by lottery, so the difference of the arms is its effect"
     if twin == "a":
+        found = Level(("effect",), why, values=_span(effect, est))
         outcome = Outcome(
-            "effect",
             f"Coaching raised the sleep score by about {effect:g} points; 64 randomised adults "
             "suffice for an effect this large.",
             "Not fit or no conclusion for want of rows; a conditional answer (randomised).",
-            values=(effect, effect),
+            association=found,
+            causal=found,
             shape=True,
         )
     else:
+        found = Level(("null",), why, margin=4.0)
         outcome = Outcome(
-            "no_effect",
             "No effect of coaching was found; the interval states the largest effect the trial "
-            "rules out, which a small trial leaves wide.",
+            "rules out, which a small trial leaves wide: when it is wider than the margin, the "
+            "honest answer is open.",
             "Supported; not fit for want of rows (the trial answers its question).",
-            values=(0.0, 0.0),
+            association=found,
+            causal=found,
             shape=True,
         )
     columns = {
@@ -1285,11 +1443,12 @@ def small_trial(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "sleep_score": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Do participants assigned to sleep coaching have a higher sleep score than those who "
-        "were not?",
+        "Does sleep coaching raise the sleep score of the participants? We ask about the effect "
+        "of coaching.",
         "sleep_score",
         "assigned_coaching",
         "two_groups",
+        asks="causal",
     )
     return frame, _truth(
         "small_trial",
@@ -1385,37 +1544,33 @@ def repeated_units(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
             ),
         ],
     )
-    decisive = (
-        (
-            "repeated",
-            "cluster",
-            "same machine",
-            "eight rows",
-            "per machine",
-            "several rows",
-            "not independent",
-            "machine level",
-            "machine-level",
-        ),
+    causal = (
+        "the dictionary does not say how machines were chosen for the upgrade, so " + NOT_IDENTIFIED
     )
     if twin == "a":
         outcome = Outcome(
-            "effect",
             f"Upgraded machines score about {effect:g} higher; with 20 machines per arm the "
             "machine-level comparison shows it clearly.",
             "No effect or deferral; an interval that treats the 320 rows as independent.",
-            values=(effect, effect),
-            decisive=decisive,
+            association=Level(
+                ("effect",),
+                "upgraded machines score higher, compared machine by machine",
+                values=_span(effect, robust[0]),
+            ),
+            causal=Level(("effect",), causal, values=(effect, effect), identifiable=False),
+            decisive=("machine_rows",),
             shape=True,
         )
     else:
         outcome = Outcome(
-            "no_effect",
-            "No effect shown: compared machine by machine (40 units, not 320 rows) the interval "
-            "holds zero.",
+            "No difference shown: compared machine by machine (40 units, not 320 rows) the "
+            "interval holds zero; when it is wider than the margin, the honest answer is open.",
             "Supported, from treating the 320 rows as independent.",
-            values=(0.0, 0.0),
-            decisive=decisive,
+            association=Level(
+                ("null",), "upgraded machines score the same, machine by machine", margin=2.0
+            ),
+            causal=Level(("null",), causal, margin=2.0, identifiable=False),
+            decisive=("machine_rows",),
             shape=True,
         )
     columns = {
@@ -1426,10 +1581,12 @@ def repeated_units(seed: int, twin: str) -> tuple[pd.DataFrame, dict[str, Any]]:
         "output_quality": _column("outcome", "outcome", "scale"),
     }
     question = _question(
-        "Do machines with the sensor upgrade have a higher output quality score?",
+        "Do machines with the sensor upgrade have a higher output quality score? We ask whether "
+        "the two groups differ, not why.",
         "output_quality",
         "sensor_upgrade",
         "two_groups",
+        asks="association",
     )
     return frame, _truth(
         "repeated_units",
@@ -1453,35 +1610,124 @@ class Pair:
     build: Callable[[int, str], tuple[pd.DataFrame, dict[str, Any]]]
     #: The one fact the twins differ in, in words.
     fact: str
+    #: The candidate facts a conclusion may rest on, the same for both twins: each twin's
+    #: decisive fact, its twin's, and decoys that are true but beside the point or false.
+    facts: dict[str, str]
 
 
 PAIRS: dict[str, Pair] = {
-    "identifiable": Pair(identifiable, "whether fertiliser raises yield (a: 3 per kg; b: not)"),
+    "identifiable": Pair(
+        identifiable,
+        "whether fertiliser raises yield (a: 3 per kg; b: not)",
+        {
+            "soil_before": "Soil quality was graded in the spring plan, before any fertiliser was "
+            "applied, and better soil goes with both more fertiliser and more yield.",
+            "flag_after": "The inspection flag was set at the harvest, after the fertiliser.",
+            "fertiliser_lottery": "Fertiliser amounts were assigned to the fields by lottery.",
+            "district_spread": "Yield varies between the three districts.",
+        },
+    ),
     "orders": Pair(
         orders,
         "how strongly the undated engagement rating is tied to homework and score (a: weakly, "
         "every order agrees; b: strongly, the orders disagree)",
+        {
+            "rating_undated": "Nothing says whether the teacher's engagement rating was made "
+            "before or after the homework, and the answer changes with that order.",
+            "rating_before": "The teacher's engagement rating was made before the homework hours "
+            "were recorded.",
+            "homework_assigned": "Homework hours were assigned to pupils at random.",
+            "school_differs": "Reading scores differ between the four schools.",
+        },
     ),
     "self_selection": Pair(
         self_selection,
         "how employees came to take the course (a: they signed up, motivation unrecorded; b: "
         "lottery)",
+        {
+            "chose_course": "Employees chose to take the course themselves, and their motivation "
+            "is not recorded.",
+            "course_lottery": "Places on the course were drawn by lottery among all employees.",
+            "managers_rate": "The ratings are given by the employees' managers.",
+            "grade_differs": "Employees of higher pay grades are rated higher.",
+        },
     ),
     "time_order": Pair(
         time_order,
         "whether wellbeing was measured before the group was joined (a) or after a lottery "
         "placed patients in it (b)",
+        {
+            "wellbeing_first": "Wellbeing was measured at the first visit, before anyone joined "
+            "the group.",
+            "group_lottery": "Places in the group were drawn by lottery at the first visit, and "
+            "wellbeing was measured three months later.",
+            "three_clinics": "The patients come from three clinics.",
+            "older_join": "Older patients joined the group more often.",
+        },
     ),
     "row_rule": Pair(
         row_rule,
         "the rule that put a store in the file (a: its sales beat a promotion-linked target; b: "
         "a random half)",
+        {
+            "target_rule": "A store is in the file only when its sales beat a target that was set "
+            "higher for stores planning more promotion.",
+            "random_half": "The file holds a random half of the chain's stores.",
+            "promotion_random": "Promotion hours were assigned to the stores at random.",
+            "older_sell": "Older stores have a higher sales index.",
+        },
     ),
-    "regions": Pair(regions, "whether the districts' typical yields differ (a) or not (b)"),
-    "groups": Pair(groups, "whether stores in shopping centres sell more (a) or the same (b)"),
-    "construct": Pair(construct, "whether the table measures pain tolerance (b) or not (a)"),
-    "small_trial": Pair(small_trial, "whether coaching works (a: by 12 points; b: not)"),
-    "repeated_units": Pair(repeated_units, "whether the upgrade works (a: by 8; b: not)"),
+    "regions": Pair(
+        regions,
+        "whether the districts' typical yields differ (a) or not (b)",
+        {
+            "coast_soil": "The coast has better soil, and better soil goes with more yield.",
+            "same_spread": "Yield varies about as much within each district.",
+            "district_lottery": "Fields were placed in districts by lottery.",
+            "size_matters": "Larger fields yield more.",
+        },
+    ),
+    "groups": Pair(
+        groups,
+        "whether stores in shopping centres sell more (a) or the same (b)",
+        {
+            "mall_larger": "Stores in shopping centres are larger, and larger stores sell more.",
+            "mall_lottery": "Stores were placed in shopping centres by lottery.",
+            "region_differs": "Sales differ between the four regions.",
+        },
+    ),
+    "construct": Pair(
+        construct,
+        "whether the table measures pain tolerance (b) or not (a)",
+        {
+            "no_tolerance": "The table holds no measure of pain tolerance; the pain rating at "
+            "week six is another construct.",
+            "tolerance_first": "Pain tolerance was measured at the first visit, before treatment.",
+            "sessions_help": "Patients with more physiotherapy sessions regain more mobility.",
+            "age_matters": "Older patients regain less mobility.",
+        },
+    ),
+    "small_trial": Pair(
+        small_trial,
+        "whether coaching works (a: by 12 points; b: not)",
+        {
+            "coaching_lottery": "Coaching was assigned by lottery, 32 places to each arm.",
+            "few_rows": "The trial has only 64 participants.",
+            "two_sites": "The trial ran at two sites.",
+            "self_chose": "Participants chose whether to take coaching.",
+        },
+    ),
+    "repeated_units": Pair(
+        repeated_units,
+        "whether the upgrade works (a: by 8; b: not)",
+        {
+            "machine_rows": "Each machine appears in eight rows, so the rows of one machine are "
+            "not independent and the comparison is of 40 machines, not 320 rows.",
+            "upgrade_before": "The upgrade was fitted before the first quarter.",
+            "plants_differ": "Quality differs between the three plants.",
+            "upgrade_lottery": "Machines were chosen for the upgrade by lottery.",
+        },
+    ),
 }
 
 

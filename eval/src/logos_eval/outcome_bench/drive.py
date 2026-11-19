@@ -19,6 +19,7 @@ from logos_dataset.documents import text_of
 from logos_eval.e2e import (
     AWAITING_RESEARCHER,
     FINISHED,
+    NEXT_INPUT_MISSING,
     PI_NOT_DONE,
     RESEARCH_PIPELINE,
     TRANSIENT_POLLS,
@@ -165,9 +166,10 @@ def drive(
     seq, bad_polls = 0, 0
     while True:
         try:
-            new = platform.events(project_id, run_id, seq)
+            # the stages first: every event behind a stage state read here is then in ``new``
             run = platform.run(project_id, run_id)
             record.stages = platform.stages(project_id, run_id)
+            new = platform.events(project_id, run_id, seq)
             bad_polls = 0
         except PlatformError as exc:
             bad_polls += 1
@@ -222,11 +224,20 @@ def drive(
                     continue
                 return f"{key} ended without its hand-off"
             chosen = offered_ids(selections[sid]) if sid in selections else {}
+            if key == last and not through_execution:
+                return "lock"
+            try:
+                platform.accept(project_id, run_id, sid, chosen)
+            except PlatformError as exc:
+                if exc.code != NEXT_INPUT_MISSING:
+                    raise
+                # the Platform's attention came after the stage state this poll read
+                if send_back_missing(platform, record, stage, [], exc.message, "accept"):
+                    sent_back.add(sid)
+                    continue
+                return f"{key} ended without its hand-off"
             if key == last:
-                if through_execution:
-                    platform.accept(project_id, run_id, sid, chosen)
-                return "execution" if through_execution else "lock"
-            platform.accept(project_id, run_id, sid, chosen)
+                return "execution"
             accepted.add(sid)
         if run["status"] in FINISHED and not sent_back - before:
             record.fail(None, f"RUN_{run['status'].upper()}", run.get("failure_message") or "")

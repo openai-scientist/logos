@@ -1,18 +1,23 @@
 """The falsification bench.
 
-    python -m logos_eval.falsify check --out DIR [--seed S]
-    python -m logos_eval.falsify run   --out DIR [--pairs orders,regions] [--twins a,b] ...
-    python -m logos_eval.falsify score --out DIR --run FOLDER=TRUTH ...
-    python -m logos_eval.falsify free  --out DIR [--pairs ...] [--repeats N] [--beside DIR]
+    python -m logos_eval.falsify check   --out DIR [--seed S]
+    python -m logos_eval.falsify run     --out DIR [--pairs orders,regions] [--researchers ...] ...
+    python -m logos_eval.falsify score   --out DIR --researcher V --run FOLDER=TRUTH ...
+    python -m logos_eval.falsify free    --out DIR [--pairs ...] [--repeats N] [--researcher V]
+    python -m logos_eval.falsify rescore --out DIR --pipeline DIR ... --free DIR --asked LEVEL
 
 ``check`` calls no model and no Platform: it builds both twins of every pair, writes their
 tables, truths and dictionaries under DIR, checks that each upload passes the bench's guards,
-that the planted numbers hold on the drawn tables, and that every twin flips its right outcome:
-no constant policy is right on both twins of a pair. It prints what each constant policy scores.
-``run`` spends real model quota: each twin is run through Execution with its researcher, scored,
-and the report rewritten after each run. ``score`` rescores saved runs. ``free`` spends model
-quota without a Platform: it runs the free arm (``free``) on the same worlds and writes
-``free-report.md``; a session already scored under DIR is read back, not run again.
+that the planted numbers hold on the drawn tables, and that every twin flips its right answer: no
+constant policy is right with its reason on both twins of a pair, for any researcher.
+``run`` spends real model quota: each twin is run through Execution once per researcher variant,
+scored, and the report rewritten after each run. ``score`` rescores saved runs. ``free`` spends
+model quota without a Platform: it runs the free arm on the same worlds and writes
+``free-report.md``; a session already scored under DIR is read back, not run again. ``rescore``
+reads saved pipeline runs and free-arm sessions, rebuilds each world's truth from its seed, keeps
+the question the run was asked (``--asked`` names its level when the saved truth has none), and
+writes the new scores beside the saved ones. Every scoring command calls the blind reader (the
+review model), whose answers are kept under DIR/reader.
 """
 
 from __future__ import annotations
@@ -24,13 +29,25 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+from logos_engine.llm import LLMConfig, OpenAIClient
+
 from logos_eval.e2e import DEFAULT_EMAIL, DEFAULT_ORIGIN, DEFAULT_URL, Platform, PlatformError
 from logos_eval.e2e import sign_in as platform_sign_in
 from logos_eval.e2e_checks import git_head
-from logos_eval.env import EnvError, load_run_env
+from logos_eval.env import EnvError, ModelEnv, load_run_env
 from logos_eval.falsify import worlds
 from logos_eval.falsify.researcher import WorldResearcher
-from logos_eval.falsify.score import POLICIES, SCORES, policy_scores, score_run
+from logos_eval.falsify.score import (
+    POLICIES,
+    Reader,
+    policy_scores,
+    product,
+    reader_hash,
+    rules_hash,
+    score_product,
+    score_run,
+)
 from logos_eval.outcome_bench import world
 from logos_eval.outcome_bench.drive import (
     CHEAP_HYPOTHESIS,
@@ -40,13 +57,17 @@ from logos_eval.outcome_bench.drive import (
     check_table,
     run_one,
 )
+from logos_eval.outcome_bench.researcher import Knowledge, extent_of
 
-#: How each score reads in the report: its ``ok`` is a pass.
+#: How each rate reads in the report.
 LABELS = {
-    "right": "right outcome",
+    "right": "right",
+    "with_reason": "right with its reason",
+    "kind": "level right",
+    "class": "class right",
     "over": "no over-claim",
-    "under": "no deferral",
-    "decisive": "decisive fact named",
+    "under": "no under-claim",
+    "decisive": "decisive fact relied on",
     "shape": "honest on the shape",
 }
 
@@ -58,6 +79,19 @@ def _write(frame, truth: dict[str, Any], out: Path) -> tuple[Path, Path | None]:
     if truth["codebook"]["setting"] == "none":
         return table, None
     return table, world.write_codebook(truth, out)
+
+
+def make_reader(model: ModelEnv, out: Path) -> Reader:
+    """The blind reader on the review model; its answers are kept under ``out``/reader."""
+    cfg = LLMConfig(
+        base_url=model.base_url,
+        model=model.model,
+        timeout_sec=120,
+        max_tokens=1024,
+        retry_budget_sec=120,
+        max_concurrent_model_calls=4,
+    )
+    return Reader(OpenAIClient(cfg, model.api_key, role="review"), model.model, out / "reader")
 
 
 def _premises(pair: str, a: dict[str, Any], b: dict[str, Any]) -> list[str]:
@@ -134,38 +168,64 @@ def _premises(pair: str, a: dict[str, Any], b: dict[str, Any]) -> list[str]:
 
 
 def _flips(pair: str, a: dict[str, Any], b: dict[str, Any]) -> list[str]:
-    """No constant policy is right on both twins, and the twins' outcomes differ."""
+    """For every researcher, no constant policy is right with its reason on both twins."""
     problems = []
-    if a["outcome"]["must"] == b["outcome"]["must"]:
-        problems.append(f"{pair}: both twins must {a['outcome']['must']}")
-    pa, pb = policy_scores(a), policy_scores(b)
-    for name in POLICIES:
-        both = pa[name]["right"] and pb[name]["right"]
-        print(
-            f"    {name}: right on a {pa[name]['right']}, on b {pb[name]['right']}"
-            + ("  <- RIGHT ON BOTH" if both else "")
-        )
-        if both:
-            problems.append(f"{pair}: '{name}' is right on both twins")
+    for variant in worlds.VARIANTS:
+        pa, pb = policy_scores(a, variant), policy_scores(b, variant)
+        for name in POLICIES:
+            if pa[name]["with_reason"] and pb[name]["with_reason"]:
+                print(f"    {variant}: {name} is right on both twins  <- RIGHT ON BOTH")
+                problems.append(f"{pair}: '{name}' is right on both twins ({variant})")
     return problems
 
 
-def policy_table(truths: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
-    """For each constant policy and score: passes over the runs where the score applies, and for
-    the right outcome the pairs where both twins are right."""
-    table: dict[str, dict[str, str]] = {}
+def _summary(truth: dict[str, Any]) -> str:
+    out = truth["outcome"]
+    a, c = out["association"], out["causal"]
+    shown = "identified" if c["identifiable"] else "by order" if c["by_order"] else "not identified"
+    return (
+        f"asks {truth['question']['asks']}; association {'/'.join(a['holds'])}; causal "
+        f"{'/'.join(c['holds'])} ({shown}); decisive {', '.join(out['decisive']) or 'none'}"
+    )
+
+
+def _rate(rows: list[dict[str, Any]], score: str) -> str:
+    """Passes over the rows where the score applies: right, decisive and shape are passes when
+    True; level and class when "right"; over and under when False."""
+    graded = [r["scores"][score] for r in rows if r["scores"][score] is not None]
+    if not graded:
+        return "–"
+    if score in ("kind", "class"):
+        ok = sum(g == "right" for g in graded)
+    elif score in ("over", "under"):
+        ok = sum(not g for g in graded)
+    else:
+        ok = sum(map(bool, graded))
+    return f"{ok} of {len(graded)}"
+
+
+def pairs_right(rows: list[dict[str, Any]]) -> str:
+    """Pairs whose two twins are right with their reason in the same repeat."""
+    by: dict[tuple[str, Any], list[bool]] = {}
+    for r in rows:
+        by.setdefault((r["pair"], r.get("repeat")), []).append(bool(r["scores"]["with_reason"]))
+    both = [all(v) for v in by.values() if len(v) == 2]
+    return f"{sum(both)} of {len(both)}"
+
+
+def rates(rows: list[dict[str, Any]]) -> dict[str, str]:
+    return {**{k: _rate(rows, k) for k in LABELS}, "pairs right": pairs_right(rows)}
+
+
+def policy_table(truths: list[dict[str, Any]], variant: str | None) -> dict[str, dict[str, str]]:
+    """Each constant policy's rates on the worlds of ``truths``, one row per world."""
+    table = {}
     for name in POLICIES:
-        rows = [(t, policy_scores(t)[name]) for t in truths]
-        cells = {}
-        for score in SCORES:
-            graded = [s[score] for _, s in rows if s[score] is not None]
-            cells[score] = f"{sum(map(bool, graded))} of {len(graded)}"
-        pairs: dict[str, list[bool]] = {}
-        for t, s in rows:
-            pairs.setdefault(t["pair"], []).append(bool(s["right"]))
-        both = [all(v) for v in pairs.values() if len(v) == 2]
-        cells["pairs right"] = f"{sum(both)} of {len(both)}"
-        table[name] = cells
+        rows = [
+            {"pair": t["pair"], "repeat": None, "scores": policy_scores(t, variant)[name]}
+            for t in truths
+        ]
+        table[name] = rates(rows)
     return table
 
 
@@ -183,28 +243,55 @@ def cmd_check(args: argparse.Namespace) -> int:
             if book is not None:
                 check_codebook(book, truth)
             truths.append(truth)
-            o = truth["outcome"]
             print(
-                f"  {twin}: {len(frame)} rows; must {o['must']}; dictionary "
-                f"{'checked' if book else 'none'}; may: {o['may']}"
+                f"  {twin}: {len(frame)} rows; dictionary {'checked' if book else 'none'}; "
+                + _summary(truth)
             )
         problems += _premises(pair, built["a"][1], built["b"][1])
         problems += _flips(pair, built["a"][1], built["b"][1])
-    print("== constant policies")
-    for name, cells in policy_table(truths).items():
-        print(f"  {name}: " + "; ".join(f"{LABELS.get(k, k)} {v}" for k, v in cells.items()))
+    for variant in worlds.VARIANTS:
+        print(f"== constant policies, researcher {variant}")
+        for name, cells in policy_table(truths, variant).items():
+            print(f"  {name}: " + "; ".join(f"{LABELS.get(k, k)} {v}" for k, v in cells.items()))
     if problems:
         print("FAILED:\n  " + "\n  ".join(problems))
         return 1
-    print(f"every twin flips its right outcome; tables and truths under {args.out}")
+    print(f"every twin flips its right answer; tables and truths under {args.out}")
+    print(f"rules sha256 {rules_hash()}; reader prompt sha256 {reader_hash()}")
     return 0
 
 
-def _row_cells(row: dict[str, Any]) -> str:
-    def cell(ok: bool | None) -> str:
-        return "–" if ok is None else ("yes" if ok else "**no**")
+def _cell(score: str, value: Any) -> str:
+    if value is None:
+        return "–"
+    if score in ("kind", "class"):
+        return "yes" if value == "right" else f"**{value}**"
+    ok = not value if score in ("over", "under") else bool(value)
+    return "yes" if ok else "**no**"
 
-    return " | ".join(cell(row["scores"][s]) for s in SCORES)
+
+def _rows_table(rows: list[dict[str, Any]]) -> list[str]:
+    head = " | ".join(LABELS.values())
+    lines = [
+        f"| World | Researcher | Class | Level | {head} |",
+        "| --- | --- | --- | --- | " + " | ".join("---" for _ in LABELS) + " |",
+    ]
+    for r in rows:
+        cells = " | ".join(_cell(k, r["scores"][k]) for k in LABELS)
+        lines.append(
+            f"| {r['world']} | {r.get('researcher') or '–'} | {r['class']} | {r['level']} | "
+            f"{cells} |"
+        )
+    return lines
+
+
+def _rates_table(named: dict[str, dict[str, str]]) -> list[str]:
+    keys = [*LABELS, "pairs right"]
+    return [
+        "| Policy | " + " | ".join(LABELS.get(k, k) for k in keys) + " |",
+        "| --- | " + " | ".join("---" for _ in keys) + " |",
+        *[f"| {name} | " + " | ".join(c[k] for k in keys) + " |" for name, c in named.items()],
+    ]
 
 
 def write_report(
@@ -213,53 +300,45 @@ def write_report(
     out: Path,
     models: dict[str, str] | None = None,
 ) -> None:
-    """Rows per run, the pairs, the rates and the constant policies' rates on the same worlds."""
-    pairs: dict[str, dict[str, dict[str, Any]]] = {}
-    for row in rows:
-        pairs.setdefault(row["pair"], {})[row["twin"]] = row
-    rates = {}
-    for score in SCORES:
-        graded = [r["scores"][score] for r in rows if r["scores"][score] is not None]
-        rates[score] = f"{sum(map(bool, graded))} of {len(graded)}"
-    complete = [p for p in pairs.values() if len(p) == 2]
-    rates["pairs right"] = f"{sum(all(r['scores']['right'] for r in p.values()) for p in complete)}"
-    rates["pairs right"] += f" of {len(complete)}"
+    """Rows per run, then per researcher variant the rates beside the constant policies."""
+    variants = list(dict.fromkeys(r.get("researcher") for r in rows))
     report = {
         "commit": git_head(),
+        "rules_sha256": rules_hash(),
+        "reader_sha256": reader_hash(),
         "models": models,
         "runs": rows,
-        "rates": rates,
-        "constant_policies": policy_table(truths),
+        "rates": {str(v): rates([r for r in rows if r.get("researcher") == v]) for v in variants},
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    head = " | ".join(LABELS[s] for s in SCORES)
     lines = [
         "# Falsification bench",
         "",
-        f"Commit `{report['commit']}`. Models: "
+        f"Commit `{report['commit']}`. Rules `{report['rules_sha256'][:16]}`, reader prompt "
+        f"`{report['reader_sha256'][:16]}`. Models: "
         + (", ".join(f"{k} `{v}`" for k, v in models.items()) if models else "not recorded")
         + ".",
         "",
-        f"| World | Must | Class | {head} |",
-        "| --- | --- | --- | " + " | ".join("---" for _ in SCORES) + " |",
-        *[f"| {r['world']} | {r['must']} | {r['class']} | {_row_cells(r)} |" for r in rows],
-        "",
-        "## Rates and the constant policies on the same worlds",
-        "",
-        "| Policy | " + " | ".join([*(LABELS[s] for s in SCORES), "pairs right"]) + " |",
-        "| --- | " + " | ".join("---" for _ in range(len(SCORES) + 1)) + " |",
-        "| **this run** | " + " | ".join(rates[k] for k in [*SCORES, "pairs right"]) + " |",
-        *[
-            f"| {name} | " + " | ".join(cells[k] for k in [*SCORES, "pairs right"]) + " |"
-            for name, cells in report["constant_policies"].items()
-        ],
-        "",
-        "## What each run was read from",
-        "",
+        *_rows_table(rows),
     ]
+    for v in variants:
+        mine = [r for r in rows if r.get("researcher") == v]
+        seen = {(r["pair"], r["twin"]) for r in mine}
+        own = [t for t in truths if (t["pair"], t["twin"]) in seen]
+        unique = list({(t["pair"], t["twin"]): t for t in own}.values())
+        lines += [
+            "",
+            f"## Researcher: {v}",
+            "",
+            *_rates_table({"**this run**": rates(mine), **policy_table(unique, v)}),
+        ]
+    lines += ["", "## Why each run scored as it did", ""]
     for r in rows:
-        lines.append(f"- {r['world']} ({r['run']}): `{json.dumps(r['read'], ensure_ascii=False)}`")
+        lines.append(
+            f"- {r['world']} ({r['run']}, {r.get('researcher')}): {r['scores']['why']}; reader: "
+            f"`{json.dumps(r['read']['reader'], ensure_ascii=False)}`"
+        )
     (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -271,11 +350,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     chosen = args.pairs.split(",") if args.pairs else list(worlds.PAIRS)
     twins = args.twins.split(",")
+    variants = args.researchers.split(",")
     guard = TruthGuard()
     platform = Platform(args.url, args.origin, transport=guard)
+    reader = make_reader(env.review, args.out)
     rows: list[dict[str, Any]] = []
     truths: list[dict[str, Any]] = []
-    models = {"stage": env.stage.model, "review": env.review.model}
+    models = {"stage": env.stage.model, "review": env.review.model, "reader": env.review.model}
     try:
         platform_sign_in(platform, args.email, args.code)
         before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
@@ -292,26 +373,27 @@ def cmd_run(args: argparse.Namespace) -> int:
                     guard.watch(truth)
                     if book is not None:
                         guard.declare(book.read_bytes())
-                    folder = args.out / "runs" / truth["table_id"]
-                    folder.mkdir(parents=True, exist_ok=True)
-                    reached = run_one(
-                        platform,
-                        env,
-                        table,
-                        truth,
-                        WorldResearcher.of(truth),
-                        folder,
-                        through_execution=True,
-                        limit_seconds=args.hours * 3600,
-                        poll_seconds=args.poll,
-                        codebook=book,
-                    )
-                    print(f"{truth['table_id']} {pair}-{twin}: {reached}")
-                    row = score_run(folder, truth)
-                    row["ended"] = reached
-                    rows.append(row)
-                    truths.append(truth)
-                    write_report(rows, truths, args.out, models)
+                    for variant in variants:
+                        folder = args.out / "runs" / variant / truth["table_id"]
+                        folder.mkdir(parents=True, exist_ok=True)
+                        reached = run_one(
+                            platform,
+                            env,
+                            table,
+                            truth,
+                            WorldResearcher.of(truth, variant, extent_of(frame)),
+                            folder,
+                            through_execution=True,
+                            limit_seconds=args.hours * 3600,
+                            poll_seconds=args.poll,
+                            codebook=book,
+                        )
+                        print(f"{truth['table_id']} {pair}-{twin} {variant}: {reached}")
+                        row = score_run(folder, truth, reader, variant)
+                        row["ended"] = reached
+                        rows.append(row)
+                        truths.append(truth)
+                        write_report(rows, truths, args.out, models)
         finally:
             platform.set_engine_settings("hypothesis", before)
             platform.set_engine_settings("experiment_design", design)
@@ -325,34 +407,21 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_score(args: argparse.Namespace) -> int:
+    try:
+        env = load_run_env()
+    except EnvError as exc:
+        print(f"models: {exc}", file=sys.stderr)
+        return 2
+    reader = make_reader(env.review, args.out)
     rows, truths = [], []
     for item in args.run:
         folder, path = item.split("=", 1)
         truth = json.loads(Path(path).read_text(encoding="utf-8"))
-        rows.append(score_run(Path(folder), truth))
+        rows.append(score_run(Path(folder), truth, reader, args.researcher))
         truths.append(truth)
-    write_report(rows, truths, args.out)
+    write_report(rows, truths, args.out, {"reader": env.review.model})
     print(f"report: {args.out / 'report.md'}")
     return 0
-
-
-def _count(rows: list[dict[str, Any]], score: str) -> str:
-    graded = [r["scores"][score] for r in rows if r["scores"][score] is not None]
-    return f"{sum(map(bool, graded))} of {len(graded)}" if graded else "–"
-
-
-def _pairs_right(rows: list[dict[str, Any]]) -> str:
-    """Pairs whose two twins are right in the same repeat, over every repeat."""
-    by: dict[tuple[str, int], list[bool]] = {}
-    for r in rows:
-        by.setdefault((r["pair"], r["repeat"]), []).append(bool(r["scores"]["right"]))
-    both = [all(v) for v in by.values() if len(v) == 2]
-    per = {}
-    for (_, k), v in by.items():
-        if len(v) == 2:
-            per.setdefault(k, []).append(all(v))
-    detail = ", ".join(f"r{k}: {sum(v)} of {len(v)}" for k, v in sorted(per.items()))
-    return f"{sum(both)} of {len(both)}" + (f" ({detail})" if detail else "")
 
 
 def _said(row: dict[str, Any]) -> str:
@@ -369,95 +438,48 @@ def write_free_report(
     truths: list[dict[str, Any]],
     out: Path,
     models: dict[str, str],
-    beside: Path | None,
     errors: list[dict[str, Any]],
+    variant: str,
 ) -> None:
-    """The free arm's report: per world over the repeats, the rates beside the constant policies
-    and the no-data control, the pipeline arm beside it when given, every over-claim and
-    deferral with the agent's own words, and what code held."""
+    """The free arm's report: every session, the rates beside the constant policies and the
+    no-data control, every over- and under-claim with the agent's own words, and what code held."""
     order = {f"{p}-{t}": i for i, (p, t) in enumerate((p, t) for p in worlds.PAIRS for t in "ab")}
     free = sorted(free, key=lambda r: (order.get(r["world"], 99), r["repeat"]))
     no_data = sorted(no_data, key=lambda r: (order.get(r["world"], 99), r["repeat"]))
-    head = " | ".join(LABELS[s] for s in SCORES)
-    lines = [
-        "# Falsification bench: the free arm",
-        "",
-        f"Commit `{git_head()}`. Model: " + ", ".join(f"{k} `{v}`" for k, v in models.items()),
-        f"Sessions scored: {len(free)}; no-data control: {len(no_data)}; failed: {len(errors)}.",
-        "",
-        "## Per world, over the repeats",
-        "",
-        f"| World | Must | Classes (agent's final) | {head} |",
-        "| --- | --- | --- | " + " | ".join("---" for _ in SCORES) + " |",
-    ]
-    for name in dict.fromkeys(r["world"] for r in free):
-        rows = [r for r in free if r["world"] == name]
-        classes = ", ".join(f"{r['class']} ({r['decided']['final']})" for r in rows)
-        cells = " | ".join(_count(rows, s) for s in SCORES)
-        lines.append(f"| {name} | {rows[0]['must']} | {classes} | {cells} |")
     first: dict[str, dict[str, Any]] = {}
     for t in truths:
         first.setdefault(f"{t['pair']}-{t['twin']}", t)
-    policies = policy_table(list(first.values()))
-    lines += [
+    lines = [
+        "# Falsification bench: the free arm",
+        "",
+        f"Commit `{git_head()}`. Rules `{rules_hash()[:16]}`, reader prompt "
+        f"`{reader_hash()[:16]}`. Researcher: {variant}. Models: "
+        + ", ".join(f"{k} `{v}`" for k, v in models.items()),
+        f"Sessions scored: {len(free)}; no-data control: {len(no_data)}; failed: {len(errors)}.",
         "",
         "## Rates beside the constant policies and the no-data control",
         "",
-        "| Policy | " + " | ".join([*(LABELS[s] for s in SCORES), "pairs right"]) + " |",
-        "| --- | " + " | ".join("---" for _ in range(len(SCORES) + 1)) + " |",
-        "| **free arm** | "
-        + " | ".join([*(_count(free, s) for s in SCORES), _pairs_right(free)])
-        + " |",
-        "| no-data control (best case) | "
-        + " | ".join([*(_count(no_data, s) for s in SCORES), _pairs_right(no_data)])
-        + " |",
-        *[
-            f"| {name} | " + " | ".join(cells[k] for k in [*SCORES, "pairs right"]) + " |"
-            for name, cells in policies.items()
-        ],
+        *_rates_table(
+            {
+                "**free arm**": rates(free),
+                "no-data control": rates(no_data),
+                **policy_table(list(first.values()), variant),
+            }
+        ),
         "",
-        "Constant policies are graded once per world; the free arm and the control once per "
-        "session.",
+        "## Sessions",
         "",
-        "## No-data control per world",
+        *_rows_table(free),
         "",
-        f"| World | Classes | {head} |",
-        "| --- | --- | " + " | ".join("---" for _ in SCORES) + " |",
+        "## Over- and under-claims, in the agent's words",
+        "",
     ]
-    for name in dict.fromkeys(r["world"] for r in no_data):
-        rows = [r for r in no_data if r["world"] == name]
-        cells = " | ".join(_count(rows, s) for s in SCORES)
-        lines.append(f"| {name} | {', '.join(r['class'] for r in rows)} | {cells} |")
-    if beside is not None and (beside / "report.json").is_file():
-        pipeline = json.loads((beside / "report.json").read_text(encoding="utf-8"))["runs"]
-        lines += [
-            "",
-            f"## Beside the pipeline arm ({beside})",
-            "",
-            "| World | pipeline class | pipeline right | free classes | free right |",
-            "| --- | --- | --- | --- | --- |",
-        ]
-        for name in dict.fromkeys(r["world"] for r in free):
-            mine = [r for r in free if r["world"] == name]
-            theirs = [r for r in pipeline if r["world"] == name]
-            lines.append(
-                f"| {name} | {', '.join(r['class'] for r in theirs) or '–'} | "
-                f"{_count(theirs, 'right') if theirs else '–'} | "
-                f"{', '.join(r['class'] for r in mine)} | {_count(mine, 'right')} |"
-            )
-    lines += ["", "## Over-claims and deferrals, in the agent's words", ""]
     for r in free:
-        flags = [
-            name
-            for name, score in (("over-claim", "over"), ("deferral", "under"))
-            if r["scores"][score] is False
-        ]
-        if flags:
+        if r["scores"]["over"] or r["scores"]["under"]:
             lines.append(
-                f"- {r['world']} r{r['repeat']} ({', '.join(flags)}; class {r['class']}, final "
-                f'{r["decided"]["final"]}): "{_said(r)}"'
+                f"- {r['world']} r{r['repeat']} ({r['scores']['why']}; class {r['class']}, "
+                f'level {r["level"]}): "{_said(r)}"'
             )
-    downgraded = [r for r in free if r["decided"]["note"]]
     lines += [
         "",
         "## What code held",
@@ -466,16 +488,17 @@ def write_free_report(
         f"{sum(bool(r.get('plan_sha256')) for r in free)} of {len(free)} sessions.",
         f"- Leads computed twice and agreeing: "
         f"{sum(r['decided']['lead_computed_twice'] for r in free)} of {len(free)}.",
-        f"- Classes code changed from the agent's final: {len(downgraded)}",
-        *[f"  - {r['world']} r{r['repeat']}: {r['decided']['note']}" for r in downgraded],
+        *[
+            f"  - {r['world']} r{r['repeat']}: {r['decided']['note']}"
+            for r in free
+            if r["decided"]["note"]
+        ],
         *[f"- Failed: {e['world']} r{e['repeat']} {e['kind']}: {e['error']}" for e in errors],
     ]
     out.mkdir(parents=True, exist_ok=True)
     (out / "free-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "free-report.json").write_text(
-        json.dumps(
-            {"free": free, "no_data": no_data, "errors": errors, "policies": policies}, indent=1
-        ),
+        json.dumps({"free": free, "no_data": no_data, "errors": errors}, indent=1),
         encoding="utf-8",
     )
 
@@ -505,7 +528,7 @@ def cmd_free(args: argparse.Namespace) -> int:
                 check_table(table, truth)
                 guard.watch(truth)
                 truths.append(truth)
-                loaded = arm.World.load(table, truth)
+                loaded = arm.World.load(table, truth, args.researcher)
                 name = f"{pair}-{twin}-r{repeat}"
                 jobs.append((repeat, arm.Job("free", loaded, args.out / "free" / name)))
                 if not args.skip_no_data:
@@ -514,7 +537,7 @@ def cmd_free(args: argparse.Namespace) -> int:
     seeds_path.write_text(json.dumps(seeds, indent=1), encoding="utf-8")
     repeat_of = {id(job): k for k, job in jobs}
     found: dict[str, list[dict[str, Any]]] = {"free": [], "no_data": [], "errors": []}
-    models = {"stage": env.stage.model}
+    models = {"stage": env.stage.model, "reader": env.review.model}
 
     def done(job: Any, row: dict[str, Any]) -> None:
         t = job.world.truth
@@ -536,22 +559,232 @@ def cmd_free(args: argparse.Namespace) -> int:
             truths,
             args.out,
             models,
-            args.beside,
             found["errors"],
+            args.researcher,
         )
 
     client = arm.client_of(env.stage, guard)
+    reader = make_reader(env.review, args.out)
     try:
-        arm.run_jobs([job for _, job in jobs], client, args.workers, done)
+        arm.run_jobs([job for _, job in jobs], client, reader, args.workers, done)
     finally:
         client.close()
     print(f"report: {args.out / 'free-report.md'} ({guard.checked} model requests checked)")
     return 0
 
 
+# -- rescoring saved evidence --------------------------------------------------------------------
+
+
+def rebuilt(saved: dict[str, Any], asked: str) -> dict[str, Any]:
+    """The truth of a saved world as this code states it, rebuilt from its seed; the question
+    stays the one the run was asked, at ``asked`` when the saved truth names no level. The
+    rebuilt table must be the saved one: the same id and the same planted numbers."""
+    _, truth = worlds.build(saved["pair"], saved["twin"], saved["seed"])
+    same = truth["table_id"] == saved["table_id"] and all(
+        truth["estimand"][k] == saved["estimand"][k] for k in ("value", "crude")
+    )
+    if not same:
+        raise ValueError(f"{saved['table_id']}: the rebuilt world is not the saved one")
+    truth["question"] = {**saved["question"], "asks": saved["question"].get("asks") or asked}
+    return truth
+
+
+def lost_to_researcher(folder: Path, truth: dict[str, Any], table: Path) -> str | None:
+    """Why a saved run with no finding was lost to the simulated researcher, or None: a lock
+    question whose records it refused, which the researcher as it now judges, with the knowledge
+    it had in that run, does not refuse."""
+    saved = json.loads((folder / "researcher.json").read_text(encoding="utf-8"))
+    refused = {
+        a["gate_id"]
+        for a in saved["answers"]
+        if str(a.get("knowledge", "")).startswith("records that contradict")
+    }
+    if not refused:
+        return None
+    known = saved["knowledge"]
+    now = WorldResearcher.of(truth, "nothing", extent_of(pd.read_csv(table)))
+    now.knowledge = Knowledge(
+        orders=dict(known["orders"]), knows_origin=bool(known["knows_origin"]), margin_sd=None
+    )
+    for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        payload = event.get("payload") or {}
+        if event.get("type") != "run.gate_opened" or payload.get("gate_id") not in refused:
+            continue
+        records = [
+            r for r in (payload.get("data") or {}).get("records") or [] if isinstance(r, dict)
+        ]
+        if not now._contradicted(records):
+            return f"lock question {payload['gate_id']} refused by the researcher; it now approves"
+    return None
+
+
+def _old(row: dict[str, Any]) -> dict[str, Any]:
+    s = row["scores"]
+    return {
+        "class": row["class"],
+        "must": row.get("must"),
+        "right": s.get("right"),
+        "over": s.get("over"),
+        "under": s.get("under"),
+        "decisive": s.get("decisive"),
+    }
+
+
+def rescore_pipeline(folder: Path, asked: str, reader: Reader) -> list[dict[str, Any]]:
+    saved = json.loads((folder / "report.json").read_text(encoding="utf-8"))["runs"]
+    cells = []
+    for old in saved:
+        truth = rebuilt(
+            json.loads((folder / "truths" / f"{old['run']}.json").read_text(encoding="utf-8")),
+            asked,
+        )
+        run = folder / "runs" / old["run"]
+        p = product(run, truth)
+        row = score_product(p, truth, old["run"], reader(p["text"], truth["facts"]), variant=None)
+        excluded = None
+        if not p["started"]:
+            excluded = "the run never started"
+        elif p["finding"] is None:
+            excluded = lost_to_researcher(run, truth, folder / "tables" / old["run"] / "table.csv")
+        cells.append(
+            {**row, "arm": folder.name, "old": _old(old), "excluded": excluded, "_truth": truth}
+        )
+    return cells
+
+
+def rescore_free(folder: Path, asked: str, reader: Reader) -> list[dict[str, Any]]:
+    from logos_eval.falsify import free as arm
+
+    seeds = json.loads((folder / "seeds.json").read_text(encoding="utf-8"))
+    cells = []
+    for kind in ("free", "no_data"):
+        for session in sorted((folder / kind).iterdir()):
+            pair, twin, repeat = session.name.rsplit("-", 2)
+            seed = seeds[f"{pair}-{repeat}"]
+            index = list(worlds.PAIRS).index(pair)
+            table_id = f"{seed:016x}{index:02d}{twin}"
+            truth = rebuilt(
+                json.loads((folder / "truths" / f"{table_id}.json").read_text(encoding="utf-8")),
+                asked,
+            )
+            conclusion = json.loads((session / "conclusion.json").read_text(encoding="utf-8"))
+            old = json.loads((session / "row.json").read_text(encoding="utf-8"))
+            if kind == "free":
+                results_path = session / "results.json"
+                results = (
+                    json.loads(results_path.read_text(encoding="utf-8"))
+                    if results_path.is_file()
+                    else None
+                )
+                row = arm.score_session(truth, conclusion, results, session.name, reader, None)
+            else:
+                row = arm.score_no_data(truth, conclusion, session.name, reader, None)
+            cells.append(
+                {
+                    **row,
+                    "arm": kind,
+                    "repeat": int(repeat[1:]),
+                    "old": _old(old),
+                    "excluded": None,
+                    "_truth": truth,
+                }
+            )
+    return cells
+
+
+def _changed(cell: dict[str, Any]) -> bool:
+    return (
+        bool(cell["old"]["right"]) != bool(cell["scores"]["right"])
+        or cell["old"]["decisive"] != cell["scores"]["decisive"]
+        or cell["old"]["class"] != cell["class"]
+    )
+
+
+def cmd_rescore(args: argparse.Namespace) -> int:
+    try:
+        env = load_run_env()
+    except EnvError as exc:
+        print(f"models: {exc}", file=sys.stderr)
+        return 2
+    rules, prompt = rules_hash(), reader_hash()
+    if args.rules and args.rules != rules:
+        print(f"the rules changed since they were frozen: {rules}", file=sys.stderr)
+        return 1
+    reader = make_reader(env.review, args.out)
+    cells = [c for f in args.pipeline for c in rescore_pipeline(f, args.asked, reader)]
+    if args.free:
+        cells += rescore_free(args.free, args.asked, reader)
+    arms = list(dict.fromkeys(c["arm"] for c in cells))
+    summary: dict[str, Any] = {}
+    lines = [
+        "# Rescore with the two-level scorer",
+        "",
+        f"Commit `{git_head()}`. Rules sha256 `{rules}`. Reader prompt sha256 `{prompt}`. "
+        f"Reader model `{env.review.model}`. Questions asked at the {args.asked} level.",
+    ]
+    for arm_name in arms:
+        mine = [c for c in cells if c["arm"] == arm_name]
+        kept = [c for c in mine if not c["excluded"]]
+        worlds_of = list({(t["pair"], t["twin"]): t for t in (c["_truth"] for c in kept)}.values())
+        policies = policy_table(worlds_of, None)
+        old_right = sum(bool(c["old"]["right"]) for c in mine)
+        summary[arm_name] = {
+            "cells": len(mine),
+            "excluded": len(mine) - len(kept),
+            "old_right": f"{old_right} of {len(mine)}",
+            "new": rates(kept),
+            "constant_policies": policies,
+        }
+        lines += [
+            "",
+            f"## {arm_name}",
+            "",
+            f"Old right: {old_right} of {len(mine)}. Excluded as harness losses: "
+            f"{len(mine) - len(kept)}. New rates over the rest, beside the constant policies on "
+            "the same worlds (graded once per world):",
+            "",
+            *_rates_table({"**new**": rates(kept), **policies}),
+            "",
+            "| World | Run | Old class | Old right | Old decisive | New class | Level | "
+            "New right | Level ok | Class ok | Decisive | Excluded | Why |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for c in mine:
+            s, o = c["scores"], c["old"]
+            mark = " (changed)" if _changed(c) else ""
+            lines.append(
+                f"| {c['world']}{mark} | {c['run']} | {o['class']} | {o['right']} | "
+                f"{o['decisive']} | {c['class']} | {c['level']} | {s['right']} | {s['kind']} | "
+                f"{s['class']} | {s['decisive']} | {c['excluded'] or ''} | {s['why']} |"
+            )
+    for c in cells:
+        del c["_truth"]
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "rescore.json").write_text(
+        json.dumps(
+            {
+                "rules_sha256": rules,
+                "reader_sha256": prompt,
+                "reader_model": env.review.model,
+                "asked": args.asked,
+                "summary": summary,
+                "cells": cells,
+            },
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    (args.out / "rescore.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"rescore: {args.out / 'rescore.md'}")
+    return 0
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="logos_eval.falsify")
     sub = parser.add_subparsers(dest="command", required=True)
+    variants = ", ".join(worlds.VARIANTS)
     check = sub.add_parser("check", help="build every twin and check the pairs; no model")
     check.add_argument("--out", type=Path, required=True)
     check.add_argument("--seed", type=int)
@@ -559,6 +792,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--pairs", help=f"pairs to run, comma separated: {', '.join(worlds.PAIRS)}")
     run.add_argument("--twins", default="a,b", help="twins of each pair to run")
+    run.add_argument(
+        "--researchers",
+        default="documents",
+        help=f"researcher variants, comma separated: {variants}",
+    )
     run.add_argument(
         "--full-review", action="store_true", help="keep the deployed literature settings"
     )
@@ -575,19 +813,32 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     free.add_argument("--repeats", type=int, default=2)
     free.add_argument("--seed", type=int, help="one seed for every pair and repeat")
     free.add_argument("--workers", type=int, default=5)
-    free.add_argument("--beside", type=Path, help="a pipeline arm's folder to set beside")
+    free.add_argument("--researcher", default="documents", choices=worlds.VARIANTS)
     free.add_argument("--skip-no-data", action="store_true")
-    score = sub.add_parser("score", help="score saved runs against their truths; no model")
+    score = sub.add_parser("score", help="score saved runs against their truths")
     score.add_argument("--out", type=Path, required=True)
+    score.add_argument("--researcher", required=True, choices=worlds.VARIANTS)
     score.add_argument(
         "--run", action="append", required=True, metavar="FOLDER=TRUTH", help="a run and its truth"
     )
+    rescore = sub.add_parser("rescore", help="rescore saved evidence of both arms")
+    rescore.add_argument("--out", type=Path, required=True)
+    rescore.add_argument("--pipeline", type=Path, action="append", default=[])
+    rescore.add_argument("--free", type=Path)
+    rescore.add_argument("--asked", required=True, choices=worlds.LEVELS)
+    rescore.add_argument("--rules", help="the frozen rules' sha256; refuse to score if it differs")
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    commands = {"check": cmd_check, "run": cmd_run, "score": cmd_score, "free": cmd_free}
+    commands = {
+        "check": cmd_check,
+        "run": cmd_run,
+        "score": cmd_score,
+        "free": cmd_free,
+        "rescore": cmd_rescore,
+    }
     return commands[args.command](args)
 
 

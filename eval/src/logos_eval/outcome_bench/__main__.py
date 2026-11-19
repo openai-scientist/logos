@@ -39,7 +39,7 @@ from logos_eval.outcome_bench.drive import (
     check_codebook,
     run_one,
 )
-from logos_eval.outcome_bench.researcher import Researcher, knowledge_from
+from logos_eval.outcome_bench.researcher import Researcher, extent_of, knowledge_from
 from logos_eval.outcome_bench.score import ground_scores, score_run
 
 CONTROLS = Path(__file__).parent / "controls"
@@ -101,7 +101,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 knowledge = knowledge_from(
                     truth, args.orders, origin=args.origin_known, margin_sd=args.margin_sd
                 )
-                researcher = Researcher.from_truth(truth, knowledge)
+                researcher = Researcher.from_truth(truth, knowledge, extent_of(frame))
                 folder = args.out / "runs" / truth["table_id"]
                 folder.mkdir(parents=True, exist_ok=True)
                 through = index < args.execution
