@@ -6,9 +6,13 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from management.audit.chain import verify_chain, write_checkpoint
+from management.audit.models import AuditCheckpoint, AuditEvent
+from management.audit.service import record_audit
 from management.core.config import Settings
 from management.db.base import Base
 from management.identity.bootstrap_admin import bootstrap_admin
@@ -199,3 +203,42 @@ async def test_the_code_and_the_link_together_sign_in_once(postgres_harness: Har
                 post(by_link, "email/verify-link", token=token),
             )
             assert sorted(answer.status_code for answer in answers) == [200, 400]
+
+
+@pytest.mark.db
+@pytest.mark.asyncio
+async def test_the_database_refuses_to_change_audit_evidence(postgres_harness: Harness) -> None:
+    harness = postgres_harness
+    async with harness.factory() as db:
+        for action in ("evidence.one", "evidence.two"):
+            record_audit(
+                db,
+                actor_user_id=None,
+                action=action,
+                resource_type="test",
+                resource_id="1",
+                details={"kept": action},
+            )
+        await db.commit()
+
+    async with harness.factory() as db:
+        # Redaction leaves the chained hash intact, so it is the one allowed change.
+        await db.execute(
+            update(AuditEvent).where(AuditEvent.action == "evidence.one").values(details={})
+        )
+        await db.commit()
+    for statement in (
+        update(AuditEvent).where(AuditEvent.action == "evidence.two").values(action="forged"),
+        update(AuditEvent).where(AuditEvent.action == "evidence.two").values(details={"x": 1}),
+        delete(AuditEvent).where(AuditEvent.action == "evidence.two"),
+    ):
+        async with harness.factory() as db:
+            with pytest.raises(DBAPIError, match="audit evidence is never"):
+                await db.execute(statement)
+    async with harness.factory() as db:
+        assert await write_checkpoint(db, key=None) is True
+        with pytest.raises(DBAPIError, match="audit evidence is never"):
+            await db.execute(delete(AuditCheckpoint))
+    async with harness.factory() as db:
+        report = await verify_chain(db, key=None)
+    assert report.intact and report.redacted_rows == 1

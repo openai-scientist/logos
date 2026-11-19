@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # Data connections to external databases. Without a key the feature is off: nothing can be
     # stored or tested, but existing rows can still be listed.
     connection_secret_key: SecretStr | None = None
+    # Signs audit checkpoints. It must live outside the database, so that whoever can write the
+    # database cannot forge a checkpoint. Without it checkpoints are still chained, not signed.
+    audit_checkpoint_key: SecretStr | None = None
+    # How often the rows appended to the audit chain are sealed by a checkpoint.
+    audit_checkpoint_interval_seconds: int = Field(default=3600, ge=60, le=86400)
     # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
     # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
     alert_webhook_url: SecretStr | None = None
@@ -180,6 +185,7 @@ class Settings(BaseSettings):
         "google_picker_app_id",
         "default_admin_email",
         "connection_secret_key",
+        "audit_checkpoint_key",
         "alert_webhook_url",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",

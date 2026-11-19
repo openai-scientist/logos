@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
+from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
@@ -220,9 +221,11 @@ def create_app(
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
+        audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         try:
             yield
         finally:
+            audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
             set_sink(None)
