@@ -103,7 +103,7 @@ async def test_a_stage_unreached_for_days_ends_failed_with_a_code(api):
     async with harness.factory() as db:
         row = await db.get(StageRun, stage.id)
         row.status, row.engine_run_id, row.phase = "PENDING", None, None
-        row.engine_unreachable_since = datetime.now(UTC) - timedelta(days=3)
+        row.create_unconfirmed_since = datetime.now(UTC) - timedelta(days=3)
         await db.commit()
     fakes["hypothesis"].set_unreachable(True)
 

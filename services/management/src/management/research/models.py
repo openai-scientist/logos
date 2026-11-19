@@ -297,7 +297,9 @@ class StageRun(Base):
     tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, default=0)
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    engine_unreachable_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set while the engine has not confirmed a create (no `engine_run_id` yet): since when it
+    #: was first sent or found unreachable. The sweep sends the create again with the same id.
+    create_unconfirmed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )

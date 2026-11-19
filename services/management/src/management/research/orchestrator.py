@@ -121,7 +121,6 @@ from management.research.pi.service import (
     pi_active,
     request_consultation,
     run_active,
-    stage_config,
 )
 from management.research.platform_settings import (
     effective_engine_settings,
@@ -774,10 +773,10 @@ async def start_stage(
         + paths.PLATFORM_ENGINE_RUN_BASE.format(engine_key=stage.engine, stage_run_id=row.id),
     )
     # The engine can call back during create. Its stage must exist in a committed transaction.
-    # The row is committed as "outcome unknown" (`engine_unreachable_since` set) until the engine
+    # The row is committed as "outcome unknown" (`create_unconfirmed_since` set) until the engine
     # answers, so a crash or a lost answer after this commit leaves a row the sweep sends again
     # with the same stage run id, never a row nobody picks up.
-    row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
+    row.create_unconfirmed_since = row.create_unconfirmed_since or datetime.now(UTC)
     await db.commit()
     try:
         response = await gateway.create_run(app_state, stage.engine, req)
@@ -797,7 +796,7 @@ async def start_stage(
             .execution_options(populate_existing=True)
         )
     row.engine_run_id = response.engine_run_id
-    row.engine_unreachable_since = None
+    row.create_unconfirmed_since = None
     if row.status == "PENDING":
         row.status = "RUNNING"
         row.phase = response.phase
@@ -1008,8 +1007,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
             await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
-            config = stage_config(app_state, run, stage_run.stage_key)
-            if authority_for(run, "stage_outcome", config) == "researcher":
+            if authority_for(run, "stage_outcome") == "researcher":
                 # The decision is the researcher's: say so now.
                 await emit_attention(
                     db,
@@ -2518,7 +2516,7 @@ async def _start_heal_now(db, app_state, run, failed, row, actor, user_id, reaso
     await db.flush()
     _decision_event(db, run, failed, decision, actor=actor)
     row.config_snapshot = {k: v for k, v in row.config_snapshot.items() if k != "start_after"}
-    row.engine_unreachable_since = None
+    row.create_unconfirmed_since = None
     config, _, _ = _pipeline_config(app_state, run, row.stage_key)
     inputs = Inputs.model_validate(row.config_snapshot["inputs"])
     await start_stage(db, app_state, run, config, inputs=inputs, pending_row=row)
@@ -3303,7 +3301,7 @@ async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> Non
                 if not scheduled:
                     if _waits_for_start(stage.config_snapshot):
                         continue
-                    waited = datetime.now(UTC) - aware(stage.engine_unreachable_since)
+                    waited = datetime.now(UTC) - aware(stage.create_unconfirmed_since)
                     attempts = await gateway.command_attempts(db, str(stage.id))
                     if waited <= ENGINE_UNREACHABLE_LIMIT and (
                         attempts >= len(DISPATCH_RETRY_AFTER)
@@ -3347,7 +3345,7 @@ async def start_scheduled_stages(app_state) -> None:
             .where(
                 StageRun.status == "PENDING",
                 StageRun.engine_run_id.is_(None),
-                StageRun.engine_unreachable_since.is_(None),
+                StageRun.create_unconfirmed_since.is_(None),
                 ResearchRun.status == "running",
             )
             .order_by(StageRun.created_at, StageRun.id)
@@ -3405,7 +3403,7 @@ async def _scheduled_start_failed(db, app_state, run_id, stage_id, exc) -> None:
     the researcher is told."""
     stage = await _relock(db, StageRun, stage_id)
     if isinstance(exc, EngineUnavailable) or getattr(exc, "code", None) == "ENGINE_UNAVAILABLE":
-        stage.engine_unreachable_since = stage.engine_unreachable_since or datetime.now(UTC)
+        stage.create_unconfirmed_since = stage.create_unconfirmed_since or datetime.now(UTC)
         return
     logger.warning("The engine refused to start stage run %s: %s", stage_id, exc)
     code = getattr(exc, "code", None) or "ENGINE_START_REJECTED"
@@ -3433,7 +3431,7 @@ async def restart_unreached_stages(app_state) -> None:
                     # RUNNING: the engine called back, but the reply to the create was lost.
                     StageRun.status.in_(("PENDING", "RUNNING")),
                     StageRun.engine_run_id.is_(None),
-                    StageRun.engine_unreachable_since.is_not(None),
+                    StageRun.create_unconfirmed_since.is_not(None),
                     ResearchRun.status == "running",
                 )
             )

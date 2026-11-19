@@ -169,7 +169,7 @@ async def test_a_create_whose_reply_was_lost_is_sent_again_with_the_same_id(tmp_
             async with harness.factory() as db:
                 await db.execute(
                     update(StageRun).values(
-                        engine_unreachable_since=datetime.now(UTC) - timedelta(minutes=3)
+                        create_unconfirmed_since=datetime.now(UTC) - timedelta(minutes=3)
                     )
                 )
                 await db.commit()
@@ -177,7 +177,7 @@ async def test_a_create_whose_reply_was_lost_is_sent_again_with_the_same_id(tmp_
 
         row = await stage_row(harness, run)
         assert sent == [str(row.id), str(row.id)]
-        assert row.status == "RUNNING" and row.engine_unreachable_since is None
+        assert row.status == "RUNNING" and row.create_unconfirmed_since is None
         assert list(fakes["hypothesis"].states) == [row.engine_run_id]
 
 

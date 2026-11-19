@@ -303,10 +303,10 @@ async def unreachable_arm(ctx, key):
 
 async def unreachable(ctx, key):
     row = await newest(ctx, key)
-    assert row.status == "PENDING" and row.engine_unreachable_since is not None
+    assert row.status == "PENDING" and row.create_unconfirmed_since is not None
     async with ctx.harness.factory() as db:
         waiting = await db.get(StageRun, row.id)
-        waiting.engine_unreachable_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
+        waiting.create_unconfirmed_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
         await db.commit()
     await sweep(ctx.harness.app.state)  # still unreachable: the stage fails and a rerun waits
     failed = [r for r in await rows(ctx, key) if r.status == "FAILED"]
