@@ -30,6 +30,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.projects.models import ProjectFile
+from management.research import gateway
 from management.research.case import new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
@@ -1010,7 +1011,7 @@ async def abandon_run(
     if cancel is not None:
         # The engine calls back while it cancels; the stage is closed, so the callbacks are refused.
         try:
-            await request.app.state.engines.get(cancel[0]).cancel(cancel[1])
+            await gateway.cancel(request.app.state, cancel[0], cancel[1])
         except EngineUnavailable:
             logger.warning("Engine could not be told to cancel abandoned run %s", run_id)
         except EngineRejected as exc:

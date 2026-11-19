@@ -57,6 +57,7 @@ from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
+from management.research import gateway
 from management.research.case import (
     connection_provenance,
     explores_dataset,
@@ -208,7 +209,7 @@ def transition(stage, action):
 
 async def engine_capabilities(app_state, engine_key):
     try:
-        return await app_state.engines.get(engine_key).capabilities()
+        return await gateway.capabilities(app_state, engine_key)
     except EngineContractMismatch:
         raise APIError(
             409, "ENGINE_CONTRACT_MISMATCH", "Engine contract major version does not match"
@@ -665,7 +666,7 @@ async def start_stage(
     # The engine can call back during create. Its stage must exist in a committed transaction.
     await db.commit()
     try:
-        response = await app_state.engines.get(stage.engine).create_run(req)
+        response = await gateway.create_run(app_state, stage.engine, req)
     except EngineUnavailable:
         row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
         await sync_run_status(
@@ -931,14 +932,14 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
             return
         run_id, engine_run_id = run.id, stage.engine_run_id
         try:
-            client = app_state.engines.get(stage.engine_key)
+            engine_key = stage.engine_key
             if action == "resume":
-                req = await build_resume_request(db, app_state, stage.engine_key, run=run)
+                req = await build_resume_request(db, app_state, engine_key, run=run)
                 await db.commit()  # the engine calls back while it resumes
-                await client.resume(engine_run_id, req)
+                await gateway.resume(app_state, engine_key, engine_run_id, req)
             else:
                 await db.commit()
-                await client.pause(engine_run_id)
+                await gateway.pause(app_state, engine_key, engine_run_id)
         except EngineRejected as exc:
             if exc.status_code == 404:
                 await mark_engine_run_lost(db, app_state, run_id, stage_id)
@@ -1821,7 +1822,7 @@ async def answer_stage_gate(
     # The engine calls back while it answers; commit first so the callback sees the stage.
     await db.commit()
     try:
-        await app_state.engines.get(engine_key).answer_gate(engine_run_id, gate_id, answer)
+        await gateway.answer_gate(app_state, engine_key, engine_run_id, gate_id, answer)
     except EngineUnavailable:
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
@@ -2355,7 +2356,7 @@ async def stop_research_run(
     await db.commit()
     if running and engine_run_id:
         try:
-            await app_state.engines.get(engine_key).cancel(engine_run_id)
+            await gateway.cancel(app_state, engine_key, engine_run_id)
         except EngineUnavailable:
             raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
         except EngineRejected as exc:
@@ -2457,7 +2458,7 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
     # The engine calls back while it resumes; commit first so the callback sees the new state.
     await db.commit()
     try:
-        await app_state.engines.get(engine_key).resume(engine_run_id, req)
+        await gateway.resume(app_state, engine_key, engine_run_id, req)
     except (EngineUnavailable, EngineRejected) as exc:
         run = await _relock(db, ResearchRun, run_id)
         if isinstance(exc, EngineRejected) and exc.status_code == 404:
@@ -2480,7 +2481,7 @@ async def sync_stage_with_engine(db, app_state, run, stage) -> bool:
     engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
     await db.commit()
     try:
-        await app_state.engines.get(engine_key).get_run(engine_run_id)
+        await gateway.get_run(app_state, engine_key, engine_run_id)
     except EngineUnavailable:
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
@@ -2516,11 +2517,10 @@ async def engine_pause_resume(
     await db.commit()
     error = None
     try:
-        client = app_state.engines.get(engine_key)
         if action == "resume":
-            await client.resume(engine_run_id, resume_request)
+            await gateway.resume(app_state, engine_key, engine_run_id, resume_request)
         else:
-            await client.pause(engine_run_id)
+            await gateway.pause(app_state, engine_key, engine_run_id)
     except EngineRejected as exc:
         if exc.status_code == 404:
             await mark_engine_run_lost(db, app_state, run_id, stage_id)
@@ -2653,9 +2653,8 @@ async def ask_engines(candidates, ask, *, per_engine: int, seconds: float) -> in
 
 async def _check_stage_on_engine(app_state, stage_id, run_id, engine_key, engine_run_id, last_seq):
     try:
-        client = app_state.engines.get(engine_key)
         try:
-            state = await client.get_run(engine_run_id)
+            state = await gateway.get_run(app_state, engine_key, engine_run_id)
         except EngineRejected as exc:
             if exc.status_code != 404:
                 raise
@@ -2667,7 +2666,7 @@ async def _check_stage_on_engine(app_state, stage_id, run_id, engine_key, engine
             return
         resume = False
         if state.phase in TERMINAL_PHASES or state.last_source_seq > last_seq:
-            events = await _all_events_after(client, engine_run_id, last_seq)
+            events = await _all_events_after(app_state, engine_key, engine_run_id, last_seq)
             async with app_state.session_factory() as db:
                 app_state.notification_hub.bind(db)
                 app_state.run_event_hub.bind(db)
@@ -2849,7 +2848,7 @@ async def _ask_stage_to_finish(app_state, stage_id, engine_key, engine_run_id, m
         "finished. The work after that point was not done."
     )
     try:
-        await app_state.engines.get(engine_key).finish(engine_run_id, gap)
+        await gateway.finish(app_state, engine_key, engine_run_id, gap)
     except EngineUnavailable:
         logger.warning("Engine could not be asked to finish stage run %s; asking again", stage_id)
     except EngineRejected as exc:
@@ -2879,7 +2878,7 @@ async def _end_stage_over_limit(app_state, stage_id, run_id, engine_key, engine_
         return  # the stage ended some other way while the limit was checked
     try:
         # The stage is closed first: the callbacks the engine sends while it cancels are refused.
-        await app_state.engines.get(engine_key).cancel(engine_run_id)
+        await gateway.cancel(app_state, engine_key, engine_run_id)
     except EngineUnavailable:
         logger.warning("Engine could not be told to cancel stage run %s at its limit", stage_id)
     except EngineRejected as exc:
@@ -2887,12 +2886,15 @@ async def _end_stage_over_limit(app_state, stage_id, run_id, engine_key, engine_
             logger.warning("Engine refused to cancel stage run %s at its limit: %s", stage_id, exc)
 
 
-async def _all_events_after(client, engine_run_id, after: int) -> list:
+async def _all_events_after(app_state, engine_key, engine_run_id, after: int) -> list:
     """Every engine event after `after`, page by page: a stage is only called lost once the
     last page has been replayed."""
     events: list = []
     while True:
-        page = (await client.events(engine_run_id, after=after, limit=EVENT_PAGE)).events
+        found = await gateway.events(
+            app_state, engine_key, engine_run_id, after=after, limit=EVENT_PAGE
+        )
+        page = found.events
         events.extend(page)
         if len(page) < EVENT_PAGE:
             return events

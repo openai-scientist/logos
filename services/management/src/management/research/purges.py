@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
 
+from management.research import gateway
 from management.research.engines.client import EngineRejected
 from management.research.models import (
     OVERSIGHT_TARGET,
@@ -72,7 +73,7 @@ async def _purge(app_state, engine_key: str, target_id: str) -> None:
                 raise RuntimeError("the PI service is not configured")
             await client.delete(target_id)
         else:
-            await app_state.engines.get(engine_key).delete_run(target_id)
+            await gateway.delete_run(app_state, engine_key, target_id)
     except (EngineRejected, PIRejected) as exc:
         if exc.status_code != NOT_FOUND:
             raise
