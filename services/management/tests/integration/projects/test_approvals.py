@@ -151,3 +151,5 @@ async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_with
         approved = await vote(b, rev_b, second["approval_request_id"], second["subject_digest"])
         assert approved.status_code == 200, approved.text
         assert approved.json()["data"]["state"] == "approved"
+        closed = (await b.get("/api/v1/review-assignments")).json()["data"]
+        assert [(c["id"], c["state"]) for c in closed] == [(second["id"], "closed")]

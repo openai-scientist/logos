@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.pdp import active_membership
@@ -296,6 +296,15 @@ async def _settle(db: AsyncSession, request: ApprovalRequest, request_id_header)
         )
     else:
         request.state = "in_review"
+    if request.closed_at is not None and request.kind == "independent_review":
+        await db.execute(
+            update(ReviewAssignment)
+            .where(
+                ReviewAssignment.approval_request_id == request.id,
+                ReviewAssignment.state == "assigned",
+            )
+            .values(state="closed", closed_at=now)
+        )
 
 
 async def close_request(
