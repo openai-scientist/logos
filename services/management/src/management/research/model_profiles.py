@@ -88,3 +88,11 @@ async def load_integrations(db, box) -> dict[str, SecretStr]:
         )
         for row in await db.scalars(select(IntegrationSecret))
     }
+
+
+async def role_config(db, box, role: str) -> ModelConfig:
+    """The role's model with its provider key now; 409 when it has no profile or the key is gone."""
+    row = (await _profiles(db)).get(role)
+    if row is None:
+        raise APIError(409, "MODELS_NOT_CONFIGURED", f"No {role} model is configured")
+    return _config(row, box, await credential(db, role))

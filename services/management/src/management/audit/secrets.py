@@ -29,7 +29,7 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "bearer": re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-]{20,}=*"),
 }
 EXEMPT_PATHS = re.compile(
-    r"/(?:internal|auth)/|/admin/models(?:/|$)|/admin/engines/[^/]+/settings|/connections(?:/|$)"
+    r"/(?:internal|auth|model-gateway)/|/admin/models(?:/|$)|/admin/engines/[^/]+/settings|/connections(?:/|$)"
 )
 SCANNED_METHODS = frozenset({"POST", "PUT", "PATCH"})
 

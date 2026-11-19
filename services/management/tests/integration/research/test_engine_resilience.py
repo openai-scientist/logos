@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -6,7 +7,13 @@ from logos_contract import Phase
 from sqlalchemy import select, update
 
 from management.research.engines.client import EngineUnavailable
-from management.research.models import BudgetAccount, ResearchRun, RunEvent, StageRun
+from management.research.models import (
+    BudgetAccount,
+    ModelLease,
+    ResearchRun,
+    RunEvent,
+    StageRun,
+)
 from management.research.orchestrator import restart_unreached_stages
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
@@ -67,7 +74,9 @@ async def test_tokens_over_budget_pauses_engine_and_a_top_up_continues(api):
     assert raised.json()["data"]["status"] == "running"
     assert raised.json()["data"]["token_budget"] == RAISED
     (resume,) = fakes["hypothesis"].resumes
-    assert resume.models.stage.api_key.get_secret_value() == "model-test-secret"
+    # The resume carries a fresh model lease for the gateway, never the provider key.
+    assert resume.models.stage.api_key.get_secret_value() != "model-test-secret"
+    assert resume.models.stage.base_url.endswith("/model-gateway/stage")
     assert fakes["hypothesis"].states[stage.engine_run_id].phase == "drafting"
     async with harness.factory() as db:
         assert (await db.get(ResearchRun, UUID(run["id"]))).token_budget == RAISED
@@ -229,3 +238,65 @@ async def test_archiving_a_project_with_a_run_in_progress_needs_a_choice_and_sto
         assert row.status == "stopped"
     (engine_run,) = fakes["hypothesis"].states.values()
     assert engine_run.phase == Phase.cancelled
+
+
+async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the_key(api):
+    import httpx
+
+    from management.research.models import ModelProfile
+
+    harness, client, session, project, run, fakes = api
+    headers = mutation_headers(session["csrf_token"])
+    (request,) = fakes["hypothesis"].requests
+    stage_model = request.models.stage
+    lease = stage_model.api_key.get_secret_value()
+    assert lease != "model-test-secret"
+    assert stage_model.base_url.endswith("/model-gateway/stage")
+    assert stage_model.model == "stage"
+
+    seen: list[httpx.Request] = []
+
+    def provider(sent: httpx.Request) -> httpx.Response:
+        seen.append(sent)
+        usage = {"prompt_tokens": 7, "completion_tokens": 3}
+        return httpx.Response(200, json={"choices": [], "usage": usage})
+
+    harness.app.state.model_gateway_transport = httpx.MockTransport(provider)
+    async with harness.factory() as db:
+        await db.execute(update(ModelProfile).values(base_url="https://provider.test/v1"))
+        await db.commit()
+    gateway = "/api/v1/model-gateway"
+
+    async def call(role="stage", token=lease, model="a-dearer-model"):
+        return await client.post(
+            f"{gateway}/{role}/chat/completions",
+            json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    answered = await call()
+    assert answered.status_code == 200, answered.text
+    (forwarded,) = seen
+    assert str(forwarded.url) == "https://provider.test/v1/chat/completions"
+    assert forwarded.headers["authorization"] == "Bearer model-test-secret"
+    assert json.loads(forwarded.content)["model"] == "stage"  # the profile's, not the engine's
+    async with harness.factory() as db:
+        row = await db.scalar(select(ModelLease).where(ModelLease.role == "stage"))
+        assert (row.calls, row.input_tokens, row.output_tokens) == (1, 7, 3)
+        assert lease not in row.token_sha256
+
+    assert (await call(token="not-a-lease")).status_code == 401
+    assert (await call(role="review")).status_code == 401  # a stage lease is not a review lease
+
+    paused = await client.post(run_url(project, run, "/pause"), headers=headers)
+    assert paused.status_code == 200, paused.text
+    refused = await call()
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "run_not_active"
+    assert len(seen) == 1  # nothing reached the provider
+
+    stopped = await client.post(run_url(project, run, "/stop"), headers=headers)
+    assert stopped.status_code == 200, stopped.text
+    assert (await call()).status_code == 403  # the stage ended: the lease is revoked
+    assert (await call()).status_code == 401
+    assert len(seen) == 1

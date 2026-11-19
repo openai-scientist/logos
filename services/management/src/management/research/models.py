@@ -720,3 +720,34 @@ class BudgetHold(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class ModelLease(Base):
+    """A short-lived token an engine holds instead of a provider key, for one role of one stage
+    run. Only its SHA-256 is stored. The model gateway checks the run, the stage, the data use and
+    the key on every call, so a pause, a revoked key or a withdrawn grant stops the next call."""
+
+    __tablename__ = "model_leases"
+    __table_args__ = (
+        UniqueConstraint("token_sha256", name="uq_model_leases_token"),
+        Index("ix_model_leases_stage_run", "stage_run_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    stage_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    research_run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(String(60))
+    calls: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

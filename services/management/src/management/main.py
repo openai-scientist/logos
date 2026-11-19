@@ -94,6 +94,7 @@ from management.research.router.admin_settings import router as admin_settings_r
 from management.research.router.credits import router as credits_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
+from management.research.router.model_gateway import router as model_gateway_router
 from management.research.router.releases import router as releases_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
@@ -162,6 +163,7 @@ v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
 v1_router.include_router(system_router)
+v1_router.include_router(model_gateway_router)
 
 
 AUTH_EVENT_BY_CODE = {

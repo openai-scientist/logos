@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)
     public_base_url: str = "http://localhost:8080"
     engine_callback_base_url: str | None = None
+    # Engines call models through the Platform's gateway with a short-lived lease token, never
+    # with the provider key. Off: the key goes in the run request as before.
+    model_gateway_enabled: bool = True
+    model_gateway_lease_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
+    model_gateway_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
+    model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
     # The AI PI service. Unset: no PI, and the pipeline runs as before.

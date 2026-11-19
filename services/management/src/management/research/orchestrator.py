@@ -97,6 +97,7 @@ from management.research.jobs.prior_unseals import (
     prior_unseals,
 )
 from management.research.jobs.stage_models import stage_models
+from management.research.model_gateway import lease_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     FINISHED_RUN_STATUSES,
@@ -464,6 +465,7 @@ async def build_resume_request(db, app_state, stage, *, run, token_budget=None) 
         left, limit = await hold_tokens(db, stage, run.project_id, left)
         if limit:
             raise _held_back(limit)
+    models = await lease_models(db, app_state.settings, stage, run, models)
     return RunResumeRequest(
         models=models, integrations=integrations, token_budget=left if left > 0 else None
     )
@@ -750,6 +752,7 @@ async def start_stage(
         **row.config_snapshot,
         "inputs": inputs.model_dump(mode="json", by_alias=True),
     }
+    models = await lease_models(db, settings, row, run, models)
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
     req = RunCreateRequest(
         contract_version=CONTRACT_VERSION,
