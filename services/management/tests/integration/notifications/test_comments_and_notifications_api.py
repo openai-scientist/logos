@@ -5,7 +5,6 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from management.audit.models import Incident
-
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import NOTIFICATIONS, kinds, team, unread

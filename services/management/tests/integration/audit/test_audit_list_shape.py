@@ -3,7 +3,7 @@ from tests.helpers.harness import Harness
 from tests.helpers.monitoring import login_admin
 
 
-async def test_audit_list_keeps_its_response_shape_and_hands_out_no_secret(harness: Harness) -> None:
+async def test_audit_list_keeps_its_shape_and_hands_out_no_secret(harness: Harness) -> None:
     async with harness.client() as client:
         await login_admin(harness, client)
         async with harness.factory() as db:
