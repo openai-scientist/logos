@@ -45,6 +45,8 @@ NotificationKind = Literal[
     # This month's model spend reached the warning share or the limit (Project Managers).
     "budget_warning",
     "budget_exceeded",
+    # A request for authority waits for the recipient's vote; the inbox lists it.
+    "approval_requested",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15

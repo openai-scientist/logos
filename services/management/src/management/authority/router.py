@@ -18,8 +18,11 @@ from management.authority.models import (
 from management.authority.service import close_request, lock_request, verify_receipt, vote
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
+from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.projects.models import Project, ProjectMembership
+from management.research.models import ResearchRun
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["authority"])
 
@@ -300,3 +303,92 @@ async def verify_authority_receipt(
         subject_digest=body.subject_digest,
     )
     return ok(VerifyOut(match=not mismatches, mismatches=mismatches))
+
+
+inbox_router = APIRouter(tags=["authority"])
+#: Members who answer a run's gates.
+ANSWERING_ROLES = frozenset({str(ProjectRole.MANAGER), str(ProjectRole.RESEARCHER)})
+
+
+class InboxItem(BaseModel):
+    kind: Literal["vote", "revise", "answer_gate"] = Field(
+        description="vote: a request waits for your vote. revise: your request came back with "
+        "changes asked. answer_gate: a run of the project waits for a researcher's answer."
+    )
+    project_id: str
+    project_name: str
+    run_id: str | None = None
+    approval: ApprovalItem | None = None
+    since: datetime
+
+
+@inbox_router.get(
+    "/inbox",
+    response_model=ApiResponse[list[InboxItem]],
+    summary="What waits for you to decide, across your projects",
+    description=(
+        "Worked out from the requests and runs as they are now, so an item leaves once it is "
+        "decided, withdrawn, or you lose the role it needs. Reading a notice changes nothing "
+        "here. Oldest first."
+    ),
+)
+async def my_inbox(
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[InboxItem]]:
+    me = principal.user.id
+    memberships = (
+        await db.execute(
+            select(ProjectMembership.project_id, ProjectMembership.role_code, Project.name)
+            .join(Project, Project.id == ProjectMembership.project_id)
+            .where(ProjectMembership.user_id == me, ProjectMembership.status == "active")
+        )
+    ).all()
+    role_of = {pid: str(role) for pid, role, _ in memberships}
+    name_of = {pid: name for pid, _, name in memberships}
+    items: list[InboxItem] = []
+    if role_of:
+        voted = select(ApprovalVote.request_id).where(ApprovalVote.voter_user_id == me)
+        requests = await db.scalars(
+            select(ApprovalRequest).where(
+                ApprovalRequest.project_id.in_(list(role_of)),
+                ApprovalRequest.state.in_(OPEN_STATES),
+                ApprovalRequest.id.not_in(voted),
+            )
+        )
+        for request in requests:
+            if request.requested_by_user_id == me:
+                if request.state != "changes_requested":
+                    continue
+                kind = "revise"
+            elif role_of[request.project_id] in request.approver_roles:
+                kind = "vote"
+            else:
+                continue
+            items.append(
+                InboxItem(
+                    kind=kind,
+                    project_id=str(request.project_id),
+                    project_name=name_of[request.project_id],
+                    approval=await _approval_item(db, request),
+                    since=request.created_at,
+                )
+            )
+        answering = [pid for pid, role in role_of.items() if role in ANSWERING_ROLES]
+        runs = await db.execute(
+            select(ResearchRun.id, ResearchRun.project_id, ResearchRun.updated_at).where(
+                ResearchRun.project_id.in_(answering), ResearchRun.status == "awaiting_review"
+            )
+        )
+        for run_id, project_id, updated_at in runs:
+            items.append(
+                InboxItem(
+                    kind="answer_gate",
+                    project_id=str(project_id),
+                    project_name=name_of[project_id],
+                    run_id=str(run_id),
+                    since=updated_at,
+                )
+            )
+    items.sort(key=lambda item: item.since)
+    return ok(items)

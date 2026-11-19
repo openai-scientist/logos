@@ -25,6 +25,7 @@ from management.authority.models import (
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.db.outbox import emit
+from management.notifications.service import notify_project_members
 
 #: Who may approve each kind until approval policies are versioned settings.
 POLICY_VERSION = "approval-1"
@@ -129,6 +130,14 @@ async def request_approval(
         project_id=project_id,
         policy_version=POLICY_VERSION,
         details={"kind": kind, "subject_type": subject_type, "subject_id": subject_id},
+    )
+    await notify_project_members(
+        db,
+        project_id,
+        "approval_requested",
+        actor_user_id=requested_by_user_id,
+        roles=APPROVER_ROLES[kind],
+        exclude_user_id=requested_by_user_id,
     )
     return request
 

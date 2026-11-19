@@ -41,6 +41,21 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
                 headers=mutation_headers(session["csrf_token"]),
             )
 
+        # The eligible voter is told and finds the request in their inbox; the requester is not.
+        async def inbox(client):
+            return [
+                (i["kind"], (i["approval"] or {}).get("id"))
+                for i in (await client.get("/api/v1/inbox")).json()["data"]
+            ]
+
+        assert await inbox(pm) == [("vote", str(request.id))]
+        assert await inbox(researcher) == []
+        notices = (await pm.get("/api/v1/notifications")).json()["data"]
+        assert [n["kind"] for n in notices if n["kind"] == "approval_requested"] == [
+            "approval_requested"
+        ]
+        assert (await researcher.get("/api/v1/notifications")).json()["data"] == []
+
         self_vote = await vote(researcher, res, DIGEST)
         assert code(self_vote) == (403, "SELF_APPROVAL")
         assert self_vote.json()["error"]["reason"] == "M05.SOD_VIOLATION"
@@ -49,6 +64,7 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
         assert approved.status_code == 200, approved.text
         item = approved.json()["data"]
         assert item["state"] == "approved" and item["receipt_id"]
+        assert await inbox(pm) == []
         # A vote after the request closed returns it as it ended and adds no receipt.
         assert (await vote(pm, manager, DIGEST, version=2)).json()["data"]["state"] == "approved"
 
