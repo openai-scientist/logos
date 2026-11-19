@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from management.datasets.dataset_ingest import dataset_download_path
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import Dataset, DatasetClassification, DatasetVersion
 from management.infra.file_store import iter_file
 from tests.helpers.research import open_pipeline
 
@@ -63,6 +63,19 @@ async def test_engine_downloads_dataset_of_its_run(pipeline):
         assert (await client.get(unused, headers=KEY)).status_code == 404
         other_engine = "/api/v1" + dataset_download_path("experiment_design", version.id)
         assert (await client.get(other_engine, headers=KEY)).status_code == 404
+
+        # A confidential dataset leaves only under a data-use grant in force (S3).
+        db.add(
+            DatasetClassification(
+                dataset_id=version.dataset_id,
+                project_id=run.project_id,
+                level="confidential",
+                created_by_user_id=run.created_by_user_id,
+            )
+        )
+        await db.commit()
+        denied = await client.get(url, headers=KEY)
+        assert (denied.status_code, denied.json()["code"]) == (403, "DATA_USE_DENIED")
 
 
 async def test_engine_cannot_download_after_its_stage_closed(pipeline):

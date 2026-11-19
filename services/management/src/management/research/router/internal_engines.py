@@ -11,6 +11,7 @@ from management.audit.service import record_audit
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
 from management.datasets.dataset_ingest import dataset_is_local, media_type_for
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
@@ -283,10 +284,10 @@ async def download_dataset(
     """The stored file of a dataset version, for an engine with an open stage in a run that uses
     it as its dataset or as its validation file."""
     version = await db.get(DatasetVersion, version_id)
-    if (
-        version is None
-        or await db.scalar(
-            select(ResearchRun.id)
+    project_id = None
+    if version is not None:
+        project_id = await db.scalar(
+            select(ResearchRun.project_id)
             .join(StageRun, StageRun.research_run_id == ResearchRun.id)
             .where(
                 or_(
@@ -298,9 +299,9 @@ async def download_dataset(
             )
             .limit(1)
         )
-        is None
-    ):
+    if project_id is None:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    await ensure_data_use(db, project_id, version.dataset_id)
     if version.storage == "local":
         raise dataset_is_local()
     store = request.app.state.file_store

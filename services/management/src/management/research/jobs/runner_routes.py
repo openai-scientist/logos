@@ -12,10 +12,12 @@ from management.datasets.dataset_ingest import (
     media_type_for,
     register_local_version,
 )
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
 from management.research.jobs import service
+from management.research.models import ResearchRun, StageRun
 from management.runners.models import Runner
 from management.runners.service import RunnerCaller, require_local_runner, require_runner_caller
 
@@ -79,6 +81,13 @@ async def dataset(
         raise dataset_is_local()
     if job.state != "running":
         raise APIError(409, "JOB_NOT_RUNNING", "Only a claimed job can read its dataset")
+    project_id = await db.scalar(
+        select(ResearchRun.project_id)
+        .join(StageRun, StageRun.research_run_id == ResearchRun.id)
+        .where(StageRun.id == job.stage_run_id)
+    )
+    if version is not None and project_id is not None:
+        await ensure_data_use(db, project_id, version.dataset_id)
     store = request.app.state.file_store
     if version is None or not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
