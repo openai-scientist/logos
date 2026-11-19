@@ -26,6 +26,7 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.db.outbox import emit
 from management.notifications.service import notify_project_members
+from management.research.models import ConflictDeclaration, ReviewAssignment
 
 #: Who may approve each kind until approval policies are versioned settings.
 POLICY_VERSION = "approval-1"
@@ -98,6 +99,7 @@ async def request_approval(
     summary: dict | None = None,
     subject_version: int | None = None,
     required_votes: int = 1,
+    notify_user_id: UUID | None = None,
 ) -> ApprovalRequest:
     """Open a request, or return the one already opened with this key."""
     existing = await db.scalar(
@@ -138,15 +140,36 @@ async def request_approval(
         actor_user_id=requested_by_user_id,
         roles=APPROVER_ROLES[kind],
         exclude_user_id=requested_by_user_id,
+        only_user_id=notify_user_id,
     )
     return request
 
 
-async def _eligible(db: AsyncSession, request: ApprovalRequest, user_id: UUID) -> bool:
+async def eligible(db: AsyncSession, request: ApprovalRequest, user_id: UUID) -> bool:
+    """Whether the user may vote on the request now. An independent review is the assigned
+    reviewer's alone, and never theirs once they declared a conflict on the run."""
     if user_id == request.requested_by_user_id:
         return False
     membership = await active_membership(db, user_id, request.project_id)
-    return membership is not None and membership.role_code in request.approver_roles
+    if membership is None or membership.role_code not in request.approver_roles:
+        return False
+    if request.kind != "independent_review":
+        return True
+    run_id = await db.scalar(
+        select(ReviewAssignment.run_id).where(
+            ReviewAssignment.approval_request_id == request.id,
+            ReviewAssignment.reviewer_user_id == user_id,
+            ReviewAssignment.state == "assigned",
+        )
+    )
+    if run_id is None:
+        return False
+    conflict = await db.scalar(
+        select(ConflictDeclaration.id).where(
+            ConflictDeclaration.run_id == run_id, ConflictDeclaration.user_id == user_id
+        )
+    )
+    return conflict is None
 
 
 async def lock_request(db: AsyncSession, project_id: UUID, request_id: UUID) -> ApprovalRequest:
@@ -184,7 +207,7 @@ async def vote(
             "You asked for this approval, so someone else has to approve it.",
             reason="M05.SOD_VIOLATION",
         )
-    if not await _eligible(db, request, voter_user_id):
+    if not await eligible(db, request, voter_user_id):
         raise APIError(403, "FORBIDDEN", "Your project role cannot approve this request.")
     if request_version is not None and request_version != request.version:
         raise APIError(409, "CONFLICT", "The request changed. Load it again, then vote.")
@@ -235,7 +258,7 @@ async def _settle(db: AsyncSession, request: ApprovalRequest, request_id_header)
             .order_by(ApprovalVote.created_at, ApprovalVote.id)
         )
     )
-    counted = [v for v in votes if await _eligible(db, request, v.voter_user_id)]
+    counted = [v for v in votes if await eligible(db, request, v.voter_user_id)]
     now = datetime.now(UTC)
     request.version += 1
     if any(v.outcome == "reject" for v in counted):

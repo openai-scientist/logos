@@ -15,7 +15,13 @@ from management.authority.models import (
     ApprovalVote,
     AuthorityReceipt,
 )
-from management.authority.service import close_request, lock_request, verify_receipt, vote
+from management.authority.service import (
+    close_request,
+    eligible,
+    lock_request,
+    verify_receipt,
+    vote,
+)
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
@@ -361,7 +367,7 @@ async def my_inbox(
                 if request.state != "changes_requested":
                     continue
                 kind = "revise"
-            elif role_of[request.project_id] in request.approver_roles:
+            elif await eligible(db, request, me):
                 kind = "vote"
             else:
                 continue

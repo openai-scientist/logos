@@ -89,3 +89,65 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
     assert [(r.kind, r.subject_digest, str(r.decided_by_user_id)) for r in receipts] == [
         ("resource", DIGEST, manager["user"]["id"])
     ]
+
+
+async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_without_a_conflict(
+    harness: Harness,
+) -> None:
+    from tests.helpers.research import ready_project, start_run
+
+    async with (
+        harness.client() as pm,
+        harness.client() as res,
+        harness.client() as a,
+        harness.client() as b,
+    ):
+        manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        author = await login(harness, res, uid="res", email="res@example.com")
+        rev_a = await login(harness, a, uid="ra", email="ra@example.com")
+        rev_b = await login(harness, b, uid="rb", email="rb@example.com")
+        project, version = await ready_project(pm, manager)
+        pid = project["id"]
+        await add_member(pm, manager, pid, "res@example.com", "researcher")
+        await add_member(pm, manager, pid, "ra@example.com", "reviewer")
+        await add_member(pm, manager, pid, "rb@example.com", "reviewer")
+        run = (await start_run(res, author, pid, version["id"])).json()["data"]
+        url = f"{PROJECTS}/{pid}/runs/{run['id']}/review-assignments"
+        pm_headers = mutation_headers(manager["csrf_token"])
+
+        def assign(session):
+            return pm.post(
+                url, json={"reviewer_user_id": session["user"]["id"]}, headers=pm_headers
+            )
+
+        def vote(client, session, request_id, digest):
+            return client.post(
+                f"{PROJECTS}/{pid}/approvals/{request_id}/votes",
+                json={"outcome": "approve", "subject_digest": digest, "version": 1},
+                headers=mutation_headers(session["csrf_token"]),
+            )
+
+        refused = await assign(author)
+        assert code(refused) == (403, "SELF_APPROVAL")
+        assert refused.json()["error"]["reason"] == "M05.SOD_VIOLATION"
+
+        first = (await assign(rev_a)).json()["data"]
+        mine = (await a.get("/api/v1/review-assignments")).json()["data"]
+        assert [(m["id"], m["state"]) for m in mine] == [(first["id"], "assigned")]
+        assert (await b.get("/api/v1/review-assignments")).json()["data"] == []
+        request_id, digest = first["approval_request_id"], first["subject_digest"]
+        assert code(await vote(b, rev_b, request_id, digest)) == (403, "FORBIDDEN")
+        assert code(await vote(a, rev_a, request_id, OTHER)) == (409, "RECEIPT_STALE")
+
+        conflict = await a.post(
+            f"{url}/{first['id']}/conflict",
+            json={"reason": "I co-wrote the study"},
+            headers=mutation_headers(rev_a["csrf_token"]),
+        )
+        assert conflict.json()["data"]["state"] == "withdrawn"
+        assert code(await assign(rev_a)) == (403, "FORBIDDEN")
+
+        second = (await assign(rev_b)).json()["data"]
+        approved = await vote(b, rev_b, second["approval_request_id"], second["subject_digest"])
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["data"]["state"] == "approved"

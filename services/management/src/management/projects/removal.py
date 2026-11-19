@@ -35,12 +35,14 @@ from management.projects.models import (
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import (
     OVERSIGHT_TARGET,
+    ConflictDeclaration,
     PendingPurge,
     PiConsultation,
     PiNote,
     ProjectRecord,
     ResearchContext,
     ResearchRun,
+    ReviewAssignment,
     RunArtifact,
     RunEvent,
     RunGate,
@@ -106,6 +108,8 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
             (Notification.project_id == project_id) | Notification.run_id.in_(runs)
         ),
         delete(ResearchSeal).where(ResearchSeal.research_run_id.in_(runs)),
+        delete(ReviewAssignment).where(ReviewAssignment.run_id.in_(runs)),
+        delete(ConflictDeclaration).where(ConflictDeclaration.run_id.in_(runs)),
         delete(ResearchRun).where(ResearchRun.project_id == project_id),
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
         delete(DataUseGrant).where(DataUseGrant.project_id == project_id),

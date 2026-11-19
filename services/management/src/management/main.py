@@ -96,6 +96,7 @@ from management.research.router.internal_engines import router as internal_engin
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.model_gateway import router as model_gateway_router
 from management.research.router.releases import router as releases_router
+from management.research.router.review_assignments import router as review_assignments_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
 from management.research.router.run_package import router as run_package_router
@@ -124,6 +125,7 @@ v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)
 v1_router.include_router(inbox_router)
+v1_router.include_router(review_assignments_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
 v1_router.include_router(project_activity_router)
