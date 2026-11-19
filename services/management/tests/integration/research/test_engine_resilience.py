@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
+from logos_contract import Phase
 from sqlalchemy import select, update
 
 from management.research.engines.client import EngineUnavailable
@@ -168,3 +169,19 @@ async def test_a_create_whose_reply_was_lost_is_sent_again_with_the_same_id(tmp_
         assert sent == [str(row.id), str(row.id)]
         assert row.status == "RUNNING" and row.engine_unreachable_since is None
         assert list(fakes["hypothesis"].states) == [row.engine_run_id]
+
+
+async def test_a_resume_after_the_engine_run_ended_settles_the_stage_instead_of_a_502(api):
+    harness, client, session, project, run, fakes = api
+    headers = mutation_headers(session["csrf_token"])
+    stage = await stage_row(harness, run)
+    paused = await client.post(run_url(project, run, "/pause"), headers=headers)
+    assert paused.status_code == 200, paused.text
+    # The engine run ended meanwhile and its last events never arrived; the real engine then
+    # answers a resume with 409 RUN_CLOSED.
+    fakes["hypothesis"].states[stage.engine_run_id].phase = Phase.cancelled
+
+    resumed = await client.post(run_url(project, run, "/resume"), headers=headers)
+    assert resumed.status_code == 200, resumed.text
+    assert (await stage_row(harness, run)).status == "FAILED"
+    assert (await run_row(harness, run)).status != "paused"

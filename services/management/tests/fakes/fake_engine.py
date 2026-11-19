@@ -265,6 +265,8 @@ class FakeEngine:
             state = self.states.get(engine_run_id)
             if state is None:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES:  # as the real engine (manager.resume)
+                return self._error(409, "RUN_CLOSED", "the run has ended")
             self.resumes.append(body)
             if state.phase == Phase.paused:
                 await self.to_phase(engine_run_id, self._paused.pop(engine_run_id))
@@ -300,6 +302,8 @@ class FakeEngine:
             state = self.states.get(engine_run_id)
             if state is None:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES and state.phase != Phase.cancelled:
+                return self._error(409, "RUN_CLOSED", "the run has ended")  # as manager.cancel
             if state.phase not in TERMINAL_PHASES:
                 state.open_gate = None
                 state.waiting_input = False

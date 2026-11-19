@@ -7682,6 +7682,64 @@
         "title": "FindingComparability",
         "type": "object"
       },
+      "FindingEstimate": {
+        "additionalProperties": false,
+        "description": "One quantity a describing question asks for, computed from the confirmation rows: the\nmean of the outcome in one group with its 95% interval. ``computations`` says how many\nindependent computations stand behind it (``computed once`` until a second path exists).",
+        "properties": {
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "computations": {
+            "default": "computed once",
+            "title": "Computations",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "statistic": {
+            "const": "mean",
+            "title": "Statistic",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "statistic",
+          "value",
+          "n"
+        ],
+        "title": "FindingEstimate",
+        "type": "object"
+      },
       "FindingExposure": {
         "additionalProperties": false,
         "description": "What the claim's rows and its hypothesis had already been through, as recorded facts; a\nfact, never a penalty: no claim, verdict or grade reads it.\n\n``rows``: ``second_look`` when earlier runs on this dataset file already unsealed the same\nclaim (``earlier_runs``, ``run_ids``), else ``fresh``. ``formation``: whether the agent had\nbeen served exploration estimates of the hypothesis's pair (``reads``: the objects that held\nthem) before it formed the hypothesis, whatever basis it filed; the exploration rows are not\nthe confirmation rows, so this says where the idea came from, not that the test reused rows.\n``state`` is the furthest of the two: ``second_look``, then ``formed_after_exploration``,\nthen ``fresh``.",
@@ -13772,6 +13830,23 @@
             "title": "Claim",
             "type": "string"
           },
+          "claim_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "describes",
+                  "compares",
+                  "associates",
+                  "effect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Kind"
+          },
           "codes": {
             "items": {
               "type": "string"
@@ -13806,6 +13881,13 @@
               }
             ]
           },
+          "estimates": {
+            "items": {
+              "$ref": "#/components/schemas/FindingEstimate"
+            },
+            "title": "Estimates",
+            "type": "array"
+          },
           "exposure": {
             "anyOf": [
               {
@@ -13818,6 +13900,11 @@
           },
           "hypothesis_id": {
             "title": "Hypothesis Id",
+            "type": "string"
+          },
+          "identification": {
+            "default": "",
+            "title": "Identification",
             "type": "string"
           },
           "limits": {

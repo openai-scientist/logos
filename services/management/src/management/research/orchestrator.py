@@ -2596,6 +2596,7 @@ async def engine_pause_resume(
     `previous_status` and the caller gets 503 (unreachable) or 502 (refused)."""
     run_id, stage_id = run.id, stage.id
     engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
+    last_seq = stage.last_source_seq
     await db.commit()
     error = None
     try:
@@ -2608,7 +2609,18 @@ async def engine_pause_resume(
             await mark_engine_run_lost(db, app_state, run_id, stage_id)
             await db.commit()
             return True
-        error = APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request")
+        if exc.code == "RUN_CLOSED":
+            # The engine run ended (its last events may still be on their way): settle the stage
+            # from the engine's own record instead of putting the run back as it was.
+            await db.rollback()
+            await _check_stage_on_engine(
+                app_state, stage_id, run_id, engine_key, engine_run_id, last_seq
+            )
+            return False
+        if exc.status_code == 409:
+            error = APIError(409, exc.code, f"Engine refused to {action}: {exc.detail or exc.code}")
+        else:
+            error = APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request")
     except EngineUnavailable:
         error = APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached")
     except EngineContractMismatch:
