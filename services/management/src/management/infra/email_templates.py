@@ -123,18 +123,18 @@ def _duration(hours: int) -> str:
 def project_invite(
     *,
     recipient_name: str,
-    project_name: str,
     role: str,
-    inviter_name: str,
     expires_at: datetime,
     expires_hours: int,
     app_url: str | None,
 ) -> tuple[str, str, str]:
+    """An email names no project and no person: it says what to do and links to the app.
+
+    The project and the inviter are shown after sign-in, where access is checked.
+    """
     role_name = ROLE_NAMES.get(role, role)
     details = [
-        ("Project", project_name),
         ("Your role", role_name),
-        ("Invited by", inviter_name),
         ("Valid until", f"{local_time(expires_at)}, in {_duration(expires_hours)}"),
     ]
     if app_url:
@@ -142,7 +142,7 @@ def project_invite(
     text, html = _render(
         _Message(
             greeting_name=recipient_name,
-            intro=f"{inviter_name} invited you to a project on the {PRODUCT}.",
+            intro=f"You were invited to a project on the {PRODUCT}.",
             details=details,
             steps=[
                 _sign_in_step(app_url),
@@ -159,60 +159,61 @@ def project_invite(
             ),
         )
     )
-    return f'Invitation to the project "{_one_line(project_name)}" on the {PRODUCT}', text, html
+    return f"Invitation to a project on the {PRODUCT}", text, html
 
 
-# Project notice emails: (subject start, what happened, what to do next) per notice kind.
-# "{actor}" is the person who caused the notice and "{project}" the project's name.
+# Project notice emails: (subject, what happened, what to do next) per notice kind.
+# An email leaves the platform, so it names no project, run, case or person: only the kind of
+# work and a link. The app shows the rest after sign-in, where access is checked again.
 _NOTICES = {
     "run_awaiting_review": (
         "Review needed",
-        "A research run in {project} is waiting for a review decision.",
+        "A research run in one of your projects is waiting for a review decision.",
         "Open the run and approve it or send it back.",
     ),
     "run_finished": (
         "Run ended",
-        "A research run in {project} has ended. It finished, failed or was stopped.",
+        "A research run in one of your projects has ended. It finished, failed or was stopped.",
         "Open the run to see how it ended and its results.",
     ),
     "run_commented": (
         "New comment",
-        "{actor} commented on your research run in {project}.",
+        "A project member commented on one of your research runs.",
         "Open the run to read the comment and reply.",
     ),
     "added_to_project": (
         "Added to project",
-        "{actor} added you to the project {project}.",
+        "You were added to a project.",
         "Open the project to start working in it.",
     ),
     "invite_accepted": (
         "Invitation accepted",
-        "{actor} accepted your invitation and joined {project}.",
+        "Someone accepted your invitation and joined the project.",
         "Open the project's members to check their role.",
     ),
     "invite_declined": (
         "Invitation declined",
-        "{actor} declined your invitation to {project}.",
+        "Someone declined your invitation to the project.",
         "Open the project's members if you want to invite someone else.",
     ),
     "member_role_changed": (
         "Role changed",
-        "{actor} changed your role in {project}.",
+        "Your role in a project was changed.",
         "Open the project to see your new role.",
     ),
     "budget_warning": (
         "Budget warning",
-        "{project} has used most of its model budget for this month.",
+        "One of your projects has used most of its model budget for this month.",
         "Open Settings, Spending to check the usage or raise the limit.",
     ),
     "budget_exceeded": (
         "Budget reached",
-        "{project} has reached its model budget for this month.",
+        "One of your projects has reached its model budget for this month.",
         "Open Settings, Spending to raise the limit if runs must continue.",
     ),
     "integration_failed": (
         "Integration failed",
-        "A connected chat channel of {project} can no longer receive updates.",
+        "A connected chat channel of one of your projects can no longer receive updates.",
         "Open the project's integrations and reconnect the channel.",
     ),
 }
@@ -227,18 +228,10 @@ def project_notice(
     kind: str,
     *,
     recipient_name: str,
-    project_name: str,
-    actor_name: str | None,
-    run_topic: str | None,
     project_url: str | None,
 ) -> tuple[str, str, str]:
     title, intro, step = _NOTICES[kind]
-    intro = intro.format(actor=actor_name or "A project member", project=project_name)
-    details = [("Project", project_name)]
-    if run_topic:
-        details.append(("Run", run_topic))
-    if project_url:
-        details.append(("Link", project_url))
+    details = [("Link", project_url)] if project_url else []
     text, html = _render(
         _Message(
             greeting_name=recipient_name,
@@ -246,9 +239,9 @@ def project_notice(
             details=details,
             steps=[_sign_in_step(project_url), step],
             reason=(
-                f"You received this email because email notices are on for {project_name}. "
-                "A Project Manager can turn them off in the project's settings."
+                "You received this email because email notices are on for one of your "
+                "projects. A Project Manager can turn them off in the project's settings."
             ),
         )
     )
-    return f"{title}: {_one_line(project_name)}", text, html
+    return title, text, html

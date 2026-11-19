@@ -629,9 +629,7 @@ async def add_project_member(
     )
     # Commit first: the email must never describe an invitation that was rolled back.
     await db.commit()
-    sent = await _email_invitation(
-        settings, sender, project=project, membership=membership, user=user, inviter=principal.user
-    )
+    sent = await _email_invitation(settings, sender, membership=membership, user=user)
     return ok(_member_item(membership, user, prefix, invite_email_sent=sent), "Invitation sent")
 
 
@@ -690,9 +688,7 @@ async def resend_project_invitation(
         details={"user_id": str(user.id), "role": membership.role_code},
     )
     await db.commit()
-    sent = await _email_invitation(
-        settings, sender, project=project, membership=membership, user=user, inviter=principal.user
-    )
+    sent = await _email_invitation(settings, sender, membership=membership, user=user)
     return ok(
         _member_item(membership, user, prefix, invite_email_sent=sent), "Invitation sent again"
     )

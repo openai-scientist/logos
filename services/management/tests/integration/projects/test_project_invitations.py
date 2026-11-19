@@ -85,10 +85,13 @@ async def test_an_invitation_gives_access_only_once_accepted(harness: Harness) -
         assert lifetime == timedelta(days=7)
         (mail,) = harness.emails.sent
         assert mail["to"] == "invitee@example.com"
-        assert mail["subject"] == 'Invitation to the project "Study A" on the AI Research Platform'
         assert mail["text"].startswith("Hello Invitee,\n")
-        for line in ("Project: Study A", "Your role: Researcher", "Invited by: Manager"):
-            assert f"{line}\n" in mail["text"]
+        assert "Your role: Researcher\n" in mail["text"]
+        # An email leaves the platform: it names neither the project nor the inviter (Q36).
+        for leaked in ("Study A", "Manager"):
+            assert leaked not in mail["subject"]
+            assert leaked not in mail["text"]
+            assert leaked not in mail["html"]
         expires = datetime.fromisoformat(invited["invite_expires_at"])
         assert f"Valid until: {local_time(expires)}, in 7 days\n" in mail["text"]
         # 09:00 UTC is 16:00 in Vietnam.

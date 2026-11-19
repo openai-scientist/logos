@@ -111,16 +111,12 @@ async def _email_invitation(
     settings: Settings,
     sender: EmailSender,
     *,
-    project: Project,
     membership: ProjectMembership,
     user: User,
-    inviter: User,
 ) -> bool:
     subject, text, html = project_invite(
         recipient_name=user.display_name or user.email,
-        project_name=project.name,
         role=membership.role_code,
-        inviter_name=inviter.display_name or inviter.email,
         expires_at=membership.invite_expires_at,
         # The length this invitation was given, even if the project's setting changed since.
         expires_hours=round(
