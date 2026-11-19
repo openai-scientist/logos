@@ -115,32 +115,6 @@ async def test_pending_gate_retry_keeps_original_decision_maker(interaction, mon
         assert decision.decided_by_user_id == UUID(manager["user"]["id"])
 
 
-async def test_a_resent_answer_the_engine_already_applied_stays_applied(interaction, monkeypatch):
-    harness, *_, fakes = interaction
-    row = await stage(interaction)
-    gate = await fakes["hypothesis"].open_review_gate(row.engine_run_id)
-    engine = harness.app.state.engines.get("hypothesis")
-    original = engine.answer_gate
-    calls = 0
-
-    async def applied_then_refused(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            await original(*args, **kwargs)  # the engine applies it; the reply is lost
-            raise EngineUnavailable("Lost acknowledgement after the engine applied the answer")
-        raise EngineRejected(409, "GATE_NOT_OPEN", "the gate is closed")
-
-    monkeypatch.setattr(engine, "answer_gate", applied_then_refused)
-    payload = {"action": "comment", "findings": [finding(gate.artifact_ids[0])]}
-    assert (await answer(interaction, gate, payload)).status_code == 503
-    retried = await answer(interaction, gate, payload)
-    assert retried.status_code == 200, retried.text
-    async with harness.factory() as db:
-        decision = (await db.scalars(select(StageDecision))).one()
-        assert decision.status == "applied"
-
-
 def finding(artifact_id):
     return {
         "finding_id": "researcher-1",

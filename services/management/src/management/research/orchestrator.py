@@ -1836,7 +1836,8 @@ async def answer_stage_gate(
     engine_key, engine_run_id = stage_run.engine_key, stage_run.engine_run_id
     # The engine calls back while it answers; commit first so the callback sees the stage.
     await db.commit()
-    sent_before = await gateway.command_attempts(db, f"answer:{stage_id}:{gate_id}")
+    # A resend of the same answer after a lost reply is applied once: the engine answers it with
+    # the run state, not GATE_NOT_OPEN.
     try:
         await gateway.answer_gate(
             app_state, engine_key, engine_run_id, gate_id, answer, stage_run_id=stage_id
@@ -1844,21 +1845,14 @@ async def answer_stage_gate(
     except EngineUnavailable:
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
-        if not (
-            sent_before
-            and exc.code == "GATE_NOT_OPEN"
-            and await _gate_closed_on_engine(app_state, engine_key, engine_run_id, gate_id)
-        ):
-            await db.delete(await db.get(StageDecision, decision_id))
-            await db.commit()
-            message = "Engine rejected the answer"
-            raise APIError(
-                409 if exc.status_code == 409 else 422,
-                exc.code,
-                f"{message}: {exc.detail}" if exc.detail else message,
-            ) from None
-        # This answer was sent before and its reply was lost; the engine has closed the gate,
-        # so it applied it. The decision is kept and recorded as applied.
+        await db.delete(await db.get(StageDecision, decision_id))
+        await db.commit()
+        message = "Engine rejected the answer"
+        raise APIError(
+            409 if exc.status_code == 409 else 422,
+            exc.code,
+            f"{message}: {exc.detail}" if exc.detail else message,
+        ) from None
     run = await _relock(db, ResearchRun, run_id)
     stage_run = await _relock(db, StageRun, stage_id)
     decision = await db.get(StageDecision, decision_id, populate_existing=True)
@@ -1878,15 +1872,6 @@ async def answer_stage_gate(
         actor=actor,
     )
     return decision
-
-
-async def _gate_closed_on_engine(app_state, engine_key, engine_run_id, gate_id) -> bool:
-    """Whether the engine no longer waits on this gate. Unknown (unreachable) counts as open."""
-    try:
-        state = await gateway.get_run(app_state, engine_key, engine_run_id)
-    except EngineError:
-        return False
-    return state.open_gate is None or state.open_gate.gate_id != gate_id
 
 
 def _pipeline_config(app_state, run, stage_key):
