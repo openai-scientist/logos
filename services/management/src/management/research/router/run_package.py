@@ -18,13 +18,10 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.infra.file_store import FileStore, attachment_headers, get_file_store, safe_filename
-from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
+from management.infra.file_store import FileStore, attachment_headers, get_file_store
+from management.research.models import StageDecision
 from management.research.orchestrator import start_manuscript_run
 from management.research.package import (
-    OBJECT_ROLES,
-    RECORDS,
-    STORY,
     figure_files,
     manifest,
     references_bib,
@@ -37,20 +34,22 @@ from management.research.package.finding import (
     hypothesis_exposure,
     selects_under,
 )
+from management.research.package_build import (
+    EXECUTION_STAGE,
+    answered,
+    build_package,
+    newest_accepted,
+    package_now,
+)
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
-from management.research.project_record import record_premise, run_premises
+from management.research.project_record import record_premise
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/research-package", tags=["runs"])
 
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The run or its package was not found"}}
-EXECUTION_STAGE = "execution"
-#: The only kinds of file a package holds: computed results and words. A table of rows is never
-#: one of them, whatever a stage stored under the run.
-MEMBER_SUFFIXES = (".json", ".md")
-REPORT_SCHEMAS = (RECORDS, STORY)
 
 
 class ResearchPackage(BaseModel):
@@ -67,135 +66,12 @@ class ResearchPackage(BaseModel):
     generated_at: str | None = None
 
 
-def member_path(artifact: RunArtifact) -> str:
-    if artifact.schema_id in OBJECT_ROLES:
-        return f"objects/{artifact.schema_id.replace('/', '.')}.json"
-    return f"files/{safe_filename(artifact.filename, 'file')}"
-
-
-async def _newest_accepted(
-    db: AsyncSession, run: ResearchRun
-) -> list[tuple[RunArtifact, StageRun]]:
-    rows = (
-        await db.execute(
-            select(RunArtifact, StageRun)
-            .join(StageRun, StageRun.id == RunArtifact.stage_run_id)
-            .where(RunArtifact.run_id == run.id, StageRun.status == "ACCEPTED")
-            .order_by(
-                StageRun.iteration, StageRun.created_at, RunArtifact.version, RunArtifact.created_at
-            )
-        )
-    ).all()
-    return [(artifact, stage) for artifact, stage in rows]
-
-
-async def build_package(
-    db: AsyncSession, store: FileStore, run: ResearchRun, *, release: bool = True
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bytes]]:
-    """The objects, the file rows and the bytes of every member of the run's package.
-
-    The members are the newest accepted object of each schema and the report files of the
-    accepted Execution stage; nothing else of the run, and never a dataset. With `release` the
-    transaction ends before the files are read; without it the caller's locks stay held."""
-    found = await _newest_accepted(db, run)
-    execution = [s for _, s in found if s.stage_key == EXECUTION_STAGE]
-    if not execution:
-        raise APIError(
-            404, "NOT_FOUND", "The research package is not there: Execution is not accepted"
-        )
-    last_execution = execution[-1].id
-    chosen: dict[str, RunArtifact] = {}
-    for artifact, stage in found:
-        if artifact.schema_id in OBJECT_ROLES:
-            chosen[artifact.schema_id] = artifact
-        elif stage.id == last_execution and (
-            artifact.schema_id in REPORT_SCHEMAS or artifact.filename.endswith(".md")
-        ):
-            chosen[artifact.filename] = artifact
-    members = {
-        member_path(a): a
-        for a in chosen.values()
-        if a.filename.endswith(MEMBER_SUFFIXES) and await store.exists(a.storage_key)
-    }
-    if release:
-        # End the transaction now so reading the files does not hold a database connection.
-        await db.commit()
-    blobs: dict[str, bytes] = {}
-    for path, artifact in members.items():
-        blobs[path] = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
-    objects = {
-        a.schema_id: json.loads(blobs[path])
-        for path, a in members.items()
-        if a.schema_id in OBJECT_ROLES
-    }
-    files = [
-        {
-            "path": path,
-            "schema": a.schema_id,
-            "sha256": a.sha256,
-            "size_bytes": a.size_bytes,
-            "media_type": a.content_type,
-        }
-        for path, a in members.items()
-    ]
-    return objects, files, blobs
-
-
-def _answer_words(payload: dict[str, Any]) -> str | None:
-    """What an answer said: its text or chosen option, then the word it gave each named field."""
-    said = payload.get("text") or payload.get("option_id") or payload.get("note")
-    params = payload.get("params")
-    given = (
-        [f"{k}={v.strip()}" for k, v in params.items() if isinstance(v, str) and v.strip()]
-        if isinstance(params, dict)
-        else []
-    )
-    parts = [said.strip()] if isinstance(said, str) and said.strip() else []
-    return ", ".join([*parts, *given]) or None
-
-
-async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
-    """The decisions and answers given on the run's stages, oldest first, as plain rows for the
-    report's table of who decided what. The Platform records who gave each (the researcher, the AI
-    PI or the system) and nothing finer."""
-    rows = (
-        await db.execute(
-            select(StageDecision, StageRun)
-            .join(StageRun, StageRun.id == StageDecision.stage_run_id)
-            .where(StageRun.research_run_id == run.id, StageDecision.status == "applied")
-            .order_by(StageDecision.decided_at)
-        )
-    ).all()
-    return [
-        {
-            "stage": stage.stage_key,
-            "action": decision.action,
-            "actor": decision.actor,
-            "at": decision.decided_at.isoformat() if decision.decided_at else None,
-            "topic": (decision.payload or {}).get("topic"),
-            "question": (decision.payload or {}).get("question"),
-            "answer": _answer_words(decision.payload or {}),
-            "reason": decision.reason,
-            "selection": (decision.payload or {}).get(ANSWER_SELECTED),
-        }
-        for decision, stage in rows
-    ]
-
-
-async def _answered(db: AsyncSession, run: ResearchRun) -> dict[str, Any]:
-    """What the researcher said that the package reads its findings under: the run's own
-    answers and the premises in force on its file (``findings_of``)."""
-    return {"answers": await run_answers(db, run), "premises": await run_premises(db, run)}
-
-
 async def _built(
     db: AsyncSession, store: FileStore, project_id: UUID, run_id: UUID, principal: Principal
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
-    said = await _answered(db, run)
-    objects, files, blobs = await build_package(db, store, run)
-    return objects, manifest(objects, files, **said), blobs, said
+    return await package_now(db, store, run)
 
 
 @router.get(
@@ -330,7 +206,7 @@ async def start_manuscript(
             "BUDGET_OUT_OF_RANGE",
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
-    said = await _answered(db, run)
+    said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
     package_hash = manifest(objects, files, **said)["package_hash"]
     if package_hash != body.package_hash:
@@ -462,7 +338,7 @@ async def select_answer(
         raise APIError(403, "RUN_OWNER_REQUIRED", "Only the run's owner can answer for the run")
     if run.status != "completed":
         raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
-    said = await _answered(db, run)
+    said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
     if manifest(objects, files, **said)["package_hash"] != body.package_hash:
         raise APIError(
@@ -477,7 +353,7 @@ async def select_answer(
         raise APIError(409, "NOT_CONDITIONAL", "This finding turns on no open question")
     selects, order, words = _selected(finding, body)
     execution = next(
-        s for _, s in reversed(await _newest_accepted(db, run)) if s.stage_key == EXECUTION_STAGE
+        s for _, s in reversed(await newest_accepted(db, run)) if s.stage_key == EXECUTION_STAGE
     )
     gate_id = f"{ANSWER_SELECTED}:{finding.hypothesis_id}"
     stored = list(
