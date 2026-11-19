@@ -748,7 +748,7 @@ async def pause_run(
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
+    # pausing or stopping only lowers activity: allowed on an archived project too
     run = await get_run(db, project_id, run_id, lock=True)
     if run.status in FINISHED_RUN_STATUSES:
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
@@ -891,7 +891,7 @@ async def stop_run(
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
+    # pausing or stopping only lowers activity: allowed on an archived project too
     run = await get_run(db, project_id, run_id, lock=True)
     await stop_research_run(
         db,

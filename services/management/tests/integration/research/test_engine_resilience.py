@@ -207,3 +207,25 @@ async def test_an_automatic_resume_the_platform_refuses_tells_the_researcher_why
         )
     assert told is not None
     assert (told.payload["kind"], told.payload["reason"]) == ("resume_refused", "ACCOUNT_FROZEN")
+
+
+async def test_archiving_a_project_with_a_run_in_progress_needs_a_choice_and_stop_stops_it(api):
+    from management.research.withdrawals import apply_withdrawals
+
+    harness, client, session, project, run, fakes = api
+    archive = f"{PROJECTS}/{project['id']}/archive"
+    headers = mutation_headers(session["csrf_token"])
+
+    refused = await client.post(archive, headers=headers)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["reason"] == "M02.INFLIGHT_POLICY_REQUIRED"
+
+    archived = await client.post(archive, json={"inflight": "stop"}, headers=headers)
+    assert archived.status_code == 200, archived.text
+    await apply_withdrawals(harness.app.state)
+
+    async with harness.factory() as db:
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        assert row.status == "stopped"
+    (engine_run,) = fakes["hypothesis"].states.values()
+    assert engine_run.phase == Phase.cancelled

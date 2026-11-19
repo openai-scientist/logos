@@ -3517,6 +3517,28 @@
         "title": "ApprovalItem",
         "type": "object"
       },
+      "ArchiveIn": {
+        "properties": {
+          "inflight": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stop",
+                  "finish"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What happens to the project's runs still in progress: `stop` stops them safely, `finish` lets them run to their end (they can still be paused or stopped). Required when a run is in progress; without it the archive is refused with 422 VALIDATION_FAILED, reason `M02.INFLIGHT_POLICY_REQUIRED`.",
+            "title": "Inflight"
+          }
+        },
+        "title": "ArchiveIn",
+        "type": "object"
+      },
       "ArtifactRef": {
         "properties": {
           "artifact_id": {
@@ -23865,6 +23887,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArchiveIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
