@@ -1,3 +1,4 @@
+import json
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
@@ -6,6 +7,7 @@ from logos_contract import ArtifactMeta, EventBatch
 from pydantic import ValidationError
 from sqlalchemy import or_, select
 
+from management.audit.service import record_audit
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
 from management.datasets.dataset_ingest import dataset_is_local, media_type_for
@@ -13,7 +15,7 @@ from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
 from management.projects.models import ProjectFile
-from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.models import ResearchRun, RunArtifact, RunEvent, StageRun
 from management.research.orchestrator import apply_engine_event, engine_action_safely
 from management.research.pi.service import flush_consultations, pi_active
 from management.research.stage_runs import append_run_event
@@ -52,6 +54,22 @@ async def locked_stage(db, engine_key, stage_run_id):
     return run, stage
 
 
+def _canonical(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+async def _replay_differs(db, stage, event) -> bool:
+    """A resent event must match the one stored under its sequence number."""
+    stored = await db.scalar(
+        select(RunEvent).where(
+            RunEvent.stage_run_id == stage.id, RunEvent.source_seq == event.source_seq
+        )
+    )
+    if stored is None:
+        return False
+    return stored.type != event.type or _canonical(stored.payload) != _canonical(event.payload)
+
+
 @router.post("/{engine_key}/runs/{stage_run_id}/events")
 async def events(
     engine_key: str,
@@ -66,6 +84,29 @@ async def events(
     accepted, skipped, actions = [], 0, []
     for event in body.events:
         if event.source_seq <= delivered:
+            if await _replay_differs(db, stage, event):
+                # The same sequence number with other content: the stream is not trusted, so
+                # nothing of the batch is taken and the difference is recorded.
+                record_audit(
+                    db,
+                    actor_user_id=None,
+                    action="engine.event_conflict",
+                    resource_type="stage_run",
+                    resource_id=stage.id,
+                    project_id=run.project_id,
+                    outcome="denied",
+                    error_code="EVENT_CONFLICT",
+                    details={"engine_key": engine_key, "source_seq": event.source_seq},
+                )
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "code": "EVENT_CONFLICT",
+                        "message": "An event with this sequence number was delivered with "
+                        "other content",
+                        "delivered_seq": stage.last_source_seq,
+                    },
+                )
             skipped += 1
         elif event.source_seq != delivered + 1:
             return JSONResponse(

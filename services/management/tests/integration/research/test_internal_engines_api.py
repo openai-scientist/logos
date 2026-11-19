@@ -72,6 +72,9 @@ async def test_events_contiguous_gap_duplicates_and_closed_stage(pipeline):
         gap = await send(client, stage, [event.model_copy(update={"source_seq": 3})])
         assert gap.status_code == 409 and gap.json()["code"] == "EVENT_GAP"
         assert gap.json()["delivered_seq"] == 1
+        changed = event.model_copy(update={"payload": {"from": "reviewing"}})
+        conflict = await send(client, stage, [changed])
+        assert conflict.status_code == 409 and conflict.json()["code"] == "EVENT_CONFLICT"
         await db.refresh(stage)
         stage.status = "STOPPED"
         await db.commit()
