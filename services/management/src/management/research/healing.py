@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 FAILURE_ENGINE_EVENTS_LOST = "ENGINE_EVENTS_LOST"
 FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
+#: The engine sent an event number again with other content: its record of the stage is not
+#: trusted. Not transient: a person decides whether to rerun.
+FAILURE_EVENT_CONFLICT = "ENGINE_EVENT_CONFLICT"
 FAILURE_ABANDONED = "ABANDONED"
 #: A stage ended because an earlier accepted stage never made an object it needs.
 FAILURE_STAGE_INPUT_MISSING = "STAGE_INPUT_MISSING"

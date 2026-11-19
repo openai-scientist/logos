@@ -75,9 +75,9 @@ async def test_events_contiguous_gap_duplicates_and_closed_stage(pipeline):
         changed = event.model_copy(update={"payload": {"from": "reviewing"}})
         conflict = await send(client, stage, [changed])
         assert conflict.status_code == 409 and conflict.json()["code"] == "EVENT_CONFLICT"
+        # The stage's record cannot be trusted any more: it fails openly, with the reason named.
         await db.refresh(stage)
-        stage.status = "STOPPED"
-        await db.commit()
+        assert (stage.status, stage.failure["code"]) == ("FAILED", "ENGINE_EVENT_CONFLICT")
         closed = await send(client, stage, [event])
         assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"
 

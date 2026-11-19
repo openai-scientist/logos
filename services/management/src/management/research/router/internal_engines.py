@@ -1,4 +1,5 @@
 import json
+import logging
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
@@ -16,14 +17,22 @@ from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
 from management.projects.models import ProjectFile
+from management.research import gateway
+from management.research.healing import FAILURE_EVENT_CONFLICT
 from management.research.models import ResearchRun, RunArtifact, RunEvent, StageRun
-from management.research.orchestrator import apply_engine_event, engine_action_safely
+from management.research.orchestrator import (
+    apply_engine_event,
+    engine_action_safely,
+    mark_engine_run_lost,
+)
 from management.research.pi.service import flush_consultations, pi_active
 from management.research.stage_runs import append_run_event
 
 # A stage run in one of these states is over: its engine no longer reads the run's inputs.
 CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
 
+
+logger = logging.getLogger("management.research")
 
 router = APIRouter(
     prefix="/internal/engines",
@@ -53,6 +62,16 @@ async def locked_stage(db, engine_key, stage_run_id):
     if stage.status in {"SUPERSEDED", "STOPPED", "FAILED"}:
         raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
     return run, stage
+
+
+async def _cancel_quietly(app_state, engine_key: str, engine_run_id: str | None) -> None:
+    """Stop the engine run of a stage the Platform failed; an ended or unknown run is fine."""
+    if not engine_run_id:
+        return
+    try:
+        await gateway.cancel(app_state, engine_key, engine_run_id)
+    except Exception:  # noqa: BLE001 - the stage is already failed; the sweep retries nothing
+        logger.warning("Engine run %s could not be cancelled", engine_run_id, exc_info=True)
 
 
 def _canonical(value) -> str:
@@ -99,6 +118,15 @@ async def events(
                     error_code="EVENT_CONFLICT",
                     details={"engine_key": engine_key, "source_seq": event.source_seq},
                 )
+                failure = {
+                    "code": FAILURE_EVENT_CONFLICT,
+                    "message": f"The engine sent event {event.source_seq} again with other "
+                    "content, so this stage's record cannot be trusted. Start the stage again "
+                    "with rerun.",
+                }
+                engine_run_id = stage.engine_run_id
+                await mark_engine_run_lost(db, request.app.state, run.id, stage.id, failure=failure)
+                background.add_task(_cancel_quietly, request.app.state, engine_key, engine_run_id)
                 return JSONResponse(
                     status_code=409,
                     content={
