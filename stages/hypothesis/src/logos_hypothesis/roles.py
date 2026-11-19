@@ -26,13 +26,14 @@ from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     ROLE_PARTS,
+    Challenge,
     RoleParts,
     RoleReading,
     differing_parts,
     role_of,
     role_subject,
 )
-from logos_engine import Finish
+from logos_engine import Finish, decisions
 from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
@@ -240,21 +241,64 @@ def settle(ws: Workspace) -> None:
         if "cannot_tell" in (proposal.role, challenge.role) or proposal.role == challenge.role:
             continue
         differ = ", ".join(differing_parts(current.parts, parts)) or "no single part"
+        reason = (
+            f"two readings of the parts disagree on {differ}: the proposal reads a "
+            f"{proposal.role.replace('_', ' ')}, the independent reading a "
+            f"{challenge.role.replace('_', ' ')}"
+        )
         ledger.note(
             ws,
             kind=COVARIATE_ROLE,
             subject=subject,
             value="contested",
             by="agent",
-            reason=f"two readings of the parts disagree on {differ}: the proposal reads a "
-            f"{proposal.role.replace('_', ' ')}, the independent reading a "
-            f"{challenge.role.replace('_', ' ')}",
+            reason=reason,
             evidence_refs=current.evidence_refs,
             readings=[proposal, challenge],
         )
+        # the disagreement is also a challenge the deciding agent answers before the selection
+        _challenge(ws, subject, f"{ledger.STAGE}-reading-{subject}", f"An independent {reason}.")
+
+
+def _challenge(ws: Workspace, subject: str, cid: str, issue: str) -> None:
+    """Attach an open challenge to the role in force on ``subject``, once; not to the
+    researcher's, which only the researcher changes."""
+    held = ledger.held(ws)
+    target = ledger.in_force(held, COVARIATE_ROLE, subject)
+    if target is None or target.by == "researcher":
+        return
+    found = Challenge(id=cid, stage=ledger.STAGE, severity="major", issue=issue)
+    changed = decisions.challenge(held, target.id, found)
+    if any(c.id == cid for r in held for c in r.challenges) or changed == held:
+        return
+    ws.put(decisions.OBJECT, [r.model_dump(mode="json") for r in changed], Actor.code)
+
+
+def challenge_by_rivals(ws: Workspace, rivals_of: dict[str, Any]) -> None:
+    """A rival explanation that names a column as a common cause of a pair challenges the role
+    in force of that column for the pair when that role is not a common cause."""
+    for h in _hypotheses(ws):
+        for rival in (rivals_of.get(h["id"]) or {}).get("rivals") or []:
+            if rival.get("kind") != RivalKind.confounder:
+                continue
+            for column in rival.get("columns") or []:
+                for e, o in ledger._pairs(h):
+                    subject = role_subject(e, o, column)
+                    role = ledger.in_force(ledger.held(ws), COVARIATE_ROLE, subject)
+                    if role is None or role.value == "common_cause":
+                        continue
+                    _challenge(
+                        ws,
+                        subject,
+                        f"{ledger.STAGE}-rival-{h['id']}-{subject}",
+                        f"A rival explanation of {h['id']} names {column} as a common cause of "
+                        f"the pair: {rival.get('statement') or ''}".rstrip(": "),
+                    )
 
 
 def challenge(ctx: RunContext, ws: Workspace) -> None:
-    """Read the pairs not read yet and weigh every reading against the proposals."""
+    """Read the pairs not read yet and weigh every reading against the proposals; a rival that
+    names a column as a common cause challenges a role that says otherwise."""
     read(ctx, ws)
     settle(ws)
+    challenge_by_rivals(ws, ws.get(rivals.RIVALS) or {})

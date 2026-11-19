@@ -33,7 +33,7 @@ from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
 from logos_execution.report import result_package
-from logos_execution.review import BEFORE_CLAIM, OBJECT, SKEPTIC
+from logos_execution.review import BEFORE_CLAIM, SKEPTIC, decisions_of
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
 from logos_execution.tools.acceptance import ACCEPT_CLAIM
@@ -223,11 +223,16 @@ def build_spec() -> EngineSpec:
         checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[SKEPTIC],
-        # the bundle is reviewed before the researcher is asked to accept a claim, so a finding
-        # reaches the question while the answer can follow it; a locked result has no repair, so
-        # the findings join the question and are never sent back to the agent
+        # the bundle is reviewed once, before the researcher is asked to accept a claim, so a
+        # finding reaches the question while the answer can follow it, and the agent answers each
+        # challenge first; a locked result has no repair, so the findings join the question and
+        # are never sent back to the agent. The end of the stage reviews the same version only
+        # when no claim question was reached.
         reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},
         keep_findings_as_risks=lambda ws: True,
+        review_records=decisions_of,
+        # a locked result has no record the agent may change: it keeps each with its reason
+        answer_with_tools=False,
         activity_types=[programs.PROGRESS],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
@@ -242,7 +247,7 @@ def build_spec() -> EngineSpec:
         ],
         required_input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK],
         settings_model=ExecutionSettings,
-        review_object=OBJECT,
+        review_object=BEFORE_CLAIM,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         gaps=_gaps,
         outputs=[

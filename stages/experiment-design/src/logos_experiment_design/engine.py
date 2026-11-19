@@ -31,18 +31,18 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import Budgets, HarnessSpec, to_engine_spec
+from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
 from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
-from logos_experiment_design.items import CONTRACT, OUTCOMES, workbench_contract
+from logos_experiment_design.items import CONTRACT, OUTCOMES, locked, workbench_contract
+from logos_experiment_design.ledger import records
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.aside import aside_gaps
-from logos_experiment_design.tools.challenges import challenge_fix
 from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench
@@ -477,9 +477,12 @@ def harness_spec() -> HarnessSpec:
         reviewed_actions={LOCK_PLAN: OBJECT},
         repair_before_ask=True,
         gaps=_gaps,
-        # see review.py: a fix limited to the challenged records; any other blocking finding is
-        # kept as a known risk
-        fix=challenge_fix,
+        # see review.py: a confirmed finding is a challenge on the record it names, which the
+        # agent answers before the lock question; a blocking finding is also kept as a known risk
+        review_records=records,
+        # the lock hashes the records with the plan: once it holds, no review writes to them
+        records_pinned=locked,
+        fix=no_fix,
         handoff_items={names.LOCK_FILE: "lock"},  # the execution stage cannot start without it
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

@@ -228,9 +228,10 @@ class RoleReading(ContractModel):
 
 
 class Challenge(ContractModel):
-    """A confirmed review finding about one record, attached to it. It is ``open`` until the
-    deciding agent answers: it changed the record (``changed``), or kept it with a reason that
-    names the finding (``kept``)."""
+    """A confirmed review finding, or an earlier judgment (an independent reading that disagrees,
+    a test on the exploration rows the record does not fit), about one record, attached to it. It
+    is ``open`` until the deciding agent answers: it changed the record (``changed``), or kept it
+    with a reason that states the fact of the challenge it rejects (``kept``)."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     id: str = Field(min_length=1)
@@ -432,6 +433,10 @@ class TimeReading(ContractModel):
         default=None, exclude_if=lambda value: value is None
     )
     outcome_sentence: str = Field(default="", exclude_if=lambda value: not value)
+    #: The passage says the value was written down at the outcome's occasion or later although it
+    #: refers to an earlier time (``recorded_sentence``): a limit of the column, not of its tier.
+    recorded_later: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    recorded_sentence: str = Field(default="", exclude_if=lambda value: not value)
 
 
 def missing_parts(given: Any) -> list[str]:
@@ -472,6 +477,9 @@ class Decision(ContractModel):
     refutations: list[Refutation] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: For an agent's ``column_time`` citing a passage: the independent reading of that passage.
     time_reading: TimeReading | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The ids of the records it rests on. It stands only while each of them stands or is
+    #: confirmed: a record resting on a proposed or overruled one is proposed itself.
+    rests_on: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _honest(self) -> Self:

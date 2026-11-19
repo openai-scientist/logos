@@ -36,6 +36,9 @@ class HarnessFinding(BaseModel):
     fix: str
     computed_fact: str | None = None
     verification: Verification | None = None
+    #: The decision record the finding bears on: its id, or ``<kind>:<subject>`` of a premise
+    #: that is missing (``decisions.address``). A reviewer shown the records must name one.
+    record_id: str | None = None
 
 
 #: When a reviewer runs: at the end of the stage (``end``), as soon as the object it judges is

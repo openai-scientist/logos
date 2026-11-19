@@ -4,11 +4,12 @@ publishes it and code confirms each finding by its quote.
 The review runs before the researcher is asked to lock the plan, so the question shows the
 findings. A repair at that point would leave the design diagnosis stale and no contract item would
 check it again, so a confirmed blocking finding is kept as a known risk, shown in the question and
-published as a gap. A confirmed finding about a decision record (the plan shows the premise
-records by id) is attached to it as an open challenge, and the agent answers it
-(``tools.challenges``). The lock guard saves the plan it is about to commit as the workspace object
-``plan``; a version already reviewed there is not reviewed again by the final step. When the
-researcher never reaches the lock question, the final step reviews the plan as published."""
+published as a gap. The reviewer is shown the decision records by id, and each confirmed finding
+names the one it bears on: it is attached to that record as an open challenge, and the agent
+answers it before the lock question (``logos_engine.challenges``). The lock guard saves the plan
+it is about to commit as the workspace object ``plan``; a version already reviewed there is not
+reviewed again by the final step. When the researcher never reaches the lock question, the final
+step reviews the plan as published."""
 
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ from typing import Any
 
 from logos_contract.actions import ActionType
 from logos_contract.handoff_dataset import Timeline
-from logos_engine.decisions import REVIEW_NOTE, review_view
 from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
 from logos_experiment_design.ledger import records
@@ -37,7 +37,7 @@ DUTY = (
     "time_zero); that the decision rule matches the SESOI (its metric, its direction, its "
     "source); that the family structure "
     "handles multiplicity across the whole family of hypotheses; and that the power "
-    "assumptions behind each label (exploratory or confirmatory) are stated. " + REVIEW_NOTE
+    "assumptions behind each label (exploratory or confirmatory) are stated."
 )
 _ORDER = (
     "hypotheses",
@@ -53,12 +53,10 @@ def reviewed(ws: Workspace) -> dict[str, Any]:
     """The plan the hand-off publishes, without its ids and hashes."""
     built = assemble(ws).model_dump(mode="json")
     shown = {key: built[key] for key in _ORDER}
-    # the time zero and the records come right after the hypotheses, so a long plan cuts the
-    # later parts first
+    # the time zero comes right after the hypotheses, so a long plan cuts the later parts first
     return {
         "hypotheses": shown.pop("hypotheses"),
         "time_zero": _time_zero(ws),
-        "records": review_view(records(ws)),
         **shown,
     }
 
@@ -128,4 +126,5 @@ METHODOLOGIST = object_guard(
     object_name=OBJECT,
     max_chars=MAX_CHARS,
     records=readable,
+    addresses=records,
 )

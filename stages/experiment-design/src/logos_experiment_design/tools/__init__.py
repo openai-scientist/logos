@@ -3,7 +3,6 @@
 from logos_engine.harness import HarnessTool
 
 from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
-from logos_experiment_design.tools.challenges import ANSWER_CHALLENGE, challenge_tools
 from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
@@ -84,7 +83,6 @@ ACTIONS = {
         SET_FORK,
         ASK_RESEARCHER,
         KEEP_DESIGN,
-        ANSWER_CHALLENGE,
         TEST_IMPLICATION,
     )
 }
@@ -114,6 +112,5 @@ def design_tools() -> list[HarnessTool]:
         *margin_tools(),
         *own_question_tools(),
         *lock_tools(),
-        *challenge_tools(),
         *implication_tools(),
     ]

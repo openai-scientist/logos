@@ -19,7 +19,15 @@ from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import covariates, families, ledger, programs, releases, timing
+from logos_experiment_design import (
+    covariates,
+    families,
+    ledger,
+    premises,
+    programs,
+    releases,
+    timing,
+)
 from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
     label_reason,
@@ -815,7 +823,11 @@ def build_hypothesis(
         for n in confounders_of(h)
         if n in variables_of(ws) and not barred_reason(ws, hid, n, outcome)
     ]
-    covs = list(dict.fromkeys([*covs, *named]))
+    # a column fixed before the exposure that no judgment rules out enters on the ground the
+    # exploration rows give it, as a stated premise; the design without it stays a comparison
+    premises.read(ctx, ws, hid)
+    grounded = [n for n in premises.entering(ws, hid) if not barred_reason(ws, hid, n, outcome)]
+    covs = list(dict.fromkeys([*covs, *named, *grounded]))
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen_set is not None:
         # the researcher's later answer outranks the agent's order: a column the exposure could have

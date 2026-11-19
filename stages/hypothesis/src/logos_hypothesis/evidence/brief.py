@@ -169,25 +169,36 @@ def size_range(
     return found
 
 
-def _tier(held: list[Decision], timeline: Timeline, column: str) -> int | None:
-    """The place of ``column`` on the timeline: the tier in force, else the snapshot's."""
-    record = decisions.in_force(held, COLUMN_TIME, column)
-    claim = timeline.columns.get(column)
-    value = record.value if record is not None else (claim.value if claim else None)
-    return timeline.tiers.index(str(value)) if value in timeline.tiers else None
+def _tier(held: list[Decision], timeline: Timeline, column: str) -> tuple[int | None, str | None]:
+    """The place of ``column`` on the timeline, and the id of the record it rests on: the tier
+    of a record that stands or is confirmed (``decisions.usable``), else the snapshot's when the
+    researcher confirmed it. A proposed tier places nothing: it is a hint, never a ground."""
+    record = decisions.usable(held, COLUMN_TIME, column)
+    if record is not None:
+        value, ref = record.value, record.id
+    else:
+        claim = timeline.columns.get(column)
+        confirmed = claim is not None and claim.status == "confirmed"
+        value, ref = (claim.value if confirmed else None), None
+    return (timeline.tiers.index(str(value)) if value in timeline.tiers else None), ref
 
 
-def _placed(ws: Workspace, role: str, column: str | None, exposure: str, outcome: str) -> bool:
-    """Whether the timeline places ``column`` where ``role`` needs it for the pair."""
+def _placed(
+    ws: Workspace, role: str, column: str | None, exposure: str, outcome: str
+) -> tuple[bool, list[str]]:
+    """Whether the timeline places ``column`` where ``role`` needs it for the pair, and the ids
+    of the time records that place it."""
     if column is None:
-        return False
+        return False, []
     held = ledger.held(ws)
     timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
-    tiers = [_tier(held, timeline, c) for c in (exposure, column, outcome)]
+    found = [_tier(held, timeline, c) for c in (exposure, column, outcome)]
+    tiers = [t for t, _ in found]
     if any(t is None for t in tiers):
-        return False
+        return False, []
     e, c, o = tiers
-    return role in _PLACED and bool(_PLACED[role](e, c, o))
+    placed = role in _PLACED and bool(_PLACED[role](e, c, o))
+    return placed, [ref for _, ref in found if ref] if placed else []
 
 
 def _write(ws: Workspace, **fields: Any) -> tuple[str | None, str | None]:
@@ -261,13 +272,14 @@ def _entry(ws: Workspace, pair: PairBrief) -> tuple[dict[str, Any], list[str]]:
         fields = ledger.role_fields(variable.parts, [f"card:{c}" for c in variable.card_ids])
         stored["role"] = fields["value"]
         for e, o in _column_pairs(ws, pair.exposure, pair.outcome):
-            placed = _placed(ws, fields["value"], variable.column, e, o)
+            placed, rests_on = _placed(ws, fields["value"], variable.column, e, o)
             found, why = _write(
                 ws,
                 kind=COVARIATE_ROLE,
                 subject=role_subject(e, o, variable.column or variable.concept),
                 by="agent",
                 guess=not placed,
+                rests_on=rests_on,
                 **fields,
             )
             stored["records"] += [found] if found else []

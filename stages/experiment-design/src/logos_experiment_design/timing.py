@@ -16,7 +16,7 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, covariates, ledger, programs
+from logos_experiment_design import adjustment, covariates, ledger, premises, programs
 from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
 from logos_experiment_design.earlier import carried_of
 from logos_experiment_design.families import ADJUSTING, measures
@@ -150,11 +150,17 @@ def candidates_of(ws: Workspace, hid: str) -> list[str]:
 def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
     """The open columns of ``hid``: the candidates whose order with the exposure is a premise of
     the claim by an agent's judgment of their role (``ledger.bears_on_both``: the parts tie the
-    column to both ends, or the role is contested or cannot tell), each with the p value of its
-    relation with the exposure, which ranks the question and is shown as evidence (1.0 when no
-    screen tested it). A p value picks no column."""
+    column to both ends, or the role is contested or cannot tell) or by the ground the exploration
+    rows give it (``premises``), each with the p value of its relation with the exposure, which
+    ranks the question and is shown as evidence (1.0 when no screen tested it). A p value picks no
+    column."""
     seen = p_values(ws, hid)
-    return {n: seen.get(n, 1.0) for n in candidates_of(ws, hid) if ledger.bears_on_both(ws, hid, n)}
+    entered = premises.entering(ws, hid)
+    return {
+        n: seen.get(n, 1.0)
+        for n in candidates_of(ws, hid)
+        if n in entered or ledger.bears_on_both(ws, hid, n)
+    }
 
 
 def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
@@ -267,10 +273,15 @@ def held_in_plan(ws: Workspace, hid: str, name: str) -> bool:
 
 def unsettled(ws: Workspace, hid: str) -> list[str]:
     """The columns related to the exposure of an adjusting ``hid`` that no recorded answer settles
-    now, strongest relation first; none before the question is put."""
-    if ws.get(KEY) is None or hid not in adjusting_ids(ws):
+    now, strongest relation first. Before the question is put, only the columns that entered the
+    main design as stated premises (``premises``): the design without each is locked whether or
+    not anyone was asked."""
+    if hid not in adjusting_ids(ws):
         return []
     impact, done = impact_of(ws, hid), settled(ws, hid)
+    if ws.get(KEY) is None:
+        entered = premises.entering(ws, hid)
+        impact = {n: p for n, p in impact.items() if n in entered}
     return sorted((n for n in impact if n not in done), key=lambda n: (impact[n], n))
 
 
@@ -462,9 +473,12 @@ def subset_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     that each set of replies about their order selects a locked answer: every placement up to
     ``EVERY_SUBSET_UP_TO`` columns; above it the placement the agent's proposals expect and each
     placement one column away from it. The singles and the full set are ``timing_forks`` and
-    ``unconfirmed_fork``; the plan with no adjustment is a comparison of ``adjustment``."""
+    ``unconfirmed_fork``; the plan with no adjustment is a comparison of ``adjustment``. A column
+    whose order stands as a stated premise (``ledger.standing_orders``) keeps its place here: its
+    own single comparison moves it, so a placement never mixes it with an open order."""
     program = mapping(ws, "programs").get(hid)
-    opened = unsettled(ws, hid)
+    standing = set(ledger.standing_orders(ws, hid))
+    opened = [c for c in unsettled(ws, hid) if c not in standing]
     if (
         program is None
         or len(opened) < 2
@@ -691,6 +705,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # the columns the plan adjusts for on the agent's own reason for their order, with the
         # reason: the researcher did not confirm that order
         **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
+        # each column fixed before the exposure read against the criterion of a common cause,
+        # with the method and its limit
+        **({"premise_grounds": read} if (read := premises.plan_entry(ws, hid)) else {}),
         **({"code_decided": kept} if kept else {}),
         **({"claim_ceiling": ceiling} if ceiling else {}),
     }

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from logos_contract.handoff import AnalysisPlan, Lock
+from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
@@ -64,7 +66,70 @@ def _snapshot() -> dict:
     return snapshot
 
 
-async def _run(tmp_path: Path, model: WorkbenchModel, said: str = SAID):
+#: What the reviewer's confirmed finding says, and the words the agent rejects of it.
+FAULT = "the design leaves out a column fixed before the exposure"
+
+
+class ChallengingModel(WorkbenchModel):
+    """The scripted model whose reviewer confirms one finding on a record of the plan; the agent
+    leaves the challenge open before the lock question and, given the chance after the lock,
+    keeps the record. After a refused lock it asks for the lock again."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.record = ""
+        #: Set when the researcher's reply would lock the plan.
+        self.locked = False
+
+    def before_answer(self, text: str) -> None:
+        self.locked = text == SAID
+
+    def _finding(self, task: str) -> dict[str, Any]:
+        self.record = re.findall(r'"([a-z_]+:[^"]+?#\d+)": \{', task)[0]
+        path, value = next(
+            (p, v)
+            for p, v in re.findall(r"^\[([^\]]+)\] (.+)$", task, re.M)
+            if len(v.split()) >= 3 and not v.endswith("[cut]")
+        )
+        return {
+            "category": "design",
+            "severity": "minor",
+            "anchor": path,
+            "evidence": value,
+            "failure_scenario": FAULT,
+            "fix": "state the column",
+            "record": self.record,
+        }
+
+    def complete(self, messages, tools, **kwargs):
+        head, last = messages[0]["content"], messages[-1]
+        if "an independent reviewer" in head and not self.review["findings"]:
+            self.review = {"findings": [self._finding(messages[1]["content"])]}
+        if "You now answer challenges" in head:
+            pending = re.search(r"- record (\S+) .*?; challenge (\S+):", messages[1]["content"])
+            if self.locked and last["role"] != "tool" and pending:
+                keep = {
+                    "record_id": pending.group(1),
+                    "challenge_id": pending.group(2),
+                    "answer": "keep",
+                    "fact": "leaves out a column",
+                    "reason": "the column is stated in the plan as a premise.",
+                }
+                return self._reply(("answer_challenge", keep))
+            return self._reply(("finish", {"note": "answered"}))
+        if last["role"] == "tool" and "nothing is locked" in last["content"]:
+            return self._reply(*_lock_turn())
+        return super().complete(messages, tools, **kwargs)
+
+
+async def _run(
+    tmp_path: Path,
+    model: WorkbenchModel,
+    said: str = SAID,
+    first: str | Callable[[Any], str] | None = None,
+):
+    """The run to its end, every question approved; the lock question with ``said``, the first
+    one with ``first`` when given (a text, or one made from the model)."""
     h = EngineHarness(
         world_spec(),
         tmp_path / "runs",
@@ -84,11 +149,16 @@ async def _run(tmp_path: Path, model: WorkbenchModel, said: str = SAID):
             if state["phase"] == "awaiting_researcher":
                 prompt = state["open_gate"]["prompt"]
                 prompts.append(prompt)
+                text = said
+                if first is not None and len(prompts) == 1:
+                    text = first(model) if callable(first) else first
                 extra = (
-                    {"text": said}
-                    if said and "teach-back" not in prompt and "one sentence" in prompt
+                    {"text": text}
+                    if text and "teach-back" not in prompt and "one sentence" in prompt
                     else {}
                 )
+                if hook := getattr(model, "before_answer", None):
+                    hook(extra.get("text", ""))
                 answered = await h.answer(
                     run,
                     state["open_gate"]["gate_id"],
@@ -162,3 +232,24 @@ def test_the_lock_pins_the_programs_the_plan_holds_as_the_execution_stage_reads_
     assert lock.program_hash == digest(found)
     # positive control: one program fewer gives another digest
     assert lock.program_hash != digest(sorted(found)[1:])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change_asked", [False, True])
+async def test_the_lock_handed_off_pins_the_plan_handed_off_after_a_challenge(
+    tmp_path, change_asked
+):
+    # a challenge the agent left open at the lock question and could answer after it; with
+    # change_asked the first approving reply names a record to change, which locks nothing
+    model = ChallengingModel()
+    first = (lambda m: f"{SAID} Change {m.record} first.") if change_asked else None
+    state, prompts, files, _ = await _run(tmp_path, model, first=first)
+    assert state["phase"] == "published", state
+    assert model.record, "the reviewer named no record"
+    locks = [p for p in prompts if "one sentence" in p]
+    assert len(locks) == (2 if change_asked else 1)
+    assert "lock.json" in files, "the hand-off holds no lock"
+    lock = Lock.model_validate(json.loads(files["lock.json"][1]))
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert lock.spec_hash == content_hash(plan)
+    assert lock.teach_back == SAID

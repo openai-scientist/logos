@@ -586,6 +586,11 @@ def check_lock(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def locked(ws: Workspace) -> bool:
+    """Whether the plan is locked and the lock still matches it."""
+    return ws.get("lock") is not None and check_lock(ws).ok
+
+
 ESTIMAND, ANALYSIS = "estimand", "analysis"
 #: Items one repair task owns together, each group with its goal. The lock and the external
 #: validation stay alone.

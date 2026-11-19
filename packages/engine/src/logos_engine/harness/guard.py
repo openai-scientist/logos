@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal
 
 from logos_contract.base import Severity
@@ -104,6 +104,30 @@ class Found(BaseModel):
 
 class Findings(BaseModel):
     findings: list[Found] = Field(default_factory=list)
+
+
+class AddressedFound(Found):
+    record: str | None = Field(
+        default=None,
+        description="The id of the decision record the finding bears on, from RECORDS; or, for "
+        "a premise that is missing, its kind and subject as <kind>:<subject>.",
+    )
+
+
+class AddressedFindings(BaseModel):
+    findings: list[AddressedFound] = Field(default_factory=list)
+
+
+#: The stored decision records a reviewer is shown, so each finding names the one it bears on.
+Addresses = Callable[[Workspace], Sequence[Any]]
+
+_ADDRESS_RULE = (
+    "Every finding bears on a decision: name it in record, as the id of one of the RECORDS "
+    "listed after the output (the decision the problem is in, or the one it rests on), or, when "
+    "the decision is missing, as <kind>:<subject> of the premise that is missing (adjustment_set "
+    "with a hypothesis id, covariate_role with exposure->outcome:column, or column_time with a "
+    "column). A finding that names no record is not confirmed."
+)
 
 
 def _field(finding: HarnessFinding, object_name: str) -> str:
@@ -231,12 +255,22 @@ def object_guard(
     object_name: str,
     max_chars: int,
     records: Records | None = None,
+    addresses: Addresses | None = None,
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
     anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
     read those records with ``read_record`` (read-only, bounded by the settings
     ``review_read_turns`` and ``review_read_tokens``); with none, or when ``records`` returns
-    nothing, it is one call as before."""
+    nothing, it is one call as before. With ``addresses``, the reviewer is shown those decision
+    records by id and each finding names the one it bears on (``record_id``); verification
+    rejects a finding that names no known record or missing premise (``decisions.address``), as
+    it rejects one whose path is not shown."""
+    from ..decisions import address, review_view  # the decisions module imports the harness
+
+    reply_json = (
+        _REPLY_JSON.replace('"fix"}', '"fix", "record"}') if addresses is not None else _REPLY_JSON
+    )
+    shape = AddressedFindings if addresses is not None else Findings
     system = (
         f"You are {name}, an independent reviewer of one output of an automated research "
         "platform. Code computed every number, count, verdict and flag in it; you judge its "
@@ -253,7 +287,11 @@ def object_guard(
         + ", ".join(sorted(taxonomy))
         + f". Severity: {_SEVERITIES}. Do not report style preferences. An empty list is a good "
         f"answer for a sound output. {OUTSIDE_RULE}"
+        + (f"\n{_ADDRESS_RULE}" if addresses is not None else "")
     )
+
+    def held(ws: Workspace) -> list[Any]:
+        return list(addresses(ws)) if addresses is not None else []
 
     async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
         ws = current_workspace()
@@ -264,6 +302,11 @@ def object_guard(
         step = f"review-{name.lower().replace(' ', '-')}"
         shown = frame(_shown(flatten(obj), max_chars), nonce_for(ctx, f"{step}.object"))
         task = f"OBJECT {object_name}\n{shown}"
+        if addresses is not None:
+            listed = json.dumps(review_view(held(ws)), ensure_ascii=False, default=str)
+            task += "\n\nRECORDS (decisions by id)\n" + frame(
+                listed, nonce_for(ctx, f"{step}.records")
+            )
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
         if readable and turns > 0:
@@ -275,7 +318,7 @@ def object_guard(
                 task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
                 tools=[read_tool(readable)],
                 frame_results=True,
-                finish=Finish(Findings, lambda *_: []),
+                finish=Finish(shape, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
                 limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
@@ -285,9 +328,9 @@ def object_guard(
                 ctx,
                 step,
                 role="review",
-                system=f"{system} {_REPLY_JSON}",
+                system=f"{system} {reply_json}",
                 task=task,
-                finish=Finish(Findings, lambda *_: [], from_text=json_object),
+                finish=Finish(shape, lambda *_: [], from_text=json_object),
                 max_tokens=_REVIEW_TOKENS,
             )
         if result.output is None:
@@ -302,14 +345,18 @@ def object_guard(
                 evidence=f.evidence,
                 failure_scenario=f.failure_scenario,
                 fix=f.fix,
+                record_id=getattr(f, "record", None),
             )
             for f in result.output.findings
         ]
 
     async def check(ctx: RunContext, finding: HarnessFinding) -> Verification:
-        obj = render(current_workspace())
+        ws = current_workspace()
+        obj = render(ws)
         if obj is None:
             return Verification.rejected
+        if addresses is not None and address(held(ws), finding.record_id) is None:
+            return Verification.rejected  # it names no decision record, so nobody can answer it
         return verify_in(flatten(obj), _field(finding, object_name), finding.evidence)
 
     return Reviewer(name, frozenset(taxonomy), review, check)

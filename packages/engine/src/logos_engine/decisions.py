@@ -26,7 +26,17 @@ ground only when it is bound to the column the record speaks of, and for an orde
 independent reading of the passage gives the same tier.
 
 What the exploration rows say of a premise (``logos_engine.refute``) can contest an agent's role;
-beside a researcher's record it changes nothing by itself (``attach_refutation``)."""
+beside a researcher's record it changes nothing by itself (``attach_refutation``).
+
+A record names the records it rests on (``rests_on``). It stands only while each of them stands
+or is confirmed (``stands``): written on a proposed or overruled record it is proposed itself,
+and a reader that acts on a record takes it through ``usable``, which returns the record in force
+only when its chain stands. A proposed record may be shown as a hint; it is never a ground.
+
+Critique has an address. A confirmed review finding names the record it bears on, or the
+premise that is missing (its kind and subject, ``address``); ``attach_findings`` attaches it to
+that record as an open challenge, and a missing premise gets a proposed record of code with no
+value to carry it. The deciding agent answers each challenge (``logos_engine.challenges``)."""
 
 from __future__ import annotations
 
@@ -46,7 +56,6 @@ from logos_contract.handoff_decisions import (
     COLUMN_TYPE,
     COLUMN_UNIT,
     COVARIATE_ROLE,
-    REVIEW_FINDING,
     ROLE_PARTS,
     STATUS_RANK,
     Challenge,
@@ -64,10 +73,11 @@ from logos_engine.harness import Actor, Workspace
 
 __all__ = [
     "GROUNDS",
+    "MISSING",
     "OBJECT",
     "PREMISE_KINDS",
-    "REVIEW_NOTE",
     "DecisionRefused",
+    "address",
     "answer",
     "attach_findings",
     "attach_refutation",
@@ -77,6 +87,7 @@ __all__ = [
     "passage_book",
     "challenge",
     "challenge_id",
+    "follow_changes",
     "grounded",
     "in_force",
     "note",
@@ -86,8 +97,9 @@ __all__ = [
     "review_view",
     "overrule",
     "record",
-    "record_review",
+    "stands",
     "status_for",
+    "usable",
 ]
 
 #: The workspace object that holds a stage's records.
@@ -158,7 +170,7 @@ def grounded(
     the stage read (``GROUNDS``) that is bound to the column the record speaks of (``bound``).
     A passage grounds an order (``column_time``) only when an independent reading of it gives the
     same tier (``time_reading``). Without a ``kind`` a passage is a ground by its prefix alone."""
-    answers = {r.id for r in records if r.by == "researcher"}
+    answers = {r.id for r in records if r.by == "researcher" and r.status == "confirmed"}
     if any(ref in answers for ref in refs):
         return True
     passages = [ref for ref in refs if ref.startswith(GROUNDS)]
@@ -203,7 +215,20 @@ def attach_refutation(
     records: Sequence[Decision], record_id: str, refutation: Refutation
 ) -> list[Decision]:
     """``records`` with ``refutation`` beside the record ``record_id``, its status unchanged; one
-    of the same id replaces the earlier one."""
+    of the same id replaces the earlier one. A test the rows do not fit is also an open challenge
+    on a record that is not the researcher's, which the deciding agent answers."""
+    target = next((r for r in records if r.id == record_id), None)
+    if refutation.fits is False and target is not None and target.by != "researcher":
+        records = challenge(
+            records,
+            record_id,
+            Challenge(
+                id=f"{refutation.stage}-misfit-{refutation.id}",
+                stage=refutation.stage,
+                severity="major",
+                issue=f"The exploration rows do not fit this record: {refutation.words}",
+            ),
+        )
     return [
         r.model_copy(
             update={
@@ -297,15 +322,38 @@ def record(
     readings: Sequence[RoleReading] = (),
     refutations: Sequence[Refutation] = (),
     time_reading: TimeReading | None = None,
+    rests_on: Sequence[str] = (),
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
     reasoning of a ``covariate_role``, ``refutations`` what the exploration rows say of it, and
-    ``time_reading`` the independent reading of the passage an order cites. Raises
-    ``DecisionRefused`` when it may not overrule the record in force."""
+    ``time_reading`` the independent reading of the passage an order cites. ``rests_on`` names
+    the records it rests on: when one of them does not stand (``stands``), an agent's or code's
+    record is proposed. Raises ``DecisionRefused`` when it may not overrule the record in
+    force."""
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
+    status = status_for(
+        by,
+        reason,
+        derived=derived,
+        guess=guess,
+        premise=kind in PREMISE_KINDS,
+        ground=grounded(
+            evidence_refs,
+            found,
+            kind=kind,
+            subject=subject,
+            value=value,
+            time_reading=time_reading,
+        ),
+    )
+    by_id = {r.id: r for r in found}
+    if status == "standing" and not all(
+        ref in by_id and stands(found, by_id[ref]) for ref in rests_on
+    ):
+        status = "proposed"
     new = Decision(
         id=f"{kind}:{subject}#{n}",
         kind=kind,
@@ -314,21 +362,8 @@ def record(
         by=by,
         reason=reason.strip(),
         evidence_refs=list(evidence_refs),
-        status=status_for(  # type: ignore[arg-type]
-            by,
-            reason,
-            derived=derived,
-            guess=guess,
-            premise=kind in PREMISE_KINDS,
-            ground=grounded(
-                evidence_refs,
-                found,
-                kind=kind,
-                subject=subject,
-                value=value,
-                time_reading=time_reading,
-            ),
-        ),
+        status=status,  # type: ignore[arg-type]
+        rests_on=list(dict.fromkeys(rests_on)),
         stage=stage,
         # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
         # answers on one day publish the same records
@@ -348,6 +383,7 @@ def record(
             current.readings,
             current.refutations,
             current.time_reading,
+            current.rests_on,
         )
         if _rank(new) < _rank(current) or same == (
             new.by,
@@ -358,6 +394,7 @@ def record(
             new.readings,
             new.refutations,
             new.time_reading,
+            new.rests_on,
         ):
             return found, current  # it adds nothing to the record in force
         return [*found, new], new
@@ -402,108 +439,108 @@ def answer(
     ]
 
 
+def follow_changes(records: Sequence[Decision]) -> list[Decision]:
+    """``records`` with each open challenge on a record no longer in force marked ``changed``:
+    the state follows the record a reader acts on, whoever replaced it and whether or not the
+    agent said so."""
+    held = list(records)
+    for r, c in open_challenges(held):
+        current = in_force(held, r.kind, r.subject)
+        if current is not None and current.id == r.id:
+            continue
+        now = f"{current.id} ({current.value!r})" if current is not None else "no record"
+        held = answer(held, r.id, c.id, "changed", f"The record in force is now {now}.")
+    return held
+
+
 def challenge_id(stage: str, anchor: str, evidence: str) -> str:
     """The id of the challenge one review finding makes: the same finding gives the same id."""
     digest = hashlib.sha256(f"{anchor}\n{evidence}".encode()).hexdigest()[:10]
     return f"{stage}-review-{digest}"
 
 
-def attach_review(ws: Workspace, findings: Iterable[Any], stage: str) -> list[str]:
-    """``attach_findings`` on the stage's own list; the ids attached."""
-    stored = ws.get(OBJECT)
-    if not stored:
-        return []
-    held, attached = attach_findings([Decision.model_validate(r) for r in stored], findings, stage)
-    if attached:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
-    return attached
+#: The reason of the record code writes for a premise a reviewer names as missing: it holds no
+#: value and carries the challenge until the deciding agent answers it.
+MISSING = "a reviewer names this premise as missing"
 
 
-def record_review(ws: Workspace, review: Any, stage: str) -> list[str]:
-    """Write each confirmed finding of the stage's review that names none of the stage's records
-    as a ``REVIEW_FINDING`` record, so the hand-off carries it to every later stage, with what was
-    done about it: ``open`` when the review carried it as a known risk, ``repaired`` for a
-    blocking finding the review closed, else ``not_recorded``. A finding already written is not
-    written again. The subjects written; nothing for a stage that keeps no records."""
-    stored = ws.get(OBJECT)
-    if not stored or not isinstance(review, dict):
-        return []
-    held = [Decision.model_validate(r) for r in stored]
-    ids = {r.id for r in held if r.status != "overruled"}
-    risks = {(r.get("anchor"), r.get("evidence")) for r in review.get("known_risks") or []}
-    written: list[str] = []
-    for raw in review.get("findings") or []:
-        f = raw if isinstance(raw, dict) else raw.model_dump(mode="json")
-        said = f"{f.get('anchor', '')} {f.get('evidence', '')}"
-        if f.get("verification") != "confirmed" or any(
-            re.search(re.escape(i) + r"(?!\d)", said) for i in ids
-        ):
-            continue
-        key = (f.get("anchor"), f.get("evidence"))
-        subject = challenge_id(stage, str(key[0]), str(key[1]))
-        if in_force(held, REVIEW_FINDING, subject) is not None:
-            continue
-        outcome = (
-            "open" if key in risks else "repaired" if f.get("severity") == "blocking" else ""
-        ) or "not_recorded"
-        held, _ = record(
-            held,
-            kind=REVIEW_FINDING,
-            subject=subject,
-            value={
-                "severity": str(f.get("severity") or ""),
-                "issue": str(f.get("failure_scenario") or f.get("evidence") or ""),
-                "target": str(key[0] or ""),
-                "outcome": outcome,
-            },
-            by="code",
-            stage=stage,
-            reason="a confirmed finding of the stage's review that names no record",
-            derived=True,
-        )
-        written.append(subject)
-    if written:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
-    return written
+def address(records: Sequence[Decision], said: str | None) -> str | None:
+    """The record a finding bears on, from what the reviewer named: the id of a record (an
+    overruled one gives the record in force for its subject), or ``<kind>:<subject>`` of a
+    premise (``PREMISE_KINDS``), which gives the record in force or, when there is none, the same
+    ``<kind>:<subject>`` for a premise that is missing. None when it names no known record."""
+    said = (said or "").strip().strip("[]` ")
+    if not said:
+        return None
+    by_id = {r.id: r for r in records}
+    if said in by_id:
+        named = by_id[said]
+        current = in_force(records, named.kind, named.subject)
+        return current.id if current is not None else None
+    kind, _, subject = said.partition(":")
+    subject = re.sub(r"#\d+$", "", subject.strip())
+    if kind not in PREMISE_KINDS or not subject:
+        return None
+    current = in_force(records, kind, subject)
+    return current.id if current is not None else f"{kind}:{subject}"
 
 
 def attach_findings(
     records: Sequence[Decision], findings: Iterable[Any], stage: str
 ) -> tuple[list[Decision], list[str]]:
-    """``records`` with each confirmed review finding that names one of them (its record id in
-    its anchor or its quote) attached to it as an open challenge, and the ids attached. A finding
-    is a ``HarnessFinding`` or its dump."""
+    """``records`` with each confirmed review finding attached to the record it names
+    (``record_id``, read by ``address``) as an open challenge, and the challenge ids attached. A
+    finding naming a missing premise first gets a proposed record of code with no value to carry
+    it. A finding is a ``HarnessFinding`` or its dump; one that names no known record is not
+    attached (verification refuses it)."""
     held = list(records)
-    ids = {r.id for r in held if r.status != "overruled"}
     attached: list[str] = []
     for raw in findings:
         f = raw if isinstance(raw, dict) else raw.model_dump(mode="json")
         if f.get("verification") != "confirmed":
             continue
-        said = f"{f.get('anchor', '')} {f.get('evidence', '')}"
-        named = sorted(i for i in ids if re.search(re.escape(i) + r"(?!\d)", said))
-        for record_id in named:
-            found = Challenge(
-                id=challenge_id(stage, str(f.get("anchor")), str(f.get("evidence"))),
+        cid = challenge_id(stage, str(f.get("anchor")), str(f.get("evidence")))
+        target = address(held, f.get("record_id"))
+        if target is None or any(c.id == cid for r in held for c in r.challenges):
+            continue  # no record named, or attached already (and maybe answered)
+        if target not in {r.id for r in held}:
+            kind, _, subject = target.partition(":")
+            held, made = record(
+                held,
+                kind=kind,
+                subject=subject,
+                value=None,
+                by="code",
                 stage=stage,
-                severity=str(f.get("severity") or ""),
-                issue=str(f.get("failure_scenario") or f.get("evidence") or ""),
+                reason=MISSING,
             )
-            held = challenge(held, record_id, found)
-            attached.append(found.id)
+            target = made.id
+        found = Challenge(
+            id=cid,
+            stage=stage,
+            severity=str(f.get("severity") or ""),
+            issue=str(f.get("failure_scenario") or f.get("evidence") or ""),
+        )
+        held = challenge(held, target, found)
+        attached.append(found.id)
     return held, attached
 
 
-#: What a reviewer is told of the records, beside the object it reviews.
-REVIEW_NOTE = (
-    "Each entry of records is a decision the claim rests on, under its record id. A finding "
-    "about one of them is anchored at its path, so the deciding agent must answer it."
-)
+def attach_review(
+    ws: Workspace, findings: Iterable[Any], stage: str, seen: Sequence[Decision] = ()
+) -> list[str]:
+    """``attach_findings`` on the stage's own list (before its first record, ``seen``: the
+    records the reviewer was shown); the challenge ids attached."""
+    held = of_workspace(ws, seen)
+    found, attached = attach_findings(held, findings, stage)
+    if found != held:
+        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+    return attached
 
 
-def review_view(records: Sequence[Decision], kinds: Collection[str] = PREMISE_KINDS) -> dict:
-    """The records of ``kinds`` not overruled, by record id, as a reviewer reads them: what was
-    decided, by whom, how far it stands and why."""
+def review_view(records: Sequence[Decision]) -> dict:
+    """The records not overruled, by record id, as a reviewer reads them: what was decided, by
+    whom, how far it stands, why and what it rests on."""
     return {
         r.id: {
             "kind": r.kind,
@@ -512,10 +549,36 @@ def review_view(records: Sequence[Decision], kinds: Collection[str] = PREMISE_KI
             "by": r.by,
             "status": r.status,
             "reason": r.reason,
+            **({"rests_on": r.rests_on} if r.rests_on else {}),
         }
         for r in records
-        if r.kind in kinds and r.status != "overruled"
+        if r.status != "overruled"
     }
+
+
+def stands(records: Sequence[Decision], target: Decision) -> bool:
+    """Whether ``target`` stands or is confirmed, and so does every record it rests on, all the
+    way down. A record it names that is not among ``records`` does not stand."""
+    by_id = {r.id: r for r in records}
+    seen: set[str] = set()
+
+    def ok(r: Decision) -> bool:
+        if r.id in seen:
+            return True
+        seen.add(r.id)
+        if r.status not in ("standing", "confirmed"):
+            return False
+        return all(ref in by_id and ok(by_id[ref]) for ref in r.rests_on)
+
+    return ok(target)
+
+
+def usable(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
+    """The record in force of ``kind`` on ``subject`` when it can ground what a reader does: it
+    and its chain stand or are confirmed (``stands``); None for a proposed one, which is a hint
+    at most."""
+    current = in_force(records, kind, subject)
+    return current if current is not None and stands(records, current) else None
 
 
 def open_challenges(records: Sequence[Decision]) -> list[tuple[Decision, Challenge]]:

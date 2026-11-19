@@ -22,7 +22,6 @@ from logos_contract.handoff_decisions import (
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
-    REVIEW_FINDING,
     ROLE_PARTS,
     ROWS_KEPT,
     Decision,
@@ -1045,31 +1044,12 @@ def stage_reviews(
 ) -> list[FindingReview]:
     """Each confirmed review finding the records carry from any stage, with what was done: each
     challenge the deciding agent answered, on any record that is not about another hypothesis
-    (``others``: their ids), changed (``repaired``) or kept with its answer (``kept``); each
-    ``REVIEW_FINDING`` record, a finding that named no record, with the outcome its stage wrote.
-    The challenges nobody answered are ``unanswered_challenges``'."""
+    (``others``: their ids), changed (``repaired``) or kept with its answer (``kept``). Every
+    confirmed finding names a record, so there is no other kind. The challenges nobody answered
+    are ``unanswered_challenges``'."""
     found: list[FindingReview] = []
     for r in records:
         about_other = r.subject in others or r.subject.split(":")[0] in others
-        if r.kind == REVIEW_FINDING and r.status != "overruled":
-            value = _dict(r.value)
-            found.append(
-                FindingReview(
-                    stage=r.stage,
-                    finding_id=r.subject,
-                    severity=str(value.get("severity") or ""),
-                    issue=str(value.get("issue") or ""),
-                    outcome=value.get("outcome")
-                    if value.get("outcome") in ("repaired", "open", "not_recorded")
-                    else "not_recorded",
-                    action={
-                        "repaired": "confirmed and repaired before the hand-off",
-                        "open": "kept open as a known risk of the stage's hand-off",
-                    }.get(str(value.get("outcome")), "no action is recorded"),
-                    target=str(value.get("target") or ""),
-                )
-            )
-            continue
         if about_other and r.id not in rests_on:
             continue
         for c in r.challenges:

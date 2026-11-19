@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract import Phase
-from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.actions import CATALOGUE, ActionGroup, ActionType
 from logos_contract.artifacts import (
     InfoTier,
     Signal,
@@ -30,7 +30,15 @@ from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
 from .derive import Derivations, Derive, check_derives
 from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
-from .loop import BUILTIN_TOOLS, HarnessTool, agent_tools, settled_refresh, work
+from .loop import (
+    BUILTIN_TOOLS,
+    HarnessTool,
+    action_of,
+    agent_tools,
+    current_tools,
+    settled_refresh,
+    work,
+)
 from .permissions import policy_for
 from .questions import Question
 from .review import (
@@ -55,6 +63,14 @@ REVIEW = "review"
 #: The ``refs.object`` of the ``stage_gap`` signal of a stage that ended without what the next
 #: stage needs. The Platform writes its own on the same object, so the ledger keeps one.
 NEXT_STAGE_INPUT = "next_stage_input"
+#: The workspace key that holds the reviewed action whose challenges an answer changed a record
+#: of, so the action goes back to the agent once and its guards judge the changed version.
+CHANGED_BY_ANSWER = "challenges_changed"
+ANSWERED_CHANGE = (
+    "Your answers to the challenges changed a decision record, so the researcher was not asked "
+    "and did not refuse. Bring what follows from the change up to date, then call again."
+)
+PINNED = ActionGroup.pinned
 REVIEW_OFF = "the independent review was switched off for this run"
 REVIEWERS_OFF = "every reviewer of this stage is switched off"
 
@@ -166,6 +182,20 @@ class HarnessSpec:
     #: The first time a reviewed action is called on a version with a confirmed blocking finding
     #: and a review round is left, the agent gets the findings instead of the researcher a question.
     repair_before_ask: bool = False
+    #: The decision records the reviewers are shown (those of the stage and of the objects it was
+    #: built on). Set, a confirmed finding names one and is attached to it as a challenge, and the
+    #: stage's agent answers each challenge before the question that commits the records: before
+    #: a reviewed action is asked, and after the review of the stage's end.
+    review_records: Callable[[Workspace], Sequence[Any]] | None = None
+    #: Whether the agent that answers the challenges has the stage's tools that ask no researcher,
+    #: to change a record before it answers; off, it can only keep a record (or restate the
+    #: parts of a role).
+    answer_with_tools: bool = True
+    #: Read before a challenge is attached or answered: True once a pinned action has committed
+    #: the records by their hash (a lock). Then nothing attaches a challenge or answers one, so
+    #: what the researcher committed is what is handed off; a later finding stays in the review
+    #: and its known risks.
+    records_pinned: Callable[[Workspace], bool] | None = None
     #: Read each time a reviewed action is called: when it says True, the confirmed blocking
     #: findings are not sent back to the agent; they join the question and stay known risks, so a
     #: finding no tool can repair does not hold the action.
@@ -545,13 +575,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             journal.save()
         if state.review is not None:
             ctx.write("review.json", state.review)
-            # a confirmed finding about a decision record is attached to it as an open challenge,
-            # so the hand-off carries it; the decisions module imports the harness, hence here
-            from ..decisions import attach_review, record_review
-
-            attach_review(ws, state.review.get("findings") or [], h.engine_key)
-            # one that names no record is a record of its own, so later stages carry it too
-            record_review(ws, state.review, h.engine_key)
+            # each confirmed finding is a challenge on the record it names, so the hand-off
+            # carries it; one attached and answered already is not attached again
+            _attach(ws, state.review.get("findings") or [])
         name, _ = h.handoff
         absent: set[str] = set()
         with span(ctx, "handoff", name):
@@ -584,10 +610,52 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             gaps = list(dict.fromkeys([*gaps, *h.gaps(ws)]))
         return StepResult(gaps=gaps, review_complete=complete)
 
+    def _pinned(ws: Workspace) -> bool:
+        return h.records_pinned is not None and h.records_pinned(ws)
+
+    def _attach(ws: Workspace, findings: Sequence[Any]) -> None:
+        if h.review_records is None or _pinned(ws):
+            return
+        # the decisions module imports the harness, hence here
+        from ..decisions import attach_review
+
+        attach_review(ws, findings, h.engine_key, h.review_records(ws))
+
+    async def _answer(ctx: RunContext, ws: Workspace, findings: Sequence[Any]) -> bool:
+        """Attach the confirmed findings to the records they name and let the stage's agent
+        answer each open challenge of the stage, with its tools that ask no researcher. True when
+        a record changed. Nothing is attached or answered once the records are pinned."""
+        if h.review_records is None or _pinned(ws):
+            return False
+        from ..challenges import answer_challenges
+
+        _attach(ws, findings)
+        own = {
+            ht.tool.name
+            for ht in h.tools
+            if h.answer_with_tools and action_of(h, ht.action).group is not PINNED
+        }
+        system = h.system_prompt_for(ws) if h.system_prompt_for else h.system_prompt
+        try:
+            return await answer_challenges(
+                ctx, ws, h.engine_key, system, [t for t in current_tools() if t.name in own]
+            )
+        except StageCapReached:
+            return False  # the challenges stay open and the question says so
+
+    def _challenge_words(ws: Workspace) -> str:
+        if h.review_records is None:
+            return ""
+        from ..challenges import challenge_lines
+
+        return "\n".join(challenge_lines(h.review_records(ws), h.engine_key))
+
     async def before_ask(
         ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType
     ) -> str:
-        """The review of the object a pinned action commits, in words for its question."""
+        """The review of the object a pinned action commits, then the agent's answer to each
+        challenge it raised, in words for its question. When an answer changed a record, the
+        action goes back to the agent (``send_back``), so its guards judge the changed version."""
         obj_name = h.reviewed_actions.get(action.name)
         if obj_name is None:
             return ""
@@ -596,9 +664,13 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if not _active(h):
             return "Every reviewer of this stage is switched off: nothing here was reviewed."
         async with agent_tools(h, pipeline, ctx, ws):
-            return await review_before(
+            words = await review_before(
                 ctx, obj_name, ws, _active(h), ctx.settings.review_max_rounds
             )
+            found = (reviewed_record(ws, obj_name) or {}).get("found") or []
+            if await _answer(ctx, ws, found):
+                ws.put(CHANGED_BY_ANSWER, action.name, Actor.code)
+        return "\n".join(w for w in (words, _challenge_words(ws)) if w)
 
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
@@ -609,6 +681,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
             if obj_name is None or not ctx.settings.review_enabled:
+                return ""
+            if ws.get(CHANGED_BY_ANSWER) == action.name:
+                ws.put(CHANGED_BY_ANSWER, None, Actor.code)
+                return ANSWERED_CHANGE
+            if not h.repair_before_ask:
                 return ""
             if h.keep_findings_as_risks is not None and h.keep_findings_as_risks(ws):
                 return ""
@@ -625,7 +702,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             journal,
             h.checkpoints,
             lambda action: before_ask(ctx, ws, pipeline, action),
-            send_back if h.repair_before_ask else None,
+            send_back if h.repair_before_ask or h.review_records is not None else None,
             note_limit=ctx.settings.note_limit,
             content_limit=ctx.settings.content_limit,
             policy_chosen=ctx.request.permission_policy is not None,
@@ -740,7 +817,20 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 **({"stopped": outcome.stopped} if outcome.stopped else {}),
             }
             journal.save()
+        if state.review is not None and h.review_records is not None:
+            # the agent answers each challenge of the review before the stage is handed off
+            # and before the question at its end; a version reviewed before a pinned action
+            # was answered there already
+            async with agent_tools(h, pipeline, ctx, ws):
+                await _answer(ctx, ws, state.review.get("findings") or [])
+            journal.save()
         if h.stage_review and asks_at_the_end(policy, h.engine_key):
+            summary = h.stage_review_summary
+
+            def with_challenges(ws: Workspace) -> list[str]:
+                lines = summary(ws) if summary is not None else []
+                return [*lines, *filter(None, _challenge_words(ws).split("\n"))]
+
             async with agent_tools(h, pipeline, ctx, ws):
                 await ask_stage_review(
                     ctx,
@@ -752,7 +842,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     after_revise=lambda: _recheck(ctx, journal, ws),
                     max_rounds=ctx.settings.stage_review_max_rounds,
                     policy_chosen=ctx.request.permission_policy is not None,
-                    summary=h.stage_review_summary,
+                    summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
                 )

@@ -56,6 +56,7 @@ from logos_dataset import (
     items,
     label_groups,
     leads,
+    ledger,
     mapping,
     method_notes,
     names,
@@ -75,11 +76,14 @@ from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
-from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
+from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import AGENT_VIEWS
 
+#: The workspace object the review before a not_fit verdict's acceptance is keyed on: the card
+#: the snapshot the reviewer reads is built from.
+FITNESS_OBJECT = "data_card"
 ENGINE_KEY = names.ENGINE_KEY
 #: The most turns of the repair task that answers a blocking review finding.
 REPAIR_TURNS = 12
@@ -635,6 +639,10 @@ def harness_spec() -> HarnessSpec:
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
+        # each confirmed finding is a challenge on the record it names; the agent answers it
+        # before the question that accepts the verdict
+        review_records=ledger.held,
+        reviewed_actions={ACCEPT_FITNESS: FITNESS_OBJECT},
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         outputs=[
             (

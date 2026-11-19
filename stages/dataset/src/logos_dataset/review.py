@@ -1,5 +1,6 @@
 """The independent review of the dataset snapshot: the Data Auditor reads what the later stages
-read about the data (dictionary, split, fitness) and code confirms each finding by its quote."""
+read about the data (dictionary, split, fitness) and code confirms each finding by its quote and
+by the decision record it names, on which it becomes a challenge the agent answers."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from typing import Any
 from logos_engine.harness import Workspace, object_guard
 
 from logos_dataset.handoff import build_snapshot
+from logos_dataset.ledger import held
 from logos_dataset.workspace import dictionary_of, shown_to_a_model
 
 OBJECT = "snapshot"
@@ -80,4 +82,5 @@ AUDITOR = object_guard(
     object_name=OBJECT,
     max_chars=MAX_CHARS,
     records=readable,
+    addresses=held,
 )

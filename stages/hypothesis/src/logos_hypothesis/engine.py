@@ -48,6 +48,7 @@ from logos_hypothesis import (
     earlier,
     exploration,
     inquiry,
+    ledger,
     names,
     refutation,
     snapshot_view,
@@ -611,6 +612,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         reviewed_actions={SELECT_SET: OBJECT},
         # a confirmed blocking finding goes back to the agent once before the researcher is asked
         repair_before_ask=True,
+        # each confirmed finding is a challenge on the record it names; the agent answers it
+        # before the selection question
+        review_records=ledger.held,
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         repair_turns=REPAIR_TURNS,
         handoff_items={HYPOTHESIS_SET_FILE: "hypotheses"},  # experiment design needs the set

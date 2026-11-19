@@ -23,7 +23,7 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
-from logos_engine.decisions import DecisionRefused, attach_findings, record
+from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
@@ -322,10 +322,9 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         return bundle.model_copy(
             update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
         )
-    records = bundle_records(plan.decisions, bundle)
-    # a confirmed finding of this stage's review about a record is an open challenge on it
-    review = ws.get(REVIEW) if isinstance(ws.get(REVIEW), Mapping) else {}
-    records, _ = attach_findings(records, review.get("findings") or [], names.ENGINE_KEY)
+    # the plan's records, with the challenges of this stage's review and their answers once the
+    # review attached them (``decisions.attach_review``)
+    records = bundle_records(of_workspace(ws, plan.decisions), bundle)
     case = (ws.ctx.params or {}).get("case") or {}
     findings = build_findings(
         plan.model_dump(mode="json"),
@@ -439,8 +438,7 @@ def _write(records: list[Decision], **fields: Any) -> list[Decision]:
 
 #: What was done about a finding of the stage's review, by how its second reader judged it.
 _DONE = {
-    "repaired": "confirmed and repaired before the hand-off",
-    "rejected": "a second reader did not confirm it, so nothing was changed",
+    "rejected": "code could not confirm it against the bundle, so nothing was changed",
     "open": "kept open as a known risk of the result",
 }
 
@@ -464,14 +462,9 @@ def review_notes(review: Any, open_gaps: Sequence[Mapping[str, Any]]) -> list[Fi
     risks = {(r.get("anchor"), r.get("evidence")) for r in review.get("known_risks") or []}
     for i, raw in enumerate(review.get("findings") or []):
         key = (raw.get("anchor"), raw.get("evidence"))
-        if raw.get("verification") == "rejected":
-            outcome = "rejected"
-        elif key in risks:
-            outcome = "open"
-        elif raw.get("severity") == "blocking" and raw.get("verification") == "confirmed":
-            outcome = "repaired"
-        else:
-            outcome = "not_recorded"
+        if raw.get("verification") == "confirmed" and key not in risks:
+            continue  # a challenge on the record it names: the finding lists it with its answer
+        outcome = "open" if key in risks else "rejected"
         notes.append(
             FindingReview(
                 stage=names.ENGINE_KEY,

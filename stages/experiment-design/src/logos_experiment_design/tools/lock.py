@@ -613,12 +613,24 @@ def lock_question_words(ws: Workspace, explanation: str = "") -> str:
     return "\n".join(part for part in (plan, listed, LOCK_NOTE) if part)
 
 
+def change_asked(named: list[str]) -> str:
+    """Why an approving reply that names records of the plan locks nothing."""
+    return (
+        f"nothing is locked: the researcher's reply asks to change {', '.join(named)}. Their "
+        "words are kept as an objection to each; choose each part again with its tool (the new "
+        "record is theirs), then call lock_plan again, which asks them again"
+    )
+
+
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := lock_refusal(ws):
         return refuse(reason)
+    said = answer_text()
+    if said and (named := ledger.object_to(ws, said)):
+        # a reply that approves and names a record to change is a change request, not a lock
+        return refuse(change_asked(named))
     if workbench.on(ws):
-        said = answer_text()
         if not said:
             return refuse(TEACH_BACK_MISSING)
         put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)

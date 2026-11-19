@@ -164,12 +164,16 @@ def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
     passage of a file the stage read, an earlier answer of the researcher), with its reason: the
     order in force of the column is the agent's, standing and ``before``. An agent's order on its
     reason alone stays proposed and is not here (``logos_engine.decisions.status_for``). One an
-    earlier stage's agent gave counts only when the role in force of the column for the pair is
-    a common cause."""
+    earlier stage's agent gave counts when the role in force of the column for the pair is a
+    common cause, or when the exploration rows give it the ground of one (``premises``), whose
+    sentence joins the reason."""
+    from logos_experiment_design import premises  # noqa: PLC0415
+
     held = records(ws)
     hypothesis = hypothesis_of(ws, hid) or {}
     exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
     ends = {*exposure, *outcome}
+    grounded = premises.entering(ws, hid)
     found: dict[str, str] = {}
     for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
         if column in ends:
@@ -177,14 +181,18 @@ def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
         tier = in_force(held, COLUMN_TIME, column)
         if tier is None or (tier.by, tier.status, tier.value) != ("agent", "standing", "before"):
             continue
-        if tier.stage != STAGE and not any(
-            (role := in_force(held, COVARIATE_ROLE, role_subject(e, o, column))) is not None
-            and role.value == "common_cause"
-            for e in exposure
-            for o in outcome
+        if (
+            tier.stage != STAGE
+            and column not in grounded
+            and not any(
+                (role := in_force(held, COVARIATE_ROLE, role_subject(e, o, column))) is not None
+                and role.value == "common_cause"
+                for e in exposure
+                for o in outcome
+            )
         ):
             continue
-        found[column] = tier.reason
+        found[column] = "; ".join(w for w in (tier.reason, grounded.get(column)) if w)
     return found
 
 

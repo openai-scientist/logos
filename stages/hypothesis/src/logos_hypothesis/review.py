@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.handoff_decisions import COVARIATE_ROLE
-from logos_engine.decisions import REVIEW_NOTE, review_view
 from logos_engine.harness import Workspace, object_guard
 
 from logos_hypothesis import ledger
@@ -30,7 +28,7 @@ DUTY = (
     "verdict is partial or no (its quote may not say what the card says); a confounder or another "
     "explanation that the cards name and the rivals of the hypothesis leave out; a statement that "
     "claims more than an association while every rival but the one the table cannot measure is "
-    "one the table cannot tell apart. " + REVIEW_NOTE
+    "one the table cannot tell apart."
 )
 
 
@@ -55,7 +53,6 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     cards.sort(key=lambda c: c["card_id"] not in cited)
     return {
         "candidates": hypotheses_view(ws, candidates),
-        "records": review_view(ledger.held(ws), {COVARIATE_ROLE}),
         "evidence_cards": cards,
     }
 
@@ -84,4 +81,5 @@ SKEPTIC = object_guard(
     object_name=OBJECT,
     max_chars=MAX_CHARS,
     records=readable,
+    addresses=ledger.held,
 )
