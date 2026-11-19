@@ -142,6 +142,8 @@ class RunRecord(BaseModel):
     #: The gate answered last and its answer, so the same answer sent again is a success.
     closed_gate_id: str | None = None
     closed_answer: GateAnswer | None = None
+    #: Every gate this run closed and the answer that closed it, by gate id.
+    closed_answers: dict[str, GateAnswer] = Field(default_factory=dict)
     usage: dict[str, dict[str, int]] = Field(default_factory=dict)
     #: Tokens this stage run may use under the run budget; None: ``request.token_budget``.
     #: A resume with a raised budget sets it to the tokens already used plus the new budget.

@@ -148,6 +148,9 @@ async def test_the_data_of_a_question_travels_on_its_gate_and_a_question_without
         second = await next_gate(h, run_id, first["gate_id"])
         assert "data" not in second
         await h.answer(run_id, second["gate_id"], action="answer", option_id="a")
+        # the reply to the first answer was lost: sent again after a later gate, it is a success
+        late = await h.answer(run_id, first["gate_id"], action="answer", option_id="a")
+        assert late.status_code == 200
         await finished(h, run_id)
         opened = [e.payload for e in h.platform.of_type("run.gate_opened")]
         assert [p.get("data") for p in opened] == [PLAN_DATA, None]

@@ -439,7 +439,10 @@ class RunManager:
         record = store.record
         gate = record.open_gate
         if gate is None or gate.gate_id != gate_id:
-            if record.closed_gate_id == gate_id and record.closed_answer == answer:
+            earlier = record.closed_answers.get(gate_id)
+            if earlier is None and record.closed_gate_id == gate_id:
+                earlier = record.closed_answer
+            if earlier == answer:
                 return self.state(engine_run_id)  # the same answer again: a retry, not a refusal
             raise ApiError(409, GATE_NOT_OPEN, "that gate is not open")
         if gate.kind == GateKind.question:
@@ -455,6 +458,7 @@ class RunManager:
             pending_gate_key=record.open_gate_key,
             closed_gate_id=gate_id,
             closed_answer=answer,
+            closed_answers={**record.closed_answers, gate_id: answer},
             open_gate=None,
             open_gate_key=None,
         )
