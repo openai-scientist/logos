@@ -16,7 +16,7 @@ from management.audit.service import record_audit
 from management.core.config import Settings
 from management.db.base import Base
 from management.identity.bootstrap_admin import bootstrap_admin
-from management.identity.models import EmailOtp, User, UserStatus
+from management.identity.models import DEFAULT_TENANT_ID, EmailOtp, Tenant, User, UserStatus
 from management.main import create_app
 from management.projects.models import ProjectMembership
 from tests.helpers.harness import CONNECTION_KEY, Harness
@@ -51,6 +51,12 @@ async def postgres_harness(tmp_path) -> AsyncIterator[Harness]:
     try:
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
+            # The migration that adds tenants creates the default one; create_all does not.
+            await connection.execute(
+                Tenant.__table__.insert().values(
+                    id=DEFAULT_TENANT_ID, name="default", state="active"
+                )
+            )
         settings = Settings(
             # Never read the developer's settings file: it may point at real services.
             _env_file=None,

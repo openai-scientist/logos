@@ -7,6 +7,7 @@ import pytest
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 
 from management.datasets.models import Dataset, DatasetVersion
+from management.identity.models import DEFAULT_TENANT_ID
 from management.infra.file_store import put_json
 from management.projects.models import Project
 from management.research.jobs.prior_confirmations import (
@@ -109,7 +110,9 @@ async def test_a_run_on_the_same_file_of_the_project_gets_the_earlier_confirmati
 
 async def test_a_run_of_another_project_on_the_same_file_gets_none(world):
     harness, db, current, _ = world
-    other = Project(name=f"p-{uuid4()}", owner_user_id=current.created_by_user_id)
+    other = Project(
+        name=f"p-{uuid4()}", owner_user_id=current.created_by_user_id, tenant_id=DEFAULT_TENANT_ID
+    )
     db.add(other)
     await db.flush()
     await run_with_snapshot(harness, db, current, project_id=other.id)

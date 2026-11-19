@@ -108,6 +108,85 @@
         "title": "AccessPermissions",
         "type": "object"
       },
+      "AccountOut": {
+        "properties": {
+          "allocations": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationItem"
+            },
+            "title": "Allocations",
+            "type": "array"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cap minus charged and held, never below 0.",
+            "title": "Available"
+          },
+          "cap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sum of the allocations in force; null means no cap.",
+            "title": "Cap"
+          },
+          "charged": {
+            "title": "Charged",
+            "type": "integer"
+          },
+          "credits_per_million_tokens": {
+            "title": "Credits Per Million Tokens",
+            "type": "integer"
+          },
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          },
+          "over_cap": {
+            "description": "What charged and held exceed the cap by, else 0.",
+            "title": "Over Cap",
+            "type": "integer"
+          },
+          "rate_card_version": {
+            "title": "Rate Card Version",
+            "type": "integer"
+          },
+          "state": {
+            "description": "open, frozen or closed.",
+            "title": "State",
+            "type": "string"
+          },
+          "unit": {
+            "default": "credits",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "cap",
+          "charged",
+          "held",
+          "available",
+          "over_cap",
+          "rate_card_version",
+          "credits_per_million_tokens",
+          "allocations"
+        ],
+        "title": "AccountOut",
+        "type": "object"
+      },
       "ActivityActor": {
         "properties": {
           "avatar_url": {
@@ -374,6 +453,92 @@
         "title": "AdminOverviewData",
         "type": "object"
       },
+      "AllocationIn": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Credits to add (positive) or take off (negative) the cap.",
+            "title": "Amount",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "title": "AllocationIn",
+        "type": "object"
+      },
+      "AllocationItem": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "integer"
+          },
+          "approval_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Request Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_user_id": {
+            "title": "Created By User Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "description": "in_force, requested, rejected or withdrawn.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amount",
+          "state",
+          "reason",
+          "approval_request_id",
+          "created_by_user_id",
+          "created_at"
+        ],
+        "title": "AllocationItem",
+        "type": "object"
+      },
       "Amendment": {
         "description": "A change the researcher made to a settled case, disclosed like a deviation from a\npre-registration. Stages started before ``version`` ran on the earlier case.",
         "properties": {
@@ -527,6 +692,33 @@
           "meta"
         ],
         "title": "ApiResponse[AccessContext]",
+        "type": "object"
+      },
+      "ApiResponse_AccountOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AccountOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[AccountOut]",
         "type": "object"
       },
       "ApiResponse_AdminOverviewData_": {
@@ -934,6 +1126,33 @@
         "title": "ApiResponse[HealthStatus]",
         "type": "object"
       },
+      "ApiResponse_HoldItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/HoldItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[HoldItem]",
+        "type": "object"
+      },
       "ApiResponse_IntegrationCatalog_": {
         "properties": {
           "data": {
@@ -1286,6 +1505,33 @@
         "title": "ApiResponse[NotificationPreferences]",
         "type": "object"
       },
+      "ApiResponse_OutboxStatus_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OutboxStatus"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[OutboxStatus]",
+        "type": "object"
+      },
       "ApiResponse_PiOverview_": {
         "properties": {
           "data": {
@@ -1475,6 +1721,33 @@
         "title": "ApiResponse[ProjectSettingsData]",
         "type": "object"
       },
+      "ApiResponse_PurgeOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PurgeOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PurgeOut]",
+        "type": "object"
+      },
       "ApiResponse_ResearchFinding_": {
         "properties": {
           "data": {
@@ -1527,6 +1800,33 @@
           "meta"
         ],
         "title": "ApiResponse[ResearchPackage]",
+        "type": "object"
+      },
+      "ApiResponse_Revoked_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Revoked"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[Revoked]",
         "type": "object"
       },
       "ApiResponse_RunItem_": {
@@ -1716,6 +2016,33 @@
           "meta"
         ],
         "title": "ApiResponse[SystemFeatures]",
+        "type": "object"
+      },
+      "ApiResponse_TenantItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TenantItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[TenantItem]",
         "type": "object"
       },
       "ApiResponse_UnreadCount_": {
@@ -2217,6 +2544,37 @@
         "title": "ApiResponse[list[DeliveryItem]]",
         "type": "object"
       },
+      "ApiResponse_list_EventItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/EventItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[EventItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_GrantItem__": {
         "properties": {
           "data": {
@@ -2277,6 +2635,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[GrantOut]]",
+        "type": "object"
+      },
+      "ApiResponse_list_HoldItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/HoldItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[HoldItem]]",
         "type": "object"
       },
       "ApiResponse_list_IntegrationItem__": {
@@ -2897,6 +3286,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[TableItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_TenantItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TenantItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[TenantItem]]",
         "type": "object"
       },
       "ApiResponse_list_UserAdminItem__": {
@@ -6686,6 +7106,63 @@
         "title": "EventEnvelope",
         "type": "object"
       },
+      "EventItem": {
+        "properties": {
+          "aggregate_id": {
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_type": {
+            "title": "Aggregate Type",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "type",
+          "aggregate_type",
+          "aggregate_id",
+          "project_id",
+          "payload",
+          "occurred_at"
+        ],
+        "title": "EventItem",
+        "type": "object"
+      },
       "EventPreference": {
         "properties": {
           "email": {
@@ -7932,6 +8409,80 @@
           "status"
         ],
         "title": "HealthStatus",
+        "type": "object"
+      },
+      "HoldIn": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "reason"
+        ],
+        "title": "HoldIn",
+        "type": "object"
+      },
+      "HoldItem": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "placed_at": {
+            "format": "date-time",
+            "title": "Placed At",
+            "type": "string"
+          },
+          "placed_by_user_id": {
+            "title": "Placed By User Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "release_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Request Id"
+          },
+          "state": {
+            "description": "active, release_requested or released.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "reason",
+          "state",
+          "placed_by_user_id",
+          "placed_at",
+          "release_request_id"
+        ],
+        "title": "HoldItem",
         "type": "object"
       },
       "ImplicationTest": {
@@ -10655,6 +11206,27 @@
         "title": "NotificationPreferences",
         "type": "object"
       },
+      "OutboxStatus": {
+        "properties": {
+          "newest_seq": {
+            "title": "Newest Seq",
+            "type": "integer"
+          },
+          "readers": {
+            "items": {
+              "$ref": "#/components/schemas/ReaderLag"
+            },
+            "title": "Readers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "newest_seq",
+          "readers"
+        ],
+        "title": "OutboxStatus",
+        "type": "object"
+      },
       "PIAction": {
         "enum": [
           "charter",
@@ -11014,6 +11586,12 @@
             },
             "title": "Allowed Signup Domains",
             "type": "array"
+          },
+          "credits_per_million_tokens": {
+            "default": 1000000,
+            "minimum": 0.0,
+            "title": "Credits Per Million Tokens",
+            "type": "integer"
           },
           "engine_run_retention_days": {
             "default": 90,
@@ -12317,6 +12895,24 @@
         "title": "PrometheusSecret",
         "type": "object"
       },
+      "PurgeOut": {
+        "properties": {
+          "purged": {
+            "title": "Purged",
+            "type": "integer"
+          },
+          "retention_days": {
+            "title": "Retention Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "purged",
+          "retention_days"
+        ],
+        "title": "PurgeOut",
+        "type": "object"
+      },
       "Quality": {
         "description": "How much is still open on the accepted results of a run, or on one stage run. A count is\nnull when a review it needs cannot be read: unknown is never reported as zero.",
         "properties": {
@@ -12446,6 +13042,29 @@
           }
         },
         "title": "QuietHoursPatch",
+        "type": "object"
+      },
+      "ReaderLag": {
+        "properties": {
+          "consumer": {
+            "title": "Consumer",
+            "type": "string"
+          },
+          "lag": {
+            "title": "Lag",
+            "type": "integer"
+          },
+          "last_seq": {
+            "title": "Last Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "consumer",
+          "last_seq",
+          "lag"
+        ],
+        "title": "ReaderLag",
         "type": "object"
       },
       "ReauthorizeConnection": {
@@ -13532,6 +14151,19 @@
           "artifacts"
         ],
         "title": "ReviewRoundItem",
+        "type": "object"
+      },
+      "Revoked": {
+        "properties": {
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "Revoked",
         "type": "object"
       },
       "RolePart": {
@@ -15688,6 +16320,67 @@
         "title": "TableSource",
         "type": "object"
       },
+      "TenantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "data_region": {
+            "default": "default",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Data Region",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TenantIn",
+        "type": "object"
+      },
+      "TenantItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "data_region": {
+            "title": "Data Region",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "suspended"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "data_region",
+          "state",
+          "created_at"
+        ],
+        "title": "TenantItem",
+        "type": "object"
+      },
       "TimePart": {
         "additionalProperties": false,
         "description": "When the column is fixed relative to the exposure, with the same sentence and source.",
@@ -17621,6 +18314,150 @@
         ]
       }
     },
+    "/api/v1/admin/ledger/purge": {
+      "post": {
+        "operationId": "purge_api_v1_admin_ledger_purge_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PurgeOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Delete cost ledger rows past retention, except those of held projects",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/admin/legal-holds": {
+      "get": {
+        "operationId": "list_holds_api_v1_admin_legal_holds_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_HoldItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Holds",
+        "tags": [
+          "legal holds"
+        ]
+      },
+      "post": {
+        "operationId": "place_hold_api_v1_admin_legal_holds_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_HoldItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Place Hold",
+        "tags": [
+          "legal holds"
+        ]
+      }
+    },
+    "/api/v1/admin/legal-holds/{hold_id}/release": {
+      "post": {
+        "operationId": "request_release_api_v1_admin_legal_holds__hold_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hold_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Hold Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_HoldItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask to lift a hold: a Project Manager approves the governance_change request",
+        "tags": [
+          "legal holds"
+        ]
+      }
+    },
     "/api/v1/admin/log-monitoring/alerts/{alert_id}/acknowledge": {
       "post": {
         "description": "Idempotently records the first acknowledging Platform Admin and timestamp, writes the audit event in the same transaction, and leaves the alert active. Requires session, allowed Origin, and CSRF token.",
@@ -18824,6 +19661,94 @@
         ]
       }
     },
+    "/api/v1/admin/outbox": {
+      "get": {
+        "operationId": "outbox_status_api_v1_admin_outbox_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_OutboxStatus_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Outbox Status",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/admin/outbox/events": {
+      "get": {
+        "description": "Events after `after`, oldest first; ids and states only.",
+        "operationId": "outbox_events_api_v1_admin_outbox_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_EventItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Outbox Events",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
     "/api/v1/admin/overview": {
       "get": {
         "description": "Returns metrics for one admin dashboard section. Time windows use [from, to), default to 28 days for overview/projects and 24 hours for operations/governance, and are limited to 366 days. Unsupported sources are explicitly unavailable. Each metric includes value, unit, snapshot/window scope, comparison data, availability, and a reason code when unavailable.",
@@ -19043,6 +19968,175 @@
         ]
       }
     },
+    "/api/v1/admin/tenants": {
+      "get": {
+        "operationId": "list_tenants_api_v1_admin_tenants_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_TenantItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Tenants",
+        "tags": [
+          "tenants"
+        ]
+      },
+      "post": {
+        "operationId": "create_tenant_api_v1_admin_tenants_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TenantIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TenantItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Create Tenant",
+        "tags": [
+          "tenants"
+        ]
+      }
+    },
+    "/api/v1/admin/tenants/{tenant_id}/sessions/revoke": {
+      "post": {
+        "operationId": "revoke_tenant_sessions_api_v1_admin_tenants__tenant_id__sessions_revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Revoked_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Sign everyone of a tenant out at once, except the caller",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/admin/tenants/{tenant_id}/{change}": {
+      "post": {
+        "operationId": "change_tenant_api_v1_admin_tenants__tenant_id___change__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "enum": [
+                "suspend",
+                "reactivate"
+              ],
+              "title": "Change",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TenantItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Suspend a tenant (its members act on no project) or reactivate it",
+        "tags": [
+          "tenants"
+        ]
+      }
+    },
     "/api/v1/admin/usage/projects": {
       "get": {
         "description": "Platform Admin only. Projects with the most tokens used come first. `q` finds projects by name. `from` and `to` limit which runs are counted by the time they were created; projects with no run in the range are still listed, with zeros.",
@@ -19155,6 +20249,49 @@
         "summary": "Runs and tokens per project",
         "tags": [
           "usage"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{user_id}/sessions/revoke": {
+      "post": {
+        "operationId": "revoke_user_sessions_api_v1_admin_users__user_id__sessions_revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Revoked_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Sign a user out everywhere at once",
+        "tags": [
+          "sessions"
         ]
       }
     },
@@ -22888,6 +24025,145 @@
         "summary": "Check a receipt against what is about to be applied",
         "tags": [
           "authority"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/budget-account": {
+      "get": {
+        "operationId": "get_account_api_v1_projects__project_id__budget_account_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AccountOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Account",
+        "tags": [
+          "credits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/budget-account/allocations": {
+      "post": {
+        "operationId": "allocate_api_v1_projects__project_id__budget_account_allocations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllocationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AccountOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Raise the cap (needs a resource approval) or lower it (at once)",
+        "tags": [
+          "credits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/budget-account/reopen": {
+      "post": {
+        "operationId": "reopen_api_v1_projects__project_id__budget_account_reopen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AccountOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Reopen a frozen account once charged and held credits are within the cap",
+        "tags": [
+          "credits"
         ]
       }
     },

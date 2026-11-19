@@ -21,6 +21,8 @@ from management.authority.service import digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.governance import versions_allowed
+from management.db.outbox import emit
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
@@ -244,7 +246,7 @@ async def create_grant(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[GrantItem]:
-    await require_project_access(db, principal, project_id, contribute=True)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
     manifest, approval = await _manifest(db, project_id, manifest_id)
     if approval.state != "approved":
         raise APIError(
@@ -256,7 +258,12 @@ async def create_grant(
     if _aware(body.expires_at) <= datetime.now(UTC):
         raise APIError(422, "VALIDATION_FAILED", "Choose an expiry in the future")
     recipient = await db.get(User, body.recipient_user_id)
-    if recipient is None or recipient.status != UserStatus.ACTIVE:
+    # Nothing is shared outside the project's tenant; another tenant's account is not named.
+    if (
+        recipient is None
+        or recipient.status != UserStatus.ACTIVE
+        or recipient.tenant_id != project.tenant_id
+    ):
         raise APIError(422, "VALIDATION_FAILED", "The recipient must have an active account")
     grant = ShareGrant(
         manifest_id=manifest.id,
@@ -276,6 +283,7 @@ async def create_grant(
         project_id=project_id,
         details={"manifest_id": str(manifest.id), "recipient_user_id": str(recipient.id)},
     )
+    emit(db, "ShareChanged", "share_grant", grant.id, project_id=project_id, state="active")
     return ok(_grant_item(grant), "Shared")
 
 
@@ -328,6 +336,7 @@ async def revoke_grant(
             project_id=project_id,
             details={"manifest_id": str(manifest_id)},
         )
+        emit(db, "ShareChanged", "share_grant", grant.id, project_id=project_id, state="revoked")
         await db.flush()
     return ok(_grant_item(grant), "Share revoked")
 
@@ -383,6 +392,14 @@ async def download(
     if wanted is None:
         raise APIError(404, "NOT_FOUND", "Not part of this share")
     run = await get_run(db, manifest.project_id, manifest.run_id)
+    used = (run.dataset_version_id, run.validation_dataset_version_id)
+    if not await versions_allowed(db, manifest.project_id, used):
+        raise APIError(
+            409,
+            "RELEASE_BLOCKED",
+            "The data behind this release may no longer be used: its data-use grant ended.",
+            reason="M04.NO_ACTIVE_GRANT",
+        )
     grant_key = grant.id
     _, package, blobs, _ = await package_now(db, store, run)
     body = blobs.get(path)

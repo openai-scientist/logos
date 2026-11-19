@@ -243,6 +243,8 @@ async def _invite_candidates(
     filters = [
         User.status == UserStatus.ACTIVE,
         User.email_verified_at.is_not(None),
+        User.tenant_id
+        == select(Project.tenant_id).where(Project.id == project_id).scalar_subquery(),
         User.id.not_in(select(UserPlatformRole.user_id)),
         ~existing_membership,
     ]

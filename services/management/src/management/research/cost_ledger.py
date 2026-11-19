@@ -15,7 +15,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.research.credits import credits_for, freeze_if_over
 from management.research.models import CostEntry, CostLedgerStart, ResearchRun, StageRun
+from management.research.platform_settings import load_platform_settings, platform_version
 from management.research.project_budget import send_budget_alerts
 
 
@@ -33,11 +35,18 @@ class Part:
 async def _write(db: AsyncSession, rows: list[dict]) -> None:
     if not rows:
         return
+    # Valued once, under the rate card in force now; a later rate never revalues a row.
+    rate = (await load_platform_settings(db)).credits_per_million_tokens
+    version = await platform_version(db)
+    for row in rows:
+        tokens = row["input_tokens"] + row["output_tokens"]
+        row.update(credits=credits_for(tokens, rate), rate_card_version=version)
     insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
     await db.execute(
         insert(CostEntry).values(rows).on_conflict_do_nothing(index_elements=["source_key"])
     )
     await send_budget_alerts(db, rows[0]["project_id"])
+    await freeze_if_over(db, rows[0]["project_id"])
 
 
 async def _recorded(db: AsyncSession, source_id: UUID) -> dict[str, tuple[int, int]]:

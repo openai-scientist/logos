@@ -29,6 +29,13 @@ class Project(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    # The creator's tenant; the project and everything in it never leave it.
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     domain: Mapped[str | None] = mapped_column(String(160))
@@ -273,3 +280,17 @@ class NotificationPreference(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class LegalHold(Base):
+    """While one is not released, nothing of its project is deleted."""
+
+    __tablename__ = "legal_holds"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    # No foreign key: a released hold stays as evidence after its project is deleted.
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    placed_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    release_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

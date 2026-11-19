@@ -73,6 +73,9 @@ class PlatformSettings(BaseModel):
     # and for the whole Platform. Four default runs per user.
     user_monthly_token_limit: int = Field(120_000_000, gt=0)
     platform_monthly_token_limit: int = Field(1_000_000_000, gt=0)
+    # The rate card: credits a million tokens (input + output) cost. Its version is the
+    # Platform settings version in force when usage is recorded.
+    credits_per_million_tokens: int = Field(1_000_000, ge=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.

@@ -21,6 +21,7 @@ from management.notifications.service import notify_project_members
 from management.projects.models import SpendingAlert
 from management.projects.settings_service import get_snapshot
 from management.projects.spending_service import SpendingUsage, month_bounds, read_usage
+from management.research import credits
 from management.research.models import (
     BudgetHold,
     CostEntry,
@@ -150,6 +151,11 @@ async def _held(db: AsyncSession, project_id: UUID | None, exclude: UUID) -> int
     return int(await db.scalar(query) or 0)
 
 
+async def open_hold_tokens(db: AsyncSession, project_id: UUID) -> int:
+    """Tokens the project's open holds set aside and have not used yet."""
+    return await _held(db, project_id, None)
+
+
 async def hold_tokens(db: AsyncSession, stage: StageRun, project_id: UUID, wanted: int):
     """Hold up to `wanted` more tokens for a stage run, on top of what it already used.
 
@@ -166,10 +172,21 @@ async def hold_tokens(db: AsyncSession, stage: StageRun, project_id: UUID, wante
         spent = usage.totals.tokens or 0
         held = await _held(db, project_id, stage.id)
         free.append((usage.budget.token_limit - spent - held, "project_budget_exceeded"))
-    limit = (await load_platform_settings(db)).platform_monthly_token_limit
+    platform = await load_platform_settings(db)
+    limit = platform.platform_monthly_token_limit
     free.append(
         (limit - await _month_tokens(db, None) - await _held(db, None, stage.id), "platform")
     )
+    # The project's budget account, in credits: frozen holds nothing, and a cap leaves room
+    # for what the rate card turns the remaining credits into.
+    if await credits.frozen(db, project_id):
+        return 0, "account_frozen"
+    credit_cap = await credits.cap(db, project_id)
+    rate = platform.credits_per_million_tokens
+    if credit_cap is not None and rate > 0:
+        held = credits.credits_for(await _held(db, project_id, stage.id), rate)
+        left = credit_cap - await credits.charged(db, project_id) - held
+        free.append((left * 1_000_000 // rate, "project_credits_exhausted"))
     room, reason = min(free)
     if room <= 0:
         return 0, "platform_token_limit" if reason == "platform" else reason

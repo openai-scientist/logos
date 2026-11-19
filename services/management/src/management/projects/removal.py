@@ -2,7 +2,8 @@
 
 Most tables point at projects with ON DELETE RESTRICT, so rows go child first. The audit
 log has no foreign key to projects: it keeps which actions happened, and loses their details,
-which can hold project, dataset and file names. The engines and the AI PI keep their
+which can hold project, dataset and file names. The cost ledger stays too: it is a financial
+record, purged only by age (`research.ledger_retention`). The engines and the AI PI keep their
 own copy of each run; the stage runs and consultations of the project go to ``pending_purges`` in
 the same transaction, and the sweep makes those services delete them.
 """
@@ -34,7 +35,6 @@ from management.projects.models import (
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import (
     OVERSIGHT_TARGET,
-    CostEntry,
     PendingPurge,
     PiConsultation,
     PiNote,
@@ -105,7 +105,6 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(Notification).where(
             (Notification.project_id == project_id) | Notification.run_id.in_(runs)
         ),
-        delete(CostEntry).where(CostEntry.project_id == project_id),
         delete(ResearchSeal).where(ResearchSeal.research_run_id.in_(runs)),
         delete(ResearchRun).where(ResearchRun.project_id == project_id),
         delete(ResearchContext).where(ResearchContext.project_id == project_id),

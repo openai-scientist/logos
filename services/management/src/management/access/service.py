@@ -168,6 +168,14 @@ async def require_project_access(
     )
     if decision.reason == "not_member":
         raise APIError(404, "NOT_FOUND", "Project was not found", denied=denied)
+    if decision.reason == "tenant_suspended":
+        raise APIError(
+            403,
+            "FORBIDDEN",
+            "Your organisation is suspended on this Platform",
+            reason="M01.TENANT_SUSPENDED",
+            denied=denied,
+        )
     role = "Project Manager" if manage else "Project Manager or Researcher"
     raise APIError(403, "ROLE_REQUIRED", f"{role} role is required", denied=denied)
 

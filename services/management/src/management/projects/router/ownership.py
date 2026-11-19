@@ -17,6 +17,7 @@ from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, get_file_store
 from management.notifications.notification_stream import notifications_changed
+from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import Project, ProjectMembership
 from management.projects.removal import delete_project_rows
 from management.projects.schemas.projects import ProjectItem, ProjectOwnershipTransfer
@@ -126,6 +127,7 @@ async def delete_project(
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     project, _ = await _owned_project(db, principal, project_id)
+    await ensure_no_legal_hold(db, project_id)
     active = await db.scalar(
         select(ResearchRun.id)
         .where(ResearchRun.project_id == project_id, active_run_filter())

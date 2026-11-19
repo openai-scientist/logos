@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
+import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.service import record_audit
@@ -46,6 +47,8 @@ from management.identity.default_admin import ensure_default_admin
 from management.identity.google_oauth import build_google_oauth
 from management.identity.router.auth import router as auth_router
 from management.identity.router.auth_google import router as auth_google_router
+from management.identity.router.session_revocation import router as session_revocation_router
+from management.identity.router.tenants import router as tenants_router
 from management.identity.router.users import router as users_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
@@ -55,6 +58,7 @@ from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.metrics_cache import MetricsSnapshotCache
+from management.monitoring.outbox_router import router as outbox_router
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
@@ -65,6 +69,7 @@ from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
 from management.projects.invite_candidates_stream import InviteCandidatesHub
+from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
 from management.projects.router.comments import router as comments_router
 from management.projects.router.invitations import router as invitations_router
@@ -79,10 +84,12 @@ from management.research.jobs.dataset_import import router as dataset_import_rou
 from management.research.jobs.engine_routes import callback_router as engine_callback_router
 from management.research.jobs.engine_routes import router as engine_jobs_router
 from management.research.jobs.runner_routes import router as runner_jobs_router
+from management.research.ledger_retention import router as ledger_router
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
+from management.research.router.credits import router as credits_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.releases import router as releases_router
@@ -107,6 +114,8 @@ v1_router.include_router(privacy_router)
 v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
+v1_router.include_router(tenants_router)
+v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)
 v1_router.include_router(projects_router)
@@ -116,6 +125,7 @@ v1_router.include_router(project_spending_router)
 v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
 v1_router.include_router(invitations_router)
+v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
@@ -127,12 +137,15 @@ v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_package_router)
 v1_router.include_router(releases_router)
+v1_router.include_router(credits_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
+v1_router.include_router(outbox_router)
+v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)

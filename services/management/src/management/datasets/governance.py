@@ -12,7 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.authority.models import ApprovalRequest
 from management.core.errors import APIError
-from management.datasets.models import CLASSIFICATIONS, DatasetClassification, DataUseGrant
+from management.datasets.models import (
+    CLASSIFICATIONS,
+    DatasetClassification,
+    DatasetVersion,
+    DataUseGrant,
+)
 
 DEFAULT_LEVEL = "internal"
 NEEDS_GRANT = ("confidential", "restricted")
@@ -68,11 +73,11 @@ async def grant_state(db: AsyncSession, grant: DataUseGrant) -> str:
     return "expired" if _aware(grant.expires_at) <= datetime.now(UTC) else "active"
 
 
-async def ensure_data_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) -> None:
-    """403 DATA_USE_DENIED when the dataset needs a grant and none is in force (fails closed)."""
+async def may_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) -> bool:
+    """The dataset needs no grant, or the project holds one in force for it."""
     level, _ = await classification(db, dataset_id)
     if level not in NEEDS_GRANT:
-        return
+        return True
     grants = await db.scalars(
         select(DataUseGrant).where(
             DataUseGrant.project_id == project_id, DataUseGrant.dataset_id == dataset_id
@@ -80,7 +85,27 @@ async def ensure_data_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) 
     )
     for grant in grants:
         if await grant_state(db, grant) == "active":
-            return
+            return True
+    return False
+
+
+async def versions_allowed(db: AsyncSession, project_id: UUID, version_ids) -> bool:
+    """Every dataset behind these versions may be used by the project now."""
+    ids = [v for v in version_ids if v]
+    if not ids:
+        return True
+    datasets = await db.scalars(select(DatasetVersion.dataset_id).where(DatasetVersion.id.in_(ids)))
+    for dataset_id in set(datasets):
+        if not await may_use(db, project_id, dataset_id):
+            return False
+    return True
+
+
+async def ensure_data_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) -> None:
+    """403 DATA_USE_DENIED when the dataset needs a grant and none is in force (fails closed)."""
+    if await may_use(db, project_id, dataset_id):
+        return
+    level, _ = await classification(db, dataset_id)
     raise APIError(
         403,
         "DATA_USE_DENIED",

@@ -9,7 +9,7 @@ requester (separation of duties), and saw the digest the request is about.
 import hashlib
 import json
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from management.authority.models import (
 )
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
+from management.db.outbox import emit
 
 #: Who may approve each kind until approval policies are versioned settings.
 POLICY_VERSION = "approval-1"
@@ -45,6 +46,7 @@ def digest_of(value) -> str:
 
 def _receipt(db: AsyncSession, **fields) -> AuthorityReceipt:
     fields.setdefault("policy_version", POLICY_VERSION)
+    fields.setdefault("id", uuid4())
     receipt = AuthorityReceipt(**fields)
     receipt.receipt_sha256 = digest_of(
         {
@@ -68,6 +70,17 @@ def _receipt(db: AsyncSession, **fields) -> AuthorityReceipt:
         }
     )
     db.add(receipt)
+    emit(
+        db,
+        "AuthorityReceiptIssued",
+        "authority_receipt",
+        receipt.id,
+        project_id=receipt.project_id,
+        kind=receipt.kind,
+        subject_type=receipt.subject_type,
+        subject_id=receipt.subject_id,
+        outcome=receipt.outcome,
+    )
     return receipt
 
 

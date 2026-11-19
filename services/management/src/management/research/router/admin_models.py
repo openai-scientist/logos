@@ -13,6 +13,7 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ok
 from management.core.sessions import Principal, require_active_csrf
+from management.db.outbox import emit
 from management.db.session import get_db
 from management.research.model_profiles import _config, credential, require_secret_box
 from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
@@ -284,6 +285,7 @@ async def revoke_credential(
         request_id=getattr(request.state, "request_id", None),
         details={"role": role, "credential_version": current.version},
     )
+    emit(db, "CredentialRevoked", "credential_version", current.id, role=role)
     await db.flush()
     return ok(credential_item(current))
 

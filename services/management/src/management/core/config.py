@@ -148,6 +148,8 @@ class Settings(BaseSettings):
     runner_offline_after_seconds: int = Field(default=90, ge=1)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)
+    # The cost ledger is a financial record: kept this long, also after its project is deleted.
+    ledger_retention_days: int = Field(default=2555, ge=365)
     monitoring_event_max_bytes: int = Field(default=4096, ge=512, le=16_384)
     monitoring_error_rate_alert_threshold_percent: float | None = Field(default=None, ge=0, le=100)
     monitoring_error_rate_alert_recovery_percent: float | None = Field(default=None, ge=0, le=100)

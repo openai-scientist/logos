@@ -13,8 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
-from management.identity.models import UserPlatformRole
-from management.projects.models import ProjectMembership
+from management.identity.models import Tenant, User, UserPlatformRole
+from management.projects.models import Project, ProjectMembership
 
 POLICY_VERSION = "1"
 
@@ -39,7 +39,7 @@ class Decision:
     action: Action
     allowed: bool
     #: Why it was refused: `not_member` (the caller cannot know the project exists) or
-    #: `role_required` (a member whose role does not allow the action).
+    #: `role_required` (a member whose role does not allow the action), or `tenant_suspended`.
     reason: str | None = None
     membership: ProjectMembership | None = None
     policy_version: str = POLICY_VERSION
@@ -69,6 +69,18 @@ async def decide(
     if action == Action.PLATFORM_ADMIN:
         allowed = await is_platform_admin(db, user_id)
         return Decision(action, allowed, None if allowed else "role_required")
+    # A project of another tenant does not exist for the caller; a suspended tenant acts on none.
+    tenant_id, state = (
+        await db.execute(
+            select(User.tenant_id, Tenant.state)
+            .join(Tenant, Tenant.id == User.tenant_id)
+            .where(User.id == user_id)
+        )
+    ).one()
+    if await db.scalar(select(Project.tenant_id).where(Project.id == project_id)) != tenant_id:
+        return Decision(action, False, "not_member")
+    if state != "active":
+        return Decision(action, False, "tenant_suspended")
     # The Platform Admin role gives no right inside a project: an admin reads and acts on
     # project content only as a member, by the project role.
     membership = await active_membership(db, user_id, project_id)

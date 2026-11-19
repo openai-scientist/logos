@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from management.core.config import Settings
 from management.db.base import Base
+from management.identity.models import DEFAULT_TENANT_ID, Tenant
 from management.main import create_app
 from management.research.platform_settings import (
     PlatformSettings,
@@ -130,6 +131,10 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
 
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        # The migration that adds tenants creates the default one; create_all does not.
+        await connection.execute(
+            Tenant.__table__.insert().values(id=DEFAULT_TENANT_ID, name="default", state="active")
+        )
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     app = create_app(settings, engine=engine, session_factory=factory)
     try:

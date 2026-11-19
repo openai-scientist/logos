@@ -54,11 +54,12 @@ from management.authority.service import record_decision as record_authority
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.dataset_ingest import dataset_download_path
+from management.datasets.governance import versions_allowed
 from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
-from management.research import gateway
+from management.research import credits, gateway
 from management.research.admission import admit, run_settings
 from management.research.case import (
     connection_provenance,
@@ -459,6 +460,13 @@ async def build_resume_request(db, app_state, stage, *, run, token_budget=None) 
     )
 
 
+async def _data_still_allowed(db, run: ResearchRun) -> bool:
+    """Checked again just before a stage is sent: a grant revoked since admission stops it."""
+    return await versions_allowed(
+        db, run.project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
+
+
 async def start_stage(
     db,
     app_state,
@@ -631,6 +639,8 @@ async def start_stage(
         return row
     await db.flush()  # the hold names the stage row
     remaining, stop_reason = await hold_tokens(db, row, run.project_id, remaining)
+    if not stop_reason and not await _data_still_allowed(db, run):
+        stop_reason = "data_use_denied"
     if stop_reason:
         # Stop the run rather than hold it, so the project is free for a new run once the
         # limit is raised. Never raise here: an engine callback that leads to this stage
@@ -2522,6 +2532,10 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
 
 
 def _held_back(limit: str) -> APIError:
+    if limit == "account_frozen":
+        return credits.frozen_error()
+    if limit == "project_credits_exhausted":
+        return credits.exhausted_error()
     if limit == "project_budget_exceeded":
         return APIError(
             409,

@@ -16,6 +16,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.governance import classification, grant_state, rank
 from management.datasets.models import Dataset, DatasetClassification, DataUseGrant
+from management.db.outbox import emit
 from management.db.session import get_db
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["data governance"])
@@ -163,6 +164,16 @@ async def set_classification(
         project_id=project_id,
         details={"from": current, "to": body.level},
     )
+    if approval_id is None:
+        emit(
+            db,
+            "ClassificationRaised",
+            "dataset",
+            dataset_id,
+            project_id=project_id,
+            level=body.level,
+            previous=current,
+        )
     await db.flush()
     return ok(await _classification_out(db, dataset_id))
 
@@ -226,6 +237,15 @@ async def request_grant(
         project_id=project_id,
         details={"dataset_id": str(body.dataset_id), "digest": digest},
     )
+    emit(
+        db,
+        "DataUseChanged",
+        "data_use_grant",
+        grant_id,
+        project_id=project_id,
+        dataset_id=body.dataset_id,
+        state="requested",
+    )
     await db.flush()
     return ok(await _grant_out(db, grant), "Grant requested")
 
@@ -271,6 +291,15 @@ async def revoke_grant(
             resource_id=grant.id,
             project_id=project_id,
             details={"dataset_id": str(grant.dataset_id)},
+        )
+        emit(
+            db,
+            "DataUseChanged",
+            "data_use_grant",
+            grant.id,
+            project_id=project_id,
+            dataset_id=grant.dataset_id,
+            state="revoked",
         )
         await db.flush()
     return ok(await _grant_out(db, grant), "Grant revoked")

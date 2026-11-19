@@ -22,11 +22,38 @@ class UserStatus(StrEnum):
     SUSPENDED = "suspended"
 
 
+#: The tenant of a single-organisation deployment; created by the migration that adds tenants.
+DEFAULT_TENANT_ID = UUID("00000000-0000-4000-8000-000000000001")
+
+
+class Tenant(Base):
+    """An organisation: every user and project belongs to exactly one, and nothing crosses."""
+
+    __tablename__ = "tenants"
+    __table_args__ = (CheckConstraint("state IN ('active', 'suspended')", name="ck_tenants_state"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    data_region: Mapped[str] = mapped_column(String(40), nullable=False, default="default")
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (CheckConstraint("status IN ('active', 'suspended')", name="ck_users_status"),)
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     email_normalized: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(200))

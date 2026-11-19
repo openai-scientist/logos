@@ -507,12 +507,9 @@ class CostEntry(Base):
         Index("ix_cost_entries_source_id", "source_id"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    project_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
-    )
-    run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
-    )
+    # No foreign keys: a financial record outlives its project and run (see ledger_retention).
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     # The stage run or consultation the totals belong to.
     source_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
@@ -522,8 +519,47 @@ class CostEntry(Base):
     model: Mapped[str | None] = mapped_column(String(200))
     input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # What the tokens cost under the rate card in force when the row was written.
+    credits: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    rate_card_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class BudgetAccount(Base):
+    """A project's budget account in credits. Its cap is the sum of its allocations in force."""
+
+    __tablename__ = "budget_accounts"
+    __table_args__ = (
+        CheckConstraint("state IN ('open', 'frozen', 'closed')", name="ck_budget_accounts_state"),
+    )
+
+    # No foreign key: a financial record outlives its project.
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class BudgetAllocation(Base):
+    """A change of a project's cap, only ever added. A raise holds once its `resource` approval
+    is approved; a lowering (negative amount) holds at once."""
+
+    __tablename__ = "budget_allocations"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
 

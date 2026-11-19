@@ -149,6 +149,7 @@ async def create_project(
 ) -> ApiResponse[ProjectItem]:
     request_id = getattr(request.state, "request_id", None)
     project = Project(
+        tenant_id=principal.user.tenant_id,
         name=body.name,
         description=body.description,
         domain=body.domain,
@@ -578,6 +579,8 @@ async def add_project_member(
         .where(
             User.email_normalized == normalize_email(str(body.email)),
             User.email_verified_at.is_not(None),
+            # Someone of another tenant is not found, as if no such account existed.
+            User.tenant_id == current.project.tenant_id,
         )
         .with_for_update()
     )
