@@ -277,11 +277,3 @@ class RunEventItem(BaseModel):
     refs: list[str] = Field(default_factory=list)
     actor: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
-
-
-class GateAnswer(BaseModel):
-    option_id: str = Field(min_length=1, max_length=64)
-    dropped: list[str] = Field(default_factory=list)
-    # Accepted and recorded for older clients; no stage acts on it.
-    kept: list[str] = Field(default_factory=list)
-    note: str | None = Field(default=None, max_length=2000)

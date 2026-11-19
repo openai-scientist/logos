@@ -97,24 +97,6 @@ async def apply_run_status(
     return True
 
 
-def gate_answer_summary(
-    selection: dict | None,
-    option_id: str,
-    dropped: list[str],
-) -> str:
-    """The run studio's one-line record of a gate answer; the nouns are the gate's own."""
-    one, many = (
-        (selection["noun_singular"], selection["noun_plural"]) if selection else ("item", "items")
-    )
-    if option_id == "reject":
-        return f"Asked for new {many}." if selection else "Asked for a new decision."
-    parts = []
-    if dropped:
-        parts.append(f"without {len(dropped)} {one if len(dropped) == 1 else many}")
-    target = f" the {many}" if selection else ""
-    return f"Approved{target}{' ' + ' and '.join(parts) if parts else ''}."
-
-
 def _run_query():
     return (
         select(ResearchRun, DatasetVersion, ResearchContext.version_number, Dataset.name)

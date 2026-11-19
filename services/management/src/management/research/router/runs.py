@@ -69,7 +69,6 @@ from management.research.sample_input import sample_artifacts, sample_case, star
 from management.research.schemas.runs import (
     RUN_ERRORS,
     ConfigSnapshotItem,
-    GateAnswer,
     RunCreate,
     RunEventItem,
     RunItem,
@@ -82,7 +81,6 @@ from management.research.service import (
     _run_item,
     _run_query,
     apply_run_status,
-    gate_answer_summary,
     get_run,
 )
 from management.research.stage_runs import append_run_event, sync_run_status
@@ -673,147 +671,6 @@ async def stream_run_events(
             "Connection": "keep-alive",
         },
     )
-
-
-@router.post(
-    "/{run_id}/gates/{gate_id}",
-    summary="Answer an open gate",
-    responses=RUN_ERRORS,
-)
-async def answer_gate(
-    project_id: UUID,
-    run_id: UUID,
-    gate_id: str,
-    body: GateAnswer,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-):
-    request_id = getattr(request.state, "request_id", None)
-    await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
-
-    run = await get_run(db, project_id, run_id, lock=True)
-    if run.status in FINISHED_RUN_STATUSES:
-        raise APIError(409, "RUN_FINISHED", "Run is already finished")
-
-    gate = await db.scalar(
-        select(RunGate)
-        .where(RunGate.run_id == run.id, RunGate.gate_key == gate_id)
-        .with_for_update()
-    )
-    if gate is None:
-        raise APIError(404, "NOT_FOUND", "Gate was not found")
-
-    if gate.answer is not None:
-        if (
-            gate.answer.get("option_id") == body.option_id
-            and gate.answer.get("dropped") == body.dropped
-            and (gate.answer.get("kept") or []) == body.kept
-        ):
-            return ok(
-                {"gate_id": gate.gate_key, "resolved_seq": gate.resolved_seq},
-                "Answer recorded",
-            )
-        raise APIError(409, "GATE_ALREADY_RESOLVED", "Gate was already answered")
-
-    spec = gate.spec or {}
-    options = spec.get("options", [])
-    matched_option = next((opt for opt in options if opt.get("id") == body.option_id), None)
-    if not matched_option or matched_option.get("disabled", False):
-        raise APIError(422, "INVALID_GATE_OPTION", f"Invalid or disabled option {body.option_id}")
-
-    droppable = spec.get("droppable", [])
-    if body.dropped:
-        if not droppable:
-            raise APIError(422, "INVALID_DROP", "This gate does not allow dropping items")
-        droppable_set = set(droppable)
-        for d in body.dropped:
-            if d not in droppable_set:
-                raise APIError(422, "INVALID_DROP", f"Item {d} is not in droppable list")
-        if len(set(body.dropped)) != len(body.dropped):
-            raise APIError(422, "INVALID_DROP", "Duplicate items in dropped list")
-        if len(body.dropped) >= len(droppable) and len(droppable) > 0 and not body.kept:
-            item = (spec.get("selection") or {}).get("noun_singular", "item")
-            raise APIError(422, "DROP_ALL_NOT_ALLOWED", f"Keep at least one {item}")
-    if body.option_id == "drop" and not (body.dropped or body.kept):
-        raise APIError(422, "INVALID_DROP", "Choose at least one item to drop or keep")
-    if body.kept:
-        keepable = set(spec.get("keepable", []))
-        if not keepable:
-            raise APIError(422, "INVALID_KEEP", "This gate does not hold anything back")
-        for k in body.kept:
-            if k not in keepable:
-                raise APIError(422, "INVALID_KEEP", f"Item {k} was not set aside")
-        if len(set(body.kept)) != len(body.kept):
-            raise APIError(422, "INVALID_KEEP", "Duplicate items in kept list")
-
-    clean_note = body.note.strip() if body.note else None
-    now = datetime.now(UTC)
-    gate.answer = {
-        "option_id": body.option_id,
-        "dropped": body.dropped,
-        "kept": body.kept,
-        "note": clean_note,
-    }
-    gate.answered_by_user_id = principal.user.id
-    gate.answered_at = now
-
-    resolved_seq = run.last_seq + 1
-    run.last_seq = resolved_seq
-    gate.resolved_seq = resolved_seq
-
-    gate_event = RunEvent(
-        run_id=run.id,
-        seq=resolved_seq,
-        source_seq=None,
-        type="gate.resolved",
-        # The screen and scope gates belong to the UI groups of the same name.
-        stage_key=spec.get("stage_key") or gate.kind,
-        actor="pi",
-        payload={
-            "gate_id": gate.gate_key,
-            "kind": gate.kind,
-            "option_id": body.option_id,
-            "dropped": body.dropped,
-            "kept": body.kept,
-            "note": clean_note,
-            "answer": dict(gate.answer),
-            "summary": gate_answer_summary(spec.get("selection"), body.option_id, body.dropped),
-        },
-        created_at=now,
-    )
-    db.add(gate_event)
-
-    new_status = "paused" if run.status == "paused" else "running"
-    run.status = new_status
-    status_seq = run.last_seq + 1
-    run.last_seq = status_seq
-    status_event = RunEvent(
-        run_id=run.id,
-        seq=status_seq,
-        source_seq=None,
-        type="run.status",
-        payload={"status": new_status},
-        created_at=now,
-    )
-    db.add(status_event)
-
-    record_audit(
-        db,
-        actor_user_id=principal.user.id,
-        action="run.gate_answered",
-        resource_type="run",
-        resource_id=run.id,
-        project_id=project_id,
-        request_id=request_id,
-        details={"gate_id": gate.gate_key, "option_id": body.option_id},
-    )
-    run_events_changed(db, run.id)
-    await db.commit()
-
-    return ok({"gate_id": gate.gate_key, "resolved_seq": resolved_seq}, "Answer recorded")
 
 
 @router.post(
