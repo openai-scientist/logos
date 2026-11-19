@@ -60,8 +60,8 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
         )
         assert code(await transfer(heir_client, heir, heir_id)) == (403, "ROLE_REQUIRED")
         assert code(await transfer(outsider_client, outsider, heir_id)) == (404, "NOT_FOUND")
-        # A Platform Admin manages the project but does not own it.
-        assert code(await transfer(admin_client, admin, heir_id)) == (403, "OWNER_REQUIRED")
+        # A Platform Admin outside the project cannot see it.
+        assert code(await transfer(admin_client, admin, heir_id)) == (404, "NOT_FOUND")
         assert code(await transfer(owner_client, owner, owner["user"]["id"])) == (
             409,
             "ALREADY_OWNER",

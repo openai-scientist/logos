@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
+from management.audit.service import record_audit
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -392,8 +393,35 @@ def create_app(
     def request_id_of(request: Request) -> str | None:
         return getattr(request.state, "request_id", None)
 
+    async def record_denial(request: Request, exc: APIError) -> None:
+        """Audit a refusal of the policy decision point in a transaction of its own: the
+        request's transaction rolls back with the error."""
+        denied = exc.denied
+        async with app.state.session_factory() as db:
+            record_audit(
+                db,
+                actor_user_id=denied["user_id"],
+                action="access.denied",
+                resource_type=denied["resource_type"],
+                resource_id=denied["resource_id"],
+                project_id=denied["project_id"],
+                request_id=request_id_of(request),
+                outcome="denied",
+                error_code=exc.code,
+                policy_version=denied["policy_version"],
+                details={
+                    "action": denied["action"],
+                    "reason": denied["reason"],
+                    "method": request.method,
+                    "route": getattr(request.scope.get("route"), "path", None),
+                },
+            )
+            await db.commit()
+
     @app.exception_handler(APIError)
     async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
+        if exc.denied is not None:
+            await record_denial(request, exc)
         auth_event = auth_event_type(exc)
         if auth_event:
             emit(

@@ -98,9 +98,8 @@ async def find_connection(
     return row
 
 
-def manages(membership: ProjectMembership | None) -> bool:
-    """A Project Manager, or a Platform Admin, who has no membership."""
-    return membership is None or membership.role_code == ProjectRole.MANAGER
+def manages(membership: ProjectMembership) -> bool:
+    return membership.role_code == ProjectRole.MANAGER
 
 
 def own_account(row: DataConnection, principal: Principal) -> bool:

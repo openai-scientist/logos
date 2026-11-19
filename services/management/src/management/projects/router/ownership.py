@@ -36,8 +36,8 @@ OWNER_ERRORS = {
 
 async def _owned_project(
     db: AsyncSession, principal: Principal, project_id: UUID
-) -> tuple[Project, ProjectMembership | None]:
-    """Lock the project for a change only its owner may make; a Platform Admin is refused too."""
+) -> tuple[Project, ProjectMembership]:
+    """Lock the project for a change only its owner may make."""
     project, membership = await _manage_project(db, principal, project_id)
     if project.owner_user_id != principal.user.id:
         raise APIError(403, "OWNER_REQUIRED", "Only the project owner can do this")
@@ -87,8 +87,7 @@ async def transfer_project_ownership(
     previous_role = target.role_code
     target.role_code = ProjectRole.MANAGER
     project.owner_user_id = target.user_id
-    if membership is not None:
-        membership.role_code = ProjectRole.RESEARCHER
+    membership.role_code = ProjectRole.RESEARCHER
     record_audit(
         db,
         actor_user_id=principal.user.id,

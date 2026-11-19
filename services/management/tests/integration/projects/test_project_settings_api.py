@@ -120,14 +120,18 @@ async def test_settings_follow_the_project_manager_permissions(harness: Harness)
         )
         assert code(hidden) == (404, "NOT_FOUND")
 
-        assert (await admin_client.get(url)).status_code == 200
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
         by_admin = await admin_client.patch(
             f"{url}/runs", json=body, headers=mutation_headers(admin["csrf_token"])
         )
-        assert by_admin.status_code == 200, by_admin.text
+        assert code(by_admin) == (404, "NOT_FOUND")
+        saved = await manager_client.patch(
+            f"{url}/runs", json=body, headers=mutation_headers(manager["csrf_token"])
+        )
+        assert saved.status_code == 200, saved.text
 
         # The project's audit log names the person who acted.
         audit = await manager_client.get("/api/v1/audit", params={"project_id": project["id"]})
         names = {item["action"]: item["actor_display_name"] for item in audit.json()["data"]}
-        assert names["project.settings_updated"] == "Admin"
+        assert names["project.settings_updated"] == "Manager"
         assert names["project.created"] == "Manager"

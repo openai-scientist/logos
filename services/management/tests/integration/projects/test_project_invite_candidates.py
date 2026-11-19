@@ -43,7 +43,7 @@ async def test_only_project_managers_and_platform_admins_can_list_candidates(
         assert code(await reviewer.get(url)) == (403, "INVITE_NOT_ALLOWED")
         assert code(await outsider.get(url)) == (404, "NOT_FOUND")
         assert (await pm.get(url)).status_code == 200
-        assert (await admin.get(url)).status_code == 200
+        assert code(await admin.get(url)) == (404, "NOT_FOUND")
         assert code(await pm.get(f"{PROJECTS}/{MISSING}/invite-candidates")) == (404, "NOT_FOUND")
         await invite_member(pm, manager, project["id"], "outsider@example.com", "project_manager")
         assert code(await outsider.get(url)) == (404, "NOT_FOUND")
@@ -52,4 +52,4 @@ async def test_only_project_managers_and_platform_admins_can_list_candidates(
         )
         assert archived.status_code == 200
         assert code(await pm.get(url)) == (409, "PROJECT_ARCHIVED")
-        assert code(await admin.get(url)) == (409, "PROJECT_ARCHIVED")
+        assert code(await admin.get(url)) == (404, "NOT_FOUND")

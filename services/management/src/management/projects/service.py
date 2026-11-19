@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
     invite_expired,
-    is_platform_admin,
     lock_project_scope,
     lock_user,
     require_project_access,
@@ -48,7 +47,7 @@ async def get_project_run(db: AsyncSession, project_id: UUID, run_id: UUID) -> R
     return run
 
 
-def _project_item(project: Project, membership: ProjectMembership | None) -> ProjectItem:
+def _project_item(project: Project, membership: ProjectMembership) -> ProjectItem:
     return ProjectItem(
         id=str(project.id),
         name=project.name,
@@ -58,7 +57,7 @@ def _project_item(project: Project, membership: ProjectMembership | None) -> Pro
         tags=project.tags,
         status="archived" if project.archived_at is not None else project.status,
         owner_user_id=str(project.owner_user_id),
-        my_role=membership.role_code if membership else None,
+        my_role=membership.role_code,
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
@@ -132,17 +131,16 @@ class ProjectAccess:
     """What the caller may do in one project under its settings as they are now."""
 
     project: Project
-    membership: ProjectMembership | None
-    is_admin: bool
+    membership: ProjectMembership
     access: dict[str, Any]
 
     @property
-    def role(self) -> str | None:
-        return self.membership.role_code if self.membership else None
+    def role(self) -> str:
+        return self.membership.role_code
 
     @property
     def can_manage(self) -> bool:
-        return self.is_admin or self.role == ProjectRole.MANAGER
+        return self.role == ProjectRole.MANAGER
 
     @property
     def can_invite(self) -> bool:
@@ -152,9 +150,7 @@ class ProjectAccess:
 
     @property
     def can_read_raw_data(self) -> bool:
-        return (
-            self.is_admin or self.role != ProjectRole.REVIEWER or self.access["reviewers_see_data"]
-        )
+        return self.role != ProjectRole.REVIEWER or self.access["reviewers_see_data"]
 
 
 async def project_access(
@@ -165,7 +161,6 @@ async def project_access(
     return ProjectAccess(
         project=project,
         membership=membership,
-        is_admin=await is_platform_admin(db, principal.user.id),
         access=await effective_section(db, project_id, "access"),
     )
 

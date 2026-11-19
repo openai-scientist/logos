@@ -5,15 +5,13 @@ from fastapi import Depends, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.pdp import Action, decide, is_platform_admin
+from management.access.pdp import Action, Decision, decide
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.projects.models import Project, ProjectMembership
-
-__all__ = ["is_platform_admin"]
 
 
 async def lock_user(db: AsyncSession, user_id: UUID) -> User:
@@ -121,6 +119,20 @@ async def get_project(db: AsyncSession, project_id: UUID, *, lock: bool = False)
     return project
 
 
+def denial(decision: Decision, *, user_id: UUID, resource_type: str, resource_id, project_id=None):
+    """What an audited refusal records: the action, the target, the reason and the policy."""
+    return {
+        "user_id": user_id,
+        "action": str(decision.action),
+        "reason": decision.reason,
+        "policy_version": decision.policy_version,
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        # A refusal to someone outside the project is not shown in that project's audit.
+        "project_id": project_id if decision.reason == "role_required" else None,
+    }
+
+
 async def require_project_access(
     db: AsyncSession,
     principal: Principal,
@@ -129,12 +141,12 @@ async def require_project_access(
     manage: bool = False,
     contribute: bool = False,
     lock: bool = False,
-) -> tuple[Project, ProjectMembership | None]:
-    """Return the project for a member or Platform Admin; anyone else gets 404.
+) -> tuple[Project, ProjectMembership]:
+    """Return the project and the caller's active membership; anyone outside it gets 404.
 
     With ``manage``, a member must be the Project Manager (403 otherwise).
     With ``contribute``, a member must be the Project Manager or a Researcher.
-    The membership is None when access comes from the Platform Admin role alone.
+    A Platform Admin who is not a member is outside the project. Every refusal is audited.
     """
     project = await get_project(db, project_id, lock=lock)
     action = (
@@ -145,12 +157,19 @@ async def require_project_access(
         else Action.PROJECT_READ
     )
     decision = await decide(db, principal.user.id, action, project_id)
+    if decision.allowed:
+        return project, decision.membership
+    denied = denial(
+        decision,
+        user_id=principal.user.id,
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+    )
     if decision.reason == "not_member":
-        raise APIError(404, "NOT_FOUND", "Project was not found")
-    if decision.reason == "role_required":
-        role = "Project Manager" if manage else "Project Manager or Researcher"
-        raise APIError(403, "ROLE_REQUIRED", f"{role} role is required")
-    return project, decision.membership
+        raise APIError(404, "NOT_FOUND", "Project was not found", denied=denied)
+    role = "Project Manager" if manage else "Project Manager or Researcher"
+    raise APIError(403, "ROLE_REQUIRED", f"{role} role is required", denied=denied)
 
 
 async def require_platform_admin(
@@ -158,8 +177,12 @@ async def require_platform_admin(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
 ) -> Principal:
-    if not (await decide(db, principal.user.id, Action.PLATFORM_ADMIN)).allowed:
-        raise APIError(403, "ROLE_REQUIRED", "Platform Admin role is required")
+    decision = await decide(db, principal.user.id, Action.PLATFORM_ADMIN)
+    if not decision.allowed:
+        denied = denial(
+            decision, user_id=principal.user.id, resource_type="platform", resource_id="platform"
+        )
+        raise APIError(403, "ROLE_REQUIRED", "Platform Admin role is required", denied=denied)
     request.state.actor_user_id = str(principal.user.id)
     return principal
 

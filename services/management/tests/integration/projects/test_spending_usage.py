@@ -136,7 +136,7 @@ async def test_only_managers_and_admins_read_usage(harness: Harness) -> None:
         assert data["unit"] == "tokens" and data["coverage"]["status"] == "complete"
         assert "from" in data["coverage"] and "from_" not in data["coverage"]
         assert data["project_id"] == str(UUID(project["id"]))
-        assert (await admin_client.get(url)).status_code == 200
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
 
         assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
         assert (await outsider_client.get(url)).status_code == 404

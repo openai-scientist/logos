@@ -3,7 +3,7 @@ import pytest
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
@@ -97,20 +97,15 @@ async def test_project_roles_decide_who_can_read_and_manage(harness: Harness) ->
             "INVITE_NOT_ALLOWED",
         ]
 
-        # A Platform Admin sees and manages every project without being a member.
-        admin_view = await admin_client.get(url)
-        assert admin_view.status_code == 200
-        assert admin_view.json()["data"]["my_role"] is None
-        assert [item["id"] for item in (await admin_client.get(PROJECTS)).json()["data"]] == [
-            project["id"]
-        ]
+        # The Platform Admin role gives no access inside a project it is not a member of.
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
+        assert (await admin_client.get(PROJECTS)).json()["data"] == []
         promoted = await admin_client.put(
             f"{url}/members/{researcher_member['id']}",
             json={"role": "project_manager"},
             headers=mutation_headers(admin["csrf_token"]),
         )
-        assert promoted.status_code == 200, promoted.text
-        assert promoted.json()["data"]["role"] == "project_manager"
+        assert code(promoted) == (404, "NOT_FOUND")
 
         # A member of one project is still free to create their own.
         own = await create_project(

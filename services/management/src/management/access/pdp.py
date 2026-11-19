@@ -69,9 +69,9 @@ async def decide(
     if action == Action.PLATFORM_ADMIN:
         allowed = await is_platform_admin(db, user_id)
         return Decision(action, allowed, None if allowed else "role_required")
+    # The Platform Admin role gives no right inside a project: an admin reads and acts on
+    # project content only as a member, by the project role.
     membership = await active_membership(db, user_id, project_id)
-    if await is_platform_admin(db, user_id):
-        return Decision(action, True, membership=membership)
     if membership is None:
         return Decision(action, False, "not_member")
     if membership.role_code not in PROJECT_ROLES[action]:

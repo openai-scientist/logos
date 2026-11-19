@@ -77,7 +77,7 @@ async def test_manager_and_admin_read_a_safe_feed_and_others_cannot(harness: Har
         assert [item["id"] for item in page["data"]] == [items[1]["id"]]
         assert page["meta"]["pagination"]["total"] == 4
 
-        assert (await admin_client.get(url)).status_code == 200
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
         assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
         assert code(await outsider_client.get(url)) == (404, "NOT_FOUND")
 

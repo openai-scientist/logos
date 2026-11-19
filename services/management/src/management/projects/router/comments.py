@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
     ensure_writable_project,
-    is_platform_admin,
     require_project_access,
 )
 from management.audit.service import record_audit
@@ -253,8 +252,7 @@ async def delete_comment(
     run = await get_project_run(db, project_id, run_id)
     comment = await _live_comment(db, run.id, comment_id)
     is_author = comment.author_user_id == principal.user.id
-    is_manager = membership is not None and membership.role_code == ProjectRole.MANAGER
-    if not (is_author or is_manager or await is_platform_admin(db, principal.user.id)):
+    if not (is_author or membership.role_code == ProjectRole.MANAGER):
         raise APIError(
             403, "NOT_COMMENT_AUTHOR", "Only the author or the Project Manager can delete a comment"
         )

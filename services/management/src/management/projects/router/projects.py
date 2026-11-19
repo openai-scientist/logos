@@ -15,7 +15,6 @@ from management.access.service import (
     active_manager_count,
     ensure_writable_project,
     invite_expired,
-    is_platform_admin,
     lock_project_scope,
     require_project_access,
 )
@@ -109,11 +108,8 @@ async def list_projects(
         ProjectMembership.user_id == principal.user.id,
         ProjectMembership.status == "active",
     )
-    query = select(Project, ProjectMembership)
-    if await is_platform_admin(db, principal.user.id):
-        query = query.outerjoin(ProjectMembership, own_membership)
-    else:
-        query = query.join(ProjectMembership, own_membership)
+    # Members only: the Platform Admin role lists no project it is not a member of.
+    query = select(Project, ProjectMembership).join(ProjectMembership, own_membership)
     if not include_archived:
         query = query.where(Project.archived_at.is_(None))
     if status == "archived":
