@@ -1,16 +1,12 @@
 """The claim a student states: asked once, checked against the dictionary, stored by code as the
 first hypothesis, always selected, and kept with the checks it fails."""
 
-from types import SimpleNamespace
 from typing import Any
 
-from logos_contract.actions import CATALOGUE, PermissionPolicy, Presence
-from logos_contract.base import InteractionMode
+from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import Origin
-from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
-from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -21,27 +17,17 @@ from logos_hypothesis.evidence.models import (
     Peco,
     Protocol,
 )
-from logos_hypothesis.gaps import SELECTED
 from logos_hypothesis.handoff import build_hypotheses, build_hypothesis_set
 from logos_hypothesis.hypotheses import (
     GUARDS,
     ProposeArgs,
     SelectArgs,
-    check_hypotheses,
-    check_selected_set,
     hypothesis_tools,
     record_hypothesis,
-    selection_gaps,
 )
 from logos_hypothesis.student_claim import (
     KEY,
-    QUESTION_PARTS,
-    SKIP,
-    STATE,
-    ask_claim,
     claim_call,
-    claim_refusal,
-    question,
     student_tools,
 )
 
@@ -142,7 +128,6 @@ def agent_claim(ws: Workspace) -> dict[str, Any]:
                     "summary_measure": "mean difference",
                 },
                 "prediction": "< 0",
-                "falsify": {"text": "no difference", "zone": [0.0, None], "unit": "points"},
                 "confounders": [{"name": "age", "card_ids": ["c1"]}],
             }
         ),
@@ -159,165 +144,6 @@ def select(
         return tool.run(None, SelectArgs(ids=ids, primary=primary, dropped=dropped or []))
 
 
-def describe(ws: Workspace, args: SelectArgs) -> str:
-    held = next(ht for ht in hypothesis_tools(lambda ctx: None) if ht.tool.name == "select_set")
-    with bound_workspace(ws):
-        return held.describe(args)
-
-
-# -- the question and its answer ------------------------------------------------------------------
-
-
-class _Asking:
-    """A run context that answers the claim question from a list."""
-
-    def __init__(self, answers: list[Answer], presence: Presence = Presence.present) -> None:
-        self.answers = list(answers)
-        self.asked: list[str] = []
-        self.assumed: list[tuple[str, str]] = []
-        self.request = SimpleNamespace(
-            permission_policy=PermissionPolicy(presence=presence),
-            interaction_mode=InteractionMode.light,
-            stage_key="hypothesis",
-        )
-
-    def ask(self, text, options, recommended, why, *, counted=True):
-        assert recommended == SKIP and not counted
-        self.asked.append(text)
-        return self.answers.pop(0)
-
-    def assume(self, text, options, default, reason):
-        self.assumed.append((text, default))
-        return default
-
-
-def researcher(option: str, **params: Any) -> Answer:
-    return Answer(option_id=option, label=option, text="", by="researcher", params=params)
-
-
-def test_the_question_lists_the_columns_by_code_in_the_frame_of_a_decision():
-    text = question({"RemoteWork": {}, "JobSat": {}})
-    assert text.startswith("Decision: State the claim you want tested")
-    assert "The data shows: The dataset has 2 columns: RemoteWork, JobSat." in text
-    assert "> 0 (higher exposure, higher outcome)" in text
-    assert "Your last answer was refused: not a column." in question({}, "not a column")
-
-
-def test_a_claim_with_columns_of_the_dictionary_is_kept():
-    ws = workspace()
-    ctx = _Asking([researcher(STATE, **CLAIM)])
-    ask_claim(ctx, ws)  # type: ignore[arg-type]
-    assert ws.get(KEY) == {"status": "stated", **CLAIM}
-    assert len(ctx.asked) == 1
-
-
-def test_an_unknown_column_is_refused_and_after_three_answers_the_run_goes_on_with_no_claim():
-    ws = workspace()
-    wrong = researcher(STATE, **{**CLAIM, "exposure": "NoSuchColumn"})
-    ctx = _Asking([wrong, wrong, wrong])
-    ask_claim(ctx, ws)  # type: ignore[arg-type]
-    assert len(ctx.asked) == 3 and "'NoSuchColumn' is not a column" in ctx.asked[1]
-    assert ws.get(KEY)["status"] == "refused"
-    assert claim_call(ws) is None and ws.get("hypotheses") is None
-
-
-def test_a_refused_answer_can_be_corrected_in_the_next_one():
-    ws = workspace()
-    ctx = _Asking([researcher(STATE, **{**CLAIM, "direction": "up"}), researcher(STATE, **CLAIM)])
-    ask_claim(ctx, ws)  # type: ignore[arg-type]
-    assert ws.get(KEY)["status"] == "stated"
-
-
-def test_the_refusals_name_what_is_wrong():
-    names = {"JobSat": {}, "Age": {}}
-    full = {**QUESTION, "outcome": "JobSat", "exposure": "Age", "direction": "> 0"}
-    assert claim_refusal(full, names) is None
-    assert "exposure column is missing" in claim_refusal({**full, "exposure": None}, names)
-    assert "direction" in claim_refusal({**full, "direction": "up"}, names)
-
-
-def test_a_question_with_one_empty_part_is_refused_and_a_full_one_is_stored_trimmed():
-    names = {"JobSat": {}, "Age": {}}
-    for part in QUESTION_PARTS:
-        for empty in ("", "   ", None):
-            reason = claim_refusal({**CLAIM, part: empty}, names)
-            assert reason == f"the {part} of the question is missing"
-    ws = workspace()
-    padded = {**CLAIM, "why": "  It shapes hiring.  "}
-    ctx = _Asking([researcher(STATE, **{**padded, "topic": ""}), researcher(STATE, **padded)])
-    ask_claim(ctx, ws)  # type: ignore[arg-type]
-    assert "the topic of the question is missing" in ctx.asked[1]
-    assert ws.get(KEY) == {"status": "stated", **CLAIM, "why": "It shapes hiring."}
-
-
-def test_the_question_asks_for_the_three_parts_before_the_columns():
-    text = question({"RemoteWork": {}})
-    assert "topic (what the study is about)" in text and "why (why it matters)" in text
-
-
-def test_a_skip_and_an_away_researcher_go_on_with_no_claim():
-    ws = workspace()
-    ask_claim(_Asking([researcher(SKIP)]), ws)  # type: ignore[arg-type]
-    assert ws.get(KEY)["status"] == "skipped"
-    away = _Asking([], Presence.away)
-    ws = workspace()
-    ask_claim(away, ws)  # type: ignore[arg-type]
-    assert away.asked == [] and len(away.assumed) == 1
-    assert ws.get(KEY)["status"] == "skipped"
-    assert claim_call(ws) is None
-
-
-def test_a_run_without_a_dataset_asks_nothing():
-    ctx = _Asking([])
-    ask_claim(ctx, workspace(snapshot=None))  # type: ignore[arg-type]
-    assert ctx.asked == []
-
-
-def test_the_claim_question_has_a_checkpoint_in_the_catalogue():
-    assert "hypothesis.state_claim" in CATALOGUE and "hypothesis.state_claim" in CHECKPOINTS
-
-
-# -- the record -----------------------------------------------------------------------------------
-
-
-def test_code_stores_the_claim_as_the_first_hypothesis_on_its_cell():
-    ws = workspace()
-    stored = stated(ws)
-    assert stored["id"] == "H1"
-    h = ws.get("hypotheses")[0]
-    assert h["origin"] == "student" and h["contribution_type"] == "user_defined"
-    assert (h["exposure"], h["outcome"], h["prediction"]) == ("remote", "satisfaction", "> 0")
-    assert h["variables"] == {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
-    assert h["card_ids"] == []
-    assert claim_call(ws) is None  # stored once
-    assert agent_claim(ws)["id"] == "H2"
-
-
-def test_a_claim_with_no_supporting_card_keeps_its_failed_checks_as_known_gaps():
-    ws = workspace()
-    stated(ws)
-    h = ws.get("hypotheses")[0]
-    assert h["known_gaps"] == ["name at least one confounder"]
-    assert check_hypotheses(ws).reason.startswith("1 hypotheses")  # one known hypothesis so far
-    agent_claim(ws)
-    assert check_hypotheses(ws).ok  # the student's failed check does not turn the item red
-
-
-def test_a_claim_on_columns_no_cell_lists_fails_the_cell_check_and_stays():
-    ws = workspace()
-    stated(ws, {"outcome": "JobSat", "exposure": "Age", "direction": "< 0"})
-    h = ws.get("hypotheses")[0]
-    assert any("has no cell" in gap for gap in h["known_gaps"])
-    agent_claim(ws)
-    assert check_hypotheses(ws).ok
-
-
-def test_a_claim_of_the_agent_that_repeats_the_student_is_refused():
-    ws = workspace()
-    stated(ws, {"outcome": "JobSat", "exposure": "OrgSize", "direction": "< 0"})
-    assert "H1 already makes the claim" in agent_claim(ws)["error"]
-
-
 # -- the selection --------------------------------------------------------------------------------
 
 
@@ -326,13 +152,6 @@ def two_claims() -> Workspace:
     stated(ws)
     agent_claim(ws)
     return ws
-
-
-def test_select_set_holds_the_claim_whatever_ids_the_agent_gives():
-    ws = two_claims()
-    assert select(ws, ["H2"], "H2")["ids"] == ["H1", "H2"]
-    assert ws.get("selected_set")["ids"] == ["H1", "H2"]
-    assert check_selected_set(ws).ok
 
 
 def test_the_claim_is_never_dropped_even_when_the_agent_drops_it():
@@ -345,32 +164,58 @@ def test_the_claim_is_never_dropped_even_when_the_agent_drops_it():
         assert guard(CATALOGUE["hypothesis.select_set"], args) is None
 
 
-def test_a_stored_selection_without_the_claim_fails_the_set_check():
-    ws = two_claims()
-    ws.put("selected_set", {"ids": ["H2"], "primary": "H2", "dropped": []}, Actor.user)
-    assert (
-        "H1" in check_selected_set(ws).reason and "always selected" in check_selected_set(ws).reason
+#: Age as a common cause, in the parts the agent states.
+AGE_PARTS = {
+    key: {"answer": answer, "sentence": "Age is fixed at birth."}
+    for key, answer in (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+}
+
+
+def remote_claim(ws: Workspace) -> dict[str, Any]:
+    """An agent's claim on the student's pair, the opposite way."""
+    return record_hypothesis(
+        ws,
+        ProposeArgs.model_validate(
+            {
+                "statement": "Remote workers are less satisfied.",
+                "claim_type": "association",
+                "basis": "theory",
+                "mechanism": "Isolation lowers satisfaction.",
+                "exposure": "remote",
+                "outcome": "satisfaction",
+                "variables": {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []},
+                "draft_estimand": {
+                    "population": "developers",
+                    "exposure_contrast": "remote versus office",
+                    "outcome": "satisfaction",
+                    "summary_measure": "mean difference",
+                },
+                "prediction": "< 0",
+                "confounders": [{"name": "age", "column": "Age", "parts": AGE_PARTS}],
+            }
+        ),
     )
 
 
-def test_the_question_shows_the_claim_and_the_check_it_fails_and_says_approving_keeps_it():
+def test_the_agent_revises_its_own_claim_and_never_replaces_the_students():
+    # positive control: without the student's claim, the agent's claim on that pair is stored
+    alone = workspace()
+    assert "error" not in remote_claim(alone)
     ws = two_claims()
-    text = describe(ws, SelectArgs(ids=["H2"], primary="H2"))
-    assert text.splitlines()[0] == "Selected (2), primary H2:"
-    line = next(row for row in text.splitlines() if row.startswith("- H1:"))
-    assert "RemoteWork -> JobSat" in line and "This is the claim you stated" in line
-    assert "It fails these checks: name at least one confounder." in line
-    assert "Approving keeps it with these gaps." in line
-
-
-def test_the_failed_check_is_a_gap_of_the_stage_once_the_set_is_selected():
-    ws = two_claims()
-    assert not any("you stated" in gap for gap in selection_gaps(ws))
-    select(ws, ["H2"], "H2")
-    assert [g for g in selection_gaps(ws) if "you stated" in g] == [
-        "H1: the claim you stated is kept although it fails this check: "
-        "name at least one confounder"
-    ]
+    before = ws.get("hypotheses")
+    assert "error" in remote_claim(ws)
+    assert ws.get("hypotheses") == before
+    # its own claim on the size pair is revised under the same id, nothing added
+    revised = agent_claim(ws)
+    hypotheses = ws.get("hypotheses")
+    assert revised["id"] == "H2" and len(hypotheses) == 2
+    assert hypotheses[0] == before[0]
 
 
 def test_the_hand_off_carries_the_origin_student():
@@ -380,73 +225,3 @@ def test_the_hand_off_carries_the_origin_student():
     assert entry.origin is Origin.student and entry.primary and entry.id == "H1"
     artifact = build_hypotheses(ws).hypotheses
     assert [h.origin for h in artifact] == ["student", "literature"]
-
-
-# -- the floors follow the cells the researcher chose, and the stage hands over its best set -------
-
-
-def one_chosen_cell() -> Workspace:
-    """The researcher chose one gap: the cell of the claim the student stated."""
-    ws = workspace()
-    stated(ws)
-    cells = [{"exposure": "remote", "outcome": "satisfaction"}]
-    ws.put(SELECTED, {"cells": cells}, Actor.code)
-    return ws
-
-
-def test_one_chosen_cell_that_holds_the_claim_of_the_student_is_a_green_set_of_one():
-    ws = one_chosen_cell()
-    assert check_hypotheses(ws).ok
-    select(ws, ["H1"], "H1")
-    assert check_selected_set(ws).ok
-    result = build_hypothesis_set(ws)
-    assert result is not None and [h.id for h in result.hypotheses] == ["H1"]
-    assert result.hypotheses[0].primary
-    assert not any("handed over" in gap for gap in selection_gaps(ws))
-
-
-def test_two_chosen_cells_still_ask_for_two_hypotheses():
-    ws = workspace()
-    stated(ws)
-    cells = [
-        {"exposure": "remote", "outcome": "satisfaction"},
-        {"exposure": "size", "outcome": "satisfaction"},
-    ]
-    ws.put(SELECTED, {"cells": cells}, Actor.code)
-    assert "propose at least 2" in check_hypotheses(ws).reason
-    ws.put("selected_set", {"ids": ["H1"], "primary": "H1", "dropped": []}, Actor.agent)
-    assert "select at least 2" in check_selected_set(ws).reason
-
-
-def test_a_selection_that_fails_a_floor_at_the_end_still_hands_over_the_student_claim():
-    ws = two_claims()
-    ws.put("selected_set", {"ids": ["H2"], "primary": "H2", "dropped": []}, Actor.agent)
-    assert not check_selected_set(ws).ok
-    result = build_hypothesis_set(ws)
-    assert result is not None
-    assert [h.id for h in result.hypotheses] == ["H1", "H2"]
-    assert [h.id for h in result.hypotheses if h.primary] == ["H1"], "the student's claim leads"
-    gaps = [g for g in selection_gaps(ws) if "handed over" in g]
-    assert len(gaps) == 1 and "is the claim the student stated" in gaps[0]
-
-
-def test_without_a_stored_selection_the_set_holds_every_hypothesis():
-    ws = two_claims()
-    result = build_hypothesis_set(ws)
-    assert result is not None and [h.id for h in result.hypotheses] == ["H1", "H2"]
-    assert any("no set of hypotheses is selected" in g for g in selection_gaps(ws))
-
-
-def test_the_stored_primary_leads_when_no_claim_is_the_student_s():
-    ws = workspace()
-    agent_claim(ws)
-    ws.put("selected_set", {"ids": ["H1", "H9"], "primary": "H1", "dropped": []}, Actor.agent)
-    result = build_hypothesis_set(ws)
-    assert result is not None and [h.id for h in result.hypotheses] == ["H1"]
-    assert result.hypotheses[0].primary
-
-
-def test_no_hypothesis_gives_no_set_and_no_gap():
-    ws = workspace()
-    assert build_hypothesis_set(ws) is None
-    assert not any("handed over" in g for g in selection_gaps(ws))

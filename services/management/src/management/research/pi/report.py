@@ -25,7 +25,11 @@ _FLAG_WORDS = {
     "negative_control_associated": "the negative control outcome is associated with the exposure",
     "permutation_disagrees": "the permutation p value and the model p value disagree",
     "adjustment_dependent": "the answer changes with the variables adjusted for",
-    "adjustment_flips": "a comparison set lies outside the interval of the planned set",
+    "adjustment_flips": (
+        "a comparison set places the effect elsewhere against the margin than the planned set"
+    ),
+    "scales_disagree": "the answer about the size depends on the scale the margin is read on",
+    "line_poor": "one slope does not describe how the outcome changes along the exposure",
 }
 
 

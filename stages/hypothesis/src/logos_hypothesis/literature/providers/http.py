@@ -47,6 +47,12 @@ class CircuitBreaker:
     def state(self) -> str:
         return self._state
 
+    @property
+    def blocks(self) -> bool:
+        """Open and still cooling down: a request now would fail at once. Unlike :meth:`allow` it
+        never moves the breaker to half-open."""
+        return self._state == "open" and time.monotonic() - self._opened_at < self._cooldown
+
     def allow(self) -> bool:
         if self._state == "closed":
             return True
@@ -65,7 +71,7 @@ class CircuitBreaker:
             self._cooldown = self._initial_cooldown
 
     def on_failure(self) -> bool:
-        """Record a throttling failure; returns True if the breaker is now open."""
+        """Record one throttled query; returns True if the breaker is now open."""
         self._failures += 1
         if self._state == "half_open":
             self._cooldown = min(self._cooldown * 2, self._max_cooldown)
@@ -135,6 +141,7 @@ async def request_with_retry(
     API keys must never be placed in ``url`` so error messages stay free of secrets.
     """
     last_error = "no attempt made"
+    throttled = False  # the breaker counts a query once, however many attempts it takes
     for attempt in range(max(1, max_retries)):
         if breaker is not None and not breaker.allow():
             raise ProviderError(f"{provider}: circuit breaker open")
@@ -164,8 +171,9 @@ async def request_with_retry(
                     raise ProviderError(
                         f"{provider}: {last_error}; Retry-After {wait:.0f}s too long"
                     )
-                if breaker is not None and breaker.on_failure():
+                if breaker is not None and not throttled and breaker.on_failure():
                     raise ProviderError(f"{provider}: {last_error}; circuit breaker opened")
+                throttled = True
                 if attempt < max_retries - 1:
                     await sleep(min(wait, MAX_WAIT_SEC) + random.uniform(0, 0.2 * wait))
                 continue

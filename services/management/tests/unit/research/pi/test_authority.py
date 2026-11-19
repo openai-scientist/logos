@@ -5,7 +5,6 @@ import pytest
 from management.core.engine_settings import PipelineStage
 from management.research.pi.authority import (
     authority_for,
-    engine_mode,
     escalation_stops,
 )
 
@@ -30,11 +29,6 @@ def run(mode):
 def test_matrix(kind, expected):
     modes = ["auto", "light"]
     assert [authority_for(run(mode), kind, STAGE) for mode in modes] == expected
-
-
-def test_engine_mode_is_the_mode_of_the_run():
-    modes = ["auto", "light"]
-    assert [engine_mode(run(m)) for m in modes] == modes
 
 
 @pytest.mark.parametrize(

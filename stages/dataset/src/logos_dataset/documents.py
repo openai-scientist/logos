@@ -23,12 +23,14 @@ from typing import Any
 
 import pandas as pd
 from logos_contract.handoff_dataset import ClaimEvidence
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import level_text
 from logos_tables.codebook import LABEL_COLUMNS, _find, _key_column, _longest_text
 from pypdf import PdfReader
 
 DOCUMENTS = "documents"
+#: The ids of the documents the run opened with ``read_document``: code's record, never shown.
+OPENED = "documents_opened"
 #: Between two pages of a document's stored text; a quote stands on one page.
 PAGE_BREAK = "\f"
 _PROSE = (".txt", ".md", ".pdf")
@@ -301,6 +303,17 @@ def documents_of(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get(DOCUMENTS) or [])
 
 
+def opened(ws: Workspace) -> list[str]:
+    """The ids of the documents ``read_document`` returned text of in this run."""
+    return list(ws.get(OPENED) or [])
+
+
+def mark_opened(ws: Workspace, document_id: str) -> None:
+    held = opened(ws)
+    if document_id not in held:
+        ws.put(OPENED, [*held, document_id], Actor.agent)
+
+
 def _flat(text: str) -> str:
     """Text as a quote is compared: the same characters, quotes and dashes; spacing and case do
     not count, since a PDF breaks lines where the page ends."""
@@ -408,6 +421,95 @@ def names_columns(ws: Workspace, quote: str, columns: list[str]) -> bool:
     with the right numbers can still be about another column."""
     flat = _flat(quote)
     return all(_column_mentions(ws, flat, c) for c in columns)
+
+
+_BLANK_LINE = re.compile(r"\n\s*\n")
+
+
+def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
+    """The start of a line that opens an entry of ``column``: its name or its own label, as whole
+    words, after nothing but marks (``- age``, ``### Age``)."""
+    names = [
+        _flat(n)
+        for n in (column, _own_label(ws, column))
+        if n and not (len(n.strip()) < _SHORTEST_NAME and n.strip().isalpha())
+    ]
+    if not names:
+        return None
+    return re.compile(rf"\W*(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
+
+
+def _entries(lines: list[str], opened: list[str | None]) -> dict[str, list[str]]:
+    """The entries of a page: each runs from a line that opens a column to the line before the
+    next line that opens any column (or the end of the page)."""
+    found: dict[str, list[str]] = {}
+    for i, column in enumerate(opened):
+        if column is None:
+            continue
+        j = next((k for k in range(i + 1, len(lines)) if opened[k] is not None), len(lines))
+        found.setdefault(column, []).append("\n".join(lines[i:j]))
+    return found
+
+
+def _fitted(entry: str, max_chars: int) -> str:
+    """An entry cut after a whole line when it is longer than ``max_chars``; its first line, which
+    names the column, always stays (cut at ``max_chars`` when it alone is longer)."""
+    if len(entry) <= max_chars:
+        return entry
+    kept = ""
+    for line in entry.splitlines():
+        if kept and len(kept) + len(line) + 1 > max_chars:
+            break
+        kept = f"{kept}\n{line}" if kept else line
+    return kept[:max_chars]
+
+
+def listed_around(listed: list[str], quote: str) -> str:
+    """The listed passage that holds ``quote`` (the shortest, when several do), or ``quote``
+    itself when none does."""
+    wanted = _flat(quote)
+    holding = [p for p in listed if wanted and wanted in _flat(p)]
+    return min(holding, key=len) if holding else quote
+
+
+def passages_about(
+    ws: Workspace, columns: list[str], *, limit: int, max_chars: int
+) -> dict[str, list[str]]:
+    """The passages of the documentation that name each of ``columns``, as written, at most
+    ``limit`` each and ``max_chars`` long, only for a column that has one. A passage is the entry
+    of a column: the lines from the one that opens with its name or its own label to the next that
+    opens with another column's (a PDF may put a blank line between the lines of one entry). A
+    column with no such entry gets the blocks of text that name it. Each passage is a text that
+    ``claim_of`` takes as the evidence of a statement about the column. Every column of the
+    sources opens an entry, so the entry of one column ends where the next column's begins,
+    whichever columns are asked."""
+    known = [c for held in (ws.get("columns") or {}).values() for c in held]
+    every = dict.fromkeys([*columns, *known])
+    heads = {c: head for c in every if (head := _head(ws, c)) is not None}
+    entries: dict[str, list[str]] = {}
+    pages = [p for d in documents_of(ws) for p in d["text"].split(PAGE_BREAK)]
+    for page in pages:
+        lines = [ln.strip() for ln in page.splitlines() if ln.strip()]
+        opened: list[str | None] = []
+        for line in lines:
+            flat = _flat(line)
+            widths = {c: m.end() for c, h in heads.items() if (m := h.match(flat))}
+            opened.append(max(widths, key=widths.__getitem__) if widths else None)
+        for column, found in _entries(lines, opened).items():
+            entries.setdefault(column, []).extend(found)
+    result: dict[str, list[str]] = {}
+    for column in columns:
+        found = [_fitted(e, max_chars) for e in entries.get(column, [])]
+        if not found:  # prose: the blocks that speak of the column
+            for page in pages:
+                found += [
+                    _fitted(block.strip(), max_chars)
+                    for block in _BLANK_LINE.split(page)
+                    if block.strip() and _column_mentions(ws, _flat(block), column)
+                ]
+        if found:
+            result[column] = sorted(dict.fromkeys(found), key=len)[:limit]
+    return result
 
 
 _SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")

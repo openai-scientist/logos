@@ -8,15 +8,15 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 import httpx
 
 from logos_hypothesis.literature.dedup import deduplicate
-from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
+from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats, normalise_doi
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider
 from logos_hypothesis.literature.providers.crossref import CrossrefProvider
 from logos_hypothesis.literature.providers.http import ProviderError
@@ -27,6 +27,8 @@ from logos_hypothesis.settings import HypothesisSettings
 logger = logging.getLogger(__name__)
 
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
+#: The error a lookup records once for a provider it did not ask because its breaker is open.
+_BLOCKED = "not asked: circuit breaker open"
 
 
 class Provider(Protocol):
@@ -92,6 +94,7 @@ class MultiSourceSearch:
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
+        close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
@@ -100,6 +103,12 @@ class MultiSourceSearch:
         self._cache = cache
         self._sleep = sleep
         self._published_before = published_before
+        self._close = close
+
+    async def aclose(self) -> None:
+        """Close the HTTP client this search made; one it was given stays open for its owner."""
+        if self._close is not None:
+            await self._close()
 
     async def search(
         self,
@@ -108,26 +117,41 @@ class MultiSourceSearch:
         limit: int,
         year_min: int = 0,
         published_before: date | None = None,
+        sources: Mapping[str, Collection[str]] | None = None,
     ) -> SearchReport:
         """``published_before`` (inclusive) keeps papers dated on or before it; it defaults to the
-        value the search was built with."""
+        value the search was built with. ``sources`` names the sources to ask for each query, and
+        a source it does not name for a query is not asked and not reported; None asks them all.
+        The sources run side by side, each through the queries in order with the wait between
+        two of its requests; each source keeps its own spacing and breaker, and the answers are
+        put together in query order, so the result is the same as asking them one after another."""
         before = published_before or self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        collected: list[Paper] = []
-        for index, query in enumerate(queries):
-            if index > 0 and self._delay > 0:
-                await self._sleep(self._delay)
-            counts = report.per_query.setdefault(query, {})
-            for provider in self._providers:
-                papers = await self._query_provider(
+        answers: dict[tuple[str, str], list[Paper]] = {}
+
+        async def ask(provider: Provider) -> None:
+            sent = 0
+            for query in queries:
+                if sources is not None and provider.name not in sources.get(query, ()):
+                    continue
+                if sent > 0 and self._delay > 0:
+                    await self._sleep(self._delay)
+                sent += 1
+                answers[(query, provider.name)] = await self._query_provider(
                     provider, query, limit, year_min, before, report
                 )
+
+        await asyncio.gather(*(ask(p) for p in self._providers))
+        collected: list[Paper] = []
+        for query in queries:
+            counts = report.per_query.setdefault(query, {})
+            for provider in self._providers:
+                if (papers := answers.get((query, provider.name))) is None:
+                    continue
                 counts[provider.name] = len(papers)
                 report.ranked.setdefault(query, {})[provider.name] = papers
                 collected.extend(papers)
-        report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
-        report.dropped_without_title = len(collected) - len(titled)
         unique = deduplicate(titled)
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
@@ -185,73 +209,64 @@ class MultiSourceSearch:
 
     async def lookup(self, dois: Sequence[str]) -> SearchReport:
         """The papers with these DOIs. Each DOI is asked of the providers in order until one has
-        a record. A DOI no provider could give is in ``skipped``; why is in ``per_source`` errors
-        (a 404 is such an error), so the caller can state the gap."""
+        a record. A DOI no provider could give has no paper; why is in ``per_source`` errors (a
+        404 is such an error), so the caller can state the gap. A provider whose circuit breaker
+        is open is not asked, and the wait between requests comes only before a request sent:
+        a quota that ran out would otherwise cost one wait per DOI and give nothing. A provider
+        that can look up many DOIs in one request (``lookup_many``) is asked once per batch: a
+        screening round asks for up to a few hundred DOIs, and one request each cost minutes."""
         before = self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         finders = [p for p in self._providers if hasattr(p, "lookup")]
+        found: dict[str, Paper] = {}
         calls = 0
-        for doi in dois:
-            found: list[Paper] = []
-            for provider in finders:
-                if calls > 0 and self._delay > 0:
-                    await self._sleep(self._delay)
-                calls += 1
-                fetch = _lookup_call(provider, doi)
-                key = f"doi:{doi}"
-                found = await self._guarded(provider.name, key, fetch, 1, 0, before, report)
-                if found:
+
+        async def ask(provider: Any, key: str, fetch: Callable[[], Awaitable[list[Paper]]]):
+            nonlocal calls
+            if calls > 0 and self._delay > 0:
+                await self._sleep(self._delay)
+            calls += 1
+            return await self._guarded(provider.name, key, fetch, 1, 0, before, report)
+
+        for provider in finders:
+            batch = getattr(provider, "lookup_many", None)
+            size = int(getattr(provider, "LOOKUP_BATCH", 0) or 0)
+            todo = [d for d in dois if d not in found]
+            if batch is not None and size > 0:
+                for start in range(0, len(todo), size):
+                    if self._blocked(provider, report):
+                        break
+                    chunk = todo[start : start + size]
+                    papers = await ask(
+                        provider, f"doi:{chunk[0]}+{len(chunk)}", _many(batch, chunk)
+                    )
+                    by_doi = {normalise_doi(p.doi): p for p in papers if p.doi}
+                    for doi in chunk:
+                        if (hit := by_doi.get(normalise_doi(doi))) is not None:
+                            found[doi] = hit
+                continue
+            for doi in todo:
+                if self._blocked(provider, report):
                     break
-            if found:
-                report.papers.append(dataclasses.replace(found[0], doi=found[0].doi or doi))
-            else:
-                report.skipped.append(doi)
-        report.raw_count = len(report.papers)
+                papers = await ask(provider, f"doi:{doi}", _lookup_call(provider, doi))
+                if papers:
+                    found[doi] = papers[0]
+        report.papers = [
+            dataclasses.replace(found[d], doi=found[d].doi or d) for d in dois if d in found
+        ]
         return report
 
-    async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
-        """The paper with this id in one provider's own scheme (an OpenAlex work id or a Semantic
-        Scholar paper id). A provider that is not configured, or cannot look ids up, leaves the id
-        in ``skipped``; a failed request is a gap in ``per_source[...].errors``, as in
-        :meth:`lookup`."""
-        before = self._published_before
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        target = next((p for p in self._providers if p.name == provider), None)
-        if target is None or not hasattr(target, "lookup_id"):
-            report.skipped.append(source_id)
-            return report
-        fetch = _lookup_id_call(target, source_id)
-        found = await self._guarded(provider, f"id:{source_id}", fetch, 1, 0, before, report)
-        report.papers = found[:1]
-        if not found:
-            report.skipped.append(source_id)
-        report.raw_count = len(report.papers)
-        return report
-
-    async def follow(
-        self, seed: Paper, edge: Literal["references", "citations"], *, limit: int
-    ) -> SearchReport:
-        """One link direction of ``seed`` (at most ``limit`` works): what it cites, or what cites
-        it. The seed is looked up in OpenAlex by its OpenAlex id or DOI, else in Semantic Scholar
-        by its id or DOI; a seed no provider can look up (an arXiv-only paper) is in ``skipped``.
-        A failed request is a gap in ``per_source[...].errors``."""
-        before = self._published_before
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        target = _seed_target(seed, {p.name: p for p in self._providers})
-        if target is None:
-            report.skipped.append(seed.paper_id or seed.title)
-            return report
-        provider, ref = target
-        key = f"{edge}:{ref}"
-        fetch = _edge_call(provider, edge, ref, limit, before)
-        papers = await self._guarded(provider.name, key, fetch, limit, 0, before, report)
-        report.per_query.setdefault(key, {})[provider.name] = len(papers)
-        report.raw_count = len(papers)
-        titled = [p for p in papers if p.title.strip()]
-        report.dropped_without_title = len(papers) - len(titled)
-        report.papers = deduplicate(titled)
-        report.papers.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
-        return report
+    @staticmethod
+    def _blocked(provider: Any, report: SearchReport) -> bool:
+        """Whether the provider's circuit breaker is open; the first time in a row it says so in
+        the errors of the source."""
+        breaker = getattr(provider, "breaker", None)
+        if breaker is None or not breaker.blocks:
+            return False
+        errors = report.per_source[provider.name].errors
+        if not errors or errors[-1] != _BLOCKED:
+            errors.append(_BLOCKED)
+        return True
 
 
 def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]]:
@@ -261,40 +276,13 @@ def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]
     return fetch
 
 
-def _lookup_id_call(provider: Any, source_id: str) -> Callable[[], Awaitable[list[Paper]]]:
-    async def fetch() -> list[Paper]:
-        return await provider.lookup_id(source_id)
-
-    return fetch
-
-
-def _edge_call(
-    provider: Any, edge: str, ref: str, limit: int, before: date | None
+def _many(
+    batch: Callable[[list[str]], Awaitable[list[Paper]]], dois: list[str]
 ) -> Callable[[], Awaitable[list[Paper]]]:
     async def fetch() -> list[Paper]:
-        # OpenAlex filters by date in the request; Semantic Scholar's lists are filtered after.
-        extra = {"published_before": before} if provider.name == "openalex" else {}
-        return await getattr(provider, edge)(ref, limit=limit, **extra)
+        return await batch(dois)
 
     return fetch
-
-
-def _seed_target(seed: Paper, providers: Mapping[str, Any]) -> tuple[Any, str] | None:
-    """The configured provider that can follow ``seed``'s links, with the id it understands."""
-    records = {r.provider: r.source_id for r in seed.source_records if r.source_id}
-    openalex = providers.get("openalex")
-    if openalex is not None:
-        if records.get("openalex"):
-            return openalex, records["openalex"].rstrip("/").rsplit("/", 1)[-1]
-        if seed.doi:
-            return openalex, f"doi:{seed.doi}"
-    s2 = providers.get("semantic_scholar")
-    if s2 is not None:
-        if records.get("semantic_scholar"):
-            return s2, records["semantic_scholar"]
-        if seed.doi:
-            return s2, f"DOI:{seed.doi}"
-    return None
 
 
 def build_literature(
@@ -350,4 +338,5 @@ def build_literature(
         cache=cache,
         sleep=sleep,
         published_before=settings.literature_published_before,
+        close=None if client is not None else http.aclose,
     )

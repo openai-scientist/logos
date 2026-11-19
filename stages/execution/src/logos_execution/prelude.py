@@ -152,7 +152,10 @@ def prelude_rehearsal(ctx: RunContext, ws: Workspace) -> None:
         put(ws, "rehearsal", [])
         _skip(ws, "rehearsal", "the lock check found problems, so the plan is not the locked plan")
         return
-    entries = rehearse(plan_of(ws), snapshot_of(ws), held(ctx, ws).primary, limits_of(ws).min_cell)
+    found = held(ctx, ws)
+    entries = rehearse(
+        plan_of(ws), snapshot_of(ws), found.primary, limits_of(ws).min_cell, found.answers
+    )
     put(ws, "rehearsal", entries)
 
 

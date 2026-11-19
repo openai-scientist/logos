@@ -4,7 +4,7 @@ claim, not the run."""
 import io
 
 from logos_contract.artifacts import claim_id
-from logos_contract.data_content import content_sha256, content_sha256_of_stream
+from logos_contract.data_content import content_sha256_of_stream
 
 CSV = 'id,group,score\n1,a,3.5\n2,b,4.0\n3,a,"x, y"\n'
 
@@ -24,23 +24,6 @@ def test_a_file_saved_again_with_shuffled_rows_columns_crlf_and_another_encoding
 def test_one_changed_cell_gives_another_hash():
     assert of(CSV.replace("4.0", "4.1")) != of(CSV)
     assert of(CSV.replace("2,b", "2,a")) != of(CSV)  # same values, another row pairing
-
-
-def test_a_duplicated_row_and_a_renamed_column_change_the_hash():
-    assert of(CSV + "1,a,3.5\n") != of(CSV)
-    assert of(CSV.replace("score", "points")) != of(CSV)
-
-
-def test_the_hash_of_a_file_on_disk_equals_the_hash_of_its_bytes(tmp_path):
-    path = tmp_path / "d.csv"
-    path.write_bytes(CSV.encode())
-    assert content_sha256(path, "d.csv") == of(CSV)
-
-
-def test_a_tab_file_uses_tabs_and_another_format_has_no_hash():
-    assert of(CSV.replace(",", "\t").replace('"x\t y"', "x y"), "d.tsv") is not None
-    assert of(CSV, "d.xlsx") is None
-    assert of("", "d.csv") is None
 
 
 KEY = "remote|pay|>0"

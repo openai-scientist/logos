@@ -17,6 +17,9 @@ N = 60
 ENCODED = {
     (2, 2): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
     (3, 3): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
+    # the logistic estimate leaves out the rows of a covariate level with one outcome level; the
+    # encoding of the card is the same
+    (3, 4): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
 }
 
 

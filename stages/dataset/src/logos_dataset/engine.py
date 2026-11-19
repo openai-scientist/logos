@@ -25,26 +25,56 @@ the candidates or the data suggestions.
 
 from __future__ import annotations
 
+import dataclasses
 from importlib import metadata
+from typing import Any
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
+from logos_engine.context import RunContext
 from logos_engine.framing import RULE
 from logos_engine.harness import (
+    Budgets,
     ContractItem,
     ContractOutcome,
     HarnessSpec,
+    HarnessTool,
+    Workspace,
     agent_fix,
+    bound_workspace,
     to_engine_spec,
 )
+from logos_engine.harness.derive import Derive
 
-from logos_dataset import documents, handoff, items, names, progress, screen, story
-from logos_dataset.checkpoints import CHECKPOINTS
+from logos_dataset import (
+    consequences,
+    dating,
+    describe,
+    documents,
+    gaps,
+    handoff,
+    items,
+    label_groups,
+    leads,
+    mapping,
+    method_notes,
+    names,
+    orders,
+    plain,
+    progress,
+    propose,
+    story,
+    time_reading,
+    variants,
+)
+from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
-from logos_dataset.prelude import PRELUDE
+from logos_dataset.items import dictionary_call
+from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
@@ -66,10 +96,12 @@ Write in batches. set_dictionary_row (rows), propose_check (checks) and record_n
 take a list: send every column or check of the item in one call, and read the columns left from
 contract_status. Each entry is checked on its own: the accepted ones are stored and each refused
 one comes back with its reason, so correct only those and send them again. A repair task has few
-turns: read what you need, write once, then finish.
+turns: read what you need, write once, then finish. When the task carries a draft, code built it
+from the data card: send it as it is, and change only what your judgment of the column differs on,
+never the spelling of a level.
 
-Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
-"anomalies" and "table_model" with read_object before you change anything. A count between 1 and
+The task already shows the object of the item and the contract status: read another object only
+when the repair needs it, and ask for several in one read_object call (names). A count between 1 and
 min_cell minus 1 is never shown. A count or a share that would give one back by subtraction is
 withheld too.
 
@@ -84,11 +116,17 @@ withheld too.
   that was refused stays open. A measure the model proposed stays a proposal: the measure stays
   as the profile read it. Every column
   except a key
-  has a time axis, which answers one question: could any exposure have changed this column?
+  has a time axis, which places it beside both ends of the question: could the exposure have
+  changed this column, and could the outcome have?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
-  exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
-  cannot tell, and it stays a gap. A time axis stays a proposal until the researcher confirms it,
-  even with a passage. time_quote attaches the exact passage of the documentation, or the whole
+  exposure may have changed it, and it is recorded before the outcome; after: recorded at the
+  outcome's occasion or later, or derived from it; unknown: you cannot tell, and it stays a gap.
+  A time axis with no passage stays a proposal until the
+  researcher confirms it; one that cites a passage stating when the column is recorded stands
+  when a second, independent reading of that passage allows the same answer. Once the question
+  map names the exposure and the outcome, code dates every column the documentation names from
+  its passages before the hand-off; attach a passage yourself only to correct one.
+  time_quote attaches the exact passage of the documentation, or the whole
   label the file gives the column, naming the column or its label, as evidence for the question
   a later stage puts to the researcher. You do not ask the researcher about the time order of the
   table. A model-written meaning of a key column is
@@ -159,6 +197,13 @@ withheld too.
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
   The scale that the floor and ceiling screening reads is a range the researcher confirmed; a range
   you mark file or model does not move it.
+  One exception: describe_columns also names the kind of each column (semantic_type: an age in
+  years, a percent, a count). Code keeps the limits of each kind in its own library, checks that
+  the kind fits the values and, when at most auto_fix_share_max of them lie outside, sets those
+  to missing with a recipe step and a check marked registry; you write neither. A kind that does
+  not fit is refused and, when many values lie outside, is a finding that the column may be in
+  another unit. An exposure or an outcome keeps its values and gets a sensitivity request. When
+  the researcher asks for it, undo such a change with undo_kind_fix.
   A rule the researcher confirmed, and a failing rule marked codebook, change only when the
   researcher answers: set_dictionary_row and replace_check refuse to change them. Leave such a
   rule, or propose a check under another id and ask with confirm_rule.
@@ -216,9 +261,10 @@ withheld too.
   and a line of the data card for the researcher; you fill no cell and write no recipe step for it.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
-  whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
-  plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
-  step. Code also
+  whole numbers that code read as an ordered scale from the values alone: it may be a count, or
+  codes of a nominal scale. describe_columns judges what the numbers are from their meaning and
+  restates the anomaly with that reading and its reason. Each carries a plain reason. For a
+  question column it is a limit in the fitness reasons and needs no recipe step. Code also
   reports a possible_pii anomaly for a column that may identify a person; it needs no recipe step.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
@@ -245,9 +291,12 @@ withheld too.
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
-- Provenance: ask the researcher with set_provenance when the data was collected, who made it
-  and whether the people consented; only their reply fills these. You never fill them from the
-  data card or a guess: the data card says Unknown for anything they did not say.
+- Provenance: ask the researcher once with set_provenance, in one question: who collected the
+  data, when, where and how; whether the people consented; the licence and the citation if any;
+  how the exposure and outcome columns were measured and over what period. Every part is
+  optional and nothing waits on the answer; only their reply fills these. You never fill them
+  from the data card or a guess: a part they did not say is recorded as not stated by the
+  researcher and the snapshot states it as a limit.
 - Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
@@ -272,6 +321,12 @@ withheld too.
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
+- Leads: once the split is drawn, search for leads with investigate, starting from a column a
+  finding is about. Code relates the other columns with it on the exploration rows only, computes
+  a noise bar from shuffles and keeps a column as a lead only below it; you never judge a relation
+  yourself. The investigation has its own budget (investigate_max_ops searches,
+  investigate_budget_seconds seconds, your own turns counted); when it is spent, stop. A lead is
+  exploratory: it goes to the hypothesis stage and changes no verdict and no value.
 - Sources and joins: a validation source is never joined. Code already paired each column of the
   same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
   primary's levels to the validation spelling when they differ). The object "harmonisation" lists
@@ -329,18 +384,37 @@ _ON_SOURCES = [
     ("question_map", "question_map", items.check_question_map),
     ("split", "split", items.check_split),
     ("data_checks", "data_checks", items.check_data_checks),
+    ("gap_readings", "gap_readings", gaps.check_gap_readings),
+    ("method_notes", "method_notes", method_notes.check_method_notes),
+    ("label_groups", "label_groups", label_groups.check_label_groups),
+    ("order_encodings", "order_encodings", orders.check_order_encodings),
+    ("question_variants", "question_variants", variants.check_variants),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
+    # last: it runs after every other item that can run, or while the researcher answers one
+    ("investigation", "investigation", leads.check_investigation),
 ]
+#: Items that wait for more than the sources: the findings a reading is about exist only once the
+#: question and the split are settled.
+_REQUIRES = {
+    "gap_readings": ("sources", "question_map", "split"),
+    "method_notes": ("sources", "question_map"),
+    "label_groups": ("sources", "question_map"),
+    "order_encodings": ("sources", "question_map"),
+    "investigation": ("sources", "question_map", "split"),
+    "question_variants": ("sources", "question_map", "split"),
+}
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
 _BY_CODE = {
     "dictionary": items.dictionary_call,
     "cleaning_recipe": items.requirement_call,
-    "question_map": items.population_call,
+    "question_map": items.question_call,
     "fitness": items.fitness_call,
 }
+#: The draft of a red item that code builds from the data card, for the agent to edit.
+_DRAFTS = {"data_checks": items.data_check_draft}
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.
@@ -358,6 +432,12 @@ _LABELS = {
     "disclosure": "the data card",
     "harmonisation": "the pairing of columns with the validation source",
     "gap_search": "the search for public data for the gaps",
+    "gap_readings": "the plain reading of each gap of the questionnaire",
+    "method_notes": "what the documentation says of how the data were collected",
+    "label_groups": "the groups proposed for the many labels of a column",
+    "order_encodings": "the numbers for the ordered text labels of a column",
+    "investigation": "the search for leads from the findings",
+    "question_variants": "the variants of your question that more rows can answer",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
@@ -380,6 +460,71 @@ _OUTCOME_OF = {
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
+
+
+def _describe(ctx: Any, ws: Any) -> None:
+    """The first description of the columns, which the contract item of the dictionary used to ask
+    for by code: one model call per batch, then the draft of the question map. It runs in the
+    background while the researcher is asked what code already knows."""
+    if ws.get(documents.DOCUMENTS) is None or dictionary_call(ws) is None:
+        return  # the documents are the last object the prelude writes: the card is whole then
+    with bound_workspace(ws):
+        _describe_columns(ctx, DescribeArgs())
+
+
+#: The description of the columns: a derived object, so no question waits for the model and no
+#: item or tool that reads the dictionary or the card goes on before it is written.
+DESCRIPTION = Derive(
+    "description", ("table_model", "profile", documents.DOCUMENTS), _describe, slot="model"
+)
+
+#: The items whose check reads nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card): the others wait for it.
+_NOT_SCREENED = frozenset(
+    {
+        "sources",
+        "table_model",
+        "profile_quality",
+        "dictionary",
+        "question_map",
+        "split",
+        "method_notes",
+        "label_groups",
+        "order_encodings",
+        "harmonisation",
+        "gap_search",
+    }
+)
+#: The tools that read and write nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card, and the checks, profile, recipe and plan requirements that the
+#: search for rules between columns changes), and the description of the columns, which runs
+#: beside the screening of the prelude. A tool that defers work leaves the next screening to
+#: whoever reads it. Every other tool waits for the screening.
+_NOT_WAITING = frozenset(
+    {
+        "describe_columns",
+        "confirm_key_meaning",
+        "set_source_attributes",
+        "confirm_source_attributes",
+        "set_survey_design",
+        "group_labels",
+        "encode_order",
+        "set_provenance",
+        "read_sample",
+        "propose_join",
+        "harmonise_pair",
+        "propose_variant",
+        "ask_population",
+        "quote_method",
+        "confirm_sensitive",
+        "read_document",
+    }
+)
+_SCREENING = (mapping.SCREENING.name,)
+_DESCRIPTION = (DESCRIPTION.name,)
+#: What waits for the description of the columns: everything that reads the dictionary or the data
+#: card it writes. Only the contract items about the sources and their profile do not.
+_NOT_DESCRIBED = frozenset({"sources", "table_model", "profile_quality"})
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
@@ -387,16 +532,38 @@ CONTRACT = [
             key,
             covers,
             items.waits_for_a_source(check),
-            ("sources",),
+            _REQUIRES.get(key, ("sources",)),
             _BY_CODE.get(key),
             _LABELS.get(key, ""),
             last_resort=_LAST_RESORT.get(key),
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
+            draft=_DRAFTS.get(key),
+            needs=(
+                *(() if key in _NOT_DESCRIBED else _DESCRIPTION),
+                *(() if key in _NOT_SCREENED else _SCREENING),
+            ),
         )
         for key, covers, check in _ON_SOURCES
     ),
 ]
+
+
+def _tools() -> list[HarnessTool]:
+    """The tools of the stage; each waits for the description of the columns and, unless it never
+    reads it, for the screening. The description of the columns waits for neither."""
+    return [
+        ht
+        if ht.tool.name == "describe_columns"
+        else dataclasses.replace(
+            ht,
+            needs=(
+                *_DESCRIPTION,
+                *(() if ht.defers or ht.tool.name in _NOT_WAITING else _SCREENING),
+            ),
+        )
+        for ht in dataset_tools()
+    ]
 
 
 def _version() -> str:
@@ -406,19 +573,52 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
+    """Date the columns from the documentation against the exposure and the outcome, then read
+    the passages the tiers cite independently, so a tier stands only on a passage whose reading
+    allows it; then phrase the consequences."""
+    dating.date(ctx, ws)
+    time_reading.read(ctx, ws)
+    consequences.phrase(ctx, ws)
+
+
+#: The calls of the stage that are one model call: each declares the rules of its answer and the
+#: words of code that stand when no answer passes.
+CALLS = (
+    describe.CALL,
+    describe.DATASET_CALL,
+    propose.CALL,
+    plain.CALL,
+    consequences.CALL,
+    mapping.CALL,
+)
+#: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
+#: (``CallSpec.timeout_s``); the others are read from the events of a run.
+BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=30, call_s=90, task_s=180)
+
+
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
-        tools=dataset_tools(),
-        settle=screen.settle,
+        prelude=PRELUDE_UNITS,
+        tools=_tools(),
+        derives=[DESCRIPTION, mapping.SCREENING],
+        look_needs=(*_DESCRIPTION, *_SCREENING),
+        settle=mapping.settle,
+        before_item=mapping.before_item,
+        before_handoff=_before_handoff,
+        gaps=leads.gaps,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
         stage_review_summary=end_of_stage_lines,
+        stage_review_header=STAGE_REVIEW_HEADER,
+        reword_question=plain.reword,
+        calls=CALLS,
+        budgets=BUDGETS,
         on_stage_accepted=accepted_at_the_end,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
@@ -431,7 +631,7 @@ def build_spec() -> EngineSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[progress.PROGRESS],
+        activity_types=[progress.PROGRESS, leads.EVENT],
         settings_model=DatasetSettings,
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
@@ -450,4 +650,7 @@ def build_spec() -> EngineSpec:
             *SHOWN,
         ],
     )
-    return to_engine_spec(harness)
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

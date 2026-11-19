@@ -34,6 +34,8 @@ _STEP_TEXT = {
     "pre-registered study: the locked plan names this as its next step.",
     NextStepKind.revise_plan: "Revise the plan for the claim {key}: the locked plan names a "
     "revised plan as its next step.",
+    NextStepKind.confirm_order: "State when the columns the claim {key} turns on were recorded: "
+    "each answer was locked before the results were opened, and the order selects one.",
 }
 _TIER_WORDS = {
     ConfirmationTier.replicated: "it held on a second data file as well",

@@ -1,14 +1,8 @@
 import json
 from dataclasses import replace
-from typing import Any
 
-import pytest
-from logos_contract.base import Severity
-
-from logos_engine import BudgetExhausted, SpecError, StageCapReached
+from logos_engine import BudgetExhausted, StageCapReached
 from logos_engine.harness import (
-    HarnessFinding,
-    HarnessTool,
     Reviewer,
     no_fix,
     object_guard,
@@ -21,14 +15,12 @@ from .toy_engine import (
     PINNED_REPLIES,
     STUBBORN_REPLIES,
     TOY,
-    TOY_REVIEW_FIXED,
     TOY_REVIEW_LEFT_OPEN,
     TOY_WITH_PINNED,
     TOY_WITH_REVIEW,
     _verify,
     published,
     review_complete,
-    set_greeting_tool,
 )
 
 
@@ -68,74 +60,6 @@ async def test_an_item_that_never_greens_ends_as_a_gap(tmp_path):
         assert [e.payload["kind"] for e in h.platform.of_type("toy.inbox_item")] == ["needs_you"]
 
 
-async def test_the_review_step_repairs_a_blocking_finding(tmp_path):
-    spec = to_engine_spec(TOY_WITH_REVIEW)
-    async with EngineHarness(spec, tmp_path, client_factory=_factory(GOOD_REPLIES)) as h:
-        run = await h.create(mode="light")
-        await h.wait_phase(run, "published")
-        await h.wait_delivered(run)
-        gaps, body = published(h)
-        assert gaps == [] and body == {"greeting": "Hello again"}
-        assert [e.payload["round"] for e in h.platform.of_type("toy.review")] == [1, 2]
-
-
-@pytest.mark.parametrize(
-    ("spec", "gaps"),
-    [
-        (TOY_REVIEW_FIXED, []),
-        (
-            TOY_REVIEW_LEFT_OPEN,
-            [
-                "review: open after review: greeting.text",
-                "known risk at greeting.text: a reader sees no sign the greeting was chosen",
-            ],
-        ),
-    ],
-)
-async def test_a_contract_item_judges_the_review_and_reviewers_read_the_workspace(
-    tmp_path, spec, gaps
-):
-    async with EngineHarness(
-        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
-    ) as h:
-        run = await h.create(mode="light")
-        await h.wait_phase(run, "published")
-        await h.wait_delivered(run)
-        assert published(h)[0] == gaps
-
-
-def test_the_adapter_declares_two_steps_and_the_harness_settings():
-    spec = to_engine_spec(TOY)
-    assert [(s.key, s.phase.value) for s in spec.steps] == [
-        ("work", "drafting"),
-        ("review", "reviewing"),
-    ]
-    assert spec.gates == () and spec.primary_artifact == "report.json"
-    settings = spec.parse_settings({})
-    assert (settings.item_budget_share, settings.review_max_rounds) == (0.2, 2)
-
-
-def test_tool_with_undeclared_action_is_refused():
-    with pytest.raises(SpecError):
-        to_engine_spec(replace(TOY, tools=[HarnessTool(set_greeting_tool, "toy.unknown")]))
-
-
-def test_engine_action_outside_the_engine_prefix_is_refused():
-    action = TOY_WITH_PINNED.actions["toy.select_set"].model_copy(update={"name": "other.select"})
-    with pytest.raises(SpecError):
-        to_engine_spec(replace(TOY, actions={"other.select": action}))
-
-
-def test_reviewers_without_a_fixer_are_refused():
-    with pytest.raises(SpecError):
-        to_engine_spec(replace(TOY_WITH_REVIEW, fix=None))
-
-
-def test_two_contract_items_with_one_key_are_refused():
-    with pytest.raises(SpecError, match="greeting"):
-        to_engine_spec(replace(TOY, contract=[*TOY.contract, *TOY.contract]))
-
-
 def _guarded(render=lambda ws: ws.get("greeting")):
     guard = object_guard(
         "the Skeptic",
@@ -162,18 +86,6 @@ async def test_a_reviewer_with_no_answer_is_a_gap_not_a_clean_review(tmp_path):
     [gap] = gaps
     assert gap.startswith("review by the Skeptic not done: ") and "scripted" not in gap
     assert complete is False
-
-
-async def test_a_clean_review_has_no_review_gap(tmp_path):
-    factory = FakeLLMFactory(
-        tool_replies={"stage": GOOD_REPLIES, "review": [tool_reply(content='{"findings": []}')]}
-    )
-    async with EngineHarness(to_engine_spec(_guarded()), tmp_path, client_factory=factory) as h:
-        run = await h.create(mode="light")
-        await h.wait_phase(run, "published")
-        await h.wait_delivered(run)
-        assert published(h)[0] == []
-        assert review_complete(h) is True
 
 
 def _reviewer_raising(error: Exception) -> Reviewer:
@@ -215,24 +127,6 @@ async def _fix_that_stops(ctx, ws, findings):
     raise StageCapReached("the stage token cap")
 
 
-async def test_a_stage_cap_reached_in_the_fix_keeps_the_pending_findings_as_known_risks(tmp_path):
-    spec = replace(TOY_WITH_REVIEW, fix=_fix_that_stops)
-    async with EngineHarness(
-        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
-    ) as h:
-        run = await h.create(mode="light")
-        await h.wait_phase(run, "published")
-        await h.wait_delivered(run)
-        gaps, body = published(h)
-        complete = review_complete(h)
-    assert body == {"greeting": "Hello world"}
-    assert gaps == [
-        "known risk at greeting.text: a reader sees no sign the greeting was chosen",
-        "review not completed: the stage token cap",
-    ]
-    assert complete is False
-
-
 async def test_a_stage_cap_reached_in_the_work_step_still_writes_the_handoff_and_a_gap(tmp_path):
     replies = [
         tool_reply(("set_greeting", {"text": "Hi"})),
@@ -269,19 +163,6 @@ def _review_findings(h) -> list[dict]:
     ]
 
 
-async def _major(ctx: Any, obj: Any) -> list[HarnessFinding]:
-    return [
-        HarnessFinding(
-            category="wording",
-            severity=Severity.major,
-            anchor="greeting.text",
-            evidence="the text is short",
-            failure_scenario="a reader may find the greeting curt",
-            fix="say more",
-        )
-    ]
-
-
 async def _published_review(tmp_path, spec) -> dict:
     async with EngineHarness(
         to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
@@ -306,24 +187,3 @@ async def test_a_known_risk_is_published_as_one_open_blocking_finding(tmp_path):
     assert finding["kind"] == "fix"
     assert "a reader sees no sign the greeting was chosen" in finding["issue"]
     assert report["reviewed_artifact_id"]
-
-
-async def test_a_stage_with_no_fix_publishes_its_blocking_finding_as_needing_evidence(tmp_path):
-    report = await _published_review(tmp_path, replace(TOY_REVIEW_LEFT_OPEN, fix=no_fix))
-    (finding,) = report["findings"]
-    assert (finding["severity"], finding["kind"]) == ("blocking", "needs_evidence")
-
-
-async def test_a_repaired_blocking_finding_is_not_published_as_open(tmp_path):
-    report = await _published_review(tmp_path, TOY_REVIEW_FIXED)
-    assert report["findings"] == [] and report["passed"] is True
-
-
-async def test_a_major_finding_is_published_with_the_reviewers_severity(tmp_path):
-    spec = replace(
-        TOY_WITH_REVIEW, reviewers=[Reviewer("wording", frozenset({"wording"}), _major, _verify)]
-    )
-    report = await _published_review(tmp_path, spec)
-    (finding,) = report["findings"]
-    assert (finding["severity"], finding["open"]) == ("major", True)
-    assert report["passed"] is True

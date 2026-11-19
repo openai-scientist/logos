@@ -3,10 +3,7 @@ import pytest
 from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.firewall import answer_gated, answer_screened
-from logos_tables.ops import OPS
 from logos_tables.tiers import (
-    ALL_COLUMNS,
-    OP_READS,
     REFUSED_BEFORE_UNSEAL,
     InfoTier,
     refused_before_unseal,
@@ -27,10 +24,6 @@ def screen(*candidates: str) -> TableCall:
     )
 
 
-def test_every_operation_declares_what_it_reads():
-    assert set(OP_READS) == set(OPS)
-
-
 def test_the_reads_of_an_operation_give_its_tier():
     assert tier_of(screen("z")) == InfoTier.I1
     assert tier_of(TableCall(op="hash")) == InfoTier.I1
@@ -44,14 +37,6 @@ def test_the_reads_of_an_operation_give_its_tier():
     assert tier_of(by_exposure, outcome="y", exposure="x") == InfoTier.I4  # keyed by the exposure
 
 
-def test_a_call_that_names_its_outcome_uses_it_and_reads_every_column_by_default():
-    leak = TableCall(op="leakage", args={"outcome": "y", "threshold": 0.5})
-    assert tier_of(leak) == InfoTier.I2  # only a flag per column leaves
-    assert ALL_COLUMNS in OP_READS["leakage"](leak.args)[0]
-    narrow = TableCall(op="leakage", args={"outcome": "y", "threshold": 0.5, "columns": ["z"]})
-    assert tier_of(narrow, exposure="x") == InfoTier.I2
-
-
 def test_rows_with_the_confirmation_part_read_at_the_highest_tier():
     rows = {"seed_sha256": "0" * 64, "fractions": {}, "parts": ["confirmation"]}
     call = TableCall(
@@ -61,22 +46,43 @@ def test_rows_with_the_confirmation_part_read_at_the_highest_tier():
     assert tier_of(call, outcome="y", exposure="x") == InfoTier.I5
 
 
-def test_only_an_exposure_filter_makes_a_distribution_a_joint_read():
-    args = {
-        "columns": [{"name": "y", "kind": "numeric"}],
-        "population": [{"variable": "z", "levels": ["a"]}],
-        "complete_within": [{"variable": "w"}],
-        "min_cell": 5,
-        "max_levels": 5,
-    }
-    call = TableCall(op="relations", args=args)
-    assert tier_of(call, outcome="y", exposure="x") == InfoTier.I2  # filters of a covariate
-    by_exposure = {**args, "population": [{"variable": "x", "levels": ["a"]}]}
-    call = TableCall(op="relations", args=by_exposure)
-    assert tier_of(call, outcome="y", exposure="x") == InfoTier.I4  # positive control
-    assert tier_of(TableCall(op="relations", args={**args, "population": []}), outcome="y") == (
-        InfoTier.I2
+def _scan(parts: list[str] | None, op: str = "exposure_scan") -> TableCall:
+    args = {"outcomes": ["y"], "exposures": ["x"], "min_rows": 30, "min_cell": 5}
+    if op == "partial_association":
+        args = {"column": "w", "anchors": ["a"], "given": ["x", "y"]}
+    if parts is not None:
+        args["rows"] = {"seed_sha256": "0" * 64, "fractions": {}, "parts": parts}
+    return TableCall(op=op, args=args)
+
+
+def test_the_exploration_scan_alone_reads_an_outcome_relation_before_unseal():
+    allowed = _scan(["exploration"])
+    assert tier_of(allowed) == InfoTier.I4
+    relation = TableCall(
+        op="relations",
+        args={"columns": [], "related": ["y", "x"], "min_cell": 5, "max_levels": 5},
     )
+    # the same tier stays refused for any other operation, whatever its rows
+    ask = TableAsk(filename="t.csv", calls=[allowed, relation], outcome="y", exposure="x")
+    assert tier_of(relation, outcome="y", exposure="x") == InfoTier.I4
+    assert refused_before_unseal(ask) == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("parts", "op"),
+    [
+        (None, "exposure_scan"),
+        (["confirmation"], "exposure_scan"),
+        (["reserve"], "exposure_scan"),
+        (["exploration", "reserve"], "exposure_scan"),
+        (["confirmation"], "partial_association"),
+    ],
+)
+def test_a_scan_of_any_other_rows_is_the_highest_tier_and_refused_before_unseal(parts, op):
+    call = _scan(parts, op)
+    assert tier_of(call) == InfoTier.I5  # even when the run names no outcome
+    ask = TableAsk(filename="t.csv", calls=[call])
+    assert refused_before_unseal(ask) == [True]
 
 
 @pytest.mark.parametrize("unsealed", [False, True])

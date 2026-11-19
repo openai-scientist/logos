@@ -538,22 +538,97 @@ class NextStudy(_Open):
     power: NextStudyPower
 
 
+ExplanationKind = Literal[
+    "mechanism", "confounding", "measurement_error", "chance", "reverse_causation", "selection"
+]
+
+
 class Explanation(_Open):
     """One competing explanation of a result and the test that tells it from the others. ``refs``
     name the records of the run that support the explanation: a flag, a limit of the grade, an
-    exploration card, a robustness fork or a result."""
+    exploration card, a robustness fork or a result. ``support`` and ``against`` say what in the
+    run speaks for and against it; a reading lists its live explanations strongest first."""
 
-    kind: Literal[
-        "mechanism", "confounding", "measurement_error", "chance", "reverse_causation", "selection"
-    ]
+    kind: ExplanationKind
     statement: str = Field(min_length=1)
     test: str = Field(min_length=1)
     refs: list[str] = Field(min_length=1)
+    support: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class Alternative(_Open):
+    """What the result means if one answer to an assumption holds, with the specification that
+    shows it."""
+
+    case: str = Field(min_length=1)
+    reading: str = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
+
+
+class Assumption(_Open):
+    """An assumption the conclusion rests on: wrong, it changes the conclusion. ``made_by`` is who
+    made it (``no_one``: nobody stated it); ``settles`` is the observation or the researcher's
+    answer that would decide it."""
+
+    assumption: str = Field(min_length=1)
+    made_by: Literal["researcher", "code", "agent", "no_one"]
+    alternatives: list[Alternative] = Field(min_length=2)
+    settles: str = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
+
+
+class RuledOut(_Open):
+    """An explanation the records of the run rule out, with the record that does."""
+
+    kind: ExplanationKind
+    why: str = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
+
+
+class ReadingPart(_Open):
+    text: str = Field(min_length=1)
+    refs: list[str] = Field(min_length=1)
+
+
+class ChangePart(ReadingPart):
+    """What observation would change the conclusion, and the next study with the data it needs."""
+
+    next_study: str = Field(min_length=1)
+
+
+class NotPublished(_Open):
+    """A part of a reading that failed code's checks after the repairs, and why."""
+
+    part: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class QuotedFact(_Open):
+    """The value behind a mark ``{{key}}`` that a published text quotes."""
+
+    key: str = Field(min_length=1)
+    value: str | float | int | bool | None
+    unit: str = ""
+    source: str = ""
 
 
 class ResultReading(_Open):
+    """A model's scientific reading of one main result. Each part is checked on its own: one that
+    fails is in ``not_published``, one the model had nothing for is in ``left_out`` with its
+    reason."""
+
     hypothesis_id: str = Field(min_length=1)
     explanations: list[Explanation]
+    rests_on: list[Assumption] = Field(default_factory=list, exclude_if=lambda value: not value)
+    ruled_out: list[RuledOut] = Field(default_factory=list, exclude_if=lambda value: not value)
+    size: ReadingPart | None = Field(default=None, exclude_if=lambda value: value is None)
+    against_known: ReadingPart | None = Field(default=None, exclude_if=lambda value: value is None)
+    would_change: ChangePart | None = Field(default=None, exclude_if=lambda value: value is None)
+    left_out: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    not_published: list[NotPublished] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class PremortemMark(_Open):
@@ -567,13 +642,15 @@ class PremortemMark(_Open):
 
 
 class Interpretation(_Open):
-    """The competing explanations of each main result, written by one model call and checked by
+    """A model's reading of each main result, written in one call and checked part by part by
     code. No verdict, grade or next step reads it. ``findings`` holds each check the final answer
     still failed."""
 
     readings: list[ResultReading]
     premortem: list[PremortemMark] = Field(default_factory=list)
     findings: list[str] = Field(default_factory=list)
+    #: The value of each mark the published text quotes, so a reader resolves it without the story.
+    facts: list[QuotedFact] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Results(_Open):

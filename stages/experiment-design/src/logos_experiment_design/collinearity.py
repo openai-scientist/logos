@@ -16,9 +16,10 @@ from typing import Any
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, add_signal
+from logos_tables.collinearity import VIF_CAP
 
-from logos_experiment_design import covariates, releases
-from logos_experiment_design.workspace import limits_of, mapping, put
+from logos_experiment_design import adjustment, covariates, releases
+from logos_experiment_design.workspace import limits_of, mapping, put, variables_of
 
 CHECK = "collinearity"
 RECORDS = "collinearity"
@@ -101,6 +102,61 @@ def prelude_collinearity(ctx: RunContext, ws: Workspace) -> None:
         if record["flagged"]:
             _signal(ctx, ws, h["id"], record)
     put(ws, RECORDS, records, Actor.code)
+
+
+def prelude_exposure_copies(ctx: RunContext, ws: Workspace) -> None:
+    """Find, for each exposure, the dictionary columns that are a copy of it: one ``collinearity``
+    call of the exposure with each column alone, over the rows before the lock. A factor at
+    ``VIF_CAP`` means one of the two is a linear function of the other (the number of a coded
+    text column, the text of a number). Kept under ``adjustment.EXPOSURE_COPIES``; every
+    adjustment set, a comparison included, leaves such a column out. An outcome, a key and a date
+    are never asked; a column the call skips (one value, too many levels) is listed as unchecked.
+    A check that cannot run leaves a note and drops nothing."""
+    outcomes = {name for h in ws.get("hypotheses") or [] for name in h["outcome"]}
+    exposures = sorted(
+        {h["exposure"][0] for h in ws.get("hypotheses") or [] if len(h["exposure"]) == 1}
+    )
+    asked: dict[tuple[str, str], str] = {}
+    calls: dict[str, dict[str, Any]] = {}
+    for exposure in exposures:
+        for name, row in variables_of(ws).items():
+            if (
+                name == exposure
+                or name in outcomes
+                or row.get("role") == "key"
+                or row.get("type") == "date"
+            ):
+                continue
+            args = collinearity_args(ws, exposure, [name])
+            asked[(exposure, name)] = releases.sha256_of(args)
+            calls.setdefault(asked[(exposure, name)], args)
+    answers: dict[str, dict[str, Any]] = {}
+    failure: str | None = None
+    if calls:
+        try:
+            _, results = releases.ask(ctx, ws, list(calls.values()), op=CHECK)
+            answers = dict(zip(calls, results, strict=True))
+        except StepError as exc:
+            failure = str(exc)
+    records: dict[str, Any] = {}
+    for exposure in exposures:
+        record: dict[str, Any] = {"columns": [], "unchecked": {}, "failed": failure}
+        for (owner, name), sha in asked.items():
+            answer = answers.get(sha)
+            if owner != exposure or answer is None:
+                continue
+            if "error" in answer:
+                record["unchecked"][name] = f"the data host answered: {answer['error']}"
+                continue
+            found = answer[CHECK]
+            if any(item["vif"] >= VIF_CAP for item in found["vif"]):
+                record["columns"].append(name)
+            skipped = {item["column"]: item["reason"] for item in found["skipped"]}
+            of_exposure = f"exposure_{skipped[exposure]}" if exposure in skipped else None
+            if why := skipped.get(name) or of_exposure or found.get("reason"):
+                record["unchecked"][name] = why
+        records[exposure] = record
+    put(ws, adjustment.EXPOSURE_COPIES, records, Actor.code)
 
 
 def plan_entry(ws: Workspace, hid: str) -> dict[str, Any]:

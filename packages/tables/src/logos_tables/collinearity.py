@@ -8,7 +8,8 @@ answers for each column ``1 / (1 - R squared)`` of the regression of that column
 and an intercept. A categorical column enters as the dummies of every level but the first, and its
 factor is the largest of its dummies. A column that is an exact copy of a combination of the
 others has no finite factor; the answer holds ``VIF_CAP`` for it, so the number stays finite.
-Only column names, factors and row counts leave."""
+Only column names, factors and row counts leave. Given the ``outcomes`` of a sealed analysis, a set
+that names one of them answers ``OUTCOME_JOINT`` and nothing is computed."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from logos_tables.blind_review import OUTCOME_JOINT
 from logos_tables.relations import (
     DECIMALS,
     UNKNOWN_COLUMN,
@@ -43,6 +45,8 @@ class CollinearityArgs(BaseModel):
     min_cell: int = Field(ge=1)  # complete rows the factors need, at least
     max_levels: int = Field(ge=2)  # most levels of a categorical column
     rows: Rows | None = None  # absent: every row of the table
+    # the outcomes of a sealed analysis: none may be in the set, so the factors stay blind to them
+    outcomes: list[str] = []
 
 
 def _cells(frame: pd.DataFrame, column: Column) -> pd.Series:
@@ -80,6 +84,8 @@ def collinearity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     the whole set when the complete rows are fewer than ``min_cell`` or than the columns need."""
     a = CollinearityArgs.model_validate(args)
     columns = [a.exposure, *a.covariates]
+    if {c.name for c in columns} & set(a.outcomes):
+        return {"error": OUTCOME_JOINT}
     if not {c.name for c in columns} <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
     rows = _part_rows(frame, a.rows)

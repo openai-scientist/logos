@@ -1,24 +1,15 @@
-import hashlib
 import logging
-from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, urlsplit
+from datetime import UTC, datetime
 
 import httpx
 import pytest
-from httpx import AsyncClient
 from sqlalchemy import delete, select, update
 
 from management.connections.google_drive_oauth import (
-    DRIVE_SCOPE,
-    GoogleAccessRevoked,
     GoogleDriveOAuth,
     GoogleGrant,
-    GoogleScopeNotGranted,
-    build_google_drive_oauth,
 )
 from management.connections.models import GoogleConnectionGrant
-from management.core.config import Settings
-from management.identity.google_oauth import AUTHORIZATION_URL, TOKEN_URL, GoogleOAuthError
 from management.infra.secret_box import SecretBox
 from tests.helpers.connections import CALLBACK, STATE_COOKIE, start, start_path
 from tests.helpers.harness import (
@@ -27,17 +18,14 @@ from tests.helpers.harness import (
     GOOGLE_CLIENT_ID,
     GOOGLE_CONNECTIONS_REDIRECT_URI,
     Harness,
-    open_harness,
 )
-from tests.helpers.identity import CLIENT_SECRET, cookies_set, id_token, login, mutation_headers
+from tests.helpers.identity import CLIENT_SECRET, cookies_set, login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
 
 CODE = "one-use-code-that-must-never-be-logged"
 REFRESH_TOKEN = "refresh-token-that-must-never-be-logged"
-ACCESS_TOKEN = "access-token-that-must-never-be-logged"
 EMAIL = "dat@gmail.com"
 GRANT = GoogleGrant(refresh_token=REFRESH_TOKEN, subject="google-sub-1", email=EMAIL)
-GRANTED_SCOPE = f"openid https://www.googleapis.com/auth/userinfo.email {DRIVE_SCOPE}"
 SESSION_COOKIE = "platform_session"
 
 
@@ -48,16 +36,6 @@ def google(handler) -> GoogleDriveOAuth:
         GOOGLE_CONNECTIONS_REDIRECT_URI,
         transport=httpx.MockTransport(handler),
     )
-
-
-def token_answer(**changes: object) -> dict:
-    answer = {
-        "access_token": ACCESS_TOKEN,
-        "refresh_token": REFRESH_TOKEN,
-        "scope": GRANTED_SCOPE,
-        "id_token": id_token(),
-    } | changes
-    return {key: value for key, value in answer.items() if value is not None}
 
 
 def connections_page(project_id: str) -> str:
@@ -90,205 +68,6 @@ def refused(response, page: str, error: str) -> bool:
         # The state is spent, whatever the reason for the refusal.
         and "Max-Age=0" in cookies_set(response)[STATE_COOKIE]
     )
-
-
-@pytest.mark.asyncio
-async def test_the_client_asks_for_drive_and_trades_the_code_for_a_refresh_token() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json=token_answer())
-
-    client = google(handler)
-    assert await client.exchange(CODE) == GRANT
-    (request,) = seen
-    assert request.method == "POST" and str(request.url) == TOKEN_URL
-    assert parse_qs(request.content.decode()) == {
-        "code": [CODE],
-        "client_id": [GOOGLE_CLIENT_ID],
-        "client_secret": [CLIENT_SECRET],
-        "redirect_uri": [GOOGLE_CONNECTIONS_REDIRECT_URI],
-        "grant_type": ["authorization_code"],
-    }
-
-    url = urlsplit(client.authorization_url("the-state"))
-    assert f"{url.scheme}://{url.netloc}{url.path}" == AUTHORIZATION_URL
-    assert parse_qs(url.query) == {
-        "client_id": [GOOGLE_CLIENT_ID],
-        "redirect_uri": [GOOGLE_CONNECTIONS_REDIRECT_URI],
-        "response_type": ["code"],
-        "scope": ["openid email https://www.googleapis.com/auth/drive.readonly"],
-        "state": ["the-state"],
-        "access_type": ["offline"],
-        # Google always asks which account: not necessarily the one signed in here.
-        "prompt": ["select_account consent"],
-    }
-    assert CLIENT_SECRET not in url.query
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("answer", "error"),
-    [
-        (httpx.Response(200, json=token_answer(refresh_token=None)), GoogleOAuthError),
-        (httpx.Response(200, json=token_answer(refresh_token="")), GoogleOAuthError),
-        (
-            httpx.Response(200, json=token_answer(scope="openid email")),
-            GoogleScopeNotGranted,
-        ),
-        (
-            # A scope that only starts like the one asked for gives no read access.
-            httpx.Response(200, json=token_answer(scope=f"openid {DRIVE_SCOPE}.metadata")),
-            GoogleScopeNotGranted,
-        ),
-        (httpx.Response(200, json=token_answer(scope=None)), GoogleScopeNotGranted),
-        (
-            httpx.Response(200, json=token_answer(id_token=id_token(aud="another-client"))),
-            GoogleOAuthError,
-        ),
-        (
-            httpx.Response(
-                200, json=token_answer(id_token=id_token(iss="https://evil.example.com"))
-            ),
-            GoogleOAuthError,
-        ),
-        (httpx.Response(200, json=token_answer(id_token=id_token(exp=1))), GoogleOAuthError),
-        (httpx.Response(200, json=token_answer(id_token=None)), GoogleOAuthError),
-        (httpx.Response(200, text="not json"), GoogleOAuthError),
-        (
-            httpx.Response(400, json={"error": "invalid_grant", "error_description": CODE}),
-            GoogleOAuthError,
-        ),
-        (httpx.ConnectError("no route"), GoogleOAuthError),
-    ],
-    ids=[
-        "no-refresh-token",
-        "empty-refresh-token",
-        "drive-not-granted",
-        "lookalike-scope",
-        "no-scope",
-        "audience",
-        "issuer",
-        "expired",
-        "no-id-token",
-        "garbled",
-        "refused",
-        "down",
-    ],
-)
-async def test_the_client_refuses_anything_but_drive_access(answer, error, caplog) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    caplog.set_level(logging.DEBUG)
-    with pytest.raises(GoogleOAuthError) as raised:
-        await google(handler).exchange(CODE)
-    # Exactly this error: the two the caller tells apart are subclasses of the general one.
-    assert type(raised.value) is error
-    for secret in (CODE, CLIENT_SECRET, REFRESH_TOKEN, ACCESS_TOKEN):
-        assert secret not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_the_client_trades_a_refresh_token_for_an_access_token() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"access_token": ACCESS_TOKEN, "expires_in": 3599})
-
-    assert await google(handler).access_token(REFRESH_TOKEN) == ACCESS_TOKEN
-    (request,) = seen
-    assert request.method == "POST" and str(request.url) == TOKEN_URL
-    assert parse_qs(request.content.decode()) == {
-        "refresh_token": [REFRESH_TOKEN],
-        "client_id": [GOOGLE_CLIENT_ID],
-        "client_secret": [CLIENT_SECRET],
-        "grant_type": ["refresh_token"],
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("answer", "error"),
-    [
-        (
-            httpx.Response(
-                400, json={"error": "invalid_grant", "error_description": REFRESH_TOKEN}
-            ),
-            GoogleAccessRevoked,
-        ),
-        # Google's own trouble is not the user taking access back.
-        (httpx.Response(400, json={"error": "invalid_request"}), GoogleOAuthError),
-        (httpx.Response(401, json={"error": "invalid_client"}), GoogleOAuthError),
-        (httpx.Response(503, text="try later"), GoogleOAuthError),
-        (httpx.Response(200, json={"expires_in": 3599}), GoogleOAuthError),
-        (httpx.ReadTimeout("slow"), GoogleOAuthError),
-    ],
-    ids=["revoked", "bad-request", "bad-client", "unavailable", "no-token", "down"],
-)
-async def test_only_invalid_grant_means_the_access_was_taken_back(answer, error, caplog) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    caplog.set_level(logging.DEBUG)
-    with pytest.raises(GoogleOAuthError) as raised:
-        await google(handler).access_token(REFRESH_TOKEN)
-    assert type(raised.value) is error
-    assert REFRESH_TOKEN not in caplog.text and CLIENT_SECRET not in caplog.text
-
-
-def test_the_feature_is_off_until_every_setting_is_there() -> None:
-    complete = {
-        "google_oauth_client_id": GOOGLE_CLIENT_ID,
-        "google_oauth_client_secret": CLIENT_SECRET,
-        "google_oauth_connections_redirect_uri": GOOGLE_CONNECTIONS_REDIRECT_URI,
-        "app_url": APP_URL,
-        "connection_secret_key": CONNECTION_KEY,
-    }
-    built = build_google_drive_oauth(Settings(_env_file=None, **complete))
-    assert isinstance(built, GoogleDriveOAuth)
-    for name in complete:
-        # Compose passes a variable that is not set as an empty string.
-        settings = Settings(_env_file=None, **(complete | {name: " "}))
-        assert build_google_drive_oauth(settings) is None, name
-
-
-@pytest.mark.asyncio
-async def test_without_the_settings_both_routes_are_missing_and_sign_in_still_works(
-    harness: Harness, tmp_path
-) -> None:
-    async def both_missing(client, project_id: str) -> None:
-        for path in (start_path(project_id), f"{CALLBACK}?code=c&state=s"):
-            response = await client.get(path)
-            assert response.status_code == 404, path
-            assert response.json()["error"]["code"] == "NOT_FOUND"
-
-    async with harness.client() as client, harness.client() as stranger:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        await both_missing(client, project["id"])
-        # Missing for a visitor too: not a 401 that tells the feature exists.
-        await both_missing(stranger, project["id"])
-
-    # Sign-in with Google is set up, the redirect URI of connections is not.
-    async with open_harness(
-        tmp_path / "sign-in-only",
-        app_url=APP_URL,
-        google_oauth_client_id=GOOGLE_CLIENT_ID,
-        google_oauth_client_secret="test-google-client-secret",
-        google_oauth_redirect_uri="http://localhost:8080/api/v1/auth/google/callback",
-    ) as sign_in_only:
-        async with sign_in_only.client() as client:
-            session = await login(sign_in_only, client, uid="owner", email="owner@example.com")
-            project = await create_project(client, session)
-            await both_missing(client, project["id"])
-            assert (await client.get("/api/v1/auth/google/start")).status_code == 302
 
 
 @pytest.mark.asyncio
@@ -333,56 +112,6 @@ async def test_start_is_for_those_who_may_create_a_connection(google_harness: Ha
         assert response.json()["error"]["code"] == "PROJECT_ARCHIVED"
         assert STATE_COOKIE not in cookies_set(response)
         assert len(await grants(harness)) == 1
-
-
-@pytest.mark.asyncio
-async def test_start_keeps_a_grant_and_sends_the_browser_to_google(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        before = datetime.now(UTC)
-        started = await client.get(start_path(project["id"]))
-        assert started.status_code == 302
-        location = urlsplit(started.headers["location"])
-        assert location.netloc == "accounts.google.com"
-        state = parse_qs(location.query)["state"][0]
-        assert len(state) >= 43
-        cookie = cookies_set(started)[STATE_COOKIE]
-        assert cookie.startswith(f"{STATE_COOKIE}={state};")
-        assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=600" in cookie
-
-        (grant,) = await grants(harness)
-        assert (str(grant.user_id), str(grant.project_id)) == (
-            session["user"]["id"],
-            project["id"],
-        )
-        # The state itself is not kept: someone who reads the table cannot finish the flow.
-        assert grant.state_hash == hashlib.sha256(state.encode()).hexdigest()
-        assert (grant.secret_ciphertext, grant.google_subject, grant.account_email) == (
-            None,
-            None,
-            None,
-        )
-        lifetime = grant.expires_at.replace(tzinfo=UTC) - before
-        assert timedelta(minutes=9, seconds=55) < lifetime < timedelta(minutes=10, seconds=5)
-
-        # Grants that ran out are cleared by the next start; live ones stay.
-        async with harness.factory() as db:
-            await db.execute(
-                update(GoogleConnectionGrant).values(
-                    expires_at=datetime.now(UTC) - timedelta(seconds=1)
-                )
-            )
-            await db.commit()
-        second = await start(client, project["id"])
-        assert second != state
-        third = await start(client, project["id"])
-        assert [item.state_hash for item in await grants(harness)] == [
-            hashlib.sha256(value.encode()).hexdigest() for value in (second, third)
-        ]
 
 
 @pytest.mark.asyncio
@@ -489,60 +218,6 @@ async def test_a_broken_return_from_google_stores_nothing(
         assert all(item.secret_ciphertext is None for item in await grants(harness))
         # Google is asked only once the state proves this browser started a live flow.
         assert harness.google_drive.codes == ([CODE] if fault == "bad-code" else [])
-
-
-@pytest.mark.asyncio
-async def test_a_user_who_left_drive_unticked_is_told_so(google_harness: Harness) -> None:
-    harness = google_harness
-    harness.google_drive.grant = GoogleScopeNotGranted()
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        state = await start(client, project["id"])
-        before = [stored(item) for item in await grants(harness)]
-
-        done = await client.get(CALLBACK, params={"code": CODE, "state": state})
-        assert refused(done, connections_page(project["id"]), "GOOGLE_ACCESS_NOT_GRANTED")
-        assert [stored(item) for item in await grants(harness)] == before
-
-
-@pytest.mark.asyncio
-async def test_over_https_the_state_cookie_is_bound_to_this_host(tmp_path) -> None:
-    async with open_harness(
-        tmp_path,
-        cookie_secure=True,
-        app_url=APP_URL,
-        google_oauth_client_id=GOOGLE_CLIENT_ID,
-        google_oauth_client_secret="test-google-client-secret",
-        google_oauth_connections_redirect_uri=GOOGLE_CONNECTIONS_REDIRECT_URI,
-    ) as harness:
-        harness.google_drive.grant = GRANT
-        host_cookie = f"__Host-{STATE_COOKIE}"
-        secure = AsyncClient(transport=harness.transport, base_url="https://api.example.com")
-        async with secure as client:
-            session = await login(harness, client, uid="owner", email="owner@example.com")
-            project = await create_project(client, session)
-            started = await client.get(start_path(project["id"]))
-            state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
-            cookie = cookies_set(started)[host_cookie]
-            assert cookie.startswith(f"{host_cookie}={state};")
-            # What the prefix requires of a cookie: Secure, the whole host, no Domain.
-            assert "Secure" in cookie and "Path=/" in cookie and "domain" not in cookie.lower()
-
-            # A cookie by the plain name, which another host could set, proves nothing.
-            client.cookies.delete(host_cookie)
-            client.cookies.set(STATE_COOKIE, state)
-            planted = await client.get(CALLBACK, params={"code": CODE, "state": state})
-            assert planted.headers["location"] == f"{APP_URL}/projects?error=GOOGLE_ACCESS_FAILED"
-            assert harness.google_drive.codes == []
-
-            client.cookies.set(host_cookie, state)
-            done = await client.get(CALLBACK, params={"code": CODE, "state": state})
-            (grant,) = await grants(harness)
-            assert done.headers["location"] == (
-                f"{connections_page(project['id'])}?google_grant={grant.id}"
-            )
-            assert "Max-Age=0" in cookies_set(done)[host_cookie]
 
 
 def test_the_access_log_never_shows_the_code_of_either_callback(

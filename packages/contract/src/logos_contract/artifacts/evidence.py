@@ -10,12 +10,11 @@ from pydantic import Field
 from logos_contract.base import EVIDENCE_RECORDS, ContractModel
 from logos_contract.jobs import DiagnosticResult, NegativeControl
 
-from .execution import Flag, Verdict
+from .execution import ClaimAssessment, ExecutionStatus, Flag, Verdict
 from .experiment_design import AnalysisFamily
 
 __all__ = [
     "CERTAINTY",
-    "CERTAINTY_OF_GRADE",
     "EVIDENCE_RECORDS",
     "Attempt",
     "EvidenceRecord",
@@ -25,6 +24,7 @@ __all__ = [
     "Suggestion",
     "claim_id",
     "claim_key",
+    "pair_key",
     "claim_scope",
 ]
 
@@ -32,9 +32,11 @@ Grade = Literal["A", "B", "C", "D"]
 #: The certainty of evidence in the four words of GRADE, from the most to the least certain. Every
 #: stage that rates certainty uses these words.
 CERTAINTY = ("high", "moderate", "low", "very_low")
-#: The certainty word of each grade letter of a result.
-CERTAINTY_OF_GRADE: dict[str, str] = {"A": "high", "B": "moderate", "C": "low", "D": "very_low"}
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
+
+
+def _key_side(names: list[str]) -> str:
+    return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
 
 
 def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
@@ -43,11 +45,14 @@ def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
     Names are lower-cased with single spaces, sorted and joined by ``+``; the direction has no
     spaces and ``≠`` reads ``!=``. Code builds every key with this function, so two claims match
     when their keys are equal."""
+    direction = "".join(direction.split()).replace("≠", "!=")
+    return f"{_key_side(exposure)}|{_key_side(outcome)}|{direction}"
 
-    def side(names: list[str]) -> str:
-        return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
 
-    return f"{side(exposure)}|{side(outcome)}|{''.join(direction.split()).replace('≠', '!=')}"
+def pair_key(exposure: list[str], outcome: list[str]) -> str:
+    """The key of the columns a hypothesis reads: ``exposure|outcome``, with names written as in
+    ``claim_key``. It has no direction: two claims on the same columns are one look at the data."""
+    return f"{_key_side(exposure)}|{_key_side(outcome)}"
 
 
 def claim_scope(
@@ -145,7 +150,10 @@ class EvidenceRecord(ContractModel):
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2", "verdict/3"] = "verdict/2"
+    # under ``verdict/5`` a failed requirement of an earlier stage sets the step that can meet it
+    # (collect data, revise the plan or replicate) in place of replicate for every kind, and a
+    # result whose scales disagree about the margin (``scales_disagree``) revises the plan
+    rule_id: Literal["verdict/2", "verdict/3", "verdict/4", "verdict/5"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
@@ -154,12 +162,30 @@ class EvidenceRecord(ContractModel):
     bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
-    grade_rule: Literal["grade/1", "grade/2", "grade/3"] = "grade/1"
+    # under ``grade/4`` observational data is a note that costs no point, and only a program that
+    # is not a main program loses the exploratory point; under ``grade/5`` a comparison set costs
+    # a point only when its interval places the effect elsewhere against the margin; under
+    # ``grade/6`` so does the scale the researcher stated a converted margin in
+    # (``scales_disagree``); under ``grade/7`` no weakness costs a point: the letter is read from
+    # the computation and whether any limit bears on the claim (``grade_reasons`` lists them)
+    grade_rule: Literal[
+        "grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6", "grade/7"
+    ] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str
     snapshot_sha256: str
     runner_version: str | None = None
+    # Layer 1 of a main program, fork or validation record (see ``artifacts.execution``); none on
+    # a candidate's record and on a record of an earlier version
+    execution_status: ExecutionStatus | None = None
+    # Layer 3 of the claim of a main program's record; none on any other record
+    assessment: ClaimAssessment | None = None
+    # Whether the independent second computation of the estimate from the raw file agreed with
+    # the first (equal), gave another number (differs) or could not be run (unproven, with the
+    # reason); none on any record but a main program's, and on a record of an earlier version
+    second_path: Literal["equal", "differs", "unproven"] | None = None
+    second_path_reason: str | None = None
 
 
 class Attempt(ContractModel):

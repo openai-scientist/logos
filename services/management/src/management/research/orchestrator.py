@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from logos_contract import (
     CONTRACT_VERSION,
@@ -34,12 +34,16 @@ from logos_contract import (
     paths,
 )
 from logos_contract.artifacts import (
+    ANSWER_KEPT,
     BLIND_END_ACCEPTED_PARAM,
+    PRIOR_CONFIRMATIONS_PARAM,
     InfoTier,
+    KeptAnswer,
     Signal,
     SignalKind,
     SignalRefs,
     SignalSeverity,
+    signal_id,
 )
 from sqlalchemy import func, or_, select, update
 
@@ -78,7 +82,16 @@ from management.research.healing import (
     after_stage_failed,
     aware,
 )
-from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
+from management.research.jobs.earlier_results import earlier_results
+from management.research.jobs.prior_confirmations import (
+    DATASET_ENGINE_KEY,
+    prior_confirmations,
+)
+from management.research.jobs.prior_unseals import (
+    HYPOTHESIS_ENGINE_KEY,
+    LABELLED_ENGINES,
+    prior_unseals,
+)
 from management.research.jobs.stage_models import stage_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
@@ -119,8 +132,11 @@ from management.research.project_budget import (
     platform_over_token_limit,
 )
 from management.research.project_record import (
+    QUESTION_KEYS,
     gate_question,
     record_decision,
+    record_kept_answer,
+    record_premises,
     record_stage_tests,
 )
 from management.research.reviews import validate_gate_action
@@ -465,8 +481,11 @@ async def start_stage(
     queued = queued and await _engine_is_full(db, stage.engine, pending_row)
     if queued:
         # The engine runs all it may: the row waits PENDING, and the sweep starts it in the order
-        # of creation once a slot opens (`start_scheduled_stages`).
+        # of creation once a slot opens (`start_scheduled_stages`). The sweep starts the stages
+        # of running runs only, and a run whose earlier stage was just accepted is still awaiting
+        # review: the run waits for a slot, not for a person.
         start_after = datetime.now(UTC)
+        run.status = "running"
         if pending_row is not None:
             waiting = {k: v for k, v in (pending_row.config_snapshot or {}).items()}
             waiting.pop(AWAITS_CHARTER, None)
@@ -506,6 +525,20 @@ async def start_stage(
     if stage.engine in LABELLED_ENGINES:
         inputs = inputs.model_copy(
             update={"prior_unseals": await prior_unseals(db, app_state, run)}
+        )
+    if stage.engine == HYPOTHESIS_ENGINE_KEY:
+        # the stage that chooses what to study reads what the owner's earlier runs found
+        inputs = inputs.model_copy(
+            update={
+                "prior_unseals": await prior_unseals(db, app_state, run),
+                "earlier_results": await earlier_results(db, app_state, run),
+            }
+        )
+    if stage.engine == DATASET_ENGINE_KEY and (
+        earlier := await prior_confirmations(db, app_state, run)
+    ):
+        inputs = inputs.model_copy(
+            update={"params": {**inputs.params, PRIOR_CONFIRMATIONS_PARAM: earlier}}
         )
     pi = pi_active(app_state, run)
     if pi:
@@ -599,7 +632,8 @@ async def start_stage(
         await db.commit()
         return row
     inputs = without_views(inputs)
-    views = await build_project_views(db, app_state, run)
+    # a manuscript run sees the project as the run it writes up does: that run is not another run
+    views = await build_project_views(db, app_state, await package_source(db, run) or run)
     if views is not None:
         stored = await store_project_views(db, app_state, run, row, views)
         ref = artifact_ref(app_state, stage.engine, stored, primary=False)
@@ -788,6 +822,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     elif event.type == "run.cancelled":
         transition(stage_run, "cancel")
         stage_run.phase = event.phase
+    elif event.type == f"{stage_run.engine_key}.{ANSWER_KEPT}":
+        try:  # the project record: what the researcher's answer settled, kept as it is given
+            async with db.begin_nested():
+                await record_kept_answer(
+                    db, run, stage_run, KeptAnswer.model_validate(event.payload)
+                )
+        except Exception:
+            logger.exception("kept answer of stage run %s failed", stage_run.id)
     await sync_run_status(db, run, stage=stage_run)
     if old_status != stage_run.status:
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
@@ -798,6 +840,11 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 await record_stage_tests(db, app_state, run, stage_run)
         except Exception:
             logger.exception("project tests of stage run %s failed", stage_run.id)
+        try:  # what the researcher settled on the file, for the later runs on it
+            async with db.begin_nested():
+                await record_premises(db, app_state, run, stage_run)
+        except Exception:
+            logger.exception("premises of stage run %s failed", stage_run.id)
     if (
         changed
         and stage_run.status == "COMPLETED"
@@ -833,15 +880,18 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     ):
         await db.flush()
         return after_commit  # the Platform repairs it: nobody is asked
+    if changed and stage_run.status == "COMPLETED" and app_state is not None:
+        # every completion, with or without the PI: a stage the next one cannot start from is
+        # said so now, not when someone tries to accept it
+        missing = await missing_next_input(db, app_state, run, stage_run)
+        if missing is not None:
+            await _end_on_missing_input(db, run, stage_run, missing)
+            await db.flush()
+            return after_commit
     if app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
-            missing = await missing_next_input(db, app_state, run, stage_run)
-            if missing is not None:
-                await _end_on_missing_input(db, run, stage_run, missing)
-                await db.flush()
-                return after_commit
             await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             config = stage_config(app_state, run, stage_run.stage_key)
             if authority_for(run, "stage_outcome", config) == "researcher":
@@ -1113,6 +1163,182 @@ async def accept_stage(
     return row
 
 
+#: `artifact_metadata.origin` of a file a manuscript run copied from its source run's package.
+PACKAGE_ORIGIN = "research_package"
+#: The stage whose acceptance completes the research package.
+PACKAGE_STAGE = "execution"
+
+
+async def _copy_input(db, app_state, run, source_artifact, metadata, primary) -> RunArtifact:
+    """Store a copy of `source_artifact` as an input artifact of `run` (no stage made it);
+    `primary` marks the first stage's primary input."""
+    store = app_state.file_store
+    key = f"runs/{run.id}/inputs/{uuid4().hex}/{source_artifact.filename}"
+    stored = await store.put(key, store.open(source_artifact.storage_key))
+    if stored.sha256 != source_artifact.sha256:
+        await store.delete(key)
+        raise APIError(
+            409, "ARTIFACT_CONFLICT", "A file of the research package changed while it was copied"
+        )
+    copy = RunArtifact(
+        run_id=run.id,
+        stage_run_id=None,
+        schema_id=source_artifact.schema_id,
+        version=source_artifact.version,
+        is_primary=primary,
+        artifact_metadata=metadata | {"source_artifact_id": str(source_artifact.id)},
+        kind=source_artifact.kind,
+        filename=source_artifact.filename,
+        content_type=source_artifact.content_type,
+        storage_key=key,
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+    )
+    db.add(copy)
+    return copy
+
+
+async def package_source(db, run) -> ResearchRun | None:
+    """The run whose research package a manuscript run was started from; None for another run."""
+    inputs = await db.scalars(
+        select(RunArtifact).where(RunArtifact.run_id == run.id, RunArtifact.stage_run_id.is_(None))
+    )
+    source_id = next(
+        (
+            meta["source_run_id"]
+            for a in inputs
+            if (meta := a.artifact_metadata or {}).get("origin") == PACKAGE_ORIGIN
+        ),
+        None,
+    )
+    return await db.get(ResearchRun, UUID(source_id)) if source_id else None
+
+
+async def start_manuscript_run(
+    db, app_state, *, project, source, user_id, package_hash, token_budget
+) -> ResearchRun:
+    """Start a run of the manuscript pipeline from the research package of the completed run
+    `source`, whose `package_hash` the caller checked under the project lock.
+
+    The first stage gets what it gets in a pipeline that goes on from Execution: the Execution
+    primary and the other artifacts of the run its engine accepts, the decision that accepted
+    Execution, the run's case and its seal. The artifacts are copies stored under the new run, so
+    the source run never changes and the manuscript keeps the files it was started from; each copy
+    records the source run, the artifact it copies and the package hash."""
+    settings = app_state.settings
+    pipeline = settings.pipelines.get(settings.manuscript_pipeline)
+    if not pipeline:
+        raise APIError(422, "PIPELINE_NOT_FOUND", "No manuscript pipeline is configured")
+    if source.status != "completed":
+        raise APIError(409, "RUN_NOT_COMPLETED", "Only a completed run can have a manuscript")
+    ensure_writable_project(project)
+    if await db.scalar(
+        select(ResearchRun.id).where(ResearchRun.project_id == project.id, active_run_filter())
+    ):
+        raise APIError(409, "RUN_ACTIVE", "Wait for the run in progress to finish first")
+    for config in pipeline:
+        caps = await engine_capabilities(app_state, config.engine)
+        if config.stage_key not in caps.stage_keys:
+            raise APIError(
+                409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
+            )
+    first = pipeline[0]
+    caps = await engine_capabilities(app_state, first.engine)
+    execution = await db.scalar(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == source.id,
+            StageRun.stage_key == PACKAGE_STAGE,
+            StageRun.status == "ACCEPTED",
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    primary_id = (
+        (execution.config_snapshot or {}).get("published_artifact_id") if execution else None
+    )
+    primary = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
+    if primary is None:
+        raise APIError(
+            404, "NOT_FOUND", "The research package is not there: Execution is not accepted"
+        )
+    extra = await _extra_input_refs(db, app_state, source, execution, primary, first)
+    originals = [primary] + [
+        found for ref in extra if (found := await db.get(RunArtifact, UUID(ref.artifact_id)))
+    ]
+    await require_stage_inputs(
+        db,
+        app_state,
+        caps,
+        first.stage_key,
+        [artifact_ref(app_state, first.engine, a, primary=a is primary) for a in originals],
+        also=await _read_from_this_stage(app_state, execution.engine_key, caps),
+    )
+    accepted = await db.scalar(
+        select(StageDecision)
+        .where(
+            StageDecision.stage_run_id == execution.id,
+            StageDecision.action == "accept",
+            StageDecision.status == "applied",
+        )
+        .order_by(StageDecision.decided_at.desc())
+        .limit(1)
+    )
+    run = ResearchRun(
+        project_id=project.id,
+        created_by_user_id=user_id,
+        research_case=dict(source.research_case),
+        status="running",
+        pipeline_key=settings.manuscript_pipeline,
+        interaction_mode=source.interaction_mode,
+        iteration=1,
+        token_budget=token_budget,
+        started_at=datetime.now(UTC),
+        review_mode=source.review_mode,
+        charter_status=source.charter_status,
+    )
+    db.add(run)
+    await db.flush()
+    origin = {
+        "origin": PACKAGE_ORIGIN,
+        "source_run_id": str(source.id),
+        "package_hash": package_hash,
+    }
+    copies = [await _copy_input(db, app_state, run, a, origin, a is primary) for a in originals]
+    await db.flush()
+    refs = [artifact_ref(app_state, first.engine, c, primary=c.is_primary) for c in copies]
+    payload = accepted.payload if accepted is not None else {}
+    wire, by = (
+        wire_actor(accepted.actor, accepted.decided_by_user_id)
+        if accepted is not None
+        else ("system", None)
+    )
+    inputs = Inputs(
+        artifacts=refs,
+        decisions=Decisions(
+            selection=payload.get("selection") or {},
+            note=payload.get("note"),
+            actor=wire,
+            decided_by=by,
+        ),
+    )
+    seal = await latest_seal(db, source)
+    if seal is not None:
+        inputs = with_seal(inputs, to_contract(seal))
+    record_audit(
+        db,
+        actor_user_id=user_id,
+        action="run.manuscript_started",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=project.id,
+        details={"source_run_id": str(source.id), "package_hash": package_hash},
+    )
+    await start_stage(db, app_state, run, first, inputs=inputs)
+    await refresh_project_status(db, project)
+    return run
+
+
 def _awaits_charter(row) -> bool:
     return (
         row.status == "PENDING"
@@ -1168,11 +1394,15 @@ async def find_missing_input(
     *,
     accepting: str | None = None,
     also: Sequence[str] = (),
+    why: str = "",
+    resumes: bool = False,
 ) -> MissingInput | None:
     """What keeps `stage_key` from starting: an input its engine requires that `refs` do not hold,
     or a stored file that is gone; None when it can start. `accepting` is the stage being accepted;
     without it the refs are the stored inputs of a stage that starts again (send back, rerun).
-    `also` lists more schemas the refs must hold, beyond the engine's required inputs."""
+    `also` lists more schemas the refs must hold, beyond the engine's required inputs. For the
+    stage being accepted, `why` is the cause its engine gave, and `resumes` says that a send-back
+    goes on from where it stopped."""
     store = app_state.file_store
     by_schema: dict[tuple[str, int], list[ArtifactRef]] = {}
     for ref in refs:
@@ -1183,11 +1413,18 @@ async def find_missing_input(
     ]
     missing = [s for s in needed if parse_schema_id(s) not in by_schema]
     if missing and accepting is not None:
+        cause = f" Why: {why.strip()}" if why.strip() else ""
+        todo = (
+            "Send this stage back with a note: it goes on from where it stopped, keeps the "
+            "answers already given and reads your note"
+            if resumes
+            else "Send this stage back so it can finish what is missing"
+        )
         return MissingInput(
             tuple(missing),
             f"The {stage_key} stage cannot start: this stage did not produce "
-            f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
-            "accepting it now would only stop the next stage at once.",
+            f"{', '.join(missing)}.{cause} {todo}; accepting it now would only stop the next "
+            "stage at once.",
         )
     if missing:
         return MissingInput(
@@ -1264,8 +1501,43 @@ async def _next_stage_inputs(
         [artifact_ref(app_state, next_config.engine, artifact), *extra_refs],
         accepting=stage_run.stage_key,
         also=await _read_from_this_stage(app_state, pipeline[index].engine, caps),
+        why=_handoff_cause(artifact),
+        resumes=await _revises(app_state, pipeline[index].engine),
     )
     return extra_refs, missing
+
+
+async def _revises(app_state, engine) -> bool:
+    """Whether a send-back of this engine's stage can revise it; False when it cannot be asked."""
+    try:
+        return (await engine_capabilities(app_state, engine)).revises
+    except APIError:
+        return False
+
+
+#: The `refs.object` of the stage_gap signal that says a stage ended without what the next stage
+#: needs; the stage's engine writes it with the cause, and the Platform writes it when it finds
+#: the input missing, so the ledger keeps one.
+NEXT_STAGE_INPUT = "next_stage_input"
+
+
+def _handoff_signal_id(stage_key: str) -> str:
+    return signal_id(SignalKind.stage_gap, stage_key, SignalRefs(object=NEXT_STAGE_INPUT))
+
+
+def _handoff_cause(artifact) -> str:
+    """The cause the stage's engine gave for ending without its hand-off, or empty."""
+    signals = (artifact.artifact_metadata or {}).get("signals") or []
+    return next(
+        (
+            str(s.get("detail") or "")
+            for s in signals
+            if isinstance(s, dict)
+            and s.get("kind") == SignalKind.stage_gap.value
+            and (s.get("refs") or {}).get("object") == NEXT_STAGE_INPUT
+        ),
+        "",
+    )
 
 
 async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | None:
@@ -1298,12 +1570,18 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
         layer="L2",
         severity=SignalSeverity.major,
         stage=stage_run.stage_key,
-        refs=SignalRefs(object="next_stage_input"),
+        refs=SignalRefs(object=NEXT_STAGE_INPUT),
         info_tier=InfoTier.i0,
         detail=missing.message,
     )
     metadata = dict(artifact.artifact_metadata or {})
-    metadata["signals"] = [*(metadata.get("signals") or []), signal.model_dump(mode="json")]
+    # the engine's own signal on the same object is replaced: the message holds its cause
+    kept = [
+        s
+        for s in metadata.get("signals") or []
+        if not (isinstance(s, dict) and s.get("id") == _handoff_signal_id(stage_run.stage_key))
+    ]
+    metadata["signals"] = [*kept, signal.model_dump(mode="json")]
     artifact.artifact_metadata = metadata
     words = {"missing": list(missing.schemas), "text": missing.message}
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
@@ -1508,7 +1786,9 @@ async def answer_stage_gate(
     if decision is not None:
         # The same answer again is a retry; a different one cannot reopen the gate.
         if {
-            k: v for k, v in decision.payload.items() if k not in ("consultation_id", "question")
+            k: v
+            for k, v in decision.payload.items()
+            if k not in ("consultation_id", *QUESTION_KEYS)
         } != payload:
             raise APIError(409, "GATE_NOT_OPEN", "Gate was already answered")
         if decision.actor == "user":
@@ -1718,12 +1998,16 @@ async def send_back(
     is PENDING or RUNNING; a finished run is reopened.
     `redo` starts the target again with the note as feedback. `revise` asks it to change its
     last published artifact where `findings` (objects with locator, issue, suggestion, severity,
-    category) point; without `mode`, findings mean revise and none mean redo. With `start_after`
-    the new stage row waits for the sweep (see `start_stage`).
+    category) point; without `mode`, findings mean revise and none mean redo, except a completed
+    stage sent back to itself that lacks what the next stage needs: when its engine revises, it
+    goes on from where it stopped (revise), with the missing input and its cause in the note.
+    With `start_after` the new stage row waits for the sweep (see `start_stage`).
     Returns the decision; the new stage run has it as `origin_decision_id`.
     """
     findings = list(findings)
+    chose = mode is not None or bool(findings)
     mode = mode or ("revise" if findings else "redo")
+    feedback_note = note
     run = await db.get(ResearchRun, stage_run.research_run_id)
     if stage_run.status == "ACCEPTED":
         busy = await db.scalar(
@@ -1769,6 +2053,18 @@ async def send_back(
         target_stage_key,
         Inputs.model_validate(last.config_snapshot["inputs"]).artifacts,
     )
+    if (
+        not chose
+        and caps.revises
+        and target_stage_key == stage_run.stage_key
+        and stage_run.status == "COMPLETED"
+        and (missing := await missing_next_input(db, app_state, run, stage_run)) is not None
+    ):
+        # redoing a stage that ended without its hand-off asks again what was answered and
+        # meets the same cause; going on from where it stopped keeps both
+        mode = "revise"
+        if missing.message not in (note or ""):
+            feedback_note = "\n\n".join(filter(None, [missing.message, note]))
     revision_findings: list[Finding] = []
     if mode == "redo" and findings:
         raise APIError(
@@ -1781,7 +2077,7 @@ async def send_back(
                 "REVISION_NOT_SUPPORTED",
                 f"The {target_stage_key} stage cannot be revised. Redo it instead.",
             )
-        if not findings and not (note and note.strip()):
+        if not findings and not (feedback_note and feedback_note.strip()):
             raise APIError(422, "REVISION_EMPTY", "Add a finding or a note to revise the stage")
         anchor_id = (last.config_snapshot or {}).get("published_artifact_id")
         if not last.engine_run_id or not anchor_id:
@@ -1844,7 +2140,7 @@ async def send_back(
             "feedback": [
                 PipelineFeedback(
                     source_stage_key=stage_run.stage_key,
-                    note=note,
+                    note=feedback_note,
                     artifact_ids=artifact_ids,
                     findings=revision_findings,
                 )
@@ -2705,11 +3001,15 @@ async def _engine_is_full(db, engine_key: str, row) -> bool:
     )
     if active >= limit:
         return True
+    # only a stage the sweep can start is ahead: one of a run that is not running takes no slot
     waiting = await db.execute(
-        select(StageRun.id, StageRun.created_at, StageRun.config_snapshot).where(
+        select(StageRun.id, StageRun.created_at, StageRun.config_snapshot)
+        .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+        .where(
             StageRun.engine_key == engine_key,
             StageRun.status == "PENDING",
             StageRun.engine_run_id.is_(None),
+            ResearchRun.status == "running",
         )
     )
     ahead = sum(

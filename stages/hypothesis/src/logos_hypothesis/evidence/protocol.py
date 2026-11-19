@@ -1,7 +1,10 @@
 """The review protocol: the question, the criteria and the search strings.
 
 The agent names the concepts (a label and up to two other terms each); code composes the search
-strings from them: every exposure term with every outcome term of each cell, in a fixed order.
+strings from them: every exposure term with every outcome term of each cell, in a fixed order. A
+brief adds, for each cell, the shortest term of each concept with each of ``AIMS`` (the confounding,
+the mechanism and the size of the effect), so its one round finds what the design needs of the
+pair.
 
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
 only a locked version. An edit after screening is an amendment, and every version stays in the
@@ -10,10 +13,12 @@ new sources or search strings keep the screening done so far."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import Finish, RunInterrupted, Tool, run_call_blocking
+from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -24,10 +29,15 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import snapshot_view
 from logos_hypothesis.evidence.models import Concept, Peco, Protocol
+
+logger = logging.getLogger(__name__)
 
 DRAFT_PROTOCOL = ActionType(name="hypothesis.draft_protocol", group=ActionGroup.object_drafting)
 ACCEPT_PROTOCOL = "hypothesis.accept_protocol"
+#: What the one call for the first protocol answered, before the action pipeline writes it.
+PROTOCOL_DRAFT = "protocol_draft"
 
 
 def names_cell(query: str, exposure: Concept, outcome: Concept) -> bool:
@@ -82,6 +92,44 @@ def compose_queries(
     return queries
 
 
+#: What a brief asks of each pair besides the pair itself: what the field holds as common causes,
+#: mediators and colliders, how the exposure acts, and the size of the effect, which a review of
+#: many studies reports.
+AIMS = ("confounding", "mechanism", "meta-analysis")
+
+
+def _shortest(concept: Concept) -> str:
+    """The term of a concept with the fewest words, the first on a tie: a label that describes the
+    column ("Tutoring received (approximate measure of weekly tutoring amount)") finds little, and
+    two runs that word the label differently often share a short term."""
+    return min(_terms(concept), key=lambda term: len(term.split()))
+
+
+def aimed(exposure: Concept, outcome: Concept) -> list[str]:
+    """The strings a brief adds for one cell: the shortest term of each concept with each aim, in
+    a fixed order."""
+    pair = f"{_shortest(exposure)} {_shortest(outcome)}"
+    return [f"{pair} {aim}" for aim in AIMS]
+
+
+def brief_queries(
+    exposures: list[Concept], outcomes: list[Concept], with_dataset: bool
+) -> list[str]:
+    """The search strings of a brief: those of ``compose_queries``, then for each cell the strings
+    aimed at its confounding, mechanism and size. The same concepts give the same list."""
+    cells = cells_to_search(exposures, outcomes, with_dataset) or cells_to_search(
+        exposures, outcomes, False
+    )
+    queries = compose_queries(exposures, outcomes, with_dataset)
+    seen = {q.lower() for q in queries}
+    for exposure, outcome in cells:
+        for query in aimed(exposure, outcome):
+            if query.lower() not in seen:
+                seen.add(query.lower())
+                queries.append(query)
+    return queries
+
+
 def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
     """The cells each search string was composed for, over every protocol version: the string
     in lower case -> the (exposure key, outcome key) pairs, in the order of the versions and their
@@ -93,23 +141,30 @@ def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, st
         for exposure in exposures:
             for outcome in outcomes:
                 cell = (exposure.key, outcome.key)
-                for e_term in _terms(exposure):
-                    for o_term in _terms(outcome):
-                        found = cells.setdefault(f"{e_term} {o_term}".lower(), [])
-                        if cell not in found:
-                            found.append(cell)
+                strings = [f"{e} {o}" for e in _terms(exposure) for o in _terms(outcome)]
+                for query in [*strings, *aimed(exposure, outcome)]:
+                    found = cells.setdefault(query.lower(), [])
+                    if cell not in found:
+                        found.append(cell)
     return cells
 
 
+#: The fields of the eligibility criteria that an amendment may leave out to keep them as they are.
+_KEPT_WHEN_LEFT_OUT = ("question", "peco", "inclusion", "exclusion", "year_min")
+
+
 class WriteProtocolArgs(BaseModel):
-    question: str
-    peco: Peco
+    #: The eligibility criteria (question, peco, inclusion, exclusion, year_min): the first
+    #: version states them; an amendment that leaves one out keeps the earlier version's, so the
+    #: records screened against it stay screened.
+    question: str | None = None
+    peco: Peco | None = None
     exposures: list[Concept] = Field(min_length=1)
     outcomes: list[Concept] = Field(min_length=1)
-    inclusion: list[str] = Field(min_length=1)
-    exclusion: list[str] = Field(min_length=1)
+    inclusion: list[str] | None = Field(None, min_length=1)
+    exclusion: list[str] | None = Field(None, min_length=1)
     sources: list[str] = Field(min_length=1)
-    year_min: int = 0
+    year_min: int | None = None
     amendment_reason: str = Field(
         "",
         description="Why this version differs from the one before, in a plain sentence. Required "
@@ -121,11 +176,45 @@ class NoArgs(BaseModel):
     pass
 
 
-def _snapshot_columns(snapshot: dict[str, Any]) -> set[str]:
-    return {str(row["column"]) for row in snapshot.get("dictionary") or [] if "column" in row}
+def _lost_concepts(previous: dict[str, Any], concepts: list[Concept]) -> list[str]:
+    """The concepts of the earlier version that the new one drops, or whose columns it removes."""
+    now = {c.key: set(c.columns) for c in concepts}
+    lost = []
+    for old in [*previous.get("exposures", []), *previous.get("outcomes", [])]:
+        key, columns = old["key"], old.get("columns") or []
+        if key not in now:
+            lost.append(f"{key} is gone")
+        elif missing := [c for c in columns if c not in now[key]]:
+            lost.append(f"{key} lost the columns {', '.join(missing)}")
+    return lost
+
+
+def completed(args: WriteProtocolArgs, previous: dict[str, Any] | None) -> WriteProtocolArgs:
+    """``args`` with each eligibility field it leaves out taken from ``previous``, the version
+    before; a first version keeps its gaps, which ``_refusal`` names (``year_min`` is then 0)."""
+    if previous is None:
+        return args if args.year_min is not None else args.model_copy(update={"year_min": 0})
+    kept = {name: previous.get(name) for name in _KEPT_WHEN_LEFT_OUT if getattr(args, name) is None}
+    return WriteProtocolArgs.model_validate({**args.model_dump(mode="json"), **kept})
+
+
+def _criteria_changed(previous: dict[str, Any], args: WriteProtocolArgs) -> list[str]:
+    """The eligibility fields of ``args`` that differ from ``previous``."""
+    now = args.model_dump(mode="json")
+    return [name for name in _KEPT_WHEN_LEFT_OUT if now.get(name) != previous.get(name)]
 
 
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
+    missing = [
+        name for name in ("question", "peco", "inclusion", "exclusion") if not getattr(args, name)
+    ]
+    if missing:
+        return (
+            "the first version of the protocol states the eligibility criteria: "
+            + ", ".join(missing)
+            + " are missing; an amendment may leave them out to keep them"
+        )
+    assert args.peco is not None
     empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
     if empty:
         return (
@@ -140,11 +229,26 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
             "protocol changes (what the screening showed and what the change fixes)"
         )
     concepts = [*args.exposures, *args.outcomes]
+    previous = ws.get("protocol")
+    if previous is not None and ws.get("screening"):
+        lost = _lost_concepts(previous, concepts)
+        if lost:
+            return (
+                "an amendment keeps every concept of the earlier version with its key and its "
+                "columns, because the screening, the cards and the map rest on them; add terms or "
+                "a new concept instead. Dropped or changed: " + "; ".join(lost)
+            )
     keys = [c.key for c in concepts]
     repeated = sorted({k for k in keys if keys.count(k) > 1})
     if repeated:
         return "concept keys must be unique across exposures and outcomes; repeated: " + ", ".join(
             repeated
+        )
+    columns = [column for c in concepts for column in dict.fromkeys(c.columns)]
+    if twice := sorted({column for column in columns if columns.count(column) > 1}):
+        return (
+            "a column belongs to at most one concept, so that a gap reads one pair of columns; "
+            "these are in several: " + ", ".join(twice)
         )
     snapshot = ws.get("snapshot")
     if snapshot is None:
@@ -155,7 +259,7 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
                 + ", ".join(with_columns)
             )
     else:
-        known = _snapshot_columns(snapshot)
+        known = set(snapshot_view.dictionary(snapshot))
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
@@ -166,14 +270,70 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
     return None
 
 
+def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
+    """One model call for the first version of the protocol, stored as a draft for
+    ``protocol_call`` to write. It changes nothing once a draft or a protocol exists, so a resumed
+    run makes no second call. A call that fails or is refused leaves no draft, and the protocol
+    item gets its agent task."""
+    if ws.get(PROTOCOL_DRAFT) is not None or ws.get("protocol") is not None:
+        return
+
+    def check(answer: WriteProtocolArgs, trace: Trace) -> list[str]:
+        reason = _refusal(ws, ctx, answer)
+        return [reason] if reason else []
+
+    snapshot = ws.get("snapshot")
+    task = {
+        "instruction": "Write the first version of the review protocol. Call finish with the "
+        "arguments of write_protocol, and leave amendment_reason empty.",
+        "question": ws.get("question"),
+        "student_claim": ws.get("student_claim"),
+        "snapshot": snapshot_view.agent_view(ws, snapshot) if snapshot is not None else None,
+        "sources": list(ctx.settings.literature_sources),
+    }
+    try:
+        result = run_call_blocking(
+            ctx,
+            "draft-protocol",
+            role="stage",
+            system=system,
+            task=task,
+            finish=Finish(WriteProtocolArgs, check),
+            repairs=1,
+        )
+    except RunInterrupted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the protocol item stays red and its agent task follows
+        logger.warning("the one call for the protocol failed: %r", exc)
+        return
+    if result.output is not None:
+        ws.put(PROTOCOL_DRAFT, result.output.model_dump(mode="json"), Actor.agent)
+
+
+def protocol_call(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The next call of the first protocol, once the one model call has answered: write what it
+    answered, then lock that version. A later version is an amendment, which an agent locks."""
+    draft = ws.get(PROTOCOL_DRAFT)
+    protocol = ws.get("protocol")
+    if draft is None:
+        return None
+    if protocol is None:
+        return "write_protocol", WriteProtocolArgs.model_validate(draft)
+    if protocol["version"] == 1 and not protocol.get("locked"):
+        return "lock_protocol", NoArgs()
+    return None
+
+
 def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     ws = current_workspace()
+    previous = ws.get("protocol")
+    args = completed(args, previous)
     reason = _refusal(ws, ctx, args)
     if reason:
         return {"error": reason}
-    previous = ws.get("protocol")
     version = (previous["version"] if previous else 0) + 1
-    queries = compose_queries(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    compose = brief_queries if ctx.settings.review_depth == "brief" else compose_queries
+    queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
     protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
     result: dict[str, Any] = {
@@ -182,10 +342,16 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
         "locked": False,
         "search_strings": queries,
     }
-    if ws.get("screening"):
+    if screened := ws.get("screening"):
+        changed = _criteria_changed(previous or {}, args)
         result["note"] = (
-            "an amendment: lock it, then screen the new records; a change of the eligibility "
-            "criteria screens every record again"
+            f"an amendment that changes the eligibility criteria ({', '.join(changed)}): once it "
+            f"is locked, the {len(screened)} screened records are screened again, and their "
+            "cards wait for that screening; leave these fields out to keep the criteria and the "
+            "screening"
+            if changed
+            else "an amendment that keeps the eligibility criteria: lock it, then screen the new "
+            "records; the records screened so far stay screened"
         )
     return result
 
@@ -213,10 +379,15 @@ def protocol_tools() -> list[HarnessTool]:
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
         "concepts (a label, up to two other terms, and dataset columns when a dataset is given), "
-        "inclusion and exclusion criteria and sources. Code composes the search strings from the "
+        "inclusion and exclusion criteria and sources. The screeners apply the criteria as "
+        "written: a study design the inclusion criteria do not name is excluded, so name every "
+        "design whose result bears on the relation (a trial of the exposure is evidence about "
+        "it even when the table at hand is observational). "
+        "Code composes the search strings from the "
         "labels and terms of the concepts and returns them. After screening it is an amendment: "
+        "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "
-        "the eligibility criteria screens every record again.",
+        "the eligibility criteria (even a reworded phrase) screens every record again.",
         WriteProtocolArgs,
         _write_protocol,
         mutates=True,
@@ -229,3 +400,26 @@ def protocol_tools() -> list[HarnessTool]:
         mutates=True,
     )
     return [HarnessTool(write, DRAFT_PROTOCOL.name), HarnessTool(lock, ACCEPT_PROTOCOL)]
+
+
+#: The workspace object of the selection; it exists only once the select action ran, that is
+#: once the researcher approved it (or its level let it run without a question).
+SELECTED_SET = "selected_set"
+#: The refusal of a protocol edit after the selection, with what to do instead.
+FROZEN = (
+    "the researcher approved the selection of hypotheses, so the protocol it rests on is frozen: "
+    "a new version or a new lock would leave the screening, the cards and the evidence map that "
+    "the set relies on stale. Leave an unmet review item as a gap of the review (call "
+    "cannot_repair on it); to study a column that is in no concept, propose a hypothesis with "
+    "basis question or theory, which needs no cell of the map"
+)
+
+
+def frozen_after_selection(action: ActionType, args: dict[str, Any]) -> str | None:
+    """Refuse a new protocol version and a new lock once a selection is stored. A protocol edit
+    can change the eligibility criteria, which screens every record again and drops the cards of
+    records it no longer includes, and can rename the cells that the selection's not-studied
+    targets name: either way the approved set would rest on evidence that is gone."""
+    if action.name not in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL):
+        return None
+    return FROZEN if current_workspace().get(SELECTED_SET) is not None else None

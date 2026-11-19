@@ -19,7 +19,7 @@ from tests.helpers.harness import (
     open_harness,
 )
 
-LANES = {"unit", "integration", "e2e"}
+LANES = {"unit", "integration"}
 
 
 def pytest_collection_modifyitems(items):

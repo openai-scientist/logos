@@ -2,6 +2,7 @@
 action, in plain sentences a beginner can follow."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ class Checkpoint:
     risk: str  # what can go wrong
     idea: str = ""  # the established idea behind the decision, with its source; optional
     otherwise: str = ""  # what follows when the researcher does not approve; optional
+    header: str = ""  # a topic label of at most 12 characters; set, the question has the full frame
 
 
 def _value(value: Any) -> str:
@@ -94,22 +96,24 @@ def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str
     return f"{text}\nRisk: {checkpoint.risk}"
 
 
-# What marks text written for the code, not for the researcher: a name with an underscore (a tool,
-# an item, a field), an identifier with a hash, a Greek letter or an equation, and the words of
-# the repair loop.
+# What marks text written for the code, not for the researcher: an identifier with a hash, a Greek
+# letter or an equation, a call, and the words of the repair loop. A name with an underscore is
+# the code's only when the harness knows it (a tool, an item, an action): the columns of a table
+# are often named that way too ("job_sat"), and so are words of the data ("survey items").
 _INTERNAL = re.compile(
-    r"\w*_\w*|\b[a-z]{1,4}-[0-9a-f]{8,}\b|[\u0370-\u03ff=]|\w+\(\)"
-    r"|\b(?:tasks?|repair(?:s|ed|ing)?|contract|workspace|items?|schema|validator|guard)\b",
+    r"\b[a-z]{1,4}-[0-9a-f]{8,}\b|[\u0370-\u03ff=]|\w+\(\)"
+    r"|\b(?:repair(?:s|ed|ing)?|workspace|validator)\b",
     re.IGNORECASE,
 )
+_NAME = re.compile(r"\w+")
 
 
-def plain_note(text: str, limit: int = NOTE_LIMIT) -> str | None:
+def plain_note(text: str, limit: int = NOTE_LIMIT, internal: Collection[str] = ()) -> str | None:
     """Words the agent wrote, fit to show the researcher behind a prefix that names the agent as
     the speaker: one line, cut at a word. ``None`` when the text holds a word of the code (see
-    ``_INTERNAL``) or is empty; such a note stays in the log only."""
+    ``_INTERNAL``), a name of ``internal``, or is empty; such a note stays in the log only."""
     line = " ".join(text.split())
-    if not line or _INTERNAL.search(line):
+    if not line or _INTERNAL.search(line) or not set(internal).isdisjoint(_NAME.findall(line)):
         return None
     if len(line) <= limit:
         return line

@@ -54,6 +54,7 @@ ENGINE = (
     ),
     Rule("A source that failed has no finding", "evidence.search:check_search_log"),
     Rule("A source that answers HTTP 429 is an external gap", "evidence.search:failed_sources"),
+    Rule("Code asks only the sources the protocol names", "evidence.search:_to_ask"),
     Rule("A round whose queries all ran before is refused.", "evidence.search:_run_search"),
     Rule(
         "once such a call is ready (the protocol is locked, a round has run, the cards are "
@@ -71,8 +72,8 @@ ENGINE = (
     Rule(
         (
             "A cell with no study is a true_gap only when at least two sources returned hits "
-            "for it, no page of them was full (hits at the limit) and no card without an effect "
-            "exists"
+            "for it, no page of them was full (hits at the limit), every record they returned "
+            "was screened and no card without an effect exists"
         ),
         "evidence.evidence_map:contribution_type",
     ),
@@ -111,20 +112,40 @@ ENGINE = (
         "evidence.search:build_prisma",
     ),
     Rule("the stopping rule reads only the screened records", "evidence.search:check_stopping"),
+    Rule(
+        "Past either limit code records a rule still unmet as a gap of the review and gives no "
+        "task to repair it",
+        "engine:_stopping",
+    ),
+    Rule(
+        "Once the researcher approved a selection of hypotheses, code refuses write_protocol and "
+        "lock_protocol",
+        "evidence.protocol:frozen_after_selection",
+    ),
     Rule("Do not ask to screen a record left out", "evidence.screening:_screen"),
+    Rule(
+        "A claim's exposure and outcome columns are columns of its two concepts",
+        "hypotheses:_outside_concept",
+    ),
     Rule(
         "Each quote is copied from the abstract and each number is in its quote.",
         "evidence.cards:card_problems",
     ),
+    Rule("column belongs to at most one concept.", "evidence.protocol:_refusal"),
     Rule("appraise every card.", "evidence.appraisal:check_appraisal"),
     Rule("Counts, gaps and testability come from code", "evidence.evidence_map:build_map"),
+    Rule("give outcome_sides", "evidence.evidence_map:_side_problem"),
     Rule(
         "A cell whose appraised cards are all high risk is never read as a replication",
         "evidence.evidence_map:contribution_type",
     ),
     Rule(
-        "code sets a certainty floor for each cell",
-        "evidence.evidence_map:certainty_floor",
+        "code sets a certainty ceiling for each cell",
+        "evidence.evidence_map:certainty_ceiling",
+    ),
+    Rule(
+        'Nor does an effect that the concept check judged "different"',
+        "evidence.evidence_map:placed_effects",
     ),
     Rule(
         "on a cell of the evidence map, cites only cards in that cell; off the map, only stored "
@@ -132,15 +153,15 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
+        "gap: it sits on a chosen gap cell and cites at least one card of that cell",
+        "hypotheses:basis_problems",
+    ),
+    Rule(
         "question: an exposure column the question_map names as an exposure, an outcome column "
         "it names as an outcome, or a column the researcher typed about the selection",
         "hypotheses:basis_problems",
     ),
-    Rule(
-        "theory: a mechanism sentence, and a falsification text that names an exposure column "
-        "and an outcome column of the hypothesis",
-        "hypotheses:basis_problems",
-    ),
+    Rule("theory: a mechanism sentence", "hypotheses:basis_problems"),
     Rule(
         "A question or theory hypothesis may name a pair that is not a cell of the map",
         "hypotheses:_draft",
@@ -163,12 +184,11 @@ ENGINE = (
         "hypotheses:check_hypotheses",
     ),
     Rule(
-        "names at least one confounder, and every confounder cites cards that exist",
-        "hypotheses:hypothesis_problems",
-    ),
-    Rule(
-        'A claim_type "causal" is an effect under stated assumptions',
-        "hypotheses:hypothesis_problems",
+        "each third column it names cites cards of its cell (off the map, stored cards) or names "
+        "in column a column of the dictionary outside the claim whose role is covariate or "
+        "other; code refuses any other. None is required: the rivals always hold the cause no "
+        "column measures",
+        "hypotheses:_confounder_problems",
     ),
     Rule(
         "has a draft estimand with population, exposure contrast, outcome and summary measure,"
@@ -176,8 +196,8 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
-        "has a falsification with a text and a zone of two values (an open end is null) and a unit",
-        "hypotheses:hypothesis_problems",
+        "gets its falsification from code, from the prediction and the columns",
+        "falsification:falsification",
     ),
     Rule(
         "lists exposure and outcome columns of the dictionary, and its cell is testable with the "
@@ -189,25 +209,43 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
-        "an exposure column is not a key, not measured after the outcome, not the outcome itself "
-        "and not a covariate; code refuses it",
+        "an exposure column is not a key, not the outcome itself, not a covariate and not a column "
+        "that a confirmed tier of the timeline puts after the outcome; code refuses it",
         "column_logic:refusals",
+    ),
+    Rule(
+        "proposed again, such a claim is kept and a selection may hold it",
+        "hypotheses:_column_risks",
     ),
     Rule(
         "are sent back once; proposed again they are kept and the researcher sees the risk",
         "hypotheses:_column_risks",
     ),
     Rule(
+        "written on the hypothesis as a risk for the researcher and is not sent back",
+        "hypotheses:_column_risks",
+    ),
+    Rule(
+        "An amendment keeps every concept of the earlier version with its key and its columns; "
+        "code refuses one that drops a concept, renames its key or removes a column",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
         "needs amendment_reason, the reason the protocol changes; code refuses it without one",
         "evidence.protocol:_refusal",
     ),
     Rule(
-        "propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs",
-        "hypotheses:check_hypotheses",
+        "the item stays red and names the chosen gaps that hold none",
+        "hypotheses:unanswered_gaps",
+    ),
+    Rule("code refuses a second claim on the same column pair", "hypotheses:_draft"),
+    Rule(
+        "always for an outcome the researcher approved even when no concept lists it",
+        "hypotheses:unread_outcomes",
     ),
     Rule(
-        "selection holds at least hypotheses_min distinct pairs",
-        "hypotheses:_set_problems",
+        "hold no more hypotheses than a selection needs, every one stays and code selects them",
+        "hypotheses:selection_call",
     ),
     Rule(
         "select_set with at least two known hypotheses that make distinct claims",
@@ -222,6 +260,12 @@ ENGINE = (
         "student_claim:student_hypothesis",
     ),
     Rule(
+        "lists each pair that clears the false discovery rate as a candidate",
+        "exploration:candidates",
+    ),
+    Rule("with scan_rank set to its rank", "exploration:candidate_trace"),
+    Rule("you cannot give basis data any other way", "hypotheses:trace_problems"),
+    Rule(
         "A hypothesis with basis gap sits on a cell of the chosen gaps; code refuses it on any "
         "other cell",
         "gaps:outside_refusal",
@@ -231,7 +275,7 @@ ENGINE = (
         "gaps:outside_refusal",
     ),
     Rule(
-        "sentences 1 and 2 cite a stored card or record id",
+        "code checks that neither is empty and neither holds a number",
         "gaps:anatomy_problems",
     ),
     Rule(
@@ -243,60 +287,16 @@ ENGINE = (
         "hypotheses:known_gaps",
     ),
     Rule(
-        "Each target without a hypothesis goes in not_studied with a short reason",
+        "Code lists each target without a hypothesis as not studied",
+        "hypotheses:_with_not_proposed",
+    ),
+    Rule(
+        "Code refuses an entry that is no target, that a selected hypothesis studies",
         "coverage:problems",
     ),
     Rule(
         "you may not remove a column from the list",
         "hypotheses:listing_of",
-    ),
-    Rule(
-        "names up to 12 missing ones",
-        "coverage:problems",
-    ),
-)
-
-CARDS = (
-    Rule(
-        "population, setting, design and sample_size each have a value and a quote.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "A quote is copied from the abstract word for word.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "value, ci_low and ci_high are numbers that appear in that effect's quote.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "use no other key.",
-        "evidence.cards:card_problems",
-    ),
-    Rule(
-        "value is the effect itself, never a sample size, a year or a p-value.",
-        "evidence.cards:_reported_numbers",
-    ),
-    Rule(
-        "ci_low is not above ci_high, and value lies between them.",
-        "evidence.cards:_interval_and_sign_problems",
-    ),
-    Rule(
-        "the sign of value matches the direction and the words of the quote.",
-        "evidence.cards:_interval_and_sign_problems",
-    ),
-)
-
-APPRAISAL = (
-    Rule(
-        "The appraisals have exactly the card_ids of the task",
-        "evidence.appraisal:_id_problems",
-    ),
-    Rule("design is one of", "evidence.models:Appraisal"),
-    Rule("risk_of_bias is low, some_concerns or high.", "evidence.models:Appraisal"),
-    Rule(
-        "population_match is true only when the study's population is the review population",
-        "content",
     ),
 )
 
@@ -310,29 +310,6 @@ SCREENING = (
         "evidence.screening:_problems",
     ),
     Rule("When include is true, reason must be null.", "evidence.screening:_problems"),
-)
-
-SUPPORT = (
-    Rule(
-        "The judgments have exactly the ids of the task",
-        "evidence.support:_problems",
-    ),
-    Rule("verdict is supports, partial or no.", "evidence.support:_Judgment"),
-    Rule("of at most", "evidence.support:_Judgment"),
-)
-
-PRIOR_ART = (
-    Rule("quote is a passage of at least four words", "hypotheses:_prior_art"),
-    Rule("copied word for word from that paper's abstract", "hypotheses:_prior_art"),
-    Rule("paper_id is the id of one paper of the task", "hypotheses:_prior_art"),
-)
-
-GAP_ANATOMY = (
-    Rule("a list of exactly six strings", "gaps:anatomy_problems"),
-    Rule("Both must cite the id of a stored card or search record", "gaps:anatomy_problems"),
-    Rule("name only columns of the data card of the task", "gaps:anatomy_problems"),
-    Rule("Use the words positive, negative and null.", "gaps:anatomy_problems"),
-    Rule("Every tag cites a card.", "gaps:tag_problems"),
 )
 
 # Levels. The Cochrane rapid review guidance (Garritty 2024) words every item as a
@@ -368,6 +345,10 @@ _ROBINSON = "Framework to identify research gaps from systematic reviews (Robins
 _ROBINSON_SOURCE = "https://doi.org/10.1016/j.jclinepi.2011.06.009"
 _PECO = "PECO framework (Morgan 2018), adapted"
 _PECO_SOURCE = "https://pmc.ncbi.nlm.nih.gov/articles/PMC6908441/"
+_PLATT = "Strong inference (Platt 1964), adapted"
+_PLATT_SOURCE = "https://doi.org/10.1126/science.146.3642.347"
+_GELMAN_CARLIN = "Design calculations: type S and type M errors (Gelman and Carlin 2014), adapted"
+_GELMAN_CARLIN_SOURCE = "https://doi.org/10.1177/1745691614551642"
 
 METHOD_CARDS = (
     # Garritty 2024 recommendations 1, 2 and 3.3, and "allow for changes to the protocol".
@@ -836,7 +817,7 @@ METHOD_CARDS = (
         roadmap="question_and_causal_model",
         consumers=(
             "logos_hypothesis.handoff:cards_with_support",
-            "logos_hypothesis.gaps:known_ids",
+            "logos_hypothesis.gap_choice:_task",
         ),
     ),
     # Garritty 2024 recommendations 14 to 16 and the text before recommendation 14.
@@ -991,11 +972,11 @@ METHOD_CARDS = (
         (
             Requirement(
                 "Identify each gap with the studies behind it and say why the evidence falls "
-                "short: the sentences on what is known and why the gap exists cite a stored card "
-                "or record.",
+                "short: code writes the sentences on what is known and why the gap exists from "
+                "the stored cards of the gap.",
                 "should",
                 "check",
-                "gaps:anatomy_problems",
+                "gaps:built_sentences",
             ),
             Requirement(
                 "Prioritise the gaps with the knowledge user.",
@@ -1029,6 +1010,64 @@ METHOD_CARDS = (
             "logos_hypothesis.handoff:build_hypothesis_set",
         ),
     ),
+    # Platt 1964, strong inference: devise alternative hypotheses, devise the experiment that
+    # excludes some of them, carry it out.
+    MethodCard(
+        "selected_set",
+        _PLATT,
+        _PLATT_SOURCE,
+        (
+            Requirement(
+                "Devise alternative hypotheses for each hypothesis.",
+                "must",
+                "check",
+                "evidence.rivals:entry_problems",
+            ),
+            Requirement(
+                "Devise the observation that would exclude one or more of them.",
+                "must",
+                "check",
+                "evidence.rivals:distinguish",
+            ),
+            Requirement(
+                "Carry out that observation to get a clean result.",
+                "should",
+                "different",
+                "the check runs on the exploration rows only and is logged as a scan; the "
+                "confirmation rows decide in the execution stage, and this stage names no rival "
+                "as right",
+            ),
+        ),
+        roadmap="identifiability",
+        consumers=(
+            "wire:hypothesis.set/v1.hypotheses",
+            "logos_hypothesis.review:reviewed",
+        ),
+    ),
+    # Gelman and Carlin 2014: design calculations from an effect size taken from outside the data.
+    MethodCard(
+        "selected_set",
+        _GELMAN_CARLIN,
+        _GELMAN_CARLIN_SOURCE,
+        (
+            Requirement(
+                "Compute the power, the chance of the wrong sign and the exaggeration of a "
+                "significant estimate at a plausible effect.",
+                "should",
+                "check",
+                "evidence.stakes:sign_and_size_errors",
+            ),
+            Requirement(
+                "Take the plausible effect from outside the data, never from the noisy estimate "
+                "the test will read.",
+                "must",
+                "check",
+                "evidence.stakes:stakes",
+            ),
+        ),
+        roadmap="statistical_estimand",
+        consumers=("wire:hypothesis.set/v1.hypotheses",),
+    ),
 )
 
 
@@ -1039,22 +1078,24 @@ BOUNDARIES = (
     Boundary("id", "derive", "handoff:build_hypothesis_set"),
     Boundary("version", "derive", "handoff:build_hypothesis_set"),
     Boundary("pinned", "derive", "handoff:_pinned"),
-    # The agent picks the ids and the primary one. Code requires at least two known hypotheses
-    # with distinct claims, as many distinct exposure-outcome pairs as the floor asks (capped by
-    # the pool), and a primary among them; it does not rank them. The Skeptic reads
+    # The agent picks the ids and the primary one, unless the pool holds no more hypotheses than
+    # a selection needs: then code selects them all. Code requires at least two known hypotheses
+    # with distinct claims (capped by the pool) and a primary among them; it adds none to reach a
+    # count and does not rank them. The Skeptic reads
     # the candidates before the set is selected.
     Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
-    # Code lists the targets and refuses a selection that leaves one unaccounted; the reason is the
-    # agent's free text and no code tests the words.
+    # Code lists the targets and gives a fixed sentence to one the agent left out; a reason the
+    # agent wrote is free text, and no code tests the words.
     Boundary("not_studied", "check", "coverage:problems"),
     # Free text. Only the Skeptic reads it; no code tests the words.
     Boundary("hypotheses.statement", "judge", "the Skeptic: overclaim"),
     # The id is given by code when the hypothesis is stored and travels to the next stage.
     Boundary("hypotheses.id", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.claim_key", "derive", "hypotheses:record_hypothesis"),
-    # A closed set. A causal claim must name a confounder, but nothing tests that the cards
-    # support a causal reading; the Skeptic looks for causal words on an association.
+    Boundary("hypotheses.pair_key", "derive", "hypotheses:record_hypothesis"),
+    # A closed set. Nothing tests that the cards support a causal reading; the Skeptic looks for
+    # causal words on an association.
     Boundary("hypotheses.claim_type", "bound", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.claim_type", "judge", "the Skeptic: overclaim"),
     # The primary is chosen by the agent from the selected ids.
@@ -1076,23 +1117,26 @@ BOUNDARIES = (
     # The shape of a construct (fit is a closed set, unmeasured exactly without a variable) is
     # enforced by the model of the proposal. The variable is not checked against the dictionary.
     Boundary("hypotheses.constructs", "bound", "hypotheses:ProposeArgs"),
-    # Each confounder must cite existing cards; that those cards report it is not tested. The
-    # Skeptic looks for a confounder the cards name and the hypothesis leaves out.
+    # Code copies the construct of each concept (its column and its fit) and the population rows
+    # of the question map into the hand-off; no model writes either.
+    Boundary("hypotheses.construct_fit", "derive", "handoff:_entry"),
+    Boundary("hypotheses.population", "derive", "handoff:population_of"),
+    # Each confounder cites cards of its cell or names a covariate column, and code writes which;
+    # that those cards report it is not tested. The Skeptic looks for a confounder the cards name
+    # and the hypothesis leaves out.
     Boundary("hypotheses.confounders", "check", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.confounders", "judge", "the Skeptic: confounding"),
-    # Only effects of the cited cards whose quote the claim check answered supports; None when
-    # none did or the check did not run.
+    # Only effects of the cited cards whose quote the claim check answered supports and that do
+    # not name another exposure column; None when none did or the check did not run.
     Boundary("hypotheses.prior_effect_range", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.prior_art_summary", "derive", "handoff:prior_art_summary"),
     # Counted by code over every card of the cell when the set is built; the agent writes none of
-    # it, and a card's direction is the one its effects carry.
+    # it, and a card's direction is the one its effects carry on the good side of the outcome.
     Boundary("hypotheses.literature_summary", "derive", "handoff:_entry"),
-    # Never set: the entry keeps the default.
-    Boundary("hypotheses.sesoi_suggestion", "derive", "handoff:_entry"),
-    # Text, the unit and a two-value zone must be present. The Skeptic looks for a zone that no
-    # result could fall outside of.
-    Boundary("hypotheses.falsification", "bound", "hypotheses:hypothesis_problems"),
-    Boundary("hypotheses.falsification", "judge", "the Skeptic: testability"),
+    # From the published range of the cited cards that support the claim, or a recorded limitation.
+    Boundary("hypotheses.sesoi_suggestion", "derive", "falsification:sesoi_suggestion"),
+    # Written by code from the prediction, the columns and the smallest effect of interest.
+    Boundary("hypotheses.falsification", "derive", "falsification:falsification"),
     # Code derives it from the gaps of the map cell, and it is search_limited when the claim check
     # answered no for every cited effect. A prior-art paper found by a model makes
     # it a replication only when its quote is in that paper's abstract; it is a label only.
@@ -1105,11 +1149,18 @@ BOUNDARIES = (
     # Code builds the trail from the cell and the cards of the proposal; the cards must be in
     # that cell.
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
-    # Never set: the entry keeps the default.
-    Boundary("hypotheses.draft_power", "derive", "handoff:_entry"),
-    # A closed set chosen by the agent. Code checks it: gap sits on a chosen gap, question reads a
-    # column the question names, theory states a mechanism and names its columns in the
-    # falsification.
+    # Written by code from the scan a proposal names by its rank; a tool call cannot set it.
+    Boundary("hypotheses.exploration", "derive", "handoff:_entry"),
+    # The rivals come from one model call: code bounds the kind to the closed list, checks every
+    # column against the dictionary and every card against the stored ones, and decides whether
+    # the table tells each apart. The Skeptic looks for a rival the cards name that is left out.
+    Boundary("hypotheses.inquiry", "check", "evidence.rivals:entry_problems"),
+    Boundary("hypotheses.inquiry", "derive", "evidence.rivals:distinguish"),
+    Boundary("hypotheses.inquiry", "judge", "the Skeptic: confounding"),
+    # The stakes are computed by code from the confirmation rows, the set's size and the cell.
+    Boundary("hypotheses.inquiry", "derive", "evidence.stakes:stakes"),
+    # A closed set chosen by the agent. Code checks it: gap sits on a chosen gap and cites a card of
+    # that cell, question reads a column the question names, theory states a mechanism.
     Boundary("hypotheses.basis", "check", "hypotheses:basis_problems"),
     # Computed by code from the cell of the map; a label only.
     Boundary("hypotheses.map_label", "derive", "hypotheses:map_label"),

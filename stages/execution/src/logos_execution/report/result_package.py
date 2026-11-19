@@ -24,15 +24,23 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
 from logos_execution import handoff
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
-from logos_execution.report.claims import data_limits, held_claim_of
+from logos_execution.report.assessment import second_path_unproven
+from logos_execution.report.claims import (
+    NOT_FILTERED,
+    data_limits,
+    every_row_words,
+    held_claim_of,
+)
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.judge import ADJUSTMENT_FLIPS, SCALES_DISAGREE
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -46,9 +54,13 @@ PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
 _SPLIT_ID = "confirmation"
 _NOT_PROVIDED = "not provided"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+#: The verdict field holding the judge's note on one result, for the flags that have one.
+_NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
 #: that settles nothing, a program with no number) is "not shown".
 _KEPT_VERDICTS = frozenset({"supported", "contradicted", "equivalent", "trivial"})
+#: The claim assessments that withhold the claim of a verdict the package keeps by name.
+_WITHHELD = frozenset({"invalid", "inconclusive"})
 _GATES = (
     ("QG01", "Objective and metric"),
     ("QG02", "Data and environment provenance"),
@@ -128,6 +140,16 @@ def _population_rule(program: Mapping[str, Any]) -> str:
             parts.extend(bounds)
     parts.append(str(program.get("missing_data") or "complete_case").replace("_", " "))
     return ", ".join(parts)
+
+
+def _spoken(said: Mapping[str, Any] | None) -> str | None:
+    """The population of the plan's ``speaks_for`` as a noun phrase (a reader writes "the study
+    population was ..."): the rows the program keeps, then how they differ from the question."""
+    if not said or not (said.get("asked") or said.get("rows")):
+        return None
+    differs = "; ".join(d["words"] for d in said.get("differs") or [])
+    rows = str(said["rows_words"])
+    return rows[0].upper() + rows[1:] + (f" ({differs})" if differs else "")
 
 
 def _outcome(hypothesis: Mapping[str, Any]) -> str:
@@ -233,7 +255,14 @@ def _specification(
                 if h.get("role") == "primary" and _label(h) == "confirmatory"
                 else "secondary",
                 "status": "planned",
-                "reason": None,
+                # the contract asks a primary hypothesis for a confirmatory analysis, so the lead
+                # of an exploratory plan is listed secondary and says why
+                "reason": (
+                    "the plan's primary hypothesis, listed secondary because it is labelled "
+                    "exploratory" + (f": {h['label_reason']}" if h.get("label_reason") else "")
+                    if h.get("role") == "primary" and _label(h) != "confirmatory"
+                    else None
+                ),
                 "metric_ids": [metric_id],
             }
         )
@@ -269,7 +298,11 @@ def _specification(
         rules.append(
             f"{hid} ({_label(h)}): predicted {direction or 'no direction'}; "
             f"alpha {rule.get('alpha')}; "
-            f"margin {rule.get('sesoi')}"
+            + (
+                f"margin {rule['sesoi']}"
+                if rule.get("sesoi") is not None
+                else "no margin stated, so only the direction is judged"
+            )
         )
         exclusions.append(f"{hid}: {_population_rule(program)}")
         status = (h.get("prior_knowledge") or {}).get("status")
@@ -301,7 +334,9 @@ def _specification(
         "question": question,
         "objective": lead["statement"],
         "population": str(
-            (lead.get("estimand") or {}).get("population")
+            # what code stated the rows are, before any words a model wrote
+            _spoken(lead.get("speaks_for"))
+            or (lead.get("estimand") or {}).get("population")
             or (lead.get("protocol") or {}).get("population")
             or _population_rule(lead["program"])
         ),
@@ -559,6 +594,7 @@ def _figures(
                 found.append(
                     {
                         "figure_id": figure["slot_id"],
+                        "chart_key": key,
                         "title": title,
                         "chart": "table",
                         "x": {"field": "step", "label": "Step", "unit": None},
@@ -898,8 +934,13 @@ def result_package(
     verdicts: list[dict[str, Any]] = []
     flags: list[dict[str, Any]] = []
     estimates = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    acceptances = {
+        a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
+        for a in bundle.claim_acceptances
+    }
     rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
+    findings = {f.hypothesis_id: f for f in bundle.findings}
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
@@ -913,6 +954,25 @@ def result_package(
         )
         if gained:
             why = f"{why} {gained}"
+        found = v.get("assessment") or {}
+        finding = findings.get(hid)
+        if (
+            finding is not None
+            and found.get("value") in (*_WITHHELD, "conditional")
+            and v["verdict"] in _KEPT_VERDICTS
+        ):
+            # the reason is the field a reader of the package is sure to read: a claim withheld
+            # or conditional must not travel as the bare verdict of the planned test, so it opens
+            # with the finding's own answer
+            withheld = (
+                f" Why: {str(found['reason']).rstrip('.')}." if found["value"] in _WITHHELD else ""
+            )
+            why = (
+                f"{answer_words(finding)}{withheld} {next_step_words(finding)} "
+                f"The planned test alone reads: {why}"
+            )
+        if note := v.get("adjustment_note"):
+            why = f"{why} {note}"
         entry = {
             "hypothesis_id": hid,
             "verdict": said,
@@ -922,6 +982,20 @@ def result_package(
         }
         if v.get("identification"):  # absent on a bundle judged before identification existed
             entry["identification"] = v["identification"]
+        # What the writing stage needs to see beside the verdict: the layers code reached and the
+        # researcher's act. A claim that one computation alone produced is not confirmed, so the
+        # assessment says inconclusive though the verdict word may still be supported.
+        if found := v.get("assessment"):
+            entry["assessment"] = {k: found[k] for k in ("value", "codes", "reason")}
+        second = _second_path_of(estimates.get(v["experiment_id"]))
+        if second is not None:
+            entry["second_path"] = second
+        entry["claim_acceptance"] = acceptances.get(hid) or {
+            "accepted": False,
+            "teach_back": None,
+            "by": None,
+            "at": None,
+        }
         shown_estimate = (estimates.get(v["experiment_id"]) or {}).get("estimate")
         # absent when the plan hypothesis carries no prior-art summary
         lines = differences(
@@ -945,7 +1019,9 @@ def result_package(
                         *([v["experiment_id"]] if v["experiment_id"] in compared else []),
                     ],
                     "severity": "warning",
-                    "rationale": words_of(flag),
+                    # the judge's note for this result, in the researcher's units, over the
+                    # general line of the flag
+                    "rationale": v.get(_NOTE_OF.get(flag, "")) or words_of(flag),
                 }
             )
 
@@ -978,7 +1054,9 @@ def result_package(
 
     # provenance
     data: list[dict[str, Any]] = []
-    pii = any("pii" in str(a.get("kind", "")) for a in column_facts(snapshot))
+    pii = bool(snapshot.sensitive_columns) or any(
+        "pii" in str(a.get("kind", "")) for a in column_facts(snapshot)
+    )
     for source in snapshot.sources:
         sha = str(source.get("sha256"))
         if not _SHA.match(sha):
@@ -1124,6 +1202,19 @@ def result_package(
     return _finish(ExperimentResultPackage.model_validate(package))
 
 
+def _second_path_of(result: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The state of the second computation of a main result, as the package states it: ``equal``,
+    ``differs`` or ``unproven`` with the reason it did not run. None for a result with no
+    estimate: nothing was computed twice."""
+    if result is None or result.get("estimate") is None:
+        return None
+    found = result.get("second_path") or {}
+    status = found.get("status")
+    if status in ("equal", "differs"):
+        return {"status": status, "reason": None}
+    return {"status": "unproven", "reason": second_path_unproven(result)}
+
+
 def _failure(
     entry_id: str, detail: Any, attempts: Sequence[Mapping[str, Any]], category: str = "error"
 ) -> dict[str, Any]:
@@ -1143,10 +1234,23 @@ def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
     found = data_limits(snapshot)
     for h in plan.hypotheses:
         hid = h["id"]
-        found += [
-            f"{hid} population: {p.get('column')}: {p.get('requirement')}"
-            for p in h.get("population_limitations") or []
-        ]
+        if (said := h.get("speaks_for")) is not None:
+            # code's statement of the rows, which covers every population limitation but one on
+            # the outcome, which is never a filter
+            found.append(f"{hid} population: {said['words']}")
+            outcomes = set(h["program"].get("outcome") or [])
+            found += [
+                f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                for p in h.get("population_limitations") or []
+                if p.get("column") in outcomes
+            ]
+        else:
+            found += [
+                f"{hid} population: {every_row_words(p)}"
+                if p.get("why") == NOT_FILTERED
+                else f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                for p in h.get("population_limitations") or []
+            ]
         found += [
             f"{hid} outcome: {o.get('column')}: {o.get('what')}"
             for o in h.get("outcome_requirements") or []
@@ -1180,6 +1284,7 @@ def _gates(
     ]
     leakage_checked = any(c["status"] in ("met", "violated") for c in independence)
     violated = [c for c in independence if c["status"] == "violated"]
+    unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
     weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in ROBUSTNESS_FLAGS)]
     deviations = package["protocol"]["deviations"]
@@ -1225,6 +1330,11 @@ def _gates(
             [c["check_id"] for c in violated],
             "no check of independence or negative control was violated",
             "; ".join(c["assumption"] for c in violated)
+            or "; ".join(
+                f"the negative control {c['check_id']} was attempted and did not compute "
+                f"({c['evidence']})"
+                for c in unchecked
+            )
             or "no negative control or check of independence was recorded",
         ),
         gate(

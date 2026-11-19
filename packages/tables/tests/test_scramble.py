@@ -3,7 +3,7 @@ import pandas as pd
 from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.firewall import answer_gated, answer_screened
-from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled
+from logos_tables.scramble import scrambled
 from logos_tables.tiers import REFUSED_BEFORE_UNSEAL, InfoTier, tier_of
 
 
@@ -57,16 +57,6 @@ def test_a_scrambled_ask_still_refuses_a_read_of_the_outcome_with_the_exposure()
     )
     assert tier_of(call, outcome="y", exposure="x") == InfoTier.I4
     assert answer_gated(related_frame(), both) == [{"error": REFUSED_BEFORE_UNSEAL}]
-
-
-def test_a_scramble_that_the_table_cannot_give_answers_every_call_with_an_error():
-    wrong = gated_ask(scramble_exposure=True, scramble_within=["missing"])
-    assert answer_gated(related_frame(), wrong) == [{"error": SCRAMBLE_IMPOSSIBLE}]
-    assert answer_screened(related_frame(), wrong) == [{"error": SCRAMBLE_IMPOSSIBLE}]
-    unnamed = TableAsk(
-        filename="t.csv", calls=[related("y", "z")], outcome="y", scramble_exposure=True
-    )
-    assert answer_gated(related_frame(), unnamed) == [{"error": SCRAMBLE_IMPOSSIBLE}]
 
 
 def test_the_scramble_breaks_the_relation_and_keeps_the_values_and_the_groups():

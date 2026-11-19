@@ -19,19 +19,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
-from logos_contract.actions import Level, Presence
 from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import Answer, InputFile
-from logos_engine.harness import Actor, Outcome, Workspace, bound_workspace
-from logos_engine.harness.actions import DecisionEntry
+from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
 from logos_tables.firewall import answer_gated
 
 from logos_experiment_design import covariates
-from logos_experiment_design.prelude import PRELUDE, prelude_covariates
+from logos_experiment_design.prelude import PRELUDE, prelude_covariates, prelude_exposure_copies
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import design_tools
 from logos_experiment_design.workspace import mapping, put
@@ -45,7 +43,6 @@ N_ROWS = 3000
 #: Settings that keep a diagnosis fast in a test; the thresholds the small run cannot meet are open.
 FAST = {
     "power_reps": 12,
-    "min_permutations": 12,
     "fpr_low": 0.0,
     "fpr_high": 1.0,
     "coverage_min": 0.0,
@@ -307,7 +304,13 @@ class StubCtx:
         self.screened: list[JobRequest] = []
         #: The jobs the prelude sent for the variance inflation factors.
         self.collinearity: list[JobRequest] = []
+        #: The jobs the prelude sent to find the copies of each exposure.
+        self.copies: list[JobRequest] = []
         self.asked: list[str] = []
+        #: The topic label of each question asked, in the order asked.
+        self.headers: list[str] = []
+        #: Every part of each question asked, in the order asked.
+        self.questions: list[dict[str, Any]] = []
         #: The questions the run did not wait for: ``(question, options, default, reason)``.
         self.assumed: list[tuple[str, list[str], str, str]] = []
         #: The questions asked with the agent's recommendation kept sealed.
@@ -315,6 +318,8 @@ class StubCtx:
         #: What the researcher answers a question with: ``by``, the chosen option id, the typed
         #: text and, as an optional fourth item, the params sent with the answer.
         self.reply: tuple[Any, ...] = ("researcher", "approve", "")
+        #: The activity events the run emitted: ``(type, payload)``.
+        self.events: list[tuple[str, dict[str, Any]]] = []
 
     def ask(
         self,
@@ -325,8 +330,20 @@ class StubCtx:
         *,
         counted: bool = True,
         sealed: bool = False,
+        header: str = "",
     ) -> Answer:
         self.asked.append(question)
+        self.headers.append(header)
+        self.questions.append(
+            {
+                "text": question,
+                "options": list(options),
+                "recommended": recommended,
+                "why": why,
+                "sealed": sealed,
+                "header": header,
+            }
+        )
         if sealed:
             self.sealed.append(question)
         by, option_id, text, *rest = self.reply
@@ -337,6 +354,11 @@ class StubCtx:
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append((question, options, default, reason))
         return default
+
+    def emit(
+        self, activity_type: str, payload: dict[str, Any], summary: str | None = None, **_: Any
+    ) -> None:
+        self.events.append((activity_type, payload))
 
     def run_job_blocking(
         self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False
@@ -435,9 +457,13 @@ def world(
         else host(frame if frame is not None else make_frame())
     )
     ws = Workspace(ctx, journal)  # type: ignore[arg-type]  # a stub of the parts the code reads
+    copies: list[JobRequest] = []
     with bound_workspace(ws):
         for step in PRELUDE if keep_defaults else PRELUDE_WITHOUT_H3_DEFAULT:
             step(ctx, ws)  # type: ignore[arg-type]
+            if step is prelude_exposure_copies:  # the same op as the factors of the defaults
+                copies, ctx.sent = ctx.sent, []
+    ctx.copies = copies
     ctx.screened = [j for j in ctx.sent if j.table.calls[0].op == "covariate_screen"]
     ctx.collinearity = [j for j in ctx.sent if j.table.calls[0].op == "collinearity"]
     ctx.sent = []
@@ -477,26 +503,26 @@ def open_timeline(ws: Workspace, *names: str) -> None:
     _reclaim(ws, dict.fromkeys(names, {"source": "code", "status": "unknown"}))
 
 
-def place_tier(ws: Workspace, column: str, tier: str, status: str = "confirmed") -> None:
-    """The published timeline holds ``column`` in ``tier``; a tier a model proposed is not
-    confirmed."""
-    source = "codebook" if status == "confirmed" else "model"
-    _reclaim(ws, {column: {"value": tier, "source": source, "status": status}})
+def judge_unplaced(ws: Workspace, *names: str) -> None:
+    """An agent judged each of ``names`` a common cause of every hypothesis's pair that it cannot
+    place in time: its order is a premise of each claim, and its own word keeps it out of the
+    main program."""
+    from logos_contract.handoff_decisions import RolePart, RoleParts, TimePart  # noqa: PLC0415
 
+    from logos_experiment_design import ledger  # noqa: PLC0415
+    from logos_experiment_design.workspace import hypotheses_of  # noqa: PLC0415
 
-def near_copy(*columns: str) -> dict[str, Any]:
-    """The finding of the dataset stage that ``columns`` move almost together."""
-    return {
-        "id": f"near_copy:{'+'.join(columns)}",
-        "check_id": "near_copy",
-        "category": "plausibility",
-        "columns": list(columns),
-    }
-
-
-def add_finding(ws: Workspace, finding: dict[str, Any]) -> None:
-    """A finding of the snapshot that the prelude copied to the workspace."""
-    put(ws, "findings", [*(ws.get("findings") or []), finding], Actor.code)
+    yes, no = RolePart(answer="yes", sentence="s"), RolePart(answer="no", sentence="s")
+    parts = RoleParts(
+        exposure_changes_it=no,
+        outcome_changes_it=no,
+        it_changes_exposure=yes,
+        it_changes_outcome=yes,
+        fixed=TimePart(answer="cannot_tell", sentence="s"),
+    )
+    for hypothesis in hypotheses_of(ws):
+        for name in names:
+            ledger.agent_role(ws, hypothesis, name, parts)
 
 
 def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
@@ -508,23 +534,6 @@ def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
 PRELUDE_WITHOUT_H3_DEFAULT = [
     _prelude_covariates_of_the_world if step is prelude_covariates else step for step in PRELUDE
 ]
-
-
-def refused_with(journal: Journal, action: str, typed: str) -> None:
-    """The researcher refused ``action`` and typed ``typed``, as the decision log records it."""
-    journal.state.entries.append(
-        DecisionEntry(
-            action=action,
-            level=Level.must_ask,
-            policy_version="v",
-            actor=Actor.agent,
-            presence=Presence.present,
-            args_digest="d",
-            outcome=Outcome.refused,
-            reason=f'the researcher did not approve this and wrote: "{typed}"',
-            typed=typed,
-        )
-    )
 
 
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
@@ -716,18 +725,6 @@ FORECASTS = {
 
 
 MODEL_FORMS = [{"hypothesis_id": p["hypothesis_id"], "family": p["family"]} for p in PROGRAMS]
-
-
-def lock_tiers(ctx: StubCtx, ws: Workspace) -> None:
-    """Pin the covariate set, rehearse every program and choose each model form."""
-    for tool, calls in (
-        ("lock_covariates", [{}]),
-        ("rehearse", [{}]),
-        ("choose_model_form", MODEL_FORMS),
-    ):
-        for args in calls:
-            result = call(ctx, ws, tool, **args)
-            assert "error" not in result, (tool, result)
 
 
 def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:

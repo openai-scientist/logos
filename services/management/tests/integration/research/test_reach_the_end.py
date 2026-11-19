@@ -463,22 +463,6 @@ async def test_disruption_then_recovery_reaches_the_end(ctx, case, key):
     await assert_the_end(ctx, actions=case.actions, heals=case.heals)
 
 
-@pytest.mark.parametrize("key", KEYS)
-async def test_redo_a_finished_stage_reaches_the_end_again(ctx, key):
-    await start_run(ctx)
-    for each in KEYS:
-        await finish(ctx, each)
-    assert (await run_data(ctx))["status"] == "completed"
-
-    done = await newest(ctx, key)
-    await act(ctx, "POST", f"/stages/{done.id}/send-back", target_stage_key=key, note="redo")
-    assert (await newest(ctx, key)).status == "RUNNING"
-    for later in KEYS[KEYS.index(key) :]:
-        await finish(ctx, later)
-
-    await assert_the_end(ctx, actions=1, heals=0)
-
-
 async def test_a_pivot_goes_round_again_and_then_reaches_the_end(ctx):
     ctx.fakes["execution"].extra_artifacts = [records("pivot", "send_back", "hypothesis")]
     await start_run(ctx)

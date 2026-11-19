@@ -6,8 +6,6 @@ import httpx
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import Question, TokenBudget, UsageMeter, decide
 
-from logos_hypothesis.engine import build_spec
-from logos_hypothesis.kit import Kit
 from logos_hypothesis.llm.factory import client_factory
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -92,29 +90,3 @@ async def test_decide_uses_the_llm_and_charges_usage_once(monkeypatch):
         "output_tokens": 4,
         "cached_tokens": 0,
     }
-
-
-async def test_a_transient_error_is_retried(monkeypatch):
-    calls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(1)
-        if len(calls) == 1:
-            return httpx.Response(503)
-        return httpx.Response(200, json=_answer("B"))
-
-    ctx = Ctx(handler, monkeypatch)
-    result = await decide(ctx, "d", {}, QUESTIONS)
-    assert len(calls) == 2 and result["q"].source == "llm"
-
-
-def test_the_engine_declares_typesafe() -> None:
-    assert "typesafe" in build_spec(Kit()).optional_integrations
-
-
-def test_the_typesafe_sdk_is_installed_with_the_engine():
-    # Live run 7: the engine declared typesafe but its image lacked the SDK, so decide never
-    # reached TypeSafe ("No module named 'typesafe_sdk'").
-    import importlib.util
-
-    assert importlib.util.find_spec("typesafe_sdk") is not None

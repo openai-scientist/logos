@@ -12,6 +12,7 @@ from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
     EvidenceBundle,
+    LiteratureBase,
     Lock,
 )
 
@@ -25,6 +26,9 @@ DATASET_FILE = PLATFORM_DATASET
 #: The previous stage's primary artifact. The Platform sends a stage's primary to the next engine
 #: and refuses the hand-over unless that engine accepts it; this stage does not read it.
 EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
+#: The literature base of the hypothesis stage, when the Platform sends it: the interpretation
+#: sets each main result against the evidence cards on its pair. The stage runs without it.
+LITERATURE = HANDOFF_SCHEMAS[LiteratureBase]
 
 BUNDLE = HANDOFF_SCHEMAS[EvidenceBundle]
 RECORDS = EVIDENCE_RECORDS
@@ -35,7 +39,6 @@ STORY = STAGE_STORY
 BUNDLE_FILE = "evidence_bundle.json"
 RECORDS_FILE = "records.json"
 RESULTS_FILE = "results.md"
-STUDENT_REPORT_FILE = "student_report.md"
 STORY_FILE = "story.json"
 
 #: The parts of the split a program or a procedure runs on.

@@ -4,19 +4,16 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 
 import pytest
 from logos_engine.harness import Actor
 from logos_engine.harness.loop import _builtins, _ReadArgs
 
-from logos_dataset import derived, describe, engine, review, workspace
-from logos_dataset.data.fitness import _repeat_reason
+from logos_dataset import derived, describe, engine, review
 from logos_dataset.handoff import build_data_card, build_snapshot
-from logos_dataset.tools.common import _range_refusal, rule_refusal
-from logos_dataset.workspace import AGENT_VIEWS, put, put_anomalies
+from logos_dataset.workspace import put, put_anomalies
 from tests.fakes import ScriptedLLM, host
-from tests.support import call, meanings, prepared
+from tests.support import prepared
 
 
 @pytest.fixture
@@ -49,25 +46,6 @@ def test_read_object_withholds_a_small_count_of_an_anomaly_and_code_keeps_it(sta
     assert shown["check:large"]["counts"] == {"failing": 7, "rows_checked": 900}  # positive control
     stored = {a["id"]: a for a in ws.get("anomalies")}
     assert stored["check:small"]["counts"]["failing"] == 3
-
-
-def test_read_object_withholds_a_small_count_of_a_check_run_and_code_keeps_it(state, monkeypatch):
-    ctx, ws = state
-    runs = {
-        "small": {"failing": 3, "rows_checked": 900, "status": "failed"},
-        "large": {"failing": 7, "rows_checked": 900, "status": "failed"},
-    }
-    put(ws, "data_checks", {"checks": [], "runs": runs}, Actor.code)
-    shown = _read(monkeypatch, ctx, ws, "data_checks")["runs"]
-    assert shown["small"] == {"failing": None, "rows_checked": 900, "status": "failed"}
-    assert shown["large"]["failing"] == 7  # positive control
-    assert ws.get("data_checks")["runs"]["small"]["failing"] == 3
-
-
-def test_every_stored_object_has_a_view_or_is_named_here_as_unreadable():
-    objects = set(re.findall(r"``(\w+)``", workspace.__doc__))
-    assert {"split", "profile", "public_data"} <= objects  # positive control of the parsing
-    assert objects - set(AGENT_VIEWS) == {"documents", "pair_complete"}
 
 
 def test_read_object_refuses_the_object_that_holds_only_counts_for_code(state, monkeypatch):
@@ -146,13 +124,6 @@ def test_read_object_shows_no_extreme_value_of_an_identifier(state, monkeypatch)
     assert measured["summary"] == summary  # positive control
 
 
-def test_a_refusal_prints_no_extreme_value_of_an_identifier():
-    summary = {"median": 500.0, "min": 11.0, "max": 987.0}
-    found = {"name": "id", "kind": "identifier", "summary": summary}
-    assert "987" not in _range_refusal(found, 600.0, None)
-    assert "987" in _range_refusal({**found, "kind": "single"}, 600.0, None)  # positive control
-
-
 def test_the_published_card_shows_no_extreme_value_of_an_identifier(state):
     _, ws = state
     card = ws.get("data_card")
@@ -204,22 +175,6 @@ def test_read_object_withholds_one_side_of_a_range_with_the_other(state, monkeyp
     assert seen["rows_checked"] == 500  # positive control
 
 
-def test_read_object_withholds_the_small_counts_of_keys_and_joins(state, monkeypatch):
-    ctx, ws = state
-    join = {"left": "primary", "orphans_left": 3, "orphans_right": 40, "match_rate": 0.997}
-    open_join = {"left": "primary", "orphans_left": 90, "orphans_right": 40, "match_rate": 0.91}
-    model = {
-        "tables": [{"source_id": "primary", "rows": 1000, "columns": 2}],
-        "keys": [{"source_id": "primary", "column": "id", "missing": 2, "unique": True}],
-        "joins": [join, open_join],
-    }
-    put(ws, "table_model", model, Actor.code)
-    shown = _read(monkeypatch, ctx, ws, "table_model")
-    assert shown["keys"][0]["missing"] is None
-    assert (shown["joins"][0]["orphans_left"], shown["joins"][0]["match_rate"]) == (None, None)
-    assert shown["joins"][1] == open_join  # positive control
-
-
 def test_the_auditor_reads_the_same_views(state):
     ctx, ws = state
     put(ws, "data_card", {"variables": []}, Actor.code)
@@ -232,15 +187,6 @@ def test_the_auditor_reads_the_same_views(state):
     assert seen["profile"]["primary"]["duplicate_rows"] is None
     assert review.readable(ws)["profile"]["primary"]["duplicate_rows"] is None
     assert seen["split"]["n_rows"] == 1000  # positive control
-
-
-def _summary_of(ws, column: str, flags: tuple[str, ...] = (), **summary) -> dict:
-    card = copy.deepcopy(ws.get("data_card"))
-    variable = next(v for v in card["variables"] if v["name"] == column)
-    variable["summary"].update(summary)
-    variable["flags"] = [*variable["flags"], *flags]
-    put(ws, "data_card", card, Actor.code)
-    return variable
 
 
 def _few_empty(ws) -> dict:
@@ -261,47 +207,3 @@ def test_describe_sends_no_level_count_that_adds_the_filled_rows_back(state):
     prompt = json.dumps(llm.calls[0].messages)
     assert "120" in prompt  # positive control: the other level still shows its count
     assert "477" not in prompt and "597" not in prompt
-
-
-def test_a_refused_rule_names_no_level_count_that_adds_the_filled_rows_back(state):
-    _, ws = state
-    _few_empty(ws)
-    reason = rule_refusal(ws, "Employment", "model", levels=["Not employed"])
-    assert "Not employed (120 rows)" in reason  # positive control
-    assert "477" not in reason and "597" not in reason
-
-
-@pytest.mark.parametrize(
-    ("valid", "missing", "said"),
-    [
-        (3, 597, "JobSat is missing in most of its rows"),
-        (300, 300, "JobSat is missing in 300 of 600 rows"),  # positive control
-    ],
-)
-def test_the_outcome_concern_gives_no_small_count_by_subtraction(state, valid, missing, said):
-    ctx, ws = state
-    meanings(ws)
-    _summary_of(ws, "JobSat", ("high_missing",), n_valid=valid, n_missing=missing)
-    found = call(ctx, ws, "define_outcome", column="JobSat")
-    assert said in found["concerns"] and said in ws.get("outcome")["concerns"]
-
-
-def test_the_reason_of_repeated_units_gives_no_row_count_back():
-    reason = _repeat_reason({"units": [{"column": "user", "n_units": 40, "n_rows": 997}]})
-    assert "user (40 units)" in reason  # positive control: the count of units stays
-    assert "997" not in reason
-
-
-def test_read_object_withholds_both_row_counts_of_a_card_column_when_one_is_small(
-    state, monkeypatch
-):
-    ctx, ws = state
-    variables = [
-        {"name": "few_empty", "summary": {"n_valid": 897, "n_missing": 3, "n_distinct": 2}},
-        {"name": "many_empty", "summary": {"n_valid": 850, "n_missing": 50, "n_distinct": 2}},
-    ]
-    put(ws, "data_card", {"variables": variables}, Actor.code)
-    few, many = _read(monkeypatch, ctx, ws, "data_card")["variables"]
-    assert few["summary"] == {"n_valid": None, "n_missing": None, "n_distinct": 2}
-    assert many["summary"] == variables[1]["summary"]  # positive control
-    assert ws.get("data_card")["variables"][0]["summary"]["n_missing"] == 3

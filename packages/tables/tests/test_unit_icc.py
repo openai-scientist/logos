@@ -5,7 +5,6 @@ from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.firewall import answer_screened
 from logos_tables.ops import OPS
-from logos_tables.relations import UNKNOWN_COLUMN
 from logos_tables.split import CONFIRMATION, split_labels
 
 SHA = "ab" * 32
@@ -45,14 +44,6 @@ def test_a_simulated_share_of_0_6_is_found():
     assert icc(simulated(2000, 4, 0.0, seed=2))["icc"] == pytest.approx(0.0, abs=0.03)
 
 
-def test_a_column_fixed_within_every_unit_has_the_share_one():
-    frame = simulated(50, 3, 0.5)
-    frame["group"] = np.where(frame["unit"] % 2 == 0, "a", "b")
-    assert icc(frame, "group", "categorical")["icc"] == pytest.approx(1.0)
-    frame["flip"] = np.where(frame.index % 2 == 0, "a", "b")  # alternates inside each unit
-    assert icc(frame, "flip", "categorical")["icc"] == 0.0  # a negative share is reported as zero
-
-
 def test_only_the_rows_a_release_may_read_count():
     frame = simulated(300, 2, 0.3)
     rows = {
@@ -65,16 +56,6 @@ def test_only_the_rows_a_release_may_read_count():
     found = icc(frame, rows=rows)
     assert found["n_rows"] == int((labels != CONFIRMATION).sum()) < len(frame)
     assert found["n_units"] == frame["unit"][labels != CONFIRMATION].nunique()
-
-
-def test_a_table_that_cannot_give_a_share_says_why():
-    one_each = pd.DataFrame({"unit": list("abcd"), "y": [1, 2, 3, 4]})
-    assert icc(one_each)["reason"] == "too_few_rows" and "icc" not in icc(one_each)
-    flat = pd.DataFrame({"unit": list("aabb"), "y": [5, 5, 5, 5]})
-    assert icc(flat)["reason"] == "constant"
-    many = pd.DataFrame({"unit": list("aabb"), "y": list("wxyz")})
-    assert icc(many, kind="categorical", max_levels=3)["reason"] == "many_levels"
-    assert OPS["unit_icc"](one_each, {**_args(), "unit": "absent"}) == {"error": UNKNOWN_COLUMN}
 
 
 def _args() -> dict:

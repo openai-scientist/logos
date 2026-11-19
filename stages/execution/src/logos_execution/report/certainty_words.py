@@ -14,7 +14,6 @@ from typing import Any
 BEYOND = "beyond"
 INSIDE = "inside"
 CROSSING = "crossing"
-POSITIONS = (BEYOND, INSIDE, CROSSING)
 
 #: One sentence for each grade letter and position of the interval against the margin.
 WORDS: dict[str, str] = {

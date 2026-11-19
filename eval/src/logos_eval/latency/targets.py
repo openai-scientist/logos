@@ -23,9 +23,6 @@ TARGET_SECONDS: dict[str, dict[int, float]] = {
     "screening": {1_000: 20, 10_000: 45, 50_000: 80},
 }
 NARROW_SHARE = 0.25
-#: Rows beyond the last target are told in advance as: seconds of the last target times the ratio of
-#: the rows (cost grows at most linearly in the rows).
-EXTRAPOLATE = True
 
 
 def target(group: str, rows: int, columns: int) -> float | None:

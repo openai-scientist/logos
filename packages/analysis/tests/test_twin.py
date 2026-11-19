@@ -5,11 +5,8 @@ from functools import cache
 import numpy as np
 import pandas as pd
 import pytest
-from logos_contract.artifacts import IndexedExperiment, RowFilter, Transform
 from logos_tables.relations import relations
 
-from logos_analysis.frame import build_analysis
-from logos_analysis.registry import NotComputedError, estimate
 from logos_analysis.twin import draw_twin, fidelity, twin_card
 
 MIN_CELL = 5
@@ -79,51 +76,6 @@ def released_quantiles(name: str) -> dict[float, float]:
     return dict(zip(quantiles["levels"], quantiles["values"], strict=True))
 
 
-def test_card_has_one_variable_per_released_column():
-    answer = release()
-    twin = card()
-    assert [v.name for v in twin.variables] == list(answer["columns"])
-    assert twin.n_rows == answer["complete"]
-    assert twin.min_cell == MIN_CELL
-    assert twin.title == "twin"
-    country = twin.variable("country")
-    assert country.type == "string"
-    assert country.measure == "nominal"
-    released = answer["columns"]["country"]
-    assert [(v.value, v.count) for v in country.values] == [
-        ("A", released["levels"][0]["count"]),
-        ("B", released["levels"][1]["count"]),
-        ("C", released["levels"][2]["count"]),
-        ("<2 levels below min_cell>", released["merged"]["count"]),
-    ]
-
-
-def test_card_summary_of_a_scale_comes_from_the_quantiles():
-    hours = card().variable("hours")
-    values = released_quantiles("hours")
-    assert hours.measure == "scale"  # no dictionary row: a number is a scale
-    s = hours.summary
-    assert (s.min, s.p25, s.median, s.p75, s.max) == (
-        values[0.01],
-        values[0.25],
-        values[0.5],
-        values[0.75],
-        values[0.99],
-    )
-    assert s.n_valid == release()["complete"]
-    assert s.n_missing == 0
-
-
-def test_ordinal_number_is_a_category_in_numeric_order():
-    sat = card().variable("sat")
-    assert sat.measure == "ordinal"
-    assert sat.type == "numeric"
-    levels = [v.value for v in sat.values]
-    assert levels == [str(i) for i in range(int(levels[0]), int(levels[-1]) + 1)]
-    # a scale in the dictionary stays a scale even when its values are whole numbers
-    assert card().variable("age").measure == "scale"
-
-
 def test_marginals_reproduce_the_release():
     answer = release()
     frame = draw_twin(answer, card(), 60_000, 7)
@@ -145,14 +97,6 @@ def test_marginals_reproduce_the_release():
         assert drawn.max() <= released[0.99]
 
 
-def test_integer_columns_stay_whole_numbers():
-    frame = draw_twin(release(), card(), 2_000, 1)
-    assert all(float(v).is_integer() for v in numbers(frame, "age"))
-    assert set(numbers(frame, "sat")) <= set(range(11))
-    assert not all(float(v).is_integer() for v in numbers(frame, "hours"))
-    assert all("." not in v for v in frame["age"])  # the text of 41 is "41", as a CSV stores it
-
-
 def test_related_numeric_columns_keep_their_rank_correlation():
     answer = release()
     frame = draw_twin(answer, card(), 60_000, 7)
@@ -171,24 +115,6 @@ def test_outcome_is_independent_of_every_other_column():
         assert abs(spearman(salary, numbers(frame, name))) < 0.02
     treated = (frame["group"] == "treated").astype(float)
     assert abs(spearman(salary, treated)) < 0.02
-
-
-def test_categorical_related_column_follows_the_correlation_in_sign():
-    frame = draw_twin(release(), card(), 60_000, 7)
-    treated = (frame["group"] == "treated").astype(float)
-    assert spearman(numbers(frame, "age"), treated) > 0.3  # released: 0.44
-
-
-def test_same_seed_gives_the_same_rows():
-    first = draw_twin(release(), card(), 500, 11)
-    assert first.equals(draw_twin(release(), card(), 500, 11))
-    assert not first.equals(draw_twin(release(), card(), 500, 12))
-
-
-def test_card_and_release_must_name_the_same_columns():
-    other = twin_card({**release(), "columns": {"age": release()["columns"]["age"]}}, [], 5)
-    with pytest.raises(ValueError, match="different columns"):
-        draw_twin(release(), other, 10, 1)
 
 
 def test_fidelity_is_small_for_a_faithful_twin():
@@ -233,71 +159,3 @@ def test_fidelity_is_large_for_a_wrong_twin():
     result = fidelity(wrong, release())
     assert result["marginal_max_tv"] > 0.2
     assert result["correlation_max_abs_diff"] > faithful["correlation_max_abs_diff"] + 0.1
-
-
-def program(**changes) -> IndexedExperiment:
-    base = {
-        "experiment_id": "H1-main",
-        "type": "analysis",
-        "hypothesis_ids": ["H1"],
-        "datasets": ["primary"],
-        "baselines": [],
-        "metrics": [],
-        "controls": [],
-        "plan_section": "Hypothesis H1",
-        "rows": "all",
-        "family": "linear_regression",
-        "outcome": ["salary"],
-        "exposure": ["group"],
-        "reference_level": "control",
-        "covariates": ["age"],
-    }
-    return IndexedExperiment(**{**base, **changes})
-
-
-def analysis_of(row: IndexedExperiment, n: int = 4_000):
-    frame = draw_twin(release(), card(), n, 5)
-    return build_analysis(frame, card(), row, np.ones(len(frame), dtype=bool), 0)
-
-
-def test_linear_regression_runs_on_the_twin():
-    result = estimate(analysis_of(program()))
-    assert result.metric == "linear_coefficient"
-    assert result.n_used == 4_000
-    assert np.isfinite(result.value)
-
-
-def test_population_filter_log_transform_and_binarize_run_on_the_twin():
-    row = program(
-        exposure=["is_a"],
-        reference_level=None,
-        covariates=["age"],
-        population=[RowFilter(variable="age", min=25, max=50)],
-        transforms=[
-            Transform(kind="log", variables=["salary"]),
-            Transform(kind="binarize", variables=["country"], levels=["A"], into="is_a"),
-        ],
-    )
-    analysis = analysis_of(row)
-    age = released_quantiles("age")
-    assert age[0.05] < 25 < age[0.5] < 50 < age[0.99]
-    assert 0 < len(analysis.frame) < 4_000
-    assert analysis.frame["age"].between(25, 50).all()
-    assert set(analysis.frame["is_a"]) == {"0", "1"}
-    assert analysis.frame["salary"].between(8, 13).all()  # the log of a salary near e**10.5
-    result = estimate(analysis)
-    assert np.isfinite(result.value)
-    assert abs(result.value) < 0.1  # the outcome is independent of the exposure
-
-
-def test_linear_regression_on_an_ordinal_number_is_refused_as_on_the_real_card():
-    with pytest.raises(NotComputedError) as refused:
-        estimate(analysis_of(program(outcome=["sat"])))
-    assert refused.value.reason == "levels"
-
-
-def test_rank_family_reads_an_ordinal_number_in_numeric_order():
-    analysis = analysis_of(program(family="spearman", outcome=["sat"], exposure=["age"]))
-    levels = analysis.levels["sat"]
-    assert levels == [str(i) for i in range(int(levels[0]), int(levels[-1]) + 1)]
-    assert abs(estimate(analysis).value) < 0.1

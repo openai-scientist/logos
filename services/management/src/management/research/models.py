@@ -553,7 +553,7 @@ class ProjectRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
-            "'note', 'proposal')",
+            "'note', 'proposal', 'rival', 'premise')",
             name="ck_project_records_kind",
         ),
         CheckConstraint(

@@ -1,11 +1,11 @@
-"""The gaps the researcher can work on, ranked by code, and the checks of the six sentences that
-explain a chosen gap.
+"""The gaps the researcher can work on, ranked by code, and the six sentences that explain a chosen
+gap.
 
-A gap is one exposure x outcome cell of the evidence map. Code ranks the cells; the researcher
-picks one to three before any hypothesis is proposed, and a hypothesis of the agent with basis gap
-must sit on a chosen cell; one with basis question or theory may sit elsewhere. The sentences are
-written by a model and every rule that this module checks is stated in their prompt
-(``gap_choice.py``)."""
+A gap is one exposure and outcome column pair of a cell of the evidence map. Code ranks the gaps;
+the researcher picks one to three before any hypothesis is proposed, and a hypothesis of the agent
+with basis gap must sit on a chosen cell; one with basis question or theory may sit elsewhere. Code
+writes four of the sentences. A model writes two, and every rule that this module checks is stated
+in their prompt (``gap_choice.py``)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,15 @@ from typing import Any
 
 from logos_engine.harness import CheckResult, Workspace
 
-from logos_hypothesis.evidence.evidence_map import contribution_type
-from logos_hypothesis.evidence.models import GapType, MapCell
+from logos_hypothesis import snapshot_view
+from logos_hypothesis.evidence.evidence_map import (
+    GAP_REASON_WORDS,
+    contribution_type,
+    gap_reasons,
+    not_read,
+    pair_view,
+)
+from logos_hypothesis.evidence.models import ColumnPair, GapType, MapCell
 
 #: The object that holds the ranked gaps and the cells that were left out.
 CANDIDATES = "gap_candidates"
@@ -25,27 +32,31 @@ SELECTED = "selected_gaps"
 ANATOMY = "gap_anatomy"
 
 MAX_PICKS = 3
-SENTENCES = 6
-#: The index of the sentences that cite a source, name columns and say what each result means.
-CITING = (0, 1)
-COLUMNS = 3
-RESULTS = 4
-BRANCHES = ("positive", "negative", "null")
+#: The most card ids the sentence on what is known names.
+_CITED_CARDS = 5
 #: The gap kinds a model may tag on the gap it explains; each needs a stored card of the cell.
 TAG_KINDS = (GapType.measurement, GapType.heterogeneity, GapType.theory)
 
 #: What each contribution type means for a gap, in plain words.
 KIND_WORDS = {
-    "true_gap": "no study was found, and the search was wide enough to trust that",
-    "search_limited": "no study was found, but the search was too narrow to be sure it is a gap",
+    "true_gap": "no study was found among the records the search read: at least two sources "
+    "answered, no page was full and every record they returned was screened",
+    "search_limited": "no study was placed here, but the search cannot show that none exists",
     "conflict_resolution": "studies disagree about the direction of the effect",
     "extension": "studies exist but are weak or are about other populations",
     "replication": "studies exist and a new study would repeat them",
     "user_defined": "the claim you stated",
 }
 
-_CITED_ID = re.compile(r"\b(?:card-)?p-[0-9a-f]{12}\b")
-_BACKTICKED = re.compile(r"`([^`]+)`")
+
+def kind_words(gap: dict[str, Any]) -> str:
+    """The meaning of a gap's contribution type, with why the search did not read an empty cell
+    when it did not."""
+    words = KIND_WORDS[gap["kind"]]
+    return f"{words} ({gap['not_read']})" if gap.get("not_read") else words
+
+
+_DIGIT = re.compile(r"\d")
 
 
 def _label(protocol: dict[str, Any] | None, side: str, key: str) -> str:
@@ -53,44 +64,99 @@ def _label(protocol: dict[str, Any] | None, side: str, key: str) -> str:
     return next((c["label"] for c in concepts if c["key"] == key), key)
 
 
-def candidates(ws: Workspace, student_cell: tuple[str, str] | None = None) -> dict[str, Any]:
-    """The gaps of the evidence map, best first, and the cells left out. A cell the dataset cannot
-    test is left out; the cell of a claim the student stated is always a gap and comes first. The
-    rest are ordered by these criteria, each after the one before: a real gap rather than a search
-    that was too narrow, a literature that conflicts, a gap that is new rather than a repeat of
-    studies that exist. Power is not known at this stage, so testability is the only check of what
-    the table can answer."""
+def _columns(protocol: dict[str, Any] | None, side: str, key: str) -> list[str]:
+    concepts = (protocol or {}).get(side) or []
+    return next((list(c.get("columns") or []) for c in concepts if c["key"] == key), [])
+
+
+def _cell_feasibility(ws: Workspace, cell: MapCell) -> tuple[str, str]:
+    """What the table can answer for the cell: the best of its column pairs."""
+    protocol, snapshot = ws.get("protocol"), ws.get("snapshot") or {}
+    found = [
+        snapshot_view.feasibility(snapshot, exposure, outcome)
+        for exposure in _columns(protocol, "exposures", cell.exposure)
+        for outcome in _columns(protocol, "outcomes", cell.outcome)
+    ]
+    return min(
+        found or [(snapshot_view.UNKNOWN, "")],
+        key=lambda f: snapshot_view.FEASIBILITY_ORDER.index(f[0]),
+    )
+
+
+def candidates(
+    ws: Workspace,
+    student_cell: tuple[str, str] | None = None,
+    student_columns: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """The gaps of the evidence map, best first, and the ones left out. A gap is a column pair of a
+    cell (a cell whose concepts list no columns stands for itself). A pair the table cannot answer
+    is left out; the pair of a claim the student stated is always a gap and comes first. The rest
+    are ordered by these criteria, each after the one before: what the table can answer, a real gap
+    rather than a search that was too narrow, a literature that conflicts, a gap that is new rather
+    than a repeat of studies that exist. The stage computes no power, so what the table can answer
+    comes only from what the dataset stage wrote of each pair."""
     protocol = ws.get("protocol")
+    snapshot = ws.get("snapshot") or {}
     cells = [MapCell.model_validate(c) for c in (ws.get("evidence_map") or {}).get("cells") or []]
     found: list[dict[str, Any]] = []
     left_out: list[dict[str, str]] = []
     for cell in cells:
-        pair = (cell.exposure, cell.outcome)
-        label = (
+        concepts = (
             f"{_label(protocol, 'exposures', cell.exposure)} x "
             f"{_label(protocol, 'outcomes', cell.outcome)}"
         )
-        student = pair == student_cell
-        if cell.testable is False and not student:
-            left_out.append({"label": label, "reason": "the dataset cannot test it"})
+        of_student = (cell.exposure, cell.outcome) == student_cell
+        if cell.testable is False and not of_student:
+            left_out.append({"label": concepts, "reason": "the dataset cannot test it"})
             continue
-        found.append(
-            {
-                "exposure": cell.exposure,
-                "outcome": cell.outcome,
-                "label": label,
-                "kind": contribution_type(cell).value,
-                "studies": cell.study_count,
-                "certainty": cell.certainty,
-                "conflicting": GapType.conflicting in cell.gaps,
-                "magnitude_shape": GapType.magnitude_shape in cell.gaps,
-                "student": student,
-                "card_ids": list(cell.card_ids),
-            }
-        )
+        pairs: list[ColumnPair | None] = list(cell.pairs) or [None]
+        for pair in pairs:
+            columns = (pair.exposure_column, pair.outcome_column) if pair else None
+            view = pair_view(cell, pair) if pair else cell
+            student = of_student and (
+                student_columns is None or columns is None or columns == student_columns
+            )
+            label = f"{concepts} ({columns[0]} x {columns[1]})" if len(pairs) > 1 else concepts
+            fit, why = (
+                snapshot_view.feasibility(snapshot, *columns)
+                if columns
+                else _cell_feasibility(ws, cell)
+            )
+            if fit == snapshot_view.NOT_ANSWERABLE and not student:
+                left_out.append({"label": label, "reason": why})
+                continue
+            found.append(
+                {
+                    "exposure": cell.exposure,
+                    "outcome": cell.outcome,
+                    **(
+                        {"exposure_column": columns[0], "outcome_column": columns[1]}
+                        if columns
+                        else {}
+                    ),
+                    "label": label,
+                    "feasibility": fit,
+                    "feasibility_why": why,
+                    "reasons": gap_reasons(view),
+                    "kind": contribution_type(view).value,
+                    **(
+                        {"not_read": why}
+                        if not view.study_count and (why := not_read(view))
+                        else {}
+                    ),
+                    "studies": view.study_count,
+                    "directions": dict(view.directions),
+                    "certainty": cell.certainty,
+                    "conflicting": GapType.conflicting in view.gaps,
+                    "magnitude_shape": GapType.magnitude_shape in view.gaps,
+                    "student": student,
+                    "card_ids": list(view.card_ids),
+                }
+            )
     found.sort(
         key=lambda g: (
             not g["student"],
+            snapshot_view.FEASIBILITY_ORDER.index(g["feasibility"]),
             g["kind"] == "search_limited",
             not g["conflicting"],
             g["kind"] == "replication",
@@ -100,10 +166,25 @@ def candidates(ws: Workspace, student_cell: tuple[str, str] | None = None) -> di
     return {"ranked": ranked, "left_out": left_out}
 
 
+def _feasibility_words(gap: dict[str, Any]) -> str:
+    """What the table can answer for a gap, in plain words."""
+    fit, why = gap.get("feasibility"), gap.get("feasibility_why", "")
+    return {
+        snapshot_view.ANSWERABLE: "On this table: the table can test this pair.",
+        snapshot_view.PARTIAL: f"On this table: the table can test this pair only in part ({why}).",
+        snapshot_view.UNKNOWN: "On this table: not known, the dataset stage did not assess it.",
+        snapshot_view.NOT_ANSWERABLE: f"On this table: it cannot be answered ({why}).",
+    }.get(fit, "")
+
+
 def line(gap: dict[str, Any]) -> str:
     """One gap for the question, from its stored fields."""
     studies = f"{gap['studies']} stud{'y' if gap['studies'] == 1 else 'ies'}"
-    text = f"- {gap['id']}: {gap['label']}; {studies}; {KIND_WORDS[gap['kind']]}."
+    text = f"- {gap['id']}: {gap['label']}; {studies}; {kind_words(gap)}."
+    if words := _feasibility_words(gap):
+        text += f" {words}"
+    if reasons := gap.get("reasons"):
+        text += f" Open because: {'; '.join(GAP_REASON_WORDS[r] for r in reasons)}."
     if gap.get("magnitude_shape"):
         text += " No study gives a usable effect size, so the size and shape are not known."
     if gap["student"]:
@@ -180,20 +261,52 @@ def check_selected_gaps(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def known_ids(ws: Workspace) -> set[str]:
-    """The ids of every stored card and of every record the search found."""
-    return {
-        *(c["card_id"] for c in ws.get("cards") or []),
-        *(r["record_id"] for r in ws.get("records") or []),
-    }
+def _known(gap: dict[str, Any]) -> str:
+    studies = gap["studies"]
+    if not studies:
+        return f"No included study reports {gap['label']}."
+    counts = gap.get("directions") or {}
+    return (
+        f"{studies} included stud{'y' if studies == 1 else 'ies'} report {gap['label']} "
+        f"({', '.join(gap['card_ids'][:_CITED_CARDS])}): {counts.get('positive', 0)} point to a "
+        f"better outcome, {counts.get('negative', 0)} to a worse one, {counts.get('null', 0)} to "
+        f"no change and {counts.get('mixed', 0)} are mixed."
+    )
 
 
-def dictionary_columns(ws: Workspace) -> set[str] | None:
-    """The columns of the data card (the dictionary of the snapshot); None without a dataset."""
-    snapshot = ws.get("snapshot")
-    if snapshot is None:
-        return None
-    return {str(row["column"]) for row in snapshot.get("dictionary") or [] if "column" in row}
+def _why(gap: dict[str, Any]) -> str:
+    parts = [kind_words(gap), *(GAP_REASON_WORDS[r] for r in gap.get("reasons") or [])]
+    return f"The gap is open because {'; '.join(parts)}."
+
+
+def _table(gap: dict[str, Any]) -> str:
+    if "exposure_column" not in gap:
+        return "The table lists no column pair for this gap, so all of it becomes a limitation."
+    return (
+        f"The table holds `{gap['exposure_column']}` and `{gap['outcome_column']}`. "
+        f"{_feasibility_words(gap)} What it cannot settle becomes a limitation."
+    )
+
+
+def _results(gap: dict[str, Any]) -> str:
+    exposure = f"`{gap['exposure_column']}`" if "exposure_column" in gap else "the exposure"
+    outcome = f"`{gap['outcome_column']}`" if "outcome_column" in gap else "the outcome"
+    return (
+        f"A positive result would say that more of {exposure} goes with more of {outcome}, a "
+        "negative result the reverse, and a null result that the table shows no relation "
+        "between them."
+    )
+
+
+def built_sentences(gap: dict[str, Any]) -> list[str]:
+    """What is known, why the gap exists, what the table can give and what each result would mean,
+    written by code from the stored fields of the gap."""
+    return [_known(gap), _why(gap), _table(gap), _results(gap)]
+
+
+def six_sentences(built: list[str], evidence_needed: str, assumption: str) -> list[str]:
+    """The four sentences of code with the two of the model in their places."""
+    return [built[0], built[1], evidence_needed, built[2], built[3], assumption]
 
 
 def tag_problems(tags: list[tuple[str, str]], cell_card_ids: list[str]) -> list[str]:
@@ -209,29 +322,12 @@ def tag_problems(tags: list[tuple[str, str]], cell_card_ids: list[str]) -> list[
     return problems
 
 
-def anatomy_problems(sentences: list[str], known: set[str], columns: set[str] | None) -> list[str]:
-    """What is wrong with the six sentences, in the words the model reads when it is sent back."""
-    if len(sentences) != SENTENCES or not all(s.strip() for s in sentences):
-        return [f"write exactly {SENTENCES} sentences, none of them empty"]
+def anatomy_problems(evidence_needed: str, assumption: str) -> list[str]:
+    """What is wrong with the two sentences of the model, in the words it reads when sent back."""
     problems: list[str] = []
-    for index in CITING:
-        text = sentences[index]
-        if not any(i in text for i in known):
-            problems.append(
-                f"sentence {index + 1} must cite the id of a stored card or search record"
-            )
-        if stray := sorted(i for i in _CITED_ID.findall(text) if i not in known):
-            problems.append(f"sentence {index + 1} cites ids that are not stored: {stray}")
-    if columns is not None:
-        named = _BACKTICKED.findall(sentences[COLUMNS])
-        if unknown := sorted({n for n in named if n not in columns}):
-            problems.append(
-                f"sentence {COLUMNS + 1} names columns that are not in the data card: {unknown}"
-            )
-    said = sentences[RESULTS].lower()
-    if absent := [b for b in BRANCHES if b not in said]:
-        problems.append(
-            f"sentence {RESULTS + 1} must say what a positive, a negative and a null result "
-            f"would mean; it lacks: {absent}"
-        )
+    for name, text in (("evidence_needed", evidence_needed), ("assumption", assumption)):
+        if not text.strip():
+            problems.append(f"{name} is empty; write the sentence")
+        elif _DIGIT.search(text):
+            problems.append(f"{name} holds a number; write it without one")
     return problems

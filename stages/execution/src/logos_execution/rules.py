@@ -52,14 +52,18 @@ ENGINE = (
         "are in order.",
         "tools.unseal:unseal_refusal",
     ),
-    Rule("A flag never changes a verdict; it lowers the grade.", "report.grade:grade"),
+    Rule("A flag never changes a verdict; it bears on the claim.", "report.grade:grade"),
     Rule(
         "A causal claim whose identification is fragile (its robustness value is not larger than "
-        "the partial R2 bound of the strongest measured covariate) loses one grade point; an "
-        "association or prediction claim loses none.",
+        "the partial R2 bound of the strongest measured covariate) has a limit that bears on the "
+        "claim; an association or prediction claim has none.",
         "report.grade:identification_reason",
     ),
     Rule("Do not argue with a verdict: report it.", "content"),
+    Rule(
+        "nothing you write changes a run status, a verdict or an assessment.",
+        "report.assessment:assess",
+    ),
     Rule(
         "the streak rule below does not end the exploration before every hypothesis has a scan.",
         "exploration:stop_reason",
@@ -213,6 +217,8 @@ _TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066; doi:10.1136/bmj.b2393"
 _DEVIATIONS = "Preregistration deviations table (Willroth and Atherton 2024), adapted"
 _STROBE = "STROBE statement, item 19 on limitations (von Elm et al. 2007), adapted"
 _STROBE_SOURCE = "doi:10.1371/journal.pmed.0040296"
+_TEACH_BACK = "Teach-back (Schillinger et al. 2003), adapted from patient communication"
+_TEACH_BACK_SOURCE = "doi:10.1001/archinte.163.1.83"
 _OVB = "Making sense of sensitivity (Cinelli and Hazlett 2020), robustness value and bounds"
 _OVB_SOURCE = "doi:10.1111/rssb.12348"
 _IDENTIFICATION_PROOF = "stages/execution/tests/report/test_report_identification.py::"
@@ -374,10 +380,10 @@ METHOD_CARDS = (
                 "check",
                 "data.missingness:sensitivity_result",
             ),
-            # Our own rule: a weakness that code finds costs a grade point.
+            # Our own rule: a weakness that code finds bears on the claim.
             Requirement(
                 "A tipping point inside the grid, or a failed imputation, is a recorded limitation "
-                "that costs the grade one point.",
+                "that bears on the claim.",
                 "should",
                 "check",
                 "report.grade:grade",
@@ -446,13 +452,21 @@ METHOD_CARDS = (
                 "check",
                 "report.judge:judge",
             ),
-            # (level assigned)
+            # (level assigned) Two Holm families, one per kind of test, each held at alpha, let a
+            # plan that mixes both kinds of claim make a false claim with chance near twice alpha.
+            # One step-down over every test, with the nulls of one hypothesis as cells of a
+            # partition of its parameter (Finner and Strassburger 2002; Goeman, Solari and
+            # Stijnen 2010), divides by the hypotheses that can still hold a true null (Shaffer
+            # 1986, doi:10.1080/01621459.1986.10478341), which is closed testing with Bonferroni
+            # tests and holds the familywise error at alpha.
             Requirement(
-                "A verdict that rests on a margin, not on a p value, is adjusted like the others: "
-                "the equivalence p values (two one-sided tests against the margin) of the "
-                "hypotheses that have a margin and a standard error form a second Holm family, "
-                "and the verdict reads the adjusted value. Without a standard error, the interval "
-                "of level 1 - 2 alpha decides, the same test unadjusted.",
+                "A verdict that rests on a margin, not on a p value, is adjusted in the same "
+                "family: the two one-sided tests that the effect lies inside the margin and the "
+                "test that it lies at or beyond it, for each hypothesis whose table reads them and "
+                "whose result has a standard error, join the tests against no effect in one "
+                "step-down that divides the level by the number of hypotheses still holding a test "
+                "not yet rejected. Without a standard error, the interval of level 1 - 2 alpha "
+                "decides, the same test unadjusted.",
                 "must",
                 "check",
                 "report.judge:judge",
@@ -461,8 +475,7 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=(
             "wire:execution.bundle/v1.verdicts",
-            "logos_execution.report.student:summary_rows",
-            "report:Summary of findings",
+            "wire:execution.bundle/v1.findings",
         ),
     ),
     MethodCard(
@@ -472,7 +485,7 @@ METHOD_CARDS = (
         (
             # (level assigned) Lakens: to conclude equivalence, the 90% interval at alpha 0.05
             # must lie inside the bounds. That is the same test as the two one-sided tests at
-            # alpha; the fact below reads the Holm-adjusted p value of those tests, and the
+            # alpha; the fact below reads the family-adjusted p value of those tests, and the
             # interval only when the result has no standard error.
             Requirement(
                 "The fact that an equivalent verdict reads is whether the adjusted p value of the "
@@ -510,7 +523,7 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=(
             "wire:execution.bundle/v1.verdicts",
-            "logos_execution.report.student:summary_rows",
+            "wire:execution.bundle/v1.findings",
             "logos_execution.story:build_story",
         ),
     ),
@@ -518,13 +531,13 @@ METHOD_CARDS = (
     # both below RV_q,alpha cannot bring the estimate to insignificance at alpha; a measured
     # covariate bounds a confounder as strong as it (kd = ky = 1). The numbers are those of
     # logos_analysis.sensitivity, tested against sensemakr of R. The article gives no level word:
-    # both levels are assigned, and the grade point is our own rule.
+    # both levels are assigned, and the limit on the claim is our own rule.
     MethodCard(
         "verdicts",
         _OVB,
         _OVB_SOURCE,
         (
-            # (level assigned) The word lowers the grade of a causal claim.
+            # (level assigned) The word bears on the claim of a causal claim.
             Requirement(
                 "Each main verdict carries an identification: robust when the robustness value "
                 "at the test level (q = 1) is larger than the partial R2 bound, the larger of its "
@@ -545,8 +558,8 @@ METHOD_CARDS = (
                 _IDENTIFICATION_PROOF + "test_a_causal_claim_below_the_benchmark_loses_one_point",
             ),
             Requirement(
-                "A causal claim whose identification is fragile loses one grade point, counted "
-                "once; an association or prediction claim loses none.",
+                "A causal claim whose identification is fragile has a limit that bears on the "
+                "claim, stated once; an association or prediction claim has none.",
                 "should",
                 "check",
                 "report.grade:identification_reason",
@@ -929,6 +942,35 @@ METHOD_CARDS = (
         roadmap="interpretation",
         consumers=("logos_execution.report.result_package:build_package",),
     ),
+    # Schillinger et al. describe teach-back as a check that the person understood, by asking them
+    # to say it back in their own words; they give no shall, must or should for a research claim,
+    # so the levels are assigned by us. "Adapted" here: the researcher says back what the result
+    # shows and what it does not, and the sentence is the condition of the final claim.
+    MethodCard(
+        "claim_acceptance",
+        _TEACH_BACK,
+        _TEACH_BACK_SOURCE,
+        (
+            # (level assigned) A final claim that no researcher owns is a claim of the machine.
+            Requirement(
+                "A final claim is accepted by the researcher, with one sentence of their own "
+                "words; no agent accepts it or writes the sentence.",
+                "must",
+                "check",
+                "tools.acceptance:_accept",
+            ),
+            Requirement(
+                "The sentence is read for whether the researcher understood the result.",
+                "should",
+                "different",
+                "Code stores the sentence and who wrote it and does not read it. The agent and "
+                "the researcher read the result together after the unseal, and the sentence "
+                "stays as the researcher wrote it.",
+            ),
+        ),
+        roadmap="interpretation",
+        consumers=("logos_execution.report.result_package:build_package",),
+    ),
 )
 
 
@@ -986,12 +1028,27 @@ BOUNDARIES = (
     Boundary("candidates.details.card.statement", "judge", "the Skeptic: overclaim"),
     Boundary("tables_and_figures", "derive", "report.figures:figure_data"),
     Boundary("tables_and_figures.table_one", "derive", "table_one:describe_exposure_groups"),
+    Boundary("tables_and_figures.exposure_shape", "derive", "shape:describe_shape"),
+    Boundary(
+        "tables_and_figures.specifications", "derive", "report.specifications:specification_entries"
+    ),
+    Boundary(
+        "tables_and_figures.method_references", "derive", "report.references:reference_entries"
+    ),
+    Boundary("confirmatory_results.practical_scale", "derive", "data.results:_practical_scale_of"),
     Boundary("replication_package", "derive", "report.package:replication_package"),
     Boundary("replicator_report", "derive", "report.package:replicator_report"),
     Boundary("replicator_report", "check", "items:check_replicator"),
     Boundary("verdicts.claim_ceiling", "derive", "report.claims:ceiling_of"),
+    # The run status of a program reads its result and the deviation log; the assessment of a
+    # claim reads the status, the verdict, the timing condition, the flags and the freshness label.
+    Boundary("verdicts.execution_status", "derive", "report.assessment:execution_status"),
+    Boundary("verdicts.assessment", "derive", "report.assessment:assess"),
     Boundary("robustness.data_doubt_fork", "derive", "data.doubts:fork_body"),
     Boundary("envelope_log", "derive", "workspace:log_event"),
     Boundary("next_step", "derive", "report.bundle:_next_step"),
     Boundary("ended_blind", "derive", "prelude:prelude_blind_end"),
+    # The sentence is the researcher's: code stores the words the researcher typed with their
+    # approval and refuses an approval no researcher gave.
+    Boundary("claim_acceptances", "check", "tools.acceptance:_accept"),
 )

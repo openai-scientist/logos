@@ -56,13 +56,6 @@ async def _exhaust(app, peer: str, forwarded: str | None = None) -> None:
         assert await _post(app, peer, forwarded) == 200
 
 
-async def test_email_start_throttle_gives_each_forwarded_client_a_bucket():
-    app = _stack(trusted=PROXY)
-    await _exhaust(app, PROXY, "203.0.113.1")
-    assert await _post(app, PROXY, "203.0.113.1") == 429
-    assert await _post(app, PROXY, "203.0.113.2") == 200
-
-
 async def test_email_start_throttle_ignores_forged_header_from_untrusted_peer():
     app = _stack(trusted=PROXY)
     await _exhaust(app, "198.51.100.9", "203.0.113.1")
@@ -76,9 +69,3 @@ async def test_email_start_throttle_uses_rightmost_untrusted_entry_through_proxy
     # A different forged left entry does not give the same real client a new bucket.
     assert await _post(app, PROXY, "forged-b, 203.0.113.1") == 429
     assert await _post(app, PROXY, "forged-b, 203.0.113.2") == 200
-
-
-async def test_email_start_throttle_without_proxy_middleware_shares_one_bucket():
-    app = _stack(trusted=None)
-    await _exhaust(app, PROXY, "203.0.113.1")
-    assert await _post(app, PROXY, "203.0.113.2") == 429

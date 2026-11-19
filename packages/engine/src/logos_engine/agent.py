@@ -13,7 +13,7 @@ The loop is a reducer over an append-only log (``host.agent_logs()``): every mod
 call and context decision is a record, and the state (messages, trace, counters) changes only by
 applying records. A rerun folds the log and goes on where the last run stopped: no finished model
 call or tool call runs twice, and an accepted answer is returned without a model call. The same
-log is the agent's transcript and the input of trajectory evals (``logos_eval.trajectory``).
+log is the agent's transcript.
 
 ``run_call`` is the same loop with no tools: one structured answer, checked by code and repaired
 at most ``repairs`` times. A step makes every model call through one of the two, so plain calls
@@ -27,8 +27,10 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import threading
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -60,8 +62,12 @@ DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage 
 LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
+#: The characters of an agent's words a turn event keeps.
+_NOTE_CHARS = 2000
+#: The answer to a reply in words: it stays in the conversation as the agent's note.
 _PLAIN_TEXT = (
-    "Plain-text replies are discarded. Use the tools, or call {tool} with your final answer."
+    "Your note is kept. Act on it with a tool, or call {tool} with your final answer when you "
+    "are done."
 )
 _CUT = (
     "your reply was cut at the output limit (max_tokens), so the arguments are incomplete; "
@@ -70,7 +76,7 @@ _CUT = (
 _UNKNOWN_OUTCOME = (
     "outcome unknown: the run stopped during this call; check the state before you call it again"
 )
-Stopped = Literal["finished", "turns", "tokens", "error", "rejected", "no_progress"]
+Stopped = Literal["finished", "turns", "tokens", "error", "rejected", "no_progress", "time"]
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
 _REQUEST_OPTIONS = ("response_format", "temperature", "max_tokens")  # they change the request
@@ -137,6 +143,9 @@ class Tool[A: BaseModel]:
     #: True: the tool changes what other tools return, so earlier calls may run again; a call
     #: cut by a crash is not run again on resume (its outcome is unknown).
     mutates: bool = False
+    #: True: the tool only reads and is safe to run beside another such call, so the calls of one
+    #: turn that read run at once when the agent allows it (``run_agent(parallel_reads=True)``).
+    read_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,6 +185,8 @@ class Trace:
     #: Set by the harness while a check runs: no turn or rejection is left after this answer.
     #: A check that is more lenient on the last try reads it, so it keeps no state of its own.
     final: bool = False
+    #: The text of the agent's latest reply that had any, for a task that goes on from this one.
+    last_words: str = ""
 
     def seen(self, key: str) -> set[str]:
         """Values that tools recorded under ``key`` with ``observe``."""
@@ -359,6 +370,16 @@ def _error_text(result: Any, record: dict[str, Any]) -> Any:
     if isinstance(result, dict) and "error" in result:
         return result["error"]
     return record.get("problems") or result
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _where(exc: Exception) -> str:
+    """The code path of an exception: the file, line and function of each frame, innermost last.
+    It holds no message and no source line, so no cell of the table can be in it."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    return " > ".join(f"{f.filename.rsplit('logos_', 1)[-1]}:{f.lineno} {f.name}" for f in frames)
 
 
 def _exception_failure(exc: Exception) -> tuple[str, str]:
@@ -755,6 +776,8 @@ class _Fold:
         self.close_turn()
         s = self.s
         reply = _reply_of(record)
+        if reply.content.strip():
+            s.trace.last_words = reply.content.strip()
         if record.get("final_turn"):
             s.messages.append(rules.final_notice(self.finish_name))
         s.messages.append(_assistant(reply))
@@ -858,8 +881,16 @@ class _Agent[T: BaseModel]:
         restore: Callable[[Trace], None] | None,
         kind: Literal["agent", "call"] = "agent",
         frame_results: bool = False,
+        time_limit_s: float | None = None,
+        clock: Callable[[], float] | None = None,
+        parallel_reads: bool = False,
     ):
         self.host, self.name, self.role, self.kind = host, name, role, kind
+        self.time_limit_s = time_limit_s
+        self.clock = clock or time.monotonic
+        self.parallel_reads = parallel_reads
+        #: Calls of the open turn that read, started at once: (turn, index) to their task.
+        self._prefetched: dict[tuple[int, int], asyncio.Task[Any]] = {}
         # a tool result is data from outside the run: it reaches the model inside markers
         self.result_nonce = nonce_for(host, f"{name}.tool-result") if frame_results else None
         if frame_results and OUTSIDE_RULE not in system:
@@ -1039,6 +1070,9 @@ class _Agent[T: BaseModel]:
             send_tools = [self.tools[-1]]
             if self.can_choose:
                 choice = rules.forced_choice(self.finish_name)
+        elif self.by_name and self.can_choose:
+            # the agent may reason in words before it acts; its notes stay in the conversation
+            choice = rules.turn_choice(messages)
         kwargs = dict(self.options)
         allowed = self.limits.max_attempts
         if allowed is not None and _accepts(self.llm.complete, "max_attempts"):
@@ -1070,6 +1104,7 @@ class _Agent[T: BaseModel]:
             raise _Stop from exc
         charged = charge(self.host, self.role, reply, budget, agent=self.name, llm=self.llm)
         usage = reply.usage
+        self._model_ms = round((time.monotonic() - started) * 1000)
         self._write(
             {
                 "op": "chat",
@@ -1176,7 +1211,11 @@ class _Agent[T: BaseModel]:
                             self._write({"op": "tool_begin", "turn": turn.number, "index": index})
                         token = _current.set(observed)
                         try:
-                            result = await _run_tool(self.host, tool, args)
+                            started_read = self._prefetched.pop((turn.number, index), None)
+                            if started_read is not None:
+                                result, observed.values = await started_read
+                            else:
+                                result = await _run_tool(self.host, tool, args)
                         finally:
                             _current.reset(token)
                             if call.name == ASK_USER_TOOL:  # what a resume restores
@@ -1201,6 +1240,10 @@ class _Agent[T: BaseModel]:
                 result, ok = {"error": scrub(f"{type(exc).__name__}: {exc}")}, False
                 if not cause:
                     cause, error = _exception_failure(exc)
+                if cause == "tool_exception":
+                    _LOG.error(
+                        "tool %s raised %s at %s", call.name, type(exc).__name__, _where(exc)
+                    )
             if isinstance(result, dict) and "error" in result:
                 ok = False
                 cause = cause or "refused"
@@ -1233,6 +1276,13 @@ class _Agent[T: BaseModel]:
                 "tool": call.name,
                 "args": _short(args),
                 "ok": ok,
+                "ms": record["latency_ms"],
+                # a tool that checks hard rules says what it found: "accepted" or the rules broken
+                **(
+                    {"check": result["check"]}
+                    if isinstance(result, dict) and isinstance(result.get("check"), str)
+                    else {}
+                ),
                 **(
                     {
                         "cause": cause or "undetermined",
@@ -1253,15 +1303,66 @@ class _Agent[T: BaseModel]:
             return text
         return frame(text, self.result_nonce)
 
+    def _readable_call(self, turn: _Turn, index: int) -> dict[str, Any] | None:
+        """The parsed arguments of a call that may run beside the other reads of its turn: a call
+        of a read-only tool within the turn's limit that the memo does not answer."""
+        call = turn.calls[index]
+        tool = self.by_name.get(call.name)
+        if (
+            tool is None
+            or not tool.read_only
+            or call.name == self.finish_name
+            or self.text_answer
+            or index >= self.limits.max_calls_per_turn
+        ):
+            return None
+        try:
+            args = _parse(call.arguments)
+        except ValueError:
+            return None
+        if tool.memo and self.state.memo.get(rules.CallMemo.key(call.name, args)) is not None:
+            return None
+        return args
+
+    def _prefetch(self, turn: _Turn, start: int) -> None:
+        """Start at once the run of read-only calls that begins at ``start``, when it holds two
+        or more. A read never starts before a write the model put ahead of it; the records are
+        still written one by one in the model's order (``_run_call`` takes each result)."""
+        group: list[tuple[int, dict[str, Any]]] = []
+        for index in range(start, len(turn.calls)):
+            args = self._readable_call(turn, index)
+            if args is None:
+                break
+            group.append((index, args))
+        if len(group) < 2:
+            return
+
+        async def read(tool: Tool[Any], args: dict[str, Any]) -> tuple[Any, dict[str, list[str]]]:
+            observed = _Observed()
+            _current.set(observed)  # this task's own copy of the context
+            return await _run_tool(self.host, tool, args), observed.values
+
+        for index, args in group:
+            tool = self.by_name[turn.calls[index].name]
+            self._prefetched[(turn.number, index)] = asyncio.ensure_future(read(tool, args))
+
     async def _finish_turn(self) -> bool:
         """Run the open turn's calls that have no record yet; True when an answer was accepted."""
         turn = self.state.open
         assert turn is not None
-        for index in range(turn.done, len(turn.calls)):
-            if self.state.accepted is not None:
-                break
-            self._safe_point()
-            await self._run_call(turn, index, turn.calls[index])
+        calls_started = time.monotonic()
+        try:
+            for index in range(turn.done, len(turn.calls)):
+                if self.state.accepted is not None:
+                    break
+                self._safe_point()
+                if self.parallel_reads and (turn.number, index) not in self._prefetched:
+                    self._prefetch(turn, index)
+                await self._run_call(turn, index, turn.calls[index])
+        finally:
+            for task in self._prefetched.values():  # reads the turn did not reach
+                task.cancel()
+            self._prefetched.clear()
         usage = turn.reply.usage
         self._note(
             "agent.turn",
@@ -1274,7 +1375,12 @@ class _Agent[T: BaseModel]:
                 "projected_prompt": turn.projected,
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
+                # what the agent wrote in words this turn: its reasoning, for the researcher
+                "note": turn.reply.content.strip()[:_NOTE_CHARS],
                 "result_chars": turn.result_chars,
+                # the wait for the model and the time of this turn's tools, in milliseconds
+                "model_ms": getattr(self, "_model_ms", 0),
+                "tools_ms": round((time.monotonic() - calls_started) * 1000),
             },
             f"{self.name}: turn {turn.number}",
         )
@@ -1365,6 +1471,7 @@ class _Agent[T: BaseModel]:
 
     async def _loop(self, budget: TokenBudget) -> T | None:
         s = self.state
+        began = self.clock()
         if s.open is not None:  # a resumed turn: run its calls that have no record
             if await self._finish_turn():
                 return await self._accepted_or_none()
@@ -1386,6 +1493,11 @@ class _Agent[T: BaseModel]:
                     budget.parent.ensure_open()  # the stage or run budget: pause or end the stage
                 self.stopped = "tokens"
                 self.reason = f"token limit {budget.limit} reached"
+                return None
+            if self.time_limit_s is not None and self.clock() - began >= self.time_limit_s:
+                # checked before a model call, so a turn never stops half done
+                self.stopped = "time"
+                self.reason = f"no accepted answer within {self.time_limit_s:g} s of active time"
                 return None
             await self._call_model(budget)
             if await self._finish_turn():
@@ -1485,6 +1597,9 @@ async def run_agent[T: BaseModel](
     call_options: dict[str, Any] | None = None,
     restore: Callable[[Trace], None] | None = None,
     frame_results: bool = False,
+    time_limit_s: float | None = None,
+    clock: Callable[[], float] | None = None,
+    parallel_reads: bool = False,
 ) -> AgentResult[T]:
     """Run the loop. Never raises for limits or errors; see ``AgentResult.stopped`` and
     ``reason``. A pause, a provider outage and a spent stage budget propagate; the log keeps the
@@ -1508,7 +1623,12 @@ async def run_agent[T: BaseModel](
 
     ``ask_user`` adds the tool that asks the researcher (``ctx.ask_async``). ``frame_results``
     puts every result of a tool between the markers of ``logos_engine.framing`` and adds its rule
-    to the system prompt: use it when tools return text from the data or from the literature."""
+    to the system prompt: use it when tools return text from the data or from the literature.
+
+    ``time_limit_s`` ends the task with ``stopped="time"`` before a model call once that many
+    seconds of ``clock`` have passed since this run of the loop began (``clock`` defaults to the
+    wall clock; the harness passes the stage's active time, which leaves out the waits for the
+    researcher). ``parallel_reads`` runs the calls of one turn to read-only tools at once."""
     agent = _Agent(
         ctx,
         name,
@@ -1528,6 +1648,9 @@ async def run_agent[T: BaseModel](
         call_options=call_options,
         restore=restore,
         frame_results=frame_results,
+        time_limit_s=time_limit_s,
+        clock=clock,
+        parallel_reads=parallel_reads,
     )
     return await agent.run()
 

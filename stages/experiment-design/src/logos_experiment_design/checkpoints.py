@@ -186,6 +186,166 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If you leave it out, the plan carries no reasons of yours. The results are then "
         "read without them, and nothing else changes.",
     ),
+    "experiment_design.ask_margin": Checkpoint(
+        idea=(
+            "A difference can be real and still too small to matter. The smallest effect of "
+            "interest is the size below which a reader would not act (Lakens, 2017)."
+        ),
+        decides="Say the smallest effect of one hypothesis that would matter.",
+        why="The data cannot say what size matters. Only you can, and the result is read "
+        "against that size.",
+        if_approved="Code writes the decision rule with your value and builds the design of "
+        "that hypothesis again.",
+        risk="A value picked to get a result makes the verdict meaningless. Without a value the "
+        "result says a direction only.",
+        otherwise="The plan says no smallest effect that matters was set.",
+        header="Margin",
+    ),
+    "experiment_design.set_comparison": Checkpoint(
+        idea=(
+            "The sign of a difference between two groups depends on which group is subtracted "
+            "from which."
+        ),
+        decides="Say which group the hypothesis is about and which group it is compared with.",
+        why="The predicted sign is tested in this order: the wrong order reads a real effect "
+        "as its opposite.",
+        if_approved="Code builds the design again in this order.",
+        risk="An order read wrongly from the hypothesis turns the verdict around; the plan "
+        "states the order and the reason.",
+        otherwise="The design keeps the larger group as the reference and the plan says nobody "
+        "chose the order.",
+        header="Comparison",
+    ),
+    "experiment_design.set_adjustment": Checkpoint(
+        idea=(
+            "The columns a design holds fixed decide which other explanations it rules out; a "
+            "column left out leaves its explanation open."
+        ),
+        decides="Set the columns the plan of one hypothesis adjusts for, with a reason.",
+        why="A design that cannot compute gives no answer at all, and a step on the way that "
+        "is held fixed hides part of the effect.",
+        if_approved="Code builds the design again with these columns and writes the reason in "
+        "the plan.",
+        risk="A set chosen because its estimate looks best is a forking path; the reason and "
+        "every design tried are listed in the plan.",
+        otherwise="The plan keeps the adjustment code built.",
+        header="Adjustment",
+    ),
+    "experiment_design.set_population": Checkpoint(
+        idea=(
+            "A result speaks for the rows it was computed on; a question about some people is "
+            "answered only on their rows."
+        ),
+        decides="Set the rows one hypothesis is tested on, with a reason.",
+        why="Computed on every row, the result speaks for people the question did not name.",
+        if_approved="Code builds the design again on these rows, and every computation of it, up "
+        "to the confirmation run, reads them.",
+        risk="Rows chosen because the estimate looks better on them are a forking path; the "
+        "rows, the counts kept and left out and the reason are in the lock question.",
+        otherwise="The design reads every row, and the plan says the question named fewer.",
+        header="Population",
+    ),
+    "experiment_design.set_negative_control": Checkpoint(
+        idea=(
+            "A column the exposure cannot change should show no relation to it; a relation there "
+            "points to a bias the main result shares."
+        ),
+        decides="Choose the negative control of one hypothesis, or say why none exists.",
+        why="Without one, a bias in the design has no check of its own.",
+        if_approved="The execution stage runs the design of the plan with the control as its "
+        "outcome, on the same rows.",
+        risk="A control the exposure does change raises a false alarm; code refuses the columns "
+        "it can tell are not controls.",
+        otherwise="The plan has no negative control and says so.",
+        header="Neg. control",
+    ),
+    "experiment_design.ask_researcher": Checkpoint(
+        idea=(
+            "Some decisions of a design are the researcher's and no fixed question asks them: who "
+            "counts as the people the question names, whether a coarse code may stand for the "
+            "exposure."
+        ),
+        decides="Put a question the agent wrote to the researcher, with its options.",
+        why="Without it the agent can only decide alone or give the design up.",
+        if_approved="The researcher answers; the agent acts on the answer with its tools, and the "
+        "lock question shows the question and the answer.",
+        risk="A question can lean on the agent's suggestion; it comes first and is marked, the "
+        "numbers it shows come from a release, and a stage has few such questions.",
+        otherwise="The agent decides with its tools and says in the lock explanation what the "
+        "researcher should decide.",
+        header="Own question",
+    ),
+    "experiment_design.keep_design": Checkpoint(
+        idea=(
+            "A part kept as code built it after another was weighed is a choice too; its reason "
+            "belongs beside the choices that were made."
+        ),
+        decides="Record an alternative the agent weighed for one part, and why it kept the part.",
+        why="Without it the lock question shows only what changed, never what was weighed.",
+        if_approved="The lock question shows what was weighed and why the part stays.",
+        risk="A record changes nothing of the plan; a reason about the size of an estimate would "
+        "be a forking path, and the tool asks for none.",
+        otherwise="The lock question shows the choices the agent made only.",
+        header="Kept design",
+    ),
+    "experiment_design.set_fork": Checkpoint(
+        idea=(
+            "A result that holds under another reasonable design is sturdier than one that holds "
+            "under one design only."
+        ),
+        decides="Add, change or remove a comparison design of one hypothesis.",
+        why="It shows how much the result rests on one choice of the design.",
+        if_approved="The execution stage runs it beside the design of the plan; the test of the "
+        "claim does not change.",
+        risk="Many designs invite picking the one that agrees; each is in the plan before any "
+        "result, and none replaces the plan's.",
+        otherwise="The plan carries the comparison designs code adds.",
+        header="Extra design",
+    ),
+    "experiment_design.try_adjustment": Checkpoint(
+        idea=(
+            "An estimate that moves when a column is adjusted for shows that the column is tied "
+            "to both sides of the comparison."
+        ),
+        decides="Try the design of one hypothesis with another set of adjustment columns.",
+        why="Seeing the answer with and without a column shows what that adjustment does.",
+        if_approved="Code computes the estimate on the exploration rows and lists it in the "
+        "plan beside the design.",
+        risk="A design picked because its answer looks best is a forking path; every design "
+        "tried is listed so that the choice can be seen.",
+        otherwise="Nothing is computed and the plan stays as it is.",
+        header="Try design",
+    ),
+    "experiment_design.measure_power": Checkpoint(
+        idea=(
+            "Power is the chance that a design detects an effect of the size that matters, if "
+            "that effect is real; it belongs to one design and one size."
+        ),
+        decides="Measure what each design with a stated smallest effect can detect.",
+        why="The label of a result rests on its power, and a design that changed since it was "
+        "measured has no power yet.",
+        if_approved="Code runs each design on simulated tables, with no effect and with the "
+        "effect, and writes the power and the label it allows.",
+        risk="It takes minutes for each design. A design changed afterwards is measured again "
+        "before the lock.",
+        otherwise="The power stays not measured, and the lock waits for it.",
+        header="Power",
+    ),
+    "experiment_design.change_family": Checkpoint(
+        idea=(
+            "A family is the statistical method that turns the two columns into one effect. "
+            "Different families answer the same question in different units."
+        ),
+        decides="Change the family of one hypothesis to another family of its menu.",
+        why="The family fixes what the effect means and whether a second, independent "
+        "computation checks it.",
+        if_approved="Code builds the design and the first answer of that hypothesis again with "
+        "the new family.",
+        risk="A family whose second computation is missing gives a number computed once, which "
+        "cannot support a claim.",
+        otherwise="The family stays as it is and nothing else changes.",
+        header="Family",
+    ),
     "experiment_design.lock_plan": Checkpoint(
         idea=(
             "Preregistration means fixing the plan and the analysis before the results are "

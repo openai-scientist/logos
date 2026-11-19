@@ -108,6 +108,8 @@ class GateSpec:
     selection: Callable[[RunContext], GateSelection | None] | None = None
     # The gate opens only when this returns True; None means always.
     when: Callable[[RunContext], bool] | None = None
+    # A short topic label (at most 12 characters) shown above a question gate.
+    header: str = ""
 
 
 @dataclass

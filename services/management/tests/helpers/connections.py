@@ -8,10 +8,6 @@ from uuid import uuid4
 
 import asyncpg
 import openpyxl
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 from httpx import AsyncClient
 from openpyxl.chart import BarChart, Reference
 from sqlalchemy import select
@@ -24,7 +20,6 @@ from management.infra.secret_box import SecretBox
 from tests.fakes import (
     FakeGoogleDrive,
     FakeGoogleSheets,
-    FakeInfluxDB,
     FakePrometheus,
     FakeSpreadsheet,
     FakeTable,
@@ -60,29 +55,11 @@ async def create_connection(client: AsyncClient, session: dict, project_id: str,
     )
 
 
-async def wait_until(condition) -> None:
-    for _ in range(200):
-        if condition():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError("condition was not reached")
-
-
 PROMETHEUS_URL = "https://metrics.example.com:9090/prometheus"
 
 
 # A public address: the guard refuses the ranges kept for examples. Nothing is sent to it.
 IP = "93.184.216.34"
-PROMETHEUS_SERIES = {
-    "type": "timeseries",
-    "name": "latency",
-    "fields": [],
-    "tags": ["host"],
-    "start": "2026-10-01T00:00:00Z",
-    "end": "2026-10-01T03:00:00Z",
-    "bucket": "1h",
-    "aggregate": "mean",
-}
 
 
 def with_prometheus(harness: Harness) -> FakePrometheus:
@@ -134,18 +111,6 @@ ORDERS = FakeTable(
     columns=[Column("id", "integer"), Column("note", "text"), Column("paid", "boolean")],
     rows=[(n, f"note {n}", n % 2 == 0) for n in range(1, 151)],
 )
-
-
-SERIES = {
-    "type": "timeseries",
-    "name": "orders",
-    "fields": ["id"],
-    "tags": [],
-    "start": "2026-10-01T00:00:00Z",
-    "end": "2026-10-02T00:00:00Z",
-    "bucket": "1h",
-    "aggregate": "mean",
-}
 
 
 def external_database(harness: Harness) -> None:
@@ -332,82 +297,6 @@ def stored_token(row: DataConnection) -> str:
     return SecretBox(CONNECTION_KEY).open(row.secret_ciphertext)["refresh_token"]
 
 
-async def one_grant_makes_one_connection(harness: Harness) -> None:
-    """Two requests with one grant, both past the first check before either saves.
-
-    For a harness on PostgreSQL: the in-memory SQLite one runs every request on a single
-    database connection, where one request's rollback undoes the other's work.
-    """
-    drive = with_google(harness)
-    drive.hold = asyncio.Event()
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        grant_id = await google_grant(harness, client, project["id"])
-
-        # Both find the grant unused, and both are still asking Google about the account.
-        attempts = [
-            asyncio.create_task(connect_account(client, session, project["id"], grant_id))
-            for _ in range(2)
-        ]
-        await wait_until(lambda: drive.held == 2)
-        drive.hold.set()
-        answers = await asyncio.gather(*attempts)
-
-    assert sorted(answer.status_code for answer in answers) == [201, 422]
-    refused = next(answer for answer in answers if answer.status_code == 422)
-    assert failure(refused) == (422, "GOOGLE_GRANT_INVALID", None)
-    assert len(await connections(harness)) == 1
-    assert await grant_ids(harness) == set()
-
-
-INFLUXDB_URL = "https://influx.example.com:8086/influx"
-
-
-def with_influxdb(harness: Harness) -> FakeInfluxDB:
-    """Put a fake InfluxDB behind the real connector factory; the points of the fake
-    Prometheus are in it, as the field `value` of one measurement."""
-    server = FakeInfluxDB(base_path="/influx")
-    for host, moment, value in [
-        ("a", 0.25, 1.0),
-        ("a", 0.5, 2.0),
-        ("a", 1.5, 10.0),
-        ("b", 0.75, 5.0),
-        ("b", 2.5, 2.5),
-    ]:
-        server.write("latency", {"host": host}, {"value": value, "note": "ok"}, at(moment))
-    server.write("jobs", {}, {"done": 3}, at(0.5))
-
-    async def resolver(host: str, port: int) -> list[str]:
-        return {"influx.example.com": [IP], "internal.example.com": ["10.0.0.5"]}[host]
-
-    harness.app.state.connector_factory = build_connector_factory(
-        harness.settings, resolver, http_transport=server.transport
-    )
-    return server
-
-
-def influxdb_body(
-    name: str = "Benchmarks", url: str = INFLUXDB_URL, database: str = "bench", **secret: str
-) -> dict:
-    return {
-        "name": name,
-        "kind": "influxdb",
-        "config": {"url": url, "database": database},
-        "secret": secret,
-    }
-
-
-async def connected_influxdb(harness: Harness, client: AsyncClient, **secret: str):
-    """A signed-in owner, their project and the URL of a saved InfluxDB connection."""
-    session = await login(harness, client, uid="owner", email="owner@example.com")
-    project = await create_project(client, session)
-    created = await create(client, session, project["id"], influxdb_body(**secret))
-    assert created.status_code == 201, created.text
-    url = f"{PROJECTS}/{project['id']}/connections/{created.json()['data']['id']}"
-    return session, project, url
-
-
 DAY = datetime(2026, 10, 1, tzinfo=UTC)
 
 
@@ -426,34 +315,6 @@ async def tcp_server(handler: Handler) -> AsyncIterator[int]:
         yield server.sockets[0].getsockname()[1]
     finally:
         server.close()
-
-
-def self_signed_certificate(directory, dns_name: str) -> tuple[str, str]:
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
-    now = datetime.now(UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(dns_name)]), critical=False)
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-    cert_path, key_path = directory / "server.pem", directory / "server.key"
-    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    return str(cert_path), str(key_path)
 
 
 @asynccontextmanager

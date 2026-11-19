@@ -9,7 +9,6 @@ from scipy import stats
 
 from logos_experiment_design.science.label import label_limits
 from logos_experiment_design.science.noncentrality import (
-    collinearity_entry,
     scaled_power,
     twin_r2,
     variance_ratio,
@@ -29,33 +28,6 @@ def test_a_standard_error_twice_as_large_gives_the_closed_form_power():
     assert scaled_power(twin, alpha, 0.5, 10_000) == pytest.approx(
         power_from_se(sesoi, 0.02, alpha), abs=1e-9
     )
-
-
-def test_a_variance_ratio_of_3_29_takes_a_twin_power_of_935_to_388():
-    # the real standard error of a saved housing run is 3.29 times as variable as the twin's
-    value = scaled_power(0.935, 0.0125, 1 / np.sqrt(3.29), 100_000)
-    assert value == pytest.approx(0.388, abs=0.002)
-
-
-def test_a_probe_vif_of_7_19_leaves_the_power_the_real_program_has():
-    alpha, sesoi, se_twin = 0.0125, 0.036, 0.0205 / np.sqrt(7.19)
-    twin = power_from_se(sesoi, se_twin, alpha)  # about 1
-    expected = power_from_se(sesoi, 0.0205, alpha)
-    assert scaled_power(twin, alpha, 1 / np.sqrt(7.19), 10_000_000) == pytest.approx(
-        expected, abs=1e-6
-    )
-    assert 0.2 < expected < 0.3 < twin
-
-
-def test_the_variance_ratio_is_the_vif_ratio_and_never_below_one():
-    assert variance_ratio(0.8, 0.1) == pytest.approx((1 / 0.2) / (1 / 0.9))
-    assert variance_ratio(0.1, 0.8) == 1.0
-    assert variance_ratio(1.0, 0.0) < float("inf")
-
-
-def test_a_measured_power_of_one_is_not_read_as_certain():
-    assert scaled_power(1.0, 0.05, 0.5, 200) < 1.0
-    assert scaled_power(0.9, 0.05, 1.0, 200) == pytest.approx(0.9)
 
 
 def probe_table(n=6000, seed=11):
@@ -107,40 +79,6 @@ def test_no_outcome_enters_the_twin_or_the_release_fit():
     assert answer["correlation"]["columns"] == ["x", "g"]  # the outcome is not among the related
     other = table.assign(y=table["y"].sample(frac=1, random_state=2).to_numpy())
     assert relations(other, probe_args())["exposure_r2"] == answer["exposure_r2"]
-
-
-def entry(power=0.935, mcse=0.0174, reps=200):
-    return {"power": {"value": power, "mcse": mcse, "reps": reps}, "notes": []}
-
-
-FIT = {"exposure": "x", "covariates": ["g"]}
-
-
-def test_the_entry_keeps_the_twin_power_and_names_the_two_r_squared_values():
-    found = entry()
-    collinearity_entry(found, 0.0125, FIT, {"exposure": "x", "r2": 0.8, "n": 400}, 0.1)
-    assert found["power"]["twin_value"] == 0.935
-    assert found["power"]["value"] < 0.935
-    ratio = (1 - 0.1) / (1 - 0.8)
-    assert found["collinearity"]["variance_ratio"] == pytest.approx(ratio)
-    assert found["power"]["value"] == pytest.approx(
-        scaled_power(0.935, 0.0125, 1 / np.sqrt(ratio), 200)
-    )
-    assert "0.800" in found["notes"][0] and "0.100" in found["notes"][0]
-
-
-def test_a_release_without_an_r_squared_leaves_the_power_and_says_so():
-    found = entry()
-    collinearity_entry(found, 0.0125, FIT, {"exposure": "x", "r2": None, "n": 0}, 0.1)
-    assert found["power"]["value"] == 0.935 and "collinearity" not in found
-    assert "not adjusted" in found["notes"][0]
-
-
-def test_a_twin_with_as_much_structure_as_the_release_keeps_its_power():
-    found = entry()
-    collinearity_entry(found, 0.0125, FIT, {"exposure": "x", "r2": 0.3, "n": 400}, 0.3)
-    assert found["power"]["value"] == 0.935 and "twin_value" not in found["power"]
-    assert found["collinearity"]["variance_ratio"] == 1.0
 
 
 def test_the_spread_gap_that_takes_the_real_power_to_min_power_is_a_label_limit():

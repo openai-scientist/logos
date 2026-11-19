@@ -1,0 +1,430 @@
+"""The headline of a claim: the one sentence the researcher reads first. It says what the data show
+about the size of the effect against the margin that matters, then the single strongest reason to
+distrust that reading. Every other layer (verdict, assessment, grade, certainty cell,
+identification, freshness, next step) stays in the bundle for audit; none of them is a second
+headline.
+
+The function is pure and reads no model text. Every number it prints is a number of the result,
+the decision rule or a layer code computed."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from logos_analysis.registry.core import CI_LEVEL
+
+from logos_execution.report.claims import EMULATION_NOT_HELD, held_claim
+from logos_execution.report.judge import metric_mismatch, scale_disagreement, stated_scale
+from logos_execution.report.rivals import evalue_words, name_of
+
+#: Below this power at the margin, an unsettled result is said to come from too little data.
+ADEQUATE_POWER = 0.8
+#: The order in which an open rival is the strongest reason to distrust an association: a measured
+#: common cause left out first, then a cause no column measures, then the rest.
+_RIVAL_ORDER = ("confounder", "unmeasured", "reverse_order", "selection", "mediator")
+#: What the data show about the size, one value per headline.
+SIZES = ("above_margin", "not_settled", "below_margin", "opposite", "direction", "no_estimate")
+
+
+def _num(value: float) -> str:
+    return f"{value:.3g}"
+
+
+def _changed(program: Mapping[str, Any], name: str) -> str | None:
+    """The kind of the last transform of the program that touches ``name``, or None."""
+    kinds = [
+        t.get("kind")
+        for t in program.get("transforms") or []
+        if name in (t.get("variables") or []) or t.get("into") == name
+    ]
+    return kinds[-1] if kinds else None
+
+
+def _kept_levels(program: Mapping[str, Any], exposure: str) -> list[str]:
+    """The levels of the exposure that the program's population filters keep, or none."""
+    for condition in program.get("population") or []:
+        if condition.get("variable") == exposure and condition.get("levels"):
+            return [str(level) for level in condition["levels"]]
+    return []
+
+
+def _per(program: Mapping[str, Any], exposure: str) -> str:
+    """What one step of the exposure is, as the registry contrasts it: one unit of a number (in
+    the scale a transform gave it), or the other level against the reference level, named when
+    the program keeps two levels."""
+    if reference := program.get("reference_level"):
+        others = [x for x in _kept_levels(program, exposure) if x != str(reference)]
+        if len(others) == 1:
+            return f"for rows with {exposure} {others[0]} against rows with {exposure} {reference}"
+        return f"for rows with {exposure} other than {reference} against rows with {reference}"
+    if _changed(program, exposure) == "scale_mean":
+        return f"per one step of {exposure}, over every level"
+    return {
+        "zscore": f"per one standard deviation of {exposure}",
+        "log": f"per one unit of the logarithm of {exposure}",
+        None: f"per one unit of {exposure}",
+    }.get(_changed(program, exposure), f"per one unit of {exposure} as the plan recoded it")
+
+
+def reading(estimate: Mapping[str, Any], program: Mapping[str, Any]) -> str:
+    """The estimate in words a researcher reads without the metric's name, from the program:
+    a log odds ratio as an odds ratio of the outcome event, a linear coefficient in the units of
+    the outcome, each per step of the exposure. Every number is the estimate or its interval,
+    turned by arithmetic; empty for another metric or a program that does not name its columns."""
+    exposure, outcome = (program.get("exposure") or [""])[0], (program.get("outcome") or [""])[0]
+    if not exposure or not outcome:
+        return ""
+    per = _per(program, exposure)
+    low, value, high = estimate["ci_low"], estimate["value"], estimate["ci_high"]
+    if estimate.get("metric") == "log_odds_ratio":
+        event = program.get("event_level")
+        odds = f"the odds of {outcome} {event}" if event else f"the odds of the event of {outcome}"
+        return (
+            f"{odds} are {_num(math.exp(value))} times as high {per} ({CI_LEVEL:.0%} interval "
+            f"[{_num(math.exp(low))}, {_num(math.exp(high))}])"
+        )
+    if estimate.get("metric") == "linear_coefficient":
+        unit = {
+            "zscore": f"standard deviations of {outcome}",
+            "log": f"units of the logarithm of {outcome}",
+            None: f"units of {outcome}",
+        }.get(_changed(program, outcome), f"units of {outcome} as the plan recoded it")
+        return f"{_num(value)} {unit} {per} ({CI_LEVEL:.0%} interval [{_num(low)}, {_num(high)}])"
+    return ""
+
+
+def _numbers(
+    estimate: Mapping[str, Any],
+    program: Mapping[str, Any],
+    stated: Mapping[str, Any] | None = None,
+) -> str:
+    said = (
+        f"estimate {_num(estimate['value'])}, {CI_LEVEL:.0%} interval "
+        f"[{_num(estimate['ci_low'])}, {_num(estimate['ci_high'])}]"
+    )
+    plain = reading(estimate, program)
+    said = f"{said}; read as {plain}" if plain else said
+    if stated:
+        said += (
+            f"; on the scale of the margin ({stated['said']}), the average marginal effect is "
+            f"{_num(stated['value'])} points, {CI_LEVEL:.0%} interval "
+            f"[{_num(stated['ci_low'])}, {_num(stated['ci_high'])}] (computed once)"
+        )
+    return said
+
+
+def _margin(sesoi: float, estimate: Mapping[str, Any]) -> str:
+    """The margin, with its odds ratio for a log odds ratio."""
+    if estimate.get("metric") == "log_odds_ratio":
+        return f"{_num(sesoi)} (an odds ratio of {_num(math.exp(abs(sesoi)))})"
+    return _num(sesoi)
+
+
+def thing_of(verdict: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> str:
+    """``effect`` only for a causal claim that the locked plan lets stand as one and whose target
+    trial emulation holds; ``association`` for any other claim, whose headline would otherwise
+    read as a cause."""
+    held = held_claim(hypothesis.get("claim_type") or "association", verdict.get("claim_ceiling"))
+    limits = (hypothesis.get("dag") or {}).get("limitations") or []
+    emulated = not any(limit.get("kind") == EMULATION_NOT_HELD for limit in limits)
+    return "effect" if held == "causal" and emulated else "association"
+
+
+def _sign(rule: Mapping[str, Any], estimate: Mapping[str, Any]) -> int:
+    direction = str(rule.get("direction") or "").replace(" ", "")
+    if direction == "<0":
+        return -1
+    if direction == ">0":
+        return 1
+    return 1 if estimate["value"] >= 0 else -1
+
+
+def size_of(
+    word: str,
+    rule: Mapping[str, Any],
+    estimate: Mapping[str, Any] | None,
+    program: Mapping[str, Any] | None = None,
+    thing: str = "effect",
+    result: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    """What the data show about the size against the margin: one of ``SIZES`` and its sentence.
+    ``word`` is the verdict; ``rule`` the decision rule of the hypothesis; ``program`` its main
+    program, which gives the plain reading of the estimate; ``thing`` the word for what was
+    estimated (``thing_of``); ``result`` the main result, whose estimate on the scale the
+    researcher stated the margin in (``stated_scale``) is shown too. When the two scales place the
+    effect differently against the margin (``scale_disagreement``), the size is not settled and
+    the sentence says both places."""
+    if estimate is None or word == "not_computed":
+        return "no_estimate", "No estimate: the program gave no number, so the data say nothing."
+    the = f"The {thing}"
+    if word != "contradicted" and (note := scale_disagreement(rule, result)):
+        return "not_settled", f"The data do not settle the size of the {thing}. {note}"
+    numbers = _numbers(estimate, program or {}, stated_scale(rule, result))
+    sesoi = rule.get("sesoi")
+    if sesoi is not None and metric_mismatch(estimate, rule):
+        sesoi = None
+    if word == "contradicted":
+        return "opposite", f"{the} runs opposite to the prediction ({numbers})."
+    if word in ("trivial", "equivalent") and sesoi is not None:
+        differs = "It differs from zero, but it" if word == "trivial" else "It"
+        return (
+            "below_margin",
+            f"{the} is smaller than what matters. {differs} lies inside the margin of "
+            f"{_margin(sesoi, estimate)} on either side of zero ({numbers}).",
+        )
+    if word == "supported" and sesoi is None:
+        return (
+            "direction",
+            f"The data show the direction the hypothesis predicted ({numbers}). The plan set no "
+            "margin that matters, so they do not say whether the size matters.",
+        )
+    if word == "supported" and rule.get("direction") == "≈ 0":
+        # the hypothesis predicted no effect that matters, and the margin test showed it
+        return (
+            "below_margin",
+            f"As the hypothesis predicted, {the.lower()} is smaller than what matters: it lies "
+            f"inside the margin of {_margin(sesoi, estimate)} on either side of zero ({numbers}).",
+        )
+    if word == "supported":
+        sign = _sign(rule, estimate)
+        near = estimate["ci_low"] if sign > 0 else -estimate["ci_high"]
+        if near > abs(sesoi):
+            return (
+                "above_margin",
+                f"{the} is larger than the margin of {_margin(sesoi, estimate)} that matters: "
+                f"the whole interval lies beyond it ({numbers}).",
+            )
+        return (
+            "not_settled",
+            f"{the} differs from zero in the predicted direction, but the data do not settle "
+            f"whether it reaches the margin of {_margin(sesoi, estimate)} that matters "
+            f"({numbers}).",
+        )
+    if sesoi is None:
+        return (
+            "not_settled",
+            f"The data do not show the predicted direction ({numbers}); the plan set no margin "
+            "that matters.",
+        )
+    return (
+        "not_settled",
+        f"The data do not settle the size against the margin of {_margin(sesoi, estimate)} "
+        f"that matters ({numbers}): the interval holds both no {thing} and sizes that matter.",
+    )
+
+
+def _rival_rank(rival: Mapping[str, Any]) -> int:
+    kind = str(rival.get("kind") or "")
+    key = "unmeasured" if kind == "confounder" and not rival.get("columns") else kind
+    return _RIVAL_ORDER.index(key) if key in _RIVAL_ORDER else len(_RIVAL_ORDER)
+
+
+def _association_limit(
+    hypothesis: Mapping[str, Any],
+    identification: Mapping[str, Any] | None,
+    evalue: Mapping[str, Any] | None,
+) -> str:
+    """The reason an association is not more than that: the strongest open rival, a hidden cause
+    as strong as the strongest adjusted column, or the E-value."""
+    open_ = sorted(
+        (r for r in hypothesis.get("rivals") or [] if not r.get("handled")), key=_rival_rank
+    )
+    if open_:
+        rival = open_[0]
+        said = name_of(rival)
+        if rival.get("kind") == "confounder" and not rival.get("columns"):
+            said += f": {words}" if (words := evalue_words(evalue)) else ""
+        return f"Association only: the design leaves open {said}."
+    if identification and identification.get("status") == "fragile":
+        return (
+            f"Association only: an unmeasured cause as strong as {identification['covariate']} "
+            "could explain it away."
+        )
+    if words := evalue_words(evalue):
+        return f"Association only: no column measures every cause; {words}."
+    return (
+        "Association only: the exposure was not assigned, so this does not show that one column "
+        "changes the other."
+    )
+
+
+def _margin_moves(verdict: Mapping[str, Any]) -> str:
+    """The verdicts at half and at double the margin that differ from the verdict, in words, from
+    the sensitivity code computed (``sesoi_sensitivity``); empty when the word holds at both."""
+    found = verdict.get("sesoi_sensitivity") or {}
+    if found.get("stable") is not False:
+        return ""
+    word = verdict.get("verdict")
+    moved = [
+        f"at {name} the margin ({_num(found[f'{key}_sesoi'])}) it would be {found[key]}"
+        for key, name in (("half", "half"), ("double", "double"))
+        if found.get(key) not in (None, word) and found.get(f"{key}_sesoi") is not None
+    ]
+    return " and ".join(moved)
+
+
+def strongest_limit(
+    verdict: Mapping[str, Any],
+    hypothesis: Mapping[str, Any],
+    evalue: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    """The single strongest reason to distrust the headline, as a kind and a sentence. The first
+    that holds: the claim is invalid; it is conditional on a premise nobody gave a reason for;
+    the verdict word changes at half or at double the margin
+    (the word then rests on where the margin was put); one computation gave the number, or two
+    disagree; an unsettled result had too little power at the margin (the likeliest reason it is
+    unsettled); earlier runs already saw the claim on these rows; a deviation names the program;
+    otherwise the reason an association stays one."""
+    assessment = verdict.get("assessment") or {}
+    codes: Sequence[str] = assessment.get("codes") or []
+    if assessment.get("value") == "invalid":
+        return "invalid", f"Not valid: {assessment.get('reason')}."
+    if assessment.get("value") == "conditional":
+        return "conditional", f"The answer is conditional: {assessment.get('reason')}."
+    if moved := _margin_moves(verdict):
+        return (
+            "margin_sensitive",
+            f"The verdict rests on the margin: {moved}, so where the margin was put decides the "
+            "word.",
+        )
+    if "not_computed" in codes and verdict.get("verdict") != "not_computed":
+        return "second_path", f"Not confirmed: {assessment.get('reason')}."
+    power = verdict.get("realised_power") or {}
+    if (
+        verdict.get("verdict") == "inconclusive"
+        and power.get("realised") is not None
+        and power["realised"] < ADEQUATE_POWER
+    ):
+        return (
+            "power",
+            f"Too little data: with this standard error the test had a {power['realised']:.0%} "
+            f"chance to detect an effect the size of the margin {_num(power['sesoi'])}.",
+        )
+    if (seen := verdict.get("not_fresh") or {}).get("earlier_runs"):
+        runs = seen["earlier_runs"]
+        return (
+            "seen_before",
+            f"Seen before: {runs} earlier run{'s' if runs != 1 else ''} on this file already "
+            "unsealed this claim, so this is a second look at the same rows, not a new test.",
+        )
+    if "deviated" in codes:
+        status = verdict.get("execution_status") or {}
+        return "deviated", f"Not run as locked: {status.get('reason')}."
+    if verdict.get("verdict") == "not_computed":
+        return "no_estimate", "Nothing was computed, so nothing can be trusted or distrusted."
+    if verdict.get("verdict") in ("equivalent", "inconclusive"):
+        return (
+            "association",
+            "Association only: a cause the design leaves open can hide an effect as well as make "
+            "one, so a small or unsettled association does not show that the exposure does "
+            "nothing.",
+        )
+    return "association", _association_limit(hypothesis, verdict.get("identification"), evalue)
+
+
+def headline(
+    verdict: Mapping[str, Any],
+    hypothesis: Mapping[str, Any],
+    result: Mapping[str, Any] | None,
+    evalue: Mapping[str, Any] | None = None,
+    agent_order: Mapping[str, str] | None = None,
+    steps: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, str]:
+    """The headline of one main verdict that already carries its assessment: ``size`` (one of
+    ``SIZES``), ``limit`` (the kind of the strongest reason to distrust it) and ``text`` (the
+    two sentences the researcher reads, with the levels a contrast of levels compared and the
+    rows it left out, read from ``steps``, the row counts of the main program's dry run; then
+    whom the result speaks for when the rows the plan ran differ from the people the question
+    named, and each concept a column only stands in for)."""
+    size, said = size_of(
+        str(verdict.get("verdict")),
+        hypothesis.get("decision_rule") or {},
+        (result or {}).get("estimate"),
+        hypothesis.get("program") or {},
+        thing_of(verdict, hypothesis),
+        result,
+    )
+    limit, why = strongest_limit(verdict, hypothesis, evalue)
+    compared = level_rows_words(hypothesis.get("program") or {}, steps)
+    text = (
+        f"{said}{compared} {why}{adjustment_words(result)}{order_words(agent_order)}"
+        f"{scope_words(hypothesis)}"
+    )
+    if limit == "conditional":
+        # the condition leads: the planned answer is one of the answers it selects between
+        text = (
+            f"{why} As planned: {said}{compared}{adjustment_words(result)}"
+            f"{order_words(agent_order)}{scope_words(hypothesis)}"
+        )
+    return {"size": size, "limit": limit, "text": text}
+
+
+def level_rows_words(program: Mapping[str, Any], steps: Sequence[Mapping[str, Any]] | None) -> str:
+    """The sentence that says a contrast of levels read only some rows: the levels of the
+    exposure the program keeps, the rows the test read, and the rows of its part that the filter
+    on the exposure left out. The counts are the dry run's; a count shown only as a bound is not
+    printed. Empty when the program keeps every level of its exposure."""
+    exposure = (program.get("exposure") or [""])[0]
+    kept = _kept_levels(program, exposure)
+    if not kept:
+        return ""
+    said = f" The test compared only the rows with {exposure} {' or '.join(kept)}"
+    rows = [s.get("rows") for s in steps or []]
+    names = [s.get("step") for s in steps or []]
+    at = names.index(f"filter {exposure}") if f"filter {exposure}" in names else None
+    if at is None or at == 0 or not all(isinstance(rows[i], int) for i in (0, at - 1, at)):
+        return f"{said}."
+    left = rows[at - 1] - rows[at]
+    return (
+        f"{said}: {rows[at]} of the {rows[0]} rows of its part. The other {left} rows, with "
+        f"another level of {exposure}, were not part of the test."
+    )
+
+
+def order_words(agent_order: Mapping[str, str] | None) -> str:
+    """The sentence that says the plan adjusts for columns on the agent's own reason for their
+    order with the exposure (``timing_agent_order`` of the plan): nobody confirmed that order, so
+    a reader must not take it for the researcher's knowledge. Empty when there is none."""
+    if not agent_order:
+        return ""
+    return (
+        f" Nobody confirmed that {', '.join(sorted(agent_order))} came before the exposure: the "
+        "plan adjusts for it on the agent's reason for the order."
+    )
+
+
+def adjustment_words(result: Mapping[str, Any] | None) -> str:
+    """The sentence that says the estimate rests on one adjustment column: the column whose
+    removal alone moves the estimate most, when the interval without it lies wholly outside the
+    interval of the result. From the fits code already computed without each column; empty when
+    there is none or no removal moves the estimate out of its interval."""
+    estimate = (result or {}).get("estimate") or {}
+    fits = (((result or {}).get("unmeasured_confounding") or {}).get("without") or {}).get("fits")
+    if not fits or estimate.get("value") is None or estimate.get("ci_low") is None:
+        return ""
+    most = max(fits, key=lambda fit: abs(fit["value"] - estimate["value"]))
+    if most["ci_low"] <= estimate["ci_high"] and most["ci_high"] >= estimate["ci_low"]:
+        return ""
+    return (
+        f" The adjustment decides this: without {most['covariate']} alone the estimate is "
+        f"{_num(most['value'])} ({CI_LEVEL:.0%} interval [{_num(most['ci_low'])}, "
+        f"{_num(most['ci_high'])}]), so the result holds only as far as {most['covariate']} "
+        "belongs in the adjustment."
+    )
+
+
+def scope_words(hypothesis: Mapping[str, Any]) -> str:
+    """The sentences that say whom and what the result speaks for, from the plan's
+    ``speaks_for``: the rows when they differ from the people the question named, and each
+    concept a column only stands in for or none measures. Empty when there is neither."""
+    said = hypothesis.get("speaks_for") or {}
+    differs = said.get("differs") or []
+    rows = (
+        f" It speaks for {said['rows_words']}: " + "; ".join(d["words"] for d in differs) + "."
+        if differs
+        else ""
+    )
+    measured = said.get("measures_words") or ""
+    return rows + (f" {measured}" if measured else "")

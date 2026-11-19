@@ -16,11 +16,17 @@ from logos_contract.artifacts import StageStory
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.decisions import in_force
+from logos_engine.harness import Budgets, CheckResult
+from logos_engine.harness.loop import TIME_LIMIT
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
+from logos_engine.testing.backoff import Backoff
 
+from logos_hypothesis import engine, exploration
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
+from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
@@ -111,7 +117,14 @@ INCLUDED = [TITLES[0], TITLES[1], TITLES[2], TITLES[5]]
 
 def paper(title: str) -> Paper:
     doi = f"10.1000/so.{TITLES.index(title) + 1}"
-    return Paper(paper_id="", title=title, year=2021, abstract=STUDIES[title][0], doi=doi)
+    return Paper(
+        paper_id="",
+        title=title,
+        year=2021,
+        abstract=STUDIES[title][0],
+        doi=doi,
+        pub_type="journal-article",
+    )
 
 
 def card_id(title: str) -> str:
@@ -129,7 +142,9 @@ class FixtureLiterature:
             ROUND_2: [paper(t) for t in (TITLES[0], TITLES[1], TITLES[2], TITLES[7])],
         }
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+    async def search(
+        self, queries: list[str], *, limit: int, year_min: int = 0, sources: Any = None
+    ) -> SearchReport:
         found: list[Paper] = []
         per_query: dict[str, dict[str, int]] = {}
         for query in queries:
@@ -139,7 +154,7 @@ class FixtureLiterature:
         return SearchReport(papers=found, per_query=per_query)
 
     async def lookup(self, dois: list[str]) -> SearchReport:
-        return SearchReport(skipped=list(dois))
+        return SearchReport()
 
 
 # -- the scripted model ---------------------------------------------------------------------------
@@ -180,7 +195,6 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
             "summary_measure": "standardized mean difference",
         },
         "prediction": "> 0",
-        "falsify": {"text": "an effect at or below zero", "zone": [None, 0.0], "unit": "sd"},
         "confounders": [{"name": "organisation size", "card_ids": cards[:1]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
@@ -248,8 +262,9 @@ class ScriptedReview:
         self.repair: RepairScript | None = None
         self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
         self.reviewed: list[str] = []
+        self.protocol_answer: dict[str, Any] = {}  # the answer of the one call for the protocol
         self.anatomy_calls = 0
-        self.bad_anatomy = 0  # how many explanations come back with no id in sentence 1
+        self.bad_anatomy = 0  # how many explanations come back with a number in a sentence
         self.revise_tools: list[set[str]] = []  # the tools each revise task was offered
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
@@ -283,14 +298,25 @@ class ScriptedReview:
 
     def _answer(self, system: str, task: str) -> dict[str, Any]:
         shown = json.loads(task)
+        if "instruction" in shown and "review protocol" in shown["instruction"]:
+            return self.protocol_answer  # by default no valid answer, so the agent task follows
         if system.startswith("You fill one evidence card"):
             return self._card(shown)
         if system.startswith("You appraise studies"):
             return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
         if system.startswith("You check whether quotes support claims"):
             return {"judgments": [self._judgment(item) for item in shown["items"]]}
-        if system.startswith("You explain one gap"):
-            return self._anatomy(shown)
+        if system.startswith("You check whether a study measured the concepts"):
+            return {
+                "judgments": [
+                    {"id": item["id"], "verdict": "same", "reason": "Both sides match."}
+                    for item in shown["items"]
+                ]
+            }
+        if system.startswith("You write two sentences"):
+            return self._anatomy()
+        if system.startswith("You name the explanations"):
+            return self._rivals(shown)
         if system.startswith("You check one hypothesis for prior art"):
             first = shown["papers"][0]
             return {
@@ -320,25 +346,39 @@ class ScriptedReview:
             )
         return {"decisions": decisions}
 
-    def _anatomy(self, shown: dict[str, Any]) -> dict[str, Any]:
+    def _anatomy(self) -> dict[str, Any]:
         self.anatomy_calls += 1
-        source = (shown["cards"] or shown["records"])[0]
-        ident = source.get("card_id") or source["record_id"]
-        first = f"Studies such as {ident} report this relation."
+        needed = "A longitudinal study would fill it."
         if self.bad_anatomy > 0:
             self.bad_anatomy -= 1
-            first = "Studies report this relation."
+            needed = "A study of 3 waves would fill it."
         return {
-            "sentences": [
-                first,
-                f"The gap remains because {ident} is cross-sectional.",
-                "A longitudinal study would fill it.",
-                "The table gives `RemoteWork` and `JobSat`; the timing becomes a limitation.",
-                "A positive result would support it, a negative result would reverse it and a "
-                "null result would show no link.",
-                "The gap assumes remote work is not chosen by satisfaction.",
-            ],
-            "changes_understanding": True,
+            "evidence_needed": needed,
+            "assumption": "The gap assumes remote work is not chosen by satisfaction.",
+        }
+
+    @staticmethod
+    def _rivals(shown: dict[str, Any]) -> dict[str, Any]:
+        """For each hypothesis the reverse order of its own columns and the line no column
+        measures: no rival adjusts for a column, so no check reads the exploration rows."""
+        return {
+            "entries": [
+                {
+                    "hypothesis_id": h["id"],
+                    "rivals": [
+                        {
+                            "kind": "reverse_order",
+                            "statement": "Satisfaction may shape the work setting.",
+                            "columns": [*h["exposure_columns"], *h["outcome_columns"]],
+                        },
+                        {
+                            "kind": "confounder",
+                            "statement": "A cause of both that no column measures.",
+                        },
+                    ],
+                }
+                for h in shown["hypotheses"]
+            ]
         }
 
     @staticmethod
@@ -366,6 +406,11 @@ class ScriptedReview:
                     "value": value,
                     "direction": direction,
                     "quote": quote,
+                    "exposure_text": quote,
+                    "outcome_text": quote,
+                    "exposure_column": "RemoteWork",
+                    "kind": "association",
+                    "outcome_good": "up",
                 }
                 for outcome, value, direction, quote in effects
             ],
@@ -386,19 +431,56 @@ class ScriptedReview:
 # -- the runs -------------------------------------------------------------------------------------
 
 
+def assessed_snapshot() -> dict[str, Any]:
+    """The fixture of the dataset hand-off with a clear row of the dataset stage for each pair of
+    the exposure: the fixture was written before the stage wrote these rows, and its bytes are
+    pinned by a plan and a lock."""
+    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    clear = {"status": "ok", "reason": ""}
+    sides = (
+        "timing",
+        "measurement",
+        "sample_strength",
+        "missing",
+        "positivity",
+        "cluster",
+        "generalisation",
+    )
+    snapshot["pair_fitness"] = [
+        {
+            "exposure": "RemoteWork",
+            "outcome": row["column"],
+            "claim_ceiling": "association",
+            **dict.fromkeys(sides, clear),
+        }
+        for row in snapshot["dictionary"]
+        if row["column"] != "RemoteWork"
+    ]
+    return snapshot
+
+
 def snapshot_bytes() -> bytes:
-    return SNAPSHOT_FILE.read_bytes()
+    return json.dumps(assessed_snapshot()).encode()
 
 
-async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
-    model = ScriptedReview()
+async def start(
+    tmp_path: Path, settings: dict[str, Any] | None = None, model: ScriptedReview | None = None
+) -> tuple[EngineHarness, ScriptedReview]:
+    """The harness of a run; ``settings`` are added to the fixture's and ``model`` stands in for
+    the scripted one. The fixture is a systematic review unless ``settings`` asks for a brief."""
+    model = model or ScriptedReview()
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         # The fixture search finds a handful of papers, fewer than the deployed floor.
-        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            **(settings or {}),
+        },
     )
     return await h.start(), model
 
@@ -421,12 +503,13 @@ GAP_QUESTION = "Choose which gaps"
 
 
 async def next_gate(h: EngineHarness, run: str, after: dict[str, Any]) -> dict[str, Any]:
+    pause = Backoff()
     async with asyncio.timeout(60):
         while True:
             gate = (await h.state(run)).get("open_gate")
             if gate and gate["gate_id"] != after["gate_id"]:
                 return gate
-            await asyncio.sleep(0.01)
+            await pause()
 
 
 async def gap_gate(h: EngineHarness, run: str) -> dict[str, Any]:
@@ -522,6 +605,8 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         meta = files["hypotheses.json"][0]
         assert meta.metadata["gaps"] == []
         states = last_states(h)
+        # a systematic review writes no brief; every other item is green
+        assert states.pop("brief") == "not_applicable"
         assert set(states.values()) == {"green"} and len(states) == 10
         assert_review(files)
         story = StageStory.model_validate(files["story.json"][1])
@@ -547,46 +632,226 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]  # no claim
 
 
-async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_confirmed(
-    tmp_path,
-):
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "major",
-                "anchor": "[candidates.0.statement]",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "the cards report an association, not a cause",
-                "fix": "say 'report higher satisfaction'",
-            },
-            {
-                "category": "testability",
-                "severity": "minor",
-                "anchor": "candidates.1.falsify.text",
-                "evidence": "a quote the text does not hold",
-                "failure_scenario": "the zone cannot fail",
-                "fix": "narrow the zone",
-            },
-        ]
+def tier(column: str, value: str, by: str) -> dict[str, Any]:
+    """A record of the dataset stage placing ``column`` on the timeline."""
+    status = "confirmed" if by == "researcher" else "proposed"
+    return {
+        "id": f"column_time:{column}#1",
+        "kind": "column_time",
+        "subject": column,
+        "value": value,
+        "by": by,
+        "status": status,
+        "stage": "dataset",
+        "at": "2026-11-18",
     }
+
+
+async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_none(
+    tmp_path, monkeypatch
+):
+    """The agent argues three columns as common causes: two whose order the dataset stage only
+    proposed, one whose order the researcher confirmed as after the exposure. The set carries
+    every order as the snapshot held it, the researcher's still in force, and each role as the
+    agent's proposal."""
+    with_records = assessed_snapshot()
+    with_records["decisions"] = [
+        tier("Age", "concurrent", "agent"),
+        tier("OrgSize", "before", "agent"),
+        tier("YearsCode", "after", "researcher"),
+    ]
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_records)
+    columns = ("Age", "OrgSize", "YearsCode")
+    argued = {
+        **H1,
+        "direction_reason": "the cited cards report higher satisfaction",
+        "confounders": [
+            {"name": c.lower(), "column": c, "parts": common_cause_parts(c)} for c in columns
+        ],
+    }
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (argued, H2)])
+    h, _ = await start(tmp_path)
     async with h:
         await run_light(h)
-    [path] = list(h.runs_root.rglob("review.json"))
-    review = json.loads(path.read_text(encoding="utf-8"))
-    assert [(f["anchor"], f["verification"]) for f in review["findings"]] == [
-        ("hypotheses.candidates.0.statement", "confirmed"),
-        ("hypotheses.candidates.1.falsify.text", "plausible"),
+        files = uploaded(h)
+    records = HypothesisSet.model_validate(files["hypothesis_set.json"][1]).decisions
+
+    def chain(subject: str) -> list[Any]:
+        found = [r for r in records if (r.kind, r.subject) == ("column_time", subject)]
+        return [(r.by, r.status, r.value, r.stage) for r in found]
+
+    assert chain("Age") == [("agent", "proposed", "concurrent", "dataset")]
+    assert chain("OrgSize") == [("agent", "proposed", "before", "dataset")]
+    assert chain("YearsCode") == [("researcher", "confirmed", "after", "dataset")]
+    for column in columns:
+        held = in_force(records, "covariate_role", f"RemoteWork->JobSat:{column}")
+        assert (held.value, held.by, held.status) == ("common_cause", "agent", "proposed")
+
+
+def brief_of(exposure: str, outcome: str, third: list[dict[str, Any]], direction: dict[str, Any]):
+    return {
+        "exposure": exposure,
+        "outcome": outcome,
+        "third_variables": third,
+        "direction": direction,
+        "citable": direction["card_ids"],
+    }
+
+
+def common_cause_parts(name: str) -> dict[str, Any]:
+    """The parts that make ``name`` a common cause of the pair."""
+    said = f"{name} drives both the work setting and the outcome"
+    answers = (
+        ("exposure_changes_it", "no"),
+        ("outcome_changes_it", "no"),
+        ("it_changes_exposure", "yes"),
+        ("it_changes_outcome", "yes"),
+        ("fixed", "before"),
+    )
+    return {key: {"answer": answer, "sentence": said} for key, answer in answers}
+
+
+def third(concept: str, column: str | None, title: str) -> dict[str, Any]:
+    return {
+        "concept": concept,
+        "parts": common_cause_parts(concept),
+        "column": column,
+        "card_ids": [card_id(title)],
+    }
+
+
+#: The brief of both cells: age (fixed before the exposure on the timeline), organisation size
+#: (fixed after it) and a rival no column measures for satisfaction, whose cards disagree; none
+#: for pay, whose cards agree.
+BRIEF = {
+    "pairs": [
+        brief_of(
+            "remote",
+            "satisfaction",
+            [
+                third("age", "Age", TITLES[0]),
+                third("organisation size", "OrgSize", TITLES[1]),
+                third("personality", None, TITLES[0]),
+            ],
+            {
+                "expected": "> 0",
+                "settled": "mixed",
+                "card_ids": [card_id(TITLES[0]), card_id(TITLES[1])],
+                "reason": "one card reports more satisfaction, one less",
+            },
+        ),
+        brief_of(
+            "remote",
+            "pay",
+            [],
+            {
+                "expected": "> 0",
+                "settled": "settled",
+                "card_ids": [card_id(TITLES[2]), card_id(TITLES[5])],
+                "reason": "both cards report higher pay",
+            },
+        ),
     ]
-    [shown] = model.reviewed
-    assert "[evidence_cards.0.card_id] " in shown and "[candidates.0.statement] " in shown
+}
+
+
+async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_it_did_not_do(
+    tmp_path, monkeypatch
+):
+    """The default depth: one round with strings aimed at each pair, one screener, and a brief.
+    Each role and direction is a record with its cards; a common cause the timeline places before
+    the exposure stands, the others and an unsettled direction are proposed. Code computes the size
+    only where the cards agree in sign. The base says what the brief did not do."""
+    with_timeline = assessed_snapshot()
+    with_timeline["timeline"] = {"tiers": ["before", "concurrent", "after"], "columns": {}}
+    with_timeline["decisions"] = [
+        tier("Age", "before", "agent"),
+        tier("RemoteWork", "concurrent", "agent"),
+        tier("OrgSize", "after", "agent"),
+        tier("JobSat", "after", "agent"),
+        tier("ConvertedCompYearly", "after", "agent"),
+    ]
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_timeline)
+    monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
+    h, model = await start(tmp_path, {"review_depth": "brief"})
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+    states = last_states(h)
+    assert (states["brief"], states["stopping"], states["screening"]) == ("green",) * 3
+    base = LiteratureBase.model_validate(files["literature_base.json"][1])
+    # one round, with the strings aimed at the confounding, mechanism and size of each pair
+    assert {e["round"] for e in base.search_log} == {1}
+    queries = {e["query"] for e in base.search_log}
+    assert {f"Remote work Pay {aim}" for aim in ("confounding", "mechanism", "meta-analysis")} <= (
+        queries
+    )
+    # one screener: no second or third decision, and the method says so
+    assert (model.structured["second"], model.structured["third"]) == (0, 0)
+    assert all(len(s["decisions"]) == 1 for s in base.screening)
+    method = Prisma.model_validate(base.prisma_flow).method
+    assert method is not None
+    assert (method.depth, method.screeners, method.rounds_allowed, method.rounds_run) == (
+        "brief",
+        1,
+        1,
+        1,
+    )
+    assert method.sources_asked == ["openalex"] and method.sources_failed == {}
+    assert method.not_done
+    assert sorted(c["card_id"] for c in base.evidence_cards) == sorted(card_id(t) for t in INCLUDED)
+    # the records of the brief, with their cards
+    records = base.decisions
+
+    def held(kind: str, subject: str) -> tuple[Any, ...]:
+        found = in_force(records, kind, subject)
+        assert found is not None, (kind, subject)
+        return found.value, found.by, found.status, found.evidence_refs
+
+    cards = {t: f"card:{card_id(t)}" for t in TITLES}
+    roles = "covariate_role", "RemoteWork->JobSat:"
+    # a role is a premise of the claim: a card speaks of other populations, so the agent's role
+    # stays a proposal however well it is cited
+    assert held(roles[0], roles[1] + "Age") == (
+        "common_cause",
+        "agent",
+        "proposed",
+        [cards[TITLES[0]]],
+    )
+    # the role is derived from the parts the agent stated, and the record carries them
+    age = in_force(records, roles[0], roles[1] + "Age")
+    assert age.parts is not None and age.parts.fixed.answer == "before"
+    assert (
+        age.parts.it_changes_outcome.answer == "yes" and age.parts.it_changes_outcome.source == ""
+    )
+    assert held(roles[0], roles[1] + "OrgSize")[2] == "proposed"
+    assert held(roles[0], roles[1] + "personality")[2] == "proposed"
+    assert held("direction", "RemoteWork->JobSat")[:3] == ("> 0", "agent", "proposed")
+    assert held("direction", "RemoteWork->ConvertedCompYearly") == (
+        "> 0",
+        "agent",
+        "standing",
+        [cards[TITLES[2]], cards[TITLES[5]]],
+    )
+    # the size, computed by code: none where the cards disagree in sign, the smallest r where
+    # they agree
+    sizes = {(e["exposure"], e["outcome"]): e["effect_size"] for e in base.brief}
+    assert sizes[("remote", "satisfaction")]["margin"]["value"] is None
+    assert sizes[("remote", "satisfaction")]["margin"]["limitation"]
+    assert sizes[("remote", "pay")]["margin"]["value"] == 0.08
+    assert sizes[("remote", "pay")]["range"]["card_ids"] == sorted(
+        [card_id(TITLES[2]), card_id(TITLES[5])]
+    )
+    # the set carries the brief's records
+    selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+    assert in_force(selected.decisions, roles[0], roles[1] + "Age").status == "proposed"
 
 
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):
-    # the top gap alone is chosen: both hypotheses sit on its cell
+    # the top gap alone is chosen: the first hypothesis sits on its cell, the second is a theory
+    off_the_gap = {**H2, "basis": "theory", "mechanism": "Remote work widens the labour market."}
     monkeypatch.setitem(
-        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", off_the_gap)]]
     )
     h, _ = await start(tmp_path)
     async with h:
@@ -603,8 +868,11 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert any("handed over without a valid selection" in g for g in gaps)
         # it waits for the away researcher: one repair task, then no more
         assert last_states(h)["selected_set"] == "red"
-        assert {k: v for k, v in last_states(h).items() if k != "selected_set"} == {
-            k: "green" for k in last_states(h) if k != "selected_set"
+        # a systematic review writes no brief
+        assert last_states(h)["brief"] == "not_applicable"
+        other = ("selected_set", "brief")
+        assert {k: v for k, v in last_states(h).items() if k not in other} == {
+            k: "green" for k in last_states(h) if k not in other
         }
         assert_review(files)
         artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
@@ -617,140 +885,100 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]
 
 
-async def test_candidates_are_reviewed_before_the_question_and_a_blocking_finding_reaches_it(
-    tmp_path,
-):
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "blocking",
-                "anchor": "candidates.0.statement",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY",
-                "fix": "say 'report higher satisfaction'",
-            }
-        ]
-    }
-    async with h:
-        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        gate = await selection_gate(h, run)
-        assert "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY" in gate["prompt"]
-        types = h.platform.types()
-        selection = len(types) - 1 - types[::-1].index("run.gate_opened")
-        assert types.index("hypothesis.review") < selection
-        [event] = h.platform.of_type("hypothesis.review")
-        assert event.payload["object"] == "hypotheses" and event.payload["blocking"] == 1
-        await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-        await h.wait_phase(run, "published", timeout=60)
-        await h.wait_delivered(run)
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == [
-            "known risk at hypotheses.candidates.0.statement: THE-CARDS-REPORT-AN-ASSOCIATION-ONLY"
-        ]
-        assert (
-            len(model.reviewed) == 1
-        )  # the final review step does not read the same version again
-
-
-async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair_it(
-    tmp_path, monkeypatch
-):
-    wide = {
-        **PROTOCOL,
-        "outcomes": [
-            *PROTOCOL["outcomes"],
-            {"key": "country", "label": "Country of work", "columns": ["Country"]},
-        ],
-    }
-    longer = {
-        **wide,
-        "exposures": TELEWORK,
-        "amendment_reason": REASON,
-    }
-    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
+async def _first_of_a_set(tmp_path, monkeypatch, on_satisfaction):
+    """The first hypothesis of a published set that holds ``on_satisfaction`` and H2. Two claims on
+    one pair of columns are one claim, so a run holds one of H1 and H3."""
     monkeypatch.setitem(
-        SCRIPT,
-        "stopping",
-        [
-            [("screen", {})],
-            [("write_protocol", longer)],
-            [("lock_protocol", {})],
-            [("run_search", {"queries": [ROUND_3]})],
-            [("screen", {})],
-        ],
+        SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (on_satisfaction, H2)]
     )
-    monkeypatch.setitem(
-        SCRIPT,
-        "hypotheses",
-        [
-            [("propose_hypothesis", H1)],
-            [("propose_hypothesis", H2)],
-            [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
-        ],
-    )
-    left = [{"target": "Remote work x Country of work", "reason": "the question does not ask"}]
-    monkeypatch.setitem(
-        SCRIPT,
-        "selected_set",
-        [[("select_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left})]],
-    )
-    h, _ = await start(tmp_path)
-    async with h:
-        await run_light(h, ["G1", "G2", "G3"])
-        files = uploaded(h)
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == ["hypotheses: the question names remote work and two outcomes"]
-        assert last_states(h)["hypotheses"] == "needs_you"
-        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert len(selected.hypotheses) == 2
-
-
-async def test_a_selection_must_account_for_every_testable_column_before_it_is_published(
-    tmp_path, monkeypatch
-):
-    """Age is a dictionary column that could be an exposure and is in no concept: the selection
-    names it in not_studied with a reason, and the published set carries both."""
-    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
-    for row in snapshot["dictionary"]:
-        if row["column"] == "Age":
-            row["role"] = "covariate"
-    monkeypatch.setitem(globals(), "snapshot_bytes", lambda: json.dumps(snapshot).encode())
-    reason = "no card links age to satisfaction or pay"
-    selection = {
-        "ids": ["H1", "H2"],
-        "primary": "H1",
-        "not_studied": [{"target": "Age", "reason": reason}],
-    }
+    selection = {"ids": ["H1", "H2"], "primary": "H1"}
     monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
     h, _ = await start(tmp_path)
     async with h:
         await run_light(h)
-        files = uploaded(h)
-        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
-        assert selected.not_studied == [{"target": "Age", "reason": reason}]
-        assert last_states(h)["selected_set"] == "green"
+        return HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1]).hypotheses[0]
 
 
 async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication(
     tmp_path, monkeypatch
 ):
     """H3 expects less satisfaction and cites a card that reports more: code answers no for the
-    quote, so the label is search_limited and no prior effect range is kept. H1 keeps the range of
-    the quote that supports it and drops the one that contradicts it."""
-    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, H3)])
-    selection = {"ids": ["H1", "H2", "H3"], "primary": "H1"}
+    quote, so the label is search_limited and no prior effect range is kept."""
+    first = await _first_of_a_set(tmp_path, monkeypatch, H3)
+    assert first.contribution_type.value == "search_limited"
+    assert first.prior_effect_range is None
+
+
+# The agent proposes the candidate of rank 1 of the scan below: pay goes with satisfaction.
+DATA_CANDIDATE = {
+    **hypothesis("Higher pay goes with higher satisfaction.", "satisfaction", [], "JobSat"),
+    "exposure": "pay",
+    "variables": {"exposure": ["ConvertedCompYearly"], "outcome": ["JobSat"], "covariates": []},
+    "card_ids": [],
+    "confounders": [{"name": "organisation size", "card_ids": [card_id(TITLES[0])]}],
+    "scan_rank": 1,
+}
+
+
+def scanned_snapshot(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The fixture snapshot with rows set aside for exploration, and a scan whose one pair that
+    clears the rate is pay -> satisfaction; the arguments of each scan the run asks for are kept."""
+    with_exploration = assessed_snapshot()
+    with_exploration["split"]["fractions"] = {
+        "exploration": 0.3,
+        "confirmation": 0.55,
+        "reserve": 0.15,
+    }
+    monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_exploration)
+    asked: list[dict[str, Any]] = []
+
+    def answer(_ctx: Any, _snapshot: Any, args: dict[str, Any]) -> dict[str, Any]:
+        asked.append(args)
+        tests = [
+            {
+                "exposure": exposure,
+                "outcome": "JobSat",
+                "estimate": {"abs": 0.4321, "negative": False},
+                "se": 0.05,
+                "p_value": 1e-6 if exposure == "ConvertedCompYearly" else 0.8,
+                "n": 900,
+                "effect": 0.2,
+            }
+            for exposure in args["exposures"]
+        ]
+        return {"exposure_scan": {"tests": tests, "skipped": 0, "n_rows": 900}}
+
+    monkeypatch.setattr(exploration, "_answer", answer)
+    return asked
+
+
+async def test_a_candidate_of_the_scan_the_agent_proposes_reaches_the_set_with_its_trace(
+    tmp_path, monkeypatch
+):
+    """Code reads the exploration rows in the prelude and stores nothing from them; the agent
+    proposes the pair that clears the rate, and the hypothesis carries origin data and its trace."""
+    asked = scanned_snapshot(monkeypatch)
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, DATA_CANDIDATE)]
+    )
+    selection = {"ids": ["H1", "H2", "H3"], "primary": "H2"}
     monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
     h, _ = await start(tmp_path)
     async with h:
         await run_light(h)
-        selected = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1])
-        first, _, third = selected.hypotheses
-        assert third.contribution_type.value == "search_limited"
-        assert third.prior_effect_range is None
-        assert first.contribution_type.value != "search_limited"
-        assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
+        files = uploaded(h)
+        (args,) = asked
+        assert args["rows"]["parts"] == ["exploration"]
+        stored = HypothesisSet.model_validate(files["hypothesis_set.json"][1]).hypotheses
+        assert stored[0].origin.value != "data"  # the agent proposed first
+        (first,) = [h for h in stored if h.origin.value == "data"]
+        assert first.basis.value == "data"
+        assert (first.exposure, first.outcome) == (["ConvertedCompYearly"], ["JobSat"])
+        assert (first.exploration.rank, first.exploration.rows) == (1, 900)
+        assert first.exploration.pairs_tested == len(args["exposures"])
+        assert first.prior_effect_range is None
+        published = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
+        assert [h.origin for h in published.hypotheses].count("data") == 1
 
 
 async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
@@ -787,83 +1015,6 @@ def workspace_object(h: EngineHarness, name: str) -> Any:
     return json.loads(paths[-1].read_text(encoding="utf-8"))
 
 
-def wide_protocol(monkeypatch) -> list[dict[str, str]]:
-    """A third outcome with no study: three gaps. Returns the not_studied entry that accounts for
-    it."""
-    wide = {
-        **PROTOCOL,
-        "outcomes": [
-            *PROTOCOL["outcomes"],
-            {"key": "country", "label": "Country of work", "columns": ["Country"]},
-        ],
-    }
-    longer = {**wide, "exposures": TELEWORK}
-    longer["amendment_reason"] = REASON
-    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
-    monkeypatch.setitem(
-        SCRIPT,
-        "stopping",
-        [
-            [("screen", {})],
-            [("write_protocol", longer)],
-            [("lock_protocol", {})],
-            [("run_search", {"queries": [ROUND_3]})],
-            [("screen", {})],
-        ],
-    )
-    return [{"target": "Remote work x Country of work", "reason": "the researcher chose others"}]
-
-
-async def test_a_researcher_picks_two_of_three_gaps_and_only_they_get_hypotheses_and_anatomy(
-    tmp_path, monkeypatch
-):
-    left = wide_protocol(monkeypatch)
-    selection = {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left}
-    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
-    h, model = await start(tmp_path)
-    async with h:
-        await run_light(h, ["G1", "G2"])
-        candidates = workspace_object(h, "gap_candidates")
-        # a conflict first, and a search too narrow to tell last
-        assert [(g["label"], g["kind"]) for g in candidates["ranked"]] == [
-            ("Remote work x Job satisfaction", "conflict_resolution"),
-            ("Remote work x Pay", "extension"),
-            ("Remote work x Country of work", "search_limited"),
-        ]
-        chosen = workspace_object(h, "selected_gaps")
-        assert (chosen["ids"], chosen["confirmed"], chosen["by"]) == (
-            ["G1", "G2"],
-            True,
-            "researcher",
-        )
-        anatomy = workspace_object(h, "gap_anatomy")
-        assert [a["gap_id"] for a in anatomy] == ["G1", "G2"]
-        assert all(len(a["sentences"]) == 6 and a["findings"] == [] for a in anatomy)
-        assert model.anatomy_calls == 2
-        assert {x["outcome"] for x in workspace_object(h, "hypotheses")} == {"satisfaction", "pay"}
-        assert last_states(h)["selected_gaps"] == "green"
-        assert uploaded(h)["hypotheses.json"][0].metadata["gaps"] == []
-
-
-async def test_a_failed_anatomy_check_is_retried_once_then_kept_as_a_finding(tmp_path):
-    h, model = await start(tmp_path)
-    model.bad_anatomy = 2  # both tries for the first gap cite no id in sentence 1
-    async with h:
-        await run_light(h)
-        first, second = workspace_object(h, "gap_anatomy")
-        assert first["findings"] == [
-            "sentence 1 must cite the id of a stored card or search record"
-        ]
-        assert second["findings"] == []
-        assert model.anatomy_calls == 3
-        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
-        assert gaps == [
-            "gap Remote work x Job satisfaction: sentence 1 must cite the id of a stored card or "
-            "search record"
-        ]
-        assert last_states(h)["selected_gaps"] == "green"
-
-
 async def test_auto_run_takes_the_top_gap_and_records_that_nobody_confirmed_it(
     tmp_path, monkeypatch
 ):
@@ -877,31 +1028,6 @@ async def test_auto_run_takes_the_top_gap_and_records_that_nobody_confirmed_it(
         chosen = workspace_object(h, "selected_gaps")
         assert (chosen["ids"], chosen["confirmed"], chosen["by"]) == (["G1"], False, "code")
         assert [a["gap_id"] for a in workspace_object(h, "gap_anatomy")] == ["G1"]
-
-
-async def test_the_revise_agent_gets_the_stage_tools_and_the_two_read_only_looks(tmp_path):
-    """A blocking finding on the candidates goes to the revise agent of an auto run. It holds the
-    tools of the repair tasks that can change the review and the looks that read its objects, and
-    not cannot_repair."""
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "overclaim",
-                "severity": "blocking",
-                "anchor": "candidates.0.statement",
-                "evidence": "Remote developers are more satisfied.",
-                "failure_scenario": "the cards report an association, not a cause",
-                "fix": "say 'report higher satisfaction'",
-            }
-        ]
-    }
-    async with h:
-        run = await h.create("auto", inputs=create_inputs(h))
-        await h.wait_phase(run, "published", timeout=60)
-    [offered] = model.revise_tools
-    assert {"read_object", "contract_status", "propose_hypothesis", "select_set"} <= offered
-    assert "cannot_repair" not in offered
 
 
 class CostlyFirstScreen(ScriptedReview):
@@ -935,6 +1061,7 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         settings={
             "literature_inter_query_delay_sec": 0,
             "min_screened": 1,
+            "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
             "search_budget_share": 0.5,
@@ -958,3 +1085,119 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
         assert "hypothesis_set.json" in files
+
+
+#: A review item that turns red only once the selection is stored, as the appraisals of dropped
+#: cards did in a live run: it opens a repair task of the review after the approval.
+LATE = "late_review"
+
+
+def late_review_after_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    from logos_engine.harness import CheckResult, ContractItem
+
+    def check(ws: Any) -> CheckResult:
+        if ws.get("selected_set") is None:
+            return CheckResult(True)
+        return CheckResult(False, "the review changed after the selection")
+
+    late = ContractItem(LATE, LATE, check, outcome=engine.REVIEW, label="a late review item")
+    monkeypatch.setattr(engine, "CONTRACT", [*engine.CONTRACT, late])
+    amended = {**PROTOCOL, "exposures": TELEWORK, "amendment_reason": REASON}
+    monkeypatch.setitem(SCRIPT, LATE, [[("write_protocol", amended)], [("lock_protocol", {})]])
+
+
+def budget_harness(tmp_path: Path, model: ScriptedReview) -> EngineHarness:
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    return EngineHarness(
+        build_spec(kit),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=100_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            "screening_batch": 2,
+            "screening_concurrency": 1,
+            "search_budget_share": 0.5,
+        },
+    )
+
+
+REVIEW_OBJECTS = ("protocol", "screening", "cards", "evidence_map")
+
+
+async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the_set(
+    tmp_path, monkeypatch
+):
+    """The state of the live run: the search budget is spent, the stopping rule is unmet, the
+    researcher approves the set, and a review item turns red after it. Its repair task tries to
+    amend and lock the protocol: both calls are refused, the review the set rests on stays as it
+    was, and the selection is not asked again."""
+    late_review_after_selection(monkeypatch)
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    h = budget_harness(tmp_path, CostlyFirstScreen(60_000))
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = await selection_gate(h, run, ["G1"])
+        before = {name: workspace_object(h, name) for name in REVIEW_OBJECTS}
+        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        refused = [
+            e.payload
+            for e in h.platform.of_type("hypothesis.action")
+            if e.payload["outcome"] == "refused"
+            and e.payload["action"] in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL)
+        ]
+        assert refused and all(p["reason"] == FROZEN for p in refused)
+        assert {name: workspace_object(h, name) for name in REVIEW_OBJECTS} == before
+        assert last_states(h)["stopping"] == "not_applicable"
+        asked = [
+            e
+            for e in h.platform.of_type("hypothesis.ask_user")
+            if "Choose which hypotheses" in json.dumps(e.payload)
+        ]
+        assert len(asked) == 1
+        assert last_states(h)["selected_set"] == "green"
+
+
+async def test_positive_control_before_the_approval_with_budget_left_the_protocol_is_amended(
+    tmp_path,
+):
+    """The same review with tokens left and no selection yet: the stopping rule asks for a
+    second round, and its repair task amends, locks and searches again."""
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        protocol = workspace_object(h, "protocol")
+        assert protocol["version"] == 2 and protocol["locked"]
+        assert not [
+            e
+            for e in h.platform.of_type("hypothesis.action")
+            if e.payload["outcome"] == "refused"
+            and e.payload["action"] in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL)
+        ]
+
+
+async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the_limit(
+    tmp_path, monkeypatch
+):
+    """With no active time left no repair task starts: the red items stay gaps that say the time
+    limit ended them, and the run still hands over."""
+    monkeypatch.setattr(engine, "BUDGETS", Budgets(stage_s=0, call_s=120, task_s=300))
+    h, model = await start(tmp_path)
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        first = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+        assert CLAIM_QUESTION in first["prompt"]
+        answered = await h.answer(run, first["gate_id"], action="answer", option_id="skip")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+    assert any(TIME_LIMIT.format(seconds=0) in g for g in gaps), gaps
+    assert model.repair is None  # no repair task ever started

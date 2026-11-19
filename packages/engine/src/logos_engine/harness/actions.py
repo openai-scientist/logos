@@ -3,7 +3,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -35,10 +35,15 @@ NOT_APPROVED = "the researcher did not approve"
 
 
 _answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+_answer_text: ContextVar[str] = ContextVar("answer_text", default="")
 
 
 # True while the pipeline asks about an action: its own entry records that question.
 _pipeline_asking: ContextVar[bool] = ContextVar("pipeline_asking", default=False)
+
+#: The caller whose calls the pipeline records now. Code that runs beside other calls of the same
+#: action reads back only the entries its own calls made (``ActionPipeline.entries_of``).
+entry_owner: ContextVar[object | None] = ContextVar("entry_owner", default=None)
 
 
 def answered_by() -> str:
@@ -46,6 +51,13 @@ def answered_by() -> str:
     approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
     when a default stands in. A tool that records a statement as the researcher's reads this."""
     return _answered_by.get()
+
+
+def answer_text() -> str:
+    """The words the researcher typed with the answer that let the running action go on; empty
+    when they typed none or no researcher answered. A tool that stores the researcher's own
+    sentence (a teach-back) reads this, never the agent's text."""
+    return _answer_text.get()
 
 
 class Outcome(StrEnum):
@@ -75,6 +87,9 @@ class DecisionEntry(BaseModel):
     typed: str = ""
     #: The call as the researcher or the agent proposed it, in the words of the question.
     proposal: str = ""
+    #: The question in the words code wrote, when a stage rewrote it for the researcher; empty
+    #: when the researcher saw the words of code.
+    question_original: str = ""
     #: The labels of the options the researcher saw; empty when no question was put.
     options: list[str] = Field(default_factory=list)
     #: The id of the option the researcher chose; empty when no question was answered.
@@ -155,7 +170,24 @@ class InboxItem(BaseModel):
     blocks: list[str] = Field(default_factory=list)
 
 
+#: Rewrites a question and its options in plainer words, or returns them as they are: (question,
+#: options, header) -> (question, options).
+Reword = Callable[[str, list[AskOption], str], Awaitable[tuple[str, list[AskOption]]]]
 _OPTIONS = [AskOption(id=APPROVE, label="Approve"), AskOption(id=REJECT, label="Reject")]
+#: The options of a question whose checkpoint has a header: each says what picking it does, and the
+#: approval, which the agent proposes, comes first and marked.
+FRAMED_OPTIONS = [
+    AskOption(
+        id=APPROVE,
+        label="Approve (recommended)",
+        description="The agent goes ahead with what is described above.",
+    ),
+    AskOption(
+        id=REJECT,
+        label="Reject",
+        description="Nothing is run; type what you want changed and the agent tries again.",
+    ),
+]
 
 
 def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
@@ -190,6 +222,8 @@ class ActionPipeline:
         note_limit: int = NOTE_LIMIT,
         content_limit: int = CONTENT_LIMIT,
         policy_chosen: bool = False,
+        reword: Reword | None = None,
+        internal_names: Collection[str] = (),
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``policy_chosen`` says the researcher set the permissions of this run: only then does a
@@ -201,7 +235,8 @@ class ActionPipeline:
         runs after it: words it returns refuse the action without asking, and this refusal does
         not count as the researcher's. ``note_limit``
         cuts the notes of the agent and ``content_limit`` the call in words that a question
-        shows."""
+        shows. ``internal_names`` are the names of the code (tools, items, actions): a note that
+        names one with an underscore stays in the log only."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -211,12 +246,17 @@ class ActionPipeline:
         self._journal = journal
         self._checkpoints = checkpoints or {}
         self._policy_chosen = policy_chosen
+        self._reword = reword
+        self._reworded: dict[str, str] = {}
         self._before_ask = before_ask
         self._send_back = send_back
         self._note_limit = note_limit
         self._content_limit = content_limit
+        self._internal = frozenset(name for name in internal_names if "_" in name)
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
+        self._issued = journal.state.inbox_issued if journal else 0
+        self._owners: dict[int, object] = {}  # entry index to the ``entry_owner`` that made it
 
     @property
     def policy(self) -> PermissionPolicy:
@@ -224,6 +264,17 @@ class ActionPipeline:
 
     def entries(self) -> list[DecisionEntry]:
         return list(self._entries)
+
+    def checkpoint(self, action: str) -> Checkpoint | None:
+        """The words of the questions about ``action``, or ``None`` when it has none."""
+        return self._checkpoints.get(action)
+
+    def entries_of(self, owner: object, since: int = 0) -> list[DecisionEntry]:
+        """The entries from index ``since`` on that were recorded while ``entry_owner`` was
+        ``owner``."""
+        return [
+            e for i, e in enumerate(self._entries[since:], since) if self._owners.get(i) is owner
+        ]
 
     def inbox(self) -> list[InboxItem]:
         return list(self._inbox)
@@ -237,16 +288,29 @@ class ActionPipeline:
         hint: Level | None = None,
         blocks: Sequence[str] = (),
         text: str | None = None,
+        *,
+        later: bool = False,
+        on_queued: Callable[[InboxItem], None] | None = None,
+        answer: Answer | None = None,
+        options: Sequence[AskOption] | None = None,
+        data: dict[str, Any] | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
         researcher (only ``approve`` runs it) or queues a question while the researcher is away.
         A user actor is the one asking, so ``must_ask`` does not stop it. ``text`` is the call in
-        plain words for the researcher; without it they see the action and its arguments."""
+        plain words for the researcher; without it they see the action and its arguments.
+
+        ``later`` queues the question of a ``must_ask`` call as if the researcher were away, so
+        the agent goes on; ``on_queued`` gets the inbox item of a queued question. ``answer`` is
+        the researcher's answer to such a question, given later: the call is not asked again and
+        runs only when the answer approves it. ``options`` replace approve and reject in the
+        question put now; they hold ``approve``, and another pick refuses the call with its label
+        as the researcher's words when they typed none. ``data`` is what that question carries
+        as data beside its words: the gate holds it as ``Gate.data``, and an event
+        ``<engine>.question_data`` sends it just before the question."""
         level = effective_level(action, self._policy, self._stage_key, hint)
-        chosen = ""
         note = floor_note(action, self._policy)
-        by = "researcher" if actor is Actor.user else "agent"
         proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)
@@ -266,13 +330,21 @@ class ActionPipeline:
                     "again; call finish",
                     proposal=proposal,
                 )
+            if answer is not None:  # answered later: not asked again
+                if answer.option_id != APPROVE:
+                    return self._not_approved(action, level, args, actor, proposal, answer)
+                return await self._run(
+                    action, level, args, actor, run, blocks, text, proposal, note, answer
+                )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._send_back is not None and (returned := self._send_back(action)):
                 return self._finish(
                     action, level, args, actor, Outcome.refused, returned, proposal=proposal
                 )
-            if self._policy.presence is Presence.away:
-                self._add_item(InboxKind.question, action, args, blocks, text, notes)
+            if self._policy.presence is Presence.away or later:
+                item = self._add_item(InboxKind.question, action, args, blocks, text, notes)
+                if on_queued is not None:
+                    on_queued(item)
                 return self._finish(
                     action,
                     level,
@@ -285,40 +357,99 @@ class ActionPipeline:
                 )
             asking = _pipeline_asking.set(True)
             try:
+                header = self._header(action)
+                question = self._question(action, args, text, asking=True, notes=notes)
+                shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
+                if header and self._reword is not None:
+                    worded, shown = await self._reword(question, shown, header)
+                    if worded != question:
+                        self._reworded[action.name] = question
+                    question = worded
+                if data:
+                    self._ctx.emit(
+                        f"{self._ctx.engine_key}.question_data",
+                        {"action": action.name, "data": data},
+                        f"Data of the question about {action.name}",
+                        check=False,
+                    )
                 answer = await self._ctx.ask_async(
-                    self._question(action, args, text, asking=True, notes=notes),
-                    _OPTIONS,
+                    question,
+                    shown,
                     APPROVE,
                     self._why_asked(action),
                     counted=False,
+                    **({"header": header} if header else {}),
+                    **({"data": data} if data else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE:
-                typed = answer.text.strip()
-                reason = (
-                    f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
-                    "these words and call again"
-                    if typed
-                    else f"{NOT_APPROVED} this"
-                )
-                return self._finish(
-                    action,
-                    level,
-                    args,
-                    actor,
-                    Outcome.refused,
-                    reason,
-                    typed,
-                    proposal=proposal,
-                    options=_OPTIONS,
-                    chosen=answer.option_id,
-                    answered_by=answer.by,
-                )
-            chosen = answer.option_id
-            by = answer.by
+                if options and not answer.text.strip():
+                    # a pick of the call's own options speaks in its label
+                    label = next((o.label for o in shown if o.id == answer.option_id), "")
+                    answer = answer.model_copy(update={"text": label})
+                return self._not_approved(action, level, args, actor, proposal, answer, shown)
+            return await self._run(
+                action, level, args, actor, run, blocks, text, proposal, note, answer
+            )
+        return await self._run(action, level, args, actor, run, blocks, text, proposal, note, None)
+
+    def _not_approved(
+        self,
+        action: ActionType,
+        level: Level,
+        args: dict[str, Any],
+        actor: Actor,
+        proposal: str,
+        answer: Answer,
+        shown: Sequence[AskOption] = _OPTIONS,
+    ) -> Outcome:
+        typed = answer.text.strip()
+        reason = (
+            f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
+            "these words and call again"
+            if typed
+            else f"{NOT_APPROVED} this"
+        )
+        return self._finish(
+            action,
+            level,
+            args,
+            actor,
+            Outcome.refused,
+            reason,
+            typed,
+            proposal=proposal,
+            options=shown,
+            chosen=answer.option_id,
+            answered_by=answer.by,
+        )
+
+    def resolve(self, item_id: str) -> None:
+        """Take the question ``item_id`` out of the inbox: the researcher has answered it."""
+        self._inbox[:] = [item for item in self._inbox if item.id != item_id]
+        self._save()
+
+    async def _run(
+        self,
+        action: ActionType,
+        level: Level,
+        args: dict[str, Any],
+        actor: Actor,
+        run: Callable[[], Awaitable[Any]],
+        blocks: Sequence[str],
+        text: str | None,
+        proposal: str,
+        note: str,
+        answer: Answer | None,
+    ) -> Outcome:
+        """Run an action that may run: approved by ``answer``, or needing no answer (``None``)."""
+        chosen = answer.option_id if answer is not None else ""
+        by = answer.by if answer is not None else ("researcher" if actor is Actor.user else "agent")
         mark = self._ws.put_mark()
         token = _answered_by.set(by)
+        typed = answer.text.strip() if answer is not None and by == "researcher" else ""
+        said = _answer_text.set(typed)
         try:
             await run()
         except ToolRefused as refused:
@@ -336,6 +467,7 @@ class ActionPipeline:
             )
         finally:
             _answered_by.reset(token)
+            _answer_text.reset(said)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(
@@ -351,6 +483,12 @@ class ActionPipeline:
             affected=self._ws.written_since(mark),
             answered_by=by if chosen else "",
         )
+
+    def _header(self, action: ActionType) -> str:
+        """The topic label of the question about ``action``: its checkpoint's; empty when the
+        checkpoint has none, and the question then has no frame."""
+        found = self._checkpoints.get(action.name)
+        return found.header if found is not None else ""
 
     def _refusals(self, action: ActionType) -> int:
         """How many times the researcher has refused this action."""
@@ -393,6 +531,7 @@ class ActionPipeline:
             chosen=chosen,
             affected=list(affected),
             answered_by=answered_by,
+            question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)
         return outcome
@@ -417,6 +556,8 @@ class ActionPipeline:
 
     def _record(self, entry: DecisionEntry) -> None:
         self._entries.append(entry)
+        if (owner := entry_owner.get()) is not None:
+            self._owners[len(self._entries) - 1] = owner
         self._save()
         self._recheck()
         self._ctx.emit(
@@ -433,7 +574,7 @@ class ActionPipeline:
         blocks: Sequence[str],
         text: str | None = None,
         notes: str = "",
-    ) -> None:
+    ) -> InboxItem:
         asking = kind is InboxKind.question
         item = InboxItem(
             id=self._next_id(),
@@ -451,6 +592,7 @@ class ActionPipeline:
             blocks=list(blocks),
         )
         self._publish(item)
+        return item
 
     def _why_asked(self, action: ActionType) -> str:
         if not self._policy_chosen:
@@ -491,7 +633,7 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason, self._note_limit):
+        if note := plain_note(reason, self._note_limit, self._internal):
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
@@ -513,13 +655,14 @@ class ActionPipeline:
         for the researcher. The tools tried stay in the journal. Such an item is ``must_ask`` at
         every preset: the run never settles it alone."""
         question = f"{label[:1].upper()}{label[1:]} is not finished."
+        internal = self._internal | {item_key} if "_" in item_key else self._internal
         if plain_gap:
             question += f" What is missing: {plain_gap}"
-        if shown := plain_note(note, self._note_limit):
+        if shown := plain_note(note, self._note_limit, internal):
             question += f" What the agent reported: {shown}"
         elif plain_gap:
             pass
-        elif shown := plain_note(missing, self._note_limit):
+        elif shown := plain_note(missing, self._note_limit, internal):
             question += f" What is missing: {shown}"
         else:
             question += (
@@ -550,7 +693,14 @@ class ActionPipeline:
             self._journal.save()
 
     def _next_id(self) -> str:
-        return f"{self._stage_key}-inbox-{len(self._inbox) + 1}"
+        # an answered question leaves the inbox, so the count is kept, never read back from it;
+        # the items in the inbox still count for a state saved before the count was kept
+        numbers = [self._issued, len(self._inbox)]
+        numbers += [int(n) for i in self._inbox if (n := i.id.rpartition("-")[2]).isdigit()]
+        self._issued = max(numbers) + 1
+        if self._journal is not None:
+            self._journal.state.inbox_issued = self._issued
+        return f"{self._stage_key}-inbox-{self._issued}"
 
     def _publish(self, item: InboxItem) -> None:
         self._inbox.append(item)

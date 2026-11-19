@@ -22,6 +22,7 @@ from statsmodels.genmod.families import Binomial
 from statsmodels.stats.proportion import confint_proportions_2indep
 
 SCRIPT = Path(__file__).resolve().parents[1] / "recompute" / "recompute.py"
+CORE = Path(__file__).resolve().parents[2] / "packages/recompute/src/logos_recompute/core.py"
 _spec = importlib.util.spec_from_file_location("recompute_under_test", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 recompute = importlib.util.module_from_spec(_spec)
@@ -534,6 +535,144 @@ def test_a_changed_row_count_is_a_mismatch(tmp_path, world):
     assert code == 1
 
 
+def _pipeline_n_used(world: dict[str, Any], prog: dict[str, Any], tmp_path: Path) -> int:
+    """The rows the execution stage's confirmation computation uses for ``prog``: the table read
+    as the stage reads it, the split it draws, the twin card of the plan's release."""
+    from types import SimpleNamespace
+
+    from logos_analysis.twin import twin_card
+    from logos_contract.artifacts import IndexedExperiment
+    from logos_execution.data.results import program_result
+    from logos_execution.data.tables import load_primary, part_rows
+    from logos_tables.relations import relations
+    from logos_tables.split import split_labels
+
+    csv = tmp_path / "table.csv"
+    csv.write_bytes(world["raw"])
+    no_recipe = SimpleNamespace(
+        cleaning_recipe=world["snapshot"]["cleaning_recipe"], data_checks=[]
+    )
+    frame = load_primary(csv, "table.csv", no_recipe)
+    sha = world["snapshot"]["sources"][0]["sha256"]
+    labels = split_labels(len(frame), sha, world["snapshot"]["split"]["fractions"], None, frame)
+    measures = {"Sat": "scale", "Exp": "scale", "Pay": "scale"}
+    dictionary = [{"column": c, "measure": measures.get(c, "nominal")} for c in frame.columns]
+    card = twin_card(relations(frame, release_args()), dictionary, MIN_CELL)
+    indexed = IndexedExperiment.model_validate(
+        {**prog, "baselines": [], "metrics": [], "plan_section": "main"}
+    )
+    result = program_result(indexed, card, frame, part_rows(labels, "confirmation"), 1, 19)
+    assert result["not_computed"] is None
+    return int(result["n_used"])
+
+
+def _recomputed_n_used(report: dict[str, Any], experiment_id: str) -> int:
+    entry = next(p for p in report["programs"] if p["experiment_id"] == experiment_id)
+    return next(f["recomputed"] for f in entry["fields"] if f["field"] == "n_used")
+
+
+def test_a_levels_filter_on_another_column_reaches_both_computations_with_the_same_rows(
+    tmp_path, world
+):
+    """The population of H3 names Emp (a column that is neither its exposure nor its outcome) at
+    one level. The execution stage and the second path keep the same rows under that filter."""
+    prog = next(p for p in PROGRAMS if p["experiment_id"] == "H3-main")
+    assert {"variable": "Emp", "levels": ["Employed"], "min": None, "max": None} in prog[
+        "population"
+    ]
+    (tmp_path / "pipeline").mkdir()
+    filtered = _pipeline_n_used(world, prog, tmp_path / "pipeline")
+    _, report = execute(tmp_path, world)
+    assert status_of(report, "H3-main") == "match"
+    assert (
+        filtered == _recomputed_n_used(report, "H3-main") == record_of(world, "H3-main")["n_used"]
+    )
+    # Positive control: without the Emp filter both paths keep the students too, alike, and the
+    # published count of the filtered program no longer matches.
+    wide = copy.deepcopy(world)
+    hypothesis = next(h for h in wide["plan"]["hypotheses"] if h["id"] == "H3")
+    hypothesis["program"]["population"] = [
+        r for r in hypothesis["program"]["population"] if r["variable"] != "Emp"
+    ]
+    (tmp_path / "wide").mkdir()
+    (tmp_path / "wide" / "pipeline").mkdir()
+    unfiltered = _pipeline_n_used(wide, hypothesis["program"], tmp_path / "wide" / "pipeline")
+    _, wide_report = execute(tmp_path / "wide", wide)
+    assert unfiltered > filtered
+    assert _recomputed_n_used(wide_report, "H3-main") == unfiltered
+    assert status_of(wide_report, "H3-main") == "mismatch"
+
+
+def expected_with_site(frame):
+    """A logistic fit adjusted for Site, on the rows of the sites that hold both outcome levels."""
+    d = frame.dropna(subset=["Exp"])
+    d = d[d.Site != "Z"]
+    x = np.column_stack(
+        [
+            np.ones(len(d)),
+            (d.Group == "Remote").to_numpy(float),
+            d.Exp.to_numpy(float),
+            (d.Site == "B").to_numpy(float),
+        ]
+    )
+    y = (d.Flag == "Yes").to_numpy(float)
+    fit = GLM(y, x, family=Binomial()).fit()
+    table = pd.crosstab(d.Group, d.Flag).to_numpy()
+    return wald(
+        "log_odds_ratio",
+        float(fit.params[1]),
+        float(fit.bse[1]),
+        float(fit.pvalues[1]),
+        len(d),
+        None,
+        int(table.min()),
+        stats.norm.ppf,
+    )
+
+
+def test_a_fit_that_leaves_out_a_separating_site_is_counted_by_the_rows_it_used(
+    tmp_path, monkeypatch
+):
+    """A site of forty rows that all hold one outcome level has no finite coefficient, so a
+    logistic fit that adjusts for Site leaves its rows out; the record counts the rows the fit
+    used, and the script counts them by its own fit."""
+    table = make_table()
+    eligible = np.flatnonzero((table.Group != "Hybrid") & (table.Emp == "Employed"))
+    table["Site"] = np.where(np.arange(N_ROWS) % 2 == 0, "A", "B")
+    table.loc[eligible[200:240], ["Site", "Flag"]] = ["Z", "No"]
+    here = sys.modules[__name__]
+    plain_args = release_args()
+    site = {"name": "Site", "kind": "categorical", "levels": [], "missing": []}
+    monkeypatch.setattr(here, "make_table", lambda: table)
+    monkeypatch.setattr(
+        here, "release_args", lambda: {**plain_args, "columns": [*plain_args["columns"], site]}
+    )
+    with_site = program(
+        "H9-main",
+        "logistic_regression",
+        "Flag",
+        "Group",
+        covariates=["Exp", "Site"],
+        event_level="Yes",
+    )
+    monkeypatch.setattr(here, "PROGRAMS", [*PROGRAMS, with_site])
+    monkeypatch.setattr(here, "EXPECTED", [*EXPECTED, expected_with_site])
+    world = make_world()
+    frame = analysed(table, ~split_draw(world["snapshot"]["sources"][0]["sha256"]))
+    complete = frame.dropna(subset=["Exp"])
+    left_out = int((complete.Site == "Z").sum())
+    record = record_of(world, "H9-main")
+    assert left_out > MIN_CELL and record["n_used"] == len(complete) - left_out
+    assert set(complete[complete.Site == "Z"].Flag) == {"No"}, "the site holds one outcome level"
+    _, report = execute(tmp_path, world)
+    assert [p["status"] for p in report["programs"]] == ["match"] * 9
+    # positive control: a record that counts every complete row is a mismatch
+    record["n_used"] = len(complete)
+    (tmp_path / "every").mkdir()
+    _, report = execute(tmp_path / "every", world)
+    assert status_of(report, "H9-main") == "mismatch"
+
+
 def test_a_wrong_sign_is_a_mismatch(tmp_path, world):
     changed = copy.deepcopy(world)
     estimate_ = record_of(changed, "H4-main")["estimate"]
@@ -677,7 +816,7 @@ def test_the_report_holds_no_row_and_no_cell(tmp_path, world):
 
 
 def test_the_script_imports_nothing_from_logos():
-    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    tree = ast.parse(CORE.read_text(encoding="utf-8"))
     imported = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

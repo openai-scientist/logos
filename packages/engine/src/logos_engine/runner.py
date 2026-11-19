@@ -13,6 +13,8 @@ import inspect
 import json
 import logging
 import re
+import time
+import traceback
 from typing import Any
 
 from logos_contract import (
@@ -49,6 +51,7 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .harness.timing import emit_span
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
@@ -142,6 +145,8 @@ class Runner:
         self.control = control
         self.wake = wake
         self._primary = spec.primary_artifact  # the run's own, once its settings end it early
+        #: When the run began to drive its steps; cleared once the stage start is spanned.
+        self._began: float | None = None
         request = store.request
         settings = spec.parse_settings(request.settings)
         self.usage = usage if usage is not None else UsageMeter(store.record.usage)
@@ -300,6 +305,7 @@ class Runner:
 
     async def _drive(self) -> None:
         store, spec = self.store, self.spec
+        self._began = time.monotonic()
         self.control.check()
         self.ctx.bind_uploader(
             self._upload_for_step, asyncio.get_running_loop(), self._deliver_during_step
@@ -426,6 +432,10 @@ class Runner:
                 "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
             )
         ctx.begin(step.key)
+        if self._began is not None:
+            # the time from the start of the run to its first step: the inputs fetched and checked
+            emit_span(ctx, "start", "stage_start", round((time.monotonic() - self._began) * 1000))
+            self._began = None
         result = None
         for attempt in (1, 2):
             try:
@@ -454,6 +464,15 @@ class Runner:
                     ctx.begin(step.key)
                     continue
                 code = getattr(exc, "code", "STEP_FAILED")
+                if not hasattr(exc, "code"):
+                    # an error nobody foresaw: the log keeps where it was raised (files, lines
+                    # and functions, no value), else a failed run cannot be traced
+                    logger.error(
+                        "step %s failed with %s at:\n%s",
+                        step.key,
+                        type(exc).__name__,
+                        "".join(traceback.format_tb(exc.__traceback__)),
+                    )
                 raise StepError(
                     code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
                 ) from exc
@@ -572,6 +591,7 @@ class Runner:
                 gate_id=f"{gate.key}-{seq}",
                 kind=gate.kind,
                 step_key=step.key,
+                header=gate.header,
                 prompt=prompt,
                 options=options,
                 default_option_id=options[0].option_id if options else None,
@@ -609,7 +629,14 @@ class Runner:
                 self.budget.ensure_open()  # the stage ends on its best output, gate unanswered
             await self.wake.wait()
 
-    async def _ask(self, prompt: str, options: list[AskOption], default: str) -> GateAnswer:
+    async def _ask(
+        self,
+        prompt: str,
+        options: list[AskOption],
+        default: str,
+        header: str = "",
+        data: dict[str, Any] | None = None,
+    ) -> GateAnswer:
         """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
         open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
         store = self.store
@@ -619,10 +646,17 @@ class Runner:
             if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
                 set_phase(store, Phase.awaiting_researcher)
             else:
-                self._open_ask_gate(prompt, options, default)
+                self._open_ask_gate(prompt, options, default, header, data)
         return await self._await_answer(ASK_GATE_KEY)
 
-    def _open_ask_gate(self, prompt: str, options: list[AskOption], default: str) -> None:
+    def _open_ask_gate(
+        self,
+        prompt: str,
+        options: list[AskOption],
+        default: str,
+        header: str = "",
+        data: dict[str, Any] | None = None,
+    ) -> None:
         store = self.store
         step = self.spec.step(self.ctx.step_key)
         seq = store.record.gate_seq + 1
@@ -630,10 +664,15 @@ class Runner:
             gate_id=f"{ASK_GATE_KEY}-{seq}",
             kind=GateKind.question,
             step_key=step.key,
+            header=header,
             prompt=prompt,
-            options=[GateOption(option_id=o.id, label=o.label) for o in options],
+            options=[
+                GateOption(option_id=o.id, label=o.label, description=o.description)
+                for o in options
+            ],
             default_option_id=default,
             opened_at=now(),
+            data=data or None,
         )
         store.update(
             open_gate=model, open_gate_key=ASK_GATE_KEY, gate_seq=seq, gate_phase=step.phase

@@ -37,7 +37,6 @@ PIPELINES = {
 }
 EXPLORE = {"kind": "explore_dataset", "text": "Find out which questions the data can answer"}
 TEST_INTENT = {"kind": "test", "text": "Check whether the school explains exam scores"}
-PROPOSED = "Does study time raise exam scores?"
 CHARTER = {
     "objectives": ["Test the chosen question"],
     "success_criteria": ["An effect of 3 points"],

@@ -1,6 +1,7 @@
 """Every flag a main verdict can carry, with what it costs and how each reader words it.
 
-A flag never changes the verdict. ``points`` is what it costs the grade; ``reason`` is the grade's
+A flag never changes the verdict. ``points`` above zero marks a flag that bears on the claim (the
+grade lists it, and adds nothing up); ``reason`` is the grade's
 line for it ("" when the flag brings its own, as ``adjustment_flips`` does with its note);
 ``robustness`` marks a failed robustness check or diagnostic, which the package's quality gate
 reads; ``next_step`` and ``why`` replace a ``write_paper`` next step, strongest flag first (the
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from logos_contract.artifacts.execution import Flag as WireFlag
+
 
 class Flag(NamedTuple):
     points: int
@@ -28,7 +31,9 @@ class Flag(NamedTuple):
     plain: str = ""
 
 
-FLAGS: dict[str, Flag] = {
+#: Keyed by the hand-off vocabulary itself (``logos_contract.artifacts.execution.Flag``): the one
+#: list of flag names; this table only says what each costs and how it reads.
+FLAGS: dict[WireFlag, Flag] = {
     "negative_control_associated": Flag(
         points=1,
         words="the negative control outcome is associated with the exposure",
@@ -46,6 +51,17 @@ FLAGS: dict[str, Flag] = {
         next_step="revise_plan",
         why="a model diagnostic is bad, so the model of the plan does not fit these data and a new "
         "test of the same model would repeat the misfit",
+    ),
+    # the margin was converted from the scale the researcher stated it in; its reason is the note
+    "scales_disagree": Flag(
+        points=1,
+        words="the scale the test reads and the scale the researcher stated the margin in place "
+        "the effect differently against the margin",
+        next_step="revise_plan",
+        why="the margin was stated on one scale and tested on another, and the two place the "
+        "effect differently against it, so the next plan tests the margin on the scale the "
+        "researcher stated it in",
+        plain="the answer about the size depends on the scale the margin is read on",
     ),
     "not_robust": Flag(
         points=1,
@@ -73,9 +89,17 @@ FLAGS: dict[str, Flag] = {
         words="this result depends on the adjustment set",
         plain="the answer changes with the variables adjusted for",
     ),
-    # a comparison set lies outside the planned interval; its reason is the flip note
+    # a diagnostic of the planned model outside the plan: it never changes a verdict or a grade
+    "line_poor": Flag(
+        points=0,
+        words="the straight line of the planned model describes the exposure poorly",
+        plain="one slope does not describe how the outcome changes along the exposure",
+    ),
+    # a comparison set places the effect elsewhere against the margin; its reason is the flip note
     "adjustment_flips": Flag(
-        points=1, words="a comparison set lies outside the interval of the planned set"
+        points=1,
+        words="a comparison set places the effect elsewhere against the margin than the planned "
+        "set",
     ),
 }
 

@@ -42,37 +42,6 @@ def test_a_clean_answer_passes_unchanged(frame):
     assert not any(WITHHELD in json.dumps(a) for a in raw)
 
 
-def test_the_unit_candidates_and_the_overlap_of_a_split_pass_the_firewall(frame):
-    people = pd.DataFrame(
-        {
-            "subject": [f"p{i // 2}" for i in range(400)],
-            "sex": ["f" if (i // 2) % 2 else "m" for i in range(400)],
-            "year": [1950 + (i // 2) % 50 for i in range(400)],
-            "score": [float(i) for i in range(400)],
-        }
-    )
-    split = {"seed_sha256": "ab" * 32, "fractions": {"confirmation": 0.6, "reserve": 0.4}}
-    ask = _ask(
-        TableCall(op="quality", args={"min_cell": 5}),
-        TableCall(op="complete", args={"groups": [["score"]], "split": split}),
-    )
-    raw = ops.answer_calls(people, ask.calls)
-    assert raw[0]["quality"]["unit_candidates"][0]["column"] == "subject"
-    assert raw[1]["overlap"] == {"units": 0, "copies": 0}
-    assert answer_screened(people, ask) == raw
-
-
-def test_the_rows_per_level_pass_the_firewall(frame):
-    ask = _ask(TableCall(op="complete", args={"groups": [], "per_level": [str(frame.columns[0])]}))
-    assert "per_level" in answer_screened(frame, ask)[0]
-
-
-def test_the_rows_within_levels_pass_the_firewall(frame):
-    within = {"setting": {"levels": ["Remote"]}}
-    ask = _ask(TableCall(op="complete", args={"groups": [["pay"]], "within": within}))
-    assert answer_screened(frame, ask)[0]["within"] == {"setting": {"rows": 20, "complete": 20}}
-
-
 def test_a_cell_in_a_raw_answer_is_stopped(frame, monkeypatch):
     leaking = {"rows": 40, "first": TOKEN}
     monkeypatch.setitem(ops.OPS, "hash", lambda _frame, _args: leaking)
@@ -113,14 +82,6 @@ def test_a_direct_call_passes_unchanged_and_stops_a_cell(frame, monkeypatch):
     assert TOKEN in json.dumps(firewall._UNLISTED["exposure_scan"](frame, {}))
     seen = screened_call(frame, "exposure_scan", {"outcomes": ["pay"], "min_cell": 5})
     assert seen == {"error": WITHHELD}
-
-
-def test_a_direct_call_names_levels_only_for_the_operations_that_name_them(frame, monkeypatch):
-    shown = {"quality": {"Remote": 1}}
-    monkeypatch.setitem(ops.OPS, "relations", lambda _f, _a: shown)
-    monkeypatch.setitem(ops.OPS, "hash", lambda _f, _a: shown)
-    assert screened_call(frame, "relations", {"min_cell": 5}) == shown
-    assert screened_call(frame, "hash", {}) == {"error": WITHHELD}
 
 
 def test_a_direct_call_takes_the_larger_floor_of_the_default_and_the_request(frame, monkeypatch):

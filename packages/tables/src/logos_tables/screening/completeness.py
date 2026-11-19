@@ -419,7 +419,13 @@ def _em(x: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
             fixed = (base.sum(axis=0), base.T @ base + len(members) * np.zeros((width, width)))
             groups.append((p, ~p, members, base, fixed))
         else:
-            groups.append((p, ~p, members, base, None))
+            # the index grids of the blocks of the covariance are the same in every iteration
+            blocks = (
+                np.ix_(~p, p),
+                np.ix_(p, p),
+                np.ix_(~p, ~p),
+            )
+            groups.append((p, ~p, members, base, blocks))
     rows = sum(len(g[2]) for g in groups)
     mu = np.nanmean(x, axis=0)
     sigma = np.diag(np.nanvar(x, axis=0))
@@ -427,17 +433,18 @@ def _em(x: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         for _ in range(_EM_ITERATIONS):
             first = np.zeros(width)
             second = np.zeros((width, width))
-            for seen, unseen, members, base, fixed in groups:
-                if fixed is not None:
-                    first += fixed[0]
-                    second += fixed[1]
+            for seen, unseen, members, base, held in groups:
+                if len(held) == 2:  # nothing to fill: the sums of these rows never change
+                    first += held[0]
+                    second += held[1]
                     continue
+                cross_at, seen_at, unseen_at = held
                 filled = base.copy()
                 extra = np.zeros((width, width))
-                cross = sigma[np.ix_(unseen, seen)]
-                slope = np.linalg.solve(sigma[np.ix_(seen, seen)], cross.T).T
+                cross = sigma[cross_at]
+                slope = np.linalg.solve(sigma[seen_at], cross.T).T
                 filled[:, unseen] = mu[unseen] + (filled[:, seen] - mu[seen]) @ slope.T
-                extra[np.ix_(unseen, unseen)] = sigma[np.ix_(unseen, unseen)] - slope @ cross.T
+                extra[unseen_at] = sigma[unseen_at] - slope @ cross.T
                 first += filled.sum(axis=0)
                 second += filled.T @ filled + len(members) * extra
             new_mu = first / rows

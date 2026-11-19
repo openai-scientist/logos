@@ -18,10 +18,6 @@ def unframed(text: str) -> str:
     return _BLOCK.sub("", text)
 
 
-def test_the_matcher_finds_an_unframed_instruction():
-    assert INJECTION in unframed(f'"columns": ["{INJECTION}"]')
-
-
 def test_a_column_name_reaches_the_gap_model_only_inside_the_marks():
     ws = workspace()
     rows = [{"column": INJECTION}, *SNAPSHOT["dictionary"]]

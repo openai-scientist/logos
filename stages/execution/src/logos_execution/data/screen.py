@@ -17,13 +17,14 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import significant
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
-from logos_contract.handoff_dataset import NEAR_COPY
+from logos_contract.handoff_dataset import NEAR_COPY, TIME_TIERS
 from logos_tables.firewall import WITHHELD, screened_call
 from logos_tables.harmonise import is_numeric, normalise_text
 from scipy import stats
 
-from logos_execution.data.subgroups import snapshot_axes, unit_column
+from logos_execution.data.subgroups import snapshot_order, unit_column
 from logos_execution.data.tables import column_facts
 
 SCREEN = "exposure_scan"
@@ -136,28 +137,74 @@ def _one(series: pd.Series) -> Any:
     return value.item() if hasattr(value, "item") else value
 
 
+def outcome_side(snapshot: DatasetSnapshot) -> set[str]:
+    """The columns that may be a consequence of an outcome: those the dictionary calls an outcome
+    and those the timeline places on its last tier, at or after the outcome, whether the claim is
+    confirmed or only proposed. A proposal may bar a column; it never lets one in."""
+    late = TIME_TIERS[-1]
+    return {
+        *(str(r["column"]) for r in snapshot.dictionary if r.get("role") == "outcome"),
+        *(c for c, (tier, _) in snapshot_order(snapshot).items() if tier == late),
+    }
+
+
+def confirmed_before_outcome(snapshot: DatasetSnapshot) -> set[str]:
+    """The columns a confirmed claim of the timeline places on a tier before the last one: the
+    only columns whose order lets them stand in an adjustment as a possible common cause."""
+    late = TIME_TIERS[-1]
+    return {
+        c
+        for c, (tier, status) in snapshot_order(snapshot).items()
+        if status == "confirmed" and tier != late
+    }
+
+
+def order_of(snapshot: DatasetSnapshot, exposure: str) -> str:
+    """How sure the order of ``exposure`` before the outcome is: ``confirmed`` (a confirmed
+    claim), ``proposed`` (only a proposal places it) or ``unknown`` (no claim places it)."""
+    found = snapshot_order(snapshot).get(exposure)
+    return "unknown" if found is None else found[1]
+
+
+def order_words(exposure: str, outcome: str, order: str | None) -> str:
+    """The caution an unconfirmed order puts before any word about a screen candidate: the
+    association may run from the outcome to the column. Empty for a confirmed order."""
+    if order == "confirmed":
+        return ""
+    if order == "proposed":
+        return (
+            f"The order is not confirmed (the timeline only proposes that {exposure} came first): "
+            f"{outcome} may have acted on {exposure}, so this association may run the other way."
+        )
+    return (
+        f"The order of {exposure} and {outcome} is unknown: {outcome} may have acted on "
+        f"{exposure}, so this association may run the other way."
+    )
+
+
 def candidate_exposures(
     snapshot: DatasetSnapshot, frame: pd.DataFrame, outcomes: list[str], cluster: str | None
 ) -> dict[str, Any]:
-    """The columns that may be an exposure, each with the value it counts as 1 when it has two
-    values (None for a column of numbers): not an outcome, not the identifier or cluster column,
-    and not a column the timeline confirms after the outcome."""
+    """The columns that may be an exposure, each with the value it counts as 1 when it is read as
+    groups (None for a column the dictionary measures as a number): not an outcome, not the
+    identifier or cluster column, and not a column that may be a consequence of an outcome
+    (``outcome_side``). The dictionary's measure decides whether a column is a number; a column
+    read as levels is an exposure only when it has two."""
     rows = {str(r["column"]): r for r in snapshot.dictionary if r.get("column")}
-    axes = snapshot_axes(snapshot)
+    later = outcome_side(snapshot)
     nominal = categorical_columns(snapshot)
     found: dict[str, Any] = {}
     for name in frame.columns:
         row = rows.get(str(name), {})
         if name in outcomes or name == cluster:
             continue
-        if row.get("role") == "key" or axes.get(str(name)) == "after":
+        if row.get("role") == "key" or str(name) in later:
             continue
         series = typed(frame[name], str(name) in nominal)
-        distinct = series.dropna().nunique()
-        if distinct == 2:
-            found[str(name)] = _one(series)
-        elif distinct > 2 and pd.api.types.is_numeric_dtype(series):
+        if row.get("measure") in NUMERIC_MEASURES and pd.api.types.is_numeric_dtype(series):
             found[str(name)] = None
+        elif series.dropna().nunique() == 2:
+            found[str(name)] = _one(series)
     return found
 
 
@@ -267,10 +314,14 @@ def one_sided(test: Mapping[str, Any], direction: str) -> dict[str, Any]:
     sign = 1 if direction == "positive" else -1
     agrees = test["estimate"] * sign > 0
     half = test["p_value"] / 2
+    # the 95% interval, as the margin check reads it
+    reach = float(stats.norm.ppf(0.975)) * test["se"]
     return {
         "computed": True,
         "n": test["n"],
         "estimate": significant(test["estimate"]),
+        "ci_low": significant(test["estimate"] - reach),
+        "ci_high": significant(test["estimate"] + reach),
         "z": significant(test["estimate"] / test["se"]),
         "sign_agrees": agrees,
         "p_one_sided": significant(half if agrees else 1 - half),
@@ -365,9 +416,11 @@ def attenuation(
 
 
 def level_of(fdr: float, prior_scans: int) -> float:
-    """The false discovery level of this screen. Each scan that earlier runs made on the same
-    snapshot and rows is one more family tried on the same null, so the level is shared among
-    them (Bonferroni), as the noise bar of the subgroup scan is (``bar_quantile``)."""
+    """The false discovery level of this screen. Each procedure (a screen or a scan, however many
+    tests it held) that the project already tried on the same snapshot and rows divides the level,
+    as the noise bar of the subgroup scan is divided (``bar_quantile``). This is a conservative
+    bar, a heuristic that lowers false findings; it does not keep the false discovery rate of the
+    project, because which procedures were tried can depend on earlier results."""
     return fdr / (1 + max(prior_scans, 0))
 
 
@@ -388,8 +441,13 @@ def screen(
     under ``near_copy_pairs``, never candidates) and the candidates, strongest first. A candidate
     is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
     most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
+    A column that may be a consequence of an outcome (``outcome_side``) is never tested, so it is
+    neither a candidate nor an adjustment of one; the record lists it under ``outcome_side``. Each
+    candidate carries how sure the order of its exposure is (``order``, from ``order_of``).
     A candidate that the columns tied to both sides weaken says so under ``attenuated``
-    (``attenuation``), and stays a candidate. A candidate's ``one`` is the value of a two-valued
+    (``attenuation``), and stays a candidate; only a column that a confirmed claim places before
+    the outcome may be such a column, since adjusting for a consequence of the outcome would take
+    the effect away for the wrong reason. A candidate's ``one`` is the value of a two-valued
     exposure that it counts as 1 (None for a column of numbers). An outcome of text with an event
     level in the plan is fitted as 1 at that level (``event_coded``); one of text without it is
     skipped, and ``gaps`` says so. The record names columns, signs and sizes; it holds no row."""
@@ -398,6 +456,8 @@ def screen(
     adjust = adjustment(plan, frame)
     outcomes = [o for o in adjust if o in frame.columns]
     exposures = candidate_exposures(snapshot, frame, outcomes, cluster)
+    later = sorted(c for c in outcome_side(snapshot) if c in frame.columns and c not in outcomes)
+    placed = confirmed_before_outcome(snapshot)
     events = {o: e for o, e in event_levels(plan).items() if o in outcomes}
     gaps = [
         f"{o} is text with no event level, so its {len(exposures)} pairs were skipped"
@@ -456,7 +516,7 @@ def screen(
     ]
     found = sorted(
         (
-            {**r, "one": exposures[r["exposure"]]}
+            {**r, "one": exposures[r["exposure"]], "order": order_of(snapshot, r["exposure"])}
             for r in rows
             if (r["exposure"], r["outcome"]) not in listed
             and frozenset((r["exposure"], r["outcome"])) not in copies
@@ -477,7 +537,7 @@ def screen(
             frame.loc[keep],
             candidate,
             adjust=fixed,
-            others=[c for c in exposures if c not in fixed and c not in near],
+            others=[c for c in exposures if c not in fixed and c not in near and c in placed],
             exposures=exposures,
             categorical=categorical,
             cluster=cluster,
@@ -502,6 +562,7 @@ def screen(
         "skipped": answer["skipped"],
         "in_plan": in_plan,
         "near_copy_pairs": near_copies,
+        "outcome_side": later,
         "candidates": found,
         **({"gaps": gaps} if gaps else {}),
     }

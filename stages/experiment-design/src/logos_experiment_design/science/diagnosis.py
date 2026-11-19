@@ -3,9 +3,9 @@
 The twin is built only from released aggregates and holds no relation between the outcome and
 anything else. The diagnosis plants an effect on the prepared frame of the program, finds the
 planted strength whose population effect equals the smallest effect of interest (SESOI), and then
-runs the program on many fresh twins to measure power, bias and interval coverage. It also runs
-the program on permuted exposures to measure the false-positive rate, and fixes the program's
-output on one seeded twin as a golden digest. Every number comes from code."""
+runs the program on many fresh twins, as drawn and with the effect planted: the first measure the
+false-positive rate, the second power, bias and interval coverage. It fixes the program's output
+on one seeded twin as a golden digest. Every number comes from code."""
 
 from __future__ import annotations
 
@@ -47,7 +47,27 @@ _NO_SENSITIVITY = (
 #: estimate is a difference in outcome units, plus mean_difference.
 _TWO_GROUP_FAMILIES = having(differs_in_outcome_units) | {AnalysisFamily.mean_difference}
 # the streams of seeds a diagnosis derives from its golden seed
-_BIG, _REPLICATE, _NULL_TWIN, _PLANT, _PERMUTE = 1, 2, 3, 4, 5
+_BIG, _REPLICATE, _NULL_TWIN, _PLANT = 1, 2, 3, 4
+#: What the false-positive rate of a diagnosis was measured on: the replicates with no effect
+#: (``p`` below the level), or, for an equivalence, the replicates with the effect at the SESOI
+#: (interval inside the band).
+NULL_REPLICATES, AT_SESOI = "null_replicates", "replicates_at_sesoi"
+#: The parts of a diagnosis, in the order they run, as ``progress`` names them.
+TWIN, STRENGTH, REPLICATES, GOLDEN = ("twin", "planted_strength", "replicates", "golden_output")
+#: The loop of replicates reports its place this many times.
+_PROGRESS_STEPS = 4
+
+#: ``progress(part, done, total)``: a part of the diagnosis starts (``done`` 0) or has run
+#: ``done`` of its ``total`` rounds. It carries counts of work only, never a value of a result.
+Progress = Callable[[str, int, int], None]
+
+
+def _quiet(part: str, done: int, total: int) -> None:
+    """The progress of a diagnosis no one follows."""
+
+
+def _step(total: int) -> int:
+    return max(1, -(-total // _PROGRESS_STEPS))
 
 
 class DiagnosisError(Exception):
@@ -77,7 +97,6 @@ def design_effect(rows: int, units: RepeatedUnits) -> float:
 class DiagnosisSettings:
     alpha: float = 0.05
     power_reps: int = 200
-    min_permutations: int = 200
     big_factor: int = 10
     max_rows: int = 200_000
     seconds: float = 600.0
@@ -236,10 +255,9 @@ def _sensitivity(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
 # -- the diagnosis ------------------------------------------------------------------------------
 
 
-#: The shares of the time cap the planted-strength search and the replicates may use; the
-#: permutations and the golden output get the rest.
+#: The share of the time cap the planted-strength search may use; the replicates and the golden
+#: output get the rest.
 _SEARCH_SHARE = 0.3
-_REPLICATE_SHARE = 0.8
 
 
 def big_size(n: int, settings: DiagnosisSettings, fit_seconds: float = 0.0) -> int:
@@ -379,15 +397,20 @@ def diagnose(
     settings: DiagnosisSettings,
     units: RepeatedUnits | None = None,
     table: Sequence[Mapping[str, Any]] | None = None,
+    progress: Progress = _quiet,
 ) -> dict:
     """The design diagnosis of ``program`` on twins of ``n`` rows (``draw(n, seed)`` gives one).
 
     ``sesoi`` is the smallest effect of interest on the program's metric; ``direction`` is
     ``"> 0"``, ``"< 0"``, ``"!= 0"`` or ``"≈ 0"``. ``"!= 0"`` is diagnosed with a positive effect.
-    ``"≈ 0"`` predicts an effect inside the SESOI band: its power is the share of null replicates
-    (no effect) whose interval lies inside the band, and its false-positive rate is the share of
-    replicates with the effect planted at the SESOI whose interval lies inside the band; the
-    permutations do not run. The result has the keys of the per-hypothesis entry of the plan,
+    Each replicate is a fresh twin. The program runs on it as drawn (a null replicate: the twin's
+    outcome is independent of everything, so this is a draw from no effect) and with the effect
+    planted at the SESOI. The false-positive rate is the share of null replicates whose p is below
+    ``alpha``; ``null`` says what it was measured on, over how many tables, and its Monte Carlo
+    error. ``"≈ 0"`` predicts an effect inside the SESOI band: its power is the share of null
+    replicates whose interval lies inside the band, and its false-positive rate is the share of
+    replicates with the effect planted at the SESOI whose interval lies inside the band. The
+    result has the keys of the per-hypothesis entry of the plan,
     except ``twin`` and ``split``. Counts are the work done: a diagnosis that reaches the time cap
     stops and reports them with ``stopped_by_time_cap``. ``power.reps`` counts the replicate twins
     run; ``planted.reps`` counts those that computed an estimate (a replicate that does not compute
@@ -402,9 +425,12 @@ def diagnose(
     ``table`` is the interpretation table of the hypothesis. With it the result holds ``outcomes``:
     the share of the replicates at the SESOI and of the replicates at no effect that the verdict
     rule of the judge reads as each verdict, at the level of the diagnosis with no adjustment for
-    a family. The replicates at no effect of a directional plan are run only while the replicate
-    time allows; the entry states how many ran."""
+    a family.
+
+    ``progress`` hears when each part starts and where the loops are: counts of rounds run,
+    never an estimate, a share or whether a round computed."""
     started = time.monotonic()
+    progress(TWIN, 0, 1)
     sign = -1 if direction == "< 0" else 1
     equivalence = direction == EQUIVALENCE
     capped = False
@@ -426,8 +452,7 @@ def diagnose(
             f"information of {n} independent rows (design effect {effect:.2f})"
         )
 
-    # One fit on a twin of ``n`` rows times the program; every later phase budgets with it. The
-    # twin is also the one the permutations use.
+    # One fit on a twin of ``n`` rows times the program; every later phase budgets with it.
     null_seed = _seed(settings, _NULL_TWIN)
     twin = prepare(program, card, draw(n, null_seed), null_seed)
     fit_seconds = 0.0
@@ -437,8 +462,7 @@ def diagnose(
     # the golden output and the closed form still run after the last phase
     deadline = started + settings.seconds - 2 * fit_seconds
     search_deadline = started + _SEARCH_SHARE * settings.seconds
-    replicate_deadline = started + _REPLICATE_SHARE * settings.seconds - 2 * fit_seconds
-    unit = fit_seconds * (2 if equivalence else 1)
+    unit = 2 * fit_seconds  # a replicate runs the program with no effect and with the effect
 
     big_n = big_size(n, settings, fit_seconds)
     big = prepare(program, card, draw(big_n, _seed(settings, _BIG)), _seed(settings, _BIG))
@@ -450,6 +474,7 @@ def diagnose(
     interval = baseline.ci_low != baseline.ci_high
     if not interval:
         notes.append(_NO_INTERVAL)
+    progress(STRENGTH, 0, settings.bisection_max + 1)
     gamma, theta, metric, stopped = _find_gamma(
         big,
         baseline,
@@ -467,7 +492,9 @@ def diagnose(
     nulls: list[Estimate] = []
     detected = replicates = 0
     for i in range(settings.power_reps):
-        if time.monotonic() + unit > replicate_deadline:
+        if i % _step(settings.power_reps) == 0:
+            progress(REPLICATES, i, settings.power_reps)
+        if time.monotonic() + unit > deadline:
             capped = True
             break
         replicates += 1
@@ -475,15 +502,11 @@ def diagnose(
         analysis = prepare(program, card, draw(n, seed), seed)
         if isinstance(analysis, str):
             continue
-        if equivalence:  # the twin holds no effect: its interval is that of a null replicate
-            null = estimate_program(analysis)
-            detected += int(not isinstance(null, str) and _inside(null, sesoi))
-            if not isinstance(null, str):
-                nulls.append(null)
-        elif table is not None and time.monotonic() + 2 * unit <= replicate_deadline:
-            null = estimate_program(analysis)
-            if not isinstance(null, str):
-                nulls.append(null)
+        # the twin holds no effect, so the program on it is a null replicate
+        null = estimate_program(analysis)
+        if not isinstance(null, str):
+            nulls.append(null)
+            detected += int(equivalence and _inside(null, sesoi))
         result = estimate_program(plant(analysis, gamma, _seed(settings, _PLANT, i + 1)))
         if isinstance(result, str):
             continue
@@ -496,33 +519,20 @@ def diagnose(
     covered = sum(e.ci_low <= theta <= e.ci_high for e in estimates)
     power = detected / replicates if replicates else 0.0
 
-    permutations = significant = 0
     if equivalence:
         notes.append(
             "equivalence: power is the share of null replicates whose interval lies inside the "
             "SESOI band; the false-positive rate is the share of replicates with the effect at "
             "the SESOI whose interval lies inside the band"
         )
+        measured_on, counted = AT_SESOI, reps
         significant = sum(_inside(e, sesoi) for e in estimates)
-        false_positive_rate = significant / reps if reps else 0.0
     else:
-        if not isinstance(twin, str):
-            rng = np.random.default_rng(_seed(settings, _PERMUTE))
-            for _ in range(settings.min_permutations):
-                if time.monotonic() + fit_seconds > deadline:
-                    capped = True
-                    break
-                order = rng.permutation(len(twin.frame))
-                permuted = twin.frame.copy()
-                for column in twin.row.exposure:
-                    permuted[column] = twin.frame[column].to_numpy()[order]
-                result = estimate_program(dataclasses.replace(twin, frame=permuted))
-                if isinstance(result, str):
-                    continue
-                permutations += 1
-                significant += int(result.p_value < settings.alpha)
-        false_positive_rate = significant / permutations if permutations else 0.0
+        measured_on, counted = NULL_REPLICATES, len(nulls)
+        significant = sum(e.p_value < settings.alpha for e in nulls)
+    false_positive_rate = significant / counted if counted else 0.0
 
+    progress(GOLDEN, 0, 1)
     golden_seed = settings.golden_seed
     golden_frame = draw(n, golden_seed)
     reference = prepare(program, card, golden_frame, golden_seed)
@@ -556,7 +566,16 @@ def diagnose(
             "mcse": math.sqrt(power * (1 - power) / replicates) if replicates else 0.0,
             "n": n,
         },
-        "null": {"permutations": permutations, "false_positive_rate": false_positive_rate},
+        "null": {
+            "measured_on": measured_on,
+            "replicates": counted,
+            "false_positive_rate": false_positive_rate,
+            "mcse": math.sqrt(false_positive_rate * (1 - false_positive_rate) / counted)
+            if counted
+            else 0.0,
+            # the field an older plan read stays, with what it says now: no exposure is shuffled
+            "permutations": 0,
+        },
         **(
             {}
             if table is None

@@ -7,15 +7,16 @@ field the researcher set is kept in ``researcher_fields`` of the variable; a mod
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, get_args
 
 from logos_contract.artifacts import AccessRecord
 from logos_contract.artifacts.dataset import Measure
-from logos_engine import (
-    Finish,
-    run_call_blocking,
-)
-from logos_engine.framing import RULE, frame, nonce_for
+from logos_engine import Finish
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness.calls import CallSpec, FanOut, call_blocking, fan_out_blocking
+from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -31,13 +32,20 @@ from logos_dataset.ask import (
     strings,
 )
 from logos_dataset.card import listed_levels
+from logos_dataset.data.kind_library import NAMES as KIND_NAMES
+from logos_dataset.data.kind_library import prompt_list
 from logos_dataset.prompts import load, render
 from logos_dataset.workspace import TIME_AXES, variable_shown
 
-#: Every measure a variable may hold, as the contract names them. A model may send ``count`` only
-#: back unchanged: the only change it may propose is a nominal text variable to ordinal, and that
-#: proposal changes nothing but a gap of the card.
+#: Every measure a variable may hold, as the contract names them. A model may propose a nominal
+#: text variable as ordinal, which changes nothing but a gap of the card; and it judges what the
+#: whole numbers of a column the profile read by code are (``WHOLE_NUMBER_MEASURES``), with its
+#: reason, which the card then holds as the model's reading.
 MEASURES: tuple[str, ...] = get_args(Measure)
+#: What a column of whole numbers can be: an ordered scale of labels (a 1 to 5 item), a count or
+#: amount (sessions, visits, children) or codes with no order.
+WHOLE_NUMBER_MEASURES = ("ordinal", "count", "nominal")
+MAX_MEASURE_REASON = 200
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
@@ -59,6 +67,7 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
             "label": v.get("label"),
             "type": v["type"],
             "measure": v["measure"],
+            "measure_source": v.get("measure_source"),
             "kind": v["kind"],
             "role": v["role"],
             "flags": v["flags"],
@@ -129,62 +138,238 @@ def can_become_ordinal(v: dict[str, Any]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class Item:
+    """What a rule of a described variable checks: the variable of the card (None when the name is
+    not one) and the item a model sent for it."""
+
+    v: dict[str, Any] | None
+    item: dict[str, Any]
+
+
+def _length(key: str, limit: int) -> Callable[[Item], str | None]:
+    def check(s: Item) -> str | None:
+        value = s.item.get(key)
+        return None if value is None else _text_error(key, value, limit)
+
+    return check
+
+
+def _one_of(key: str, allowed: tuple[str, ...]) -> Callable[[Item], str | None]:
+    def check(s: Item) -> str | None:
+        value = s.item.get(key)
+        return f"{key} must be one of {list(allowed)}" if value not in (None, *allowed) else None
+
+    return check
+
+
+def whole_numbers(v: dict[str, Any]) -> bool:
+    """A single numeric column whose measure the profile read by code as ordinal or count: its
+    values are whole numbers, and only their meaning says which they are."""
+    return (
+        v["type"] == "numeric"
+        and v["kind"] == "single"
+        and v["measure"] in ("ordinal", "count")
+        and v.get("measure_source") == "code"
+    )
+
+
+def _measure(s: Item) -> str | None:
+    assert s.v is not None
+    measure = s.item.get("measure")
+    if measure is not None and measure not in MEASURES:
+        return f"measure must be one of {list(MEASURES)}"
+    changed = measure is not None and measure != s.v["measure"]
+    if not changed:
+        return None
+    if whole_numbers(s.v):
+        if measure not in WHOLE_NUMBER_MEASURES:
+            return f"measure of a column of whole numbers is one of {list(WHOLE_NUMBER_MEASURES)}"
+        reason = s.item.get("measure_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return "a change of measure of a column of whole numbers needs measure_reason"
+        return _text_error("measure_reason", reason, MAX_MEASURE_REASON)
+    if measure != "ordinal" or not can_become_ordinal(s.v):
+        return (
+            "measure can change only to ordinal, for a text variable that is nominal, "
+            "single and has no many_levels flag, or between ordinal, count and nominal for a "
+            "column of whole numbers"
+        )
+    return None
+
+
+def _order(s: Item) -> str | None:
+    assert s.v is not None
+    measure, order = s.item.get("measure"), s.item.get("order")
+    if measure is None or measure == s.v["measure"] or whole_numbers(s.v):
+        return None  # an order sent without a change of measure is ignored; numbers hold theirs
+    if order is None:
+        return "measure ordinal needs order"
+    return "; ".join(check_order(s.v, order)) or None
+
+
+#: The hard rules of a described variable, each with the field it is about: the prompt prints them
+#: and the same list checks every item.
+FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
+    (
+        "description",
+        ToolRule(
+            f"description: at most {MAX_DESCRIPTION} characters.",
+            _length("description", MAX_DESCRIPTION),
+            "shorten the description",
+        ),
+    ),
+    (
+        "concept",
+        ToolRule(
+            f"concept: at most {MAX_CONCEPT} characters.",
+            _length("concept", MAX_CONCEPT),
+            "shorten the concept",
+        ),
+    ),
+    (
+        "label",
+        ToolRule(
+            f"label: at most {MAX_LABEL} characters.",
+            _length("label", MAX_LABEL),
+            "shorten the label",
+        ),
+    ),
+    (
+        "unit",
+        ToolRule(
+            f"unit: at most {MAX_VARIABLE_UNIT} characters.",
+            _length("unit", MAX_VARIABLE_UNIT),
+            "shorten the unit or leave it out",
+        ),
+    ),
+    (
+        "role",
+        ToolRule("role: input, target or none.", _one_of("role", MODEL_ROLES), "use a listed role"),
+    ),
+    (
+        "time_axis",
+        ToolRule(
+            "time_axis: before, concurrent, after or unknown.",
+            _one_of("time_axis", TIME_AXES),
+            "use a listed time axis",
+        ),
+    ),
+    (
+        "measure",
+        ToolRule(
+            "Propose measure ordinal only for a text variable that is nominal, single, and has no "
+            "many_levels flag. For a numeric column of whole numbers whose measure code read "
+            "(ordinal or count), send the measure its meaning gives: ordinal for an ordered "
+            "scale of labels, count for a count or amount, nominal for codes with no order, "
+            f"with measure_reason (at most {MAX_MEASURE_REASON} characters) when it differs.",
+            _measure,
+            "leave measure out unless the variable can become ordinal, or give measure_reason",
+        ),
+    ),
+    (
+        "measure",
+        ToolRule(
+            "order must list every listed non-missing value exactly once, from lowest to highest, "
+            "and comes only with a change of measure to ordinal.",
+            _order,
+            "send every listed value once, lowest first",
+        ),
+    ),
+    (
+        "semantic_type",
+        ToolRule(
+            f"semantic_type: one of {prompt_list()}. Code keeps the limits of each kind and checks "
+            "that it fits the values; it never reads a number you write.",
+            _one_of("semantic_type", KIND_NAMES),
+            "use a kind of the list, or other",
+        ),
+    ),
+)
+NAME_RULE = ToolRule(
+    "Use only the variable names given in the card.",
+    lambda s: f"unknown variable {s.item.get('name')!r}" if s.v is None else None,
+    "use a name of the card, as written",
+)
+RULES: tuple[ToolRule, ...] = (NAME_RULE, *(rule for _, rule in FIELD_RULES))
+
+
 def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, str]:
     """Why fields of a model item are not valid for variable ``v``, by field; ``{}`` when valid.
 
     ``measure`` stands for the pair measure and order. An order sent without a change of
     measure is ignored, not an error: live models fill every key the tool declares.
     """
+    subject = Item(v, item)
     if v is None:
-        return {"name": f"unknown variable {item.get('name')!r}"}
-    errors = {}
-    for key, limit in (
-        ("description", MAX_DESCRIPTION),
-        ("concept", MAX_CONCEPT),
-        ("label", MAX_LABEL),
-        ("unit", MAX_VARIABLE_UNIT),
-    ):
-        if item.get(key) is not None and (message := _text_error(key, item[key], limit)):
-            errors[key] = message
-    role = item.get("role")
-    if role is not None and role not in MODEL_ROLES:
-        errors["role"] = f"role must be one of {list(MODEL_ROLES)}"
-    axis = item.get("time_axis")
-    if axis is not None and axis not in TIME_AXES:
-        errors["time_axis"] = f"time_axis must be one of {list(TIME_AXES)}"
-    measure, order = item.get("measure"), item.get("order")
-    if measure is not None and measure not in MEASURES:
-        errors["measure"] = f"measure must be one of {list(MEASURES)}"
-    elif measure is not None and measure != v["measure"]:
-        if measure != "ordinal" or not can_become_ordinal(v):
-            errors["measure"] = (
-                "measure can change only to ordinal, for a text variable that is nominal, "
-                "single and has no many_levels flag"
-            )
-        elif order is None:
-            errors["measure"] = "measure ordinal needs order"
-        elif order_errors := check_order(v, order):
-            errors["measure"] = "; ".join(order_errors)
+        return {"name": NAME_RULE.check(subject) or ""}
+    errors: dict[str, str] = {}
+    for key, rule in FIELD_RULES:
+        if key not in errors and (problem := rule.check(subject)):
+            errors[key] = problem
     return errors
 
 
 def valid_part(item: dict[str, Any], errors: dict[str, str]) -> dict[str, Any]:
-    """The item without its invalid fields (an invalid measure drops its order too)."""
-    bad = set(errors) | ({"order"} if "measure" in errors else set())
+    """The item without its invalid fields (an invalid measure drops its order and reason too)."""
+    bad = set(errors) | ({"order", "measure_reason"} if "measure" in errors else set())
     return {k: x for k, x in item.items() if k not in bad}
 
 
+def _dataset_length(key: str, limit: int) -> Callable[[dict[str, Any]], str | None]:
+    def check(item: dict[str, Any]) -> str | None:
+        return None if item.get(key) is None else _text_error(key, item[key], limit)
+
+    return check
+
+
+#: The hard rules of the dataset-level fields: the prompt prints them and the same list checks the
+#: answer.
+DATASET_RULES: tuple[ToolRule, ...] = (
+    ToolRule(
+        f"unit_of_observation: what one row is, at most {MAX_UNIT} characters, for example "
+        '"one survey respondent".',
+        _dataset_length("unit_of_observation", MAX_UNIT),
+        "shorten the unit of observation",
+    ),
+    ToolRule(
+        f"description: what the dataset holds, at most {MAX_DATASET_DESCRIPTION} characters.",
+        _dataset_length("description", MAX_DATASET_DESCRIPTION),
+        "shorten the description",
+    ),
+    ToolRule(
+        "Give unit_of_observation or description.",
+        lambda item: (
+            "nothing to apply: give unit_of_observation or description"
+            if item.get("unit_of_observation") is None and item.get("description") is None
+            else None
+        ),
+        "send at least one of the two fields",
+    ),
+)
+
+
 def check_dataset(item: dict[str, Any]) -> list[str]:
-    errors = []
-    for key, limit in (
-        ("unit_of_observation", MAX_UNIT),
-        ("description", MAX_DATASET_DESCRIPTION),
-    ):
-        if item.get(key) is not None and (message := _text_error(key, item[key], limit)):
-            errors.append(message)
-    if item.get("unit_of_observation") is None and item.get("description") is None:
-        errors.append("nothing to apply: give unit_of_observation or description")
-    return errors
+    return [problem for _, problem in violations(DATASET_RULES, item)]
+
+
+#: The two calls that describe the card: a batch of variables, and the dataset as a whole. A call
+#: that gives no valid answer leaves the fields as code read them and records the gap.
+#: A batch of columns that takes longer than 80 seconds is a gateway that hangs (a batch of
+#: ``describe_batch`` columns answers in 40 to 70 seconds when six wait side by side; a gateway
+#: that hangs gives up only at 120): the call is cut, its columns get a gap, and the stage goes on.
+CALL = CallSpec(
+    "describe",
+    RULES,
+    "the variables keep what code read and the card records a gap",
+    timeout_s=80,
+)
+DATASET_CALL = CallSpec(
+    "describe-dataset",
+    DATASET_RULES,
+    "the dataset keeps no unit of observation or description and the card records a gap",
+    timeout_s=45,
+)
 
 
 # -- apply -------------------------------------------------------------------------------
@@ -200,8 +385,15 @@ def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
         v["label"], v["label_source"] = item["label"].strip(), "llm"
     if item.get("role") is not None and "role" not in locked:
         v["role"] = item["role"]
-    # A measure changes the number of parameters, the power and the family later stages choose,
-    # so a model's ordinal is only a proposal: the measure stays as profiled (see describe_batch).
+    # A measure changes the number of parameters, the power and the family later stages choose.
+    # A model's ordinal for text is only a proposal: the measure stays as profiled (see
+    # describe_batch). For whole numbers code could only guess from the values, so the model's
+    # reading of what they are, with its reason, is the measure, marked as the model's until the
+    # researcher confirms it.
+    measure = item.get("measure")
+    if measure not in (None, v["measure"]) and whole_numbers(v) and "measure" not in locked:
+        v["measure"], v["measure_source"] = measure, "llm"
+        v["measure_reason"] = item["measure_reason"].strip()
 
 
 # -- model calls -------------------------------------------------------------------------
@@ -220,12 +412,18 @@ VARIABLES_SCHEMA = obj(
                     "label": _TEXT,
                     "unit": _TEXT,
                     "measure": {"type": "string", "enum": list(MEASURES)},
+                    "measure_reason": {
+                        "type": "string",
+                        "description": "why the whole numbers are this measure, read from the "
+                        "name, meaning, unit and values",
+                    },
                     "order": strings(
                         "only with measure ordinal for a nominal variable: every listed "
                         "non-missing value, lowest first"
                     ),
                     "role": {"type": "string", "enum": ["input", "target", "none"]},
                     "time_axis": {"type": "string", "enum": list(TIME_AXES)},
+                    "semantic_type": {"type": "string", "enum": list(KIND_NAMES)},
                 },
                 ["name"],
             ),
@@ -248,6 +446,8 @@ class Log:
         self.time_axes: dict[str, str] = {}  # the time axis the model gave a variable, by name
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
+        self.kinds: dict[str, str] = {}  # the kind the model named for a variable, by name
+        self.orders: dict[str, list[str]] = {}  # the order the model proposed, lowest first
 
     def merge(self, other: Log) -> None:
         """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
@@ -259,6 +459,8 @@ class Log:
         self.time_axes.update(other.time_axes)
         self.answered |= other.answered
         self.refused_units |= other.refused_units
+        self.kinds.update(other.kinds)
+        self.orders.update(other.orders)
 
 
 class BatchAnswer(BaseModel):
@@ -329,14 +531,11 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
-def describe_batch(
-    ctx: Any,
-    client: Any,
-    data: dict[str, Any],
-    names: list[str],
-    notes: str,
-    log: Log,
-) -> None:
+def batch_request(
+    ctx: Any, client: Any, data: dict[str, Any], names: list[str], notes: str
+) -> dict[str, Any]:
+    """The arguments of the call that describes ``names`` (all but the system prompt, which is
+    the same for every batch): what a model reads is only the columns of the batch."""
     template = load("describe")
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
@@ -351,22 +550,76 @@ def describe_batch(
         notes=notes or "none",
         variables=frame(prompt_json(views), nonce),
     )
-    result = run_call_blocking(
-        ctx,
-        "describe",
-        role="stage",
-        system=f"{template['system']}\n\n{RULE}",
-        task=user,
-        finish=Finish(
+    return {
+        "whole": True,
+        "role": "stage",
+        "task": user,
+        "finish": Finish(
             BatchAnswer,
             lambda output, trace: [],
             validate=_batch_check(by_name, set(names), template["repair"]),
             parameters=VARIABLES_SCHEMA,
         ),
-        repairs=REPAIRS,
-        finish_name=SUBMIT,
-        llm=client,
+        "repairs": REPAIRS,
+        "finish_name": SUBMIT,
+        "llm": client,
+    }
+
+
+def system_prompt() -> str:
+    return load("describe")["system"]
+
+
+def describe_batch(
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    log: Log,
+) -> None:
+    result = call_blocking(
+        ctx,
+        CALL,
+        system=system_prompt(),
+        **batch_request(ctx, client, data, names, notes),
     )
+    record_batch(result, data, names, log)
+
+
+def describe_batches(
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    batches: list[list[str]],
+    notes: str,
+    logs: list[Log],
+) -> None:
+    """Describe every batch: the calls wait for the model ``describe_parallel`` at a time, and the
+    answers go into ``data`` and each batch's log in the order of the batches."""
+
+    def request(names: list[str]) -> dict[str, Any]:
+        ctx.checkpoint()
+        return batch_request(ctx, client, data, names, notes)
+
+    answers = fan_out_blocking(
+        ctx,
+        FanOut(CALL, request, concurrency="describe_parallel"),
+        batches,
+        system=system_prompt(),
+    )
+    for names, answer, log in zip(batches, answers, logs, strict=True):
+        record_batch(answer, data, names, log)
+
+
+def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) -> None:
+    """What a model answered for the batch ``names``: the fields it gave go into ``data`` and the
+    ``log``; an answer that did not pass is a gap."""
+    by_name = {v["name"]: v for v in data["variables"]}
+    label = f"describe {names[0]}..{names[-1]}"
+    if result is None:  # the call ran out of time
+        log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
+        return
     for problems in result.trace.rejections:
         if errors := repair_errors(problems):
             log.repairs.append({"call": label, "errors": errors})
@@ -390,7 +643,7 @@ def describe_batch(
         v = by_name[item["name"]]
         apply_model(v, item)
         log.answered.add(item["name"])
-        if item.get("measure") not in (None, v["measure"]):
+        if item.get("measure") not in (None, v["measure"]) and item.get("order") is not None:
             proposed[item["name"]] = item["order"]
         elif "measure" in item:
             proposed.pop(item["name"], None)
@@ -398,6 +651,9 @@ def describe_batch(
             log.units[item["name"]] = item["unit"].strip()
         if item.get("time_axis") in TIME_AXES:
             log.time_axes[item["name"]] = item["time_axis"]
+        if item.get("semantic_type") in KIND_NAMES:
+            log.kinds[item["name"]] = item["semantic_type"]
+    log.orders.update(proposed)
     for name, order in proposed.items():
         log.gaps.append(
             f"describe: {name}: a model read the values as ordered ({', '.join(order)}); the "
@@ -437,11 +693,12 @@ def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> Non
         n_rows=data["n_rows"],
         variables=frame(prompt_json(views), nonce),
     )
-    result = run_call_blocking(
+    result = call_blocking(
         ctx,
-        "describe-dataset",
+        DATASET_CALL,
+        whole=True,
         role="stage",
-        system=f"{template['dataset_system']}\n\n{RULE}",
+        system=template["dataset_system"],
         task=user,
         finish=Finish(
             DatasetAnswer,
@@ -453,6 +710,9 @@ def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> Non
         finish_name=SUBMIT,
         llm=client,
     )
+    if result is None:  # the call ran out of time
+        log.gaps.append("describe: dataset: unit of observation and description not written")
+        return
     for problems in result.trace.rejections:
         if errors := [e for found in repair_errors(problems).values() for e in found]:
             log.repairs.append({"call": "describe dataset", "errors": errors})

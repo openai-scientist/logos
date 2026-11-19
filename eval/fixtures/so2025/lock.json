@@ -4,11 +4,11 @@
   "locked_at": "2026-10-28T07:00:17Z",
   "locked_by": "researcher",
   "pinned": {
-    "analysis-plan": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694"
+    "analysis-plan": "9252e13ddb5175cd3b6742bd2408431d223a9425281fe62bf9139f7088080dff"
   },
   "program_hash": "b940f5d39cb96daa54c5ab2c667e1063634b41c4a118c096b060ecafaa4adb4e",
   "snapshot_version": 1,
-  "spec_hash": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694",
+  "spec_hash": "9252e13ddb5175cd3b6742bd2408431d223a9425281fe62bf9139f7088080dff",
   "split_digest": "8810cbbed0378d209fa286497dcd9ae364011e70855b88b39af65769c508873c",
   "version": 1
 }

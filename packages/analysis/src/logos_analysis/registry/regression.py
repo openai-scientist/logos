@@ -7,6 +7,7 @@ for a two-level categorical one."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from dataclasses import dataclass
@@ -88,11 +89,14 @@ def _ordered_levels(analysis: Analysis, name: str, series: pd.Series) -> list[st
 
 
 def _dummies(analysis: Analysis, name: str, series: pd.Series, prefix: str) -> pd.DataFrame:
+    """One 0/1 column per level after the first (``prefix=level``), in the level order; the
+    columns ``pd.get_dummies`` gives, built from the level codes at once."""
     levels = _ordered_levels(analysis, name, series)
-    coded = pd.Categorical(series, categories=levels)
-    frame = pd.get_dummies(coded, prefix=prefix, prefix_sep="=", dtype=float)
-    frame.index = series.index
-    return frame.iloc[:, 1:]
+    codes = pd.Categorical(series, categories=levels).codes
+    values = np.zeros((len(codes), len(levels)), dtype=float)
+    values[np.arange(len(codes))[codes >= 0], codes[codes >= 0]] = 1.0
+    columns = [f"{prefix}={level}" for level in levels]
+    return pd.DataFrame(values[:, 1:], index=series.index, columns=columns[1:])
 
 
 def _design(analysis: Analysis, *, multi_level_exposure: bool = False) -> _Design:
@@ -341,12 +345,20 @@ def _few_clusters(groups: np.ndarray | None) -> list[DiagnosticResult]:
 
 
 def _ols(analysis: Analysis):
+    if "ols" not in analysis.fits:
+        analysis.fits["ols"] = _fit_ols(analysis)
+    return analysis.fits["ols"]
+
+
+def _fit_ols(analysis: Analysis):
     design = _design(analysis)
     outcome = _outcome(analysis)
     if not _is_numeric(outcome):
         raise NotComputedError("levels")
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
-    if len(outcome) - np.linalg.matrix_rank(exog) < 1:
+    # the rank never exceeds the columns, so with more rows than columns a residual is left; the
+    # rank, a decomposition of the whole matrix, is needed only when the rows do not exceed them
+    if len(outcome) <= exog.shape[1] and len(outcome) - np.linalg.matrix_rank(exog) < 1:
         raise NotComputedError("too_few_rows")
     groups = cluster_groups(analysis)
     model = OLS(outcome.astype(float).to_numpy(), exog)
@@ -397,17 +409,112 @@ def linear_regression(analysis: Analysis) -> Estimate:
     )
 
 
+def exposure_t(analysis: Analysis) -> float:
+    """The t of the exposure coefficient that ``linear_regression`` reports on ``analysis`` (HC3,
+    or CR1 by a repeated unit), computed for that coefficient alone: one pseudo-inverse of the
+    design, the leverages and the residuals, with no covariance matrix of the other coefficients.
+    It is the statistic a permutation test of the exposure needs, and the p of the family is the
+    same function of it on every permutation (the degrees of freedom do not move). Not for a
+    survey design."""
+    design = _design(analysis)
+    outcome = _outcome(analysis)
+    if not _is_numeric(outcome):
+        raise NotComputedError("levels")
+    exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
+    y = outcome.astype(float).to_numpy()
+    try:
+        pinv = np.linalg.pinv(exog, rcond=1e-15)
+    except np.linalg.LinAlgError as error:
+        raise NotComputedError("error") from error
+    beta = pinv[1] @ y
+    resid = y - exog @ (pinv @ y)
+    groups = cluster_groups(analysis)
+    if groups is None:
+        leverage = np.einsum("ij,ji->i", exog, pinv)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            variance = float(np.sum(pinv[1] ** 2 * resid**2 / (1 - leverage) ** 2))
+    else:
+        _, codes = np.unique(groups, return_inverse=True)
+        count, (n, k) = int(codes.max()) + 1, exog.shape
+        score = np.bincount(codes, weights=pinv[1] * resid, minlength=count)
+        variance = float(count / (count - 1) * (n - 1) / (n - k) * np.sum(score**2))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(beta / np.sqrt(variance))
+
+
 # logistic_regression
 
 
 def _logit(analysis: Analysis):
+    if "logit" not in analysis.fits:
+        analysis.fits["logit"] = _fit_logit(analysis)
+    return analysis.fits["logit"]
+
+
+def informative_rows(analysis: Analysis) -> Analysis:
+    """The analysis without the rows of each level of a categorical covariate whose rows all hold
+    one outcome level, again until no such level is left.
+
+    Such a level separates: its coefficient has no finite value, and the likelihood of its rows
+    goes to its largest value whatever the other coefficients are. So the maximum likelihood
+    estimate of every other coefficient, the exposure's included, is the fit on the other rows,
+    the value ``glm`` approaches. A level of the exposure is never removed: an exposure that
+    separates has no estimate. Removing a covariate's every level but one, or every row, leaves
+    nothing to fit: ``separation``."""
+    if "logit_rows" in analysis.fits:
+        return analysis.fits["logit_rows"]
+    events = _event(analysis, _outcome(analysis)).to_numpy(dtype=float)
+    frame = analysis.frame
+    keep = np.ones(len(frame), dtype=bool)
+    categorical = [
+        name
+        for name in analysis.row.covariates
+        if name in frame.columns and not _is_numeric(frame[name])
+    ]
+    coded = [pd.factorize(frame[name])[0] for name in categorical]
+    while True:
+        single = np.zeros(len(frame), dtype=bool)
+        for codes in coded:
+            # a missing cell (code -1) belongs to no level, as in a group-by
+            level = codes >= 0
+            size = int(codes.max()) + 1 if len(codes) else 0
+            used = keep & level
+            rows = np.bincount(codes[used], minlength=size)
+            hits = np.bincount(codes[used], weights=events[used], minlength=size)
+            one = (rows > 0) & ((hits == 0) | (hits == rows))
+            single[level] |= one[codes[level]]
+        if not (single & keep).any():
+            break
+        keep &= ~single
+    if keep.all():
+        kept = analysis
+    else:
+        used = frame[keep]
+        if used.empty or any(used[name].nunique() < 2 for name in categorical):
+            raise NotComputedError("separation")
+        units = analysis.units
+        kept = dataclasses.replace(
+            analysis,
+            frame=used.reset_index(drop=True),
+            units=None if units is None else units[keep],
+        )
+    analysis.fits["logit_rows"] = kept
+    return kept
+
+
+def _fit_logit(analysis: Analysis):
+    analysis = informative_rows(analysis)
     design = _design(analysis)
     event = _event(analysis, _outcome(analysis))
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
     groups = cluster_groups(analysis)
     cov = {} if groups is None else {"cov_type": "cluster", "cov_kwds": {"groups": groups, **_CR1}}
+    # the rank check, a decomposition of the whole matrix, sets only the degrees of freedom of
+    # the model, which neither the Wald test, the covariance nor any reader of the fit uses
     result = _fit_quietly(
-        lambda: Logit(event.to_numpy(), exog).fit(method="newton", maxiter=_MAX_ITER, disp=0, **cov)
+        lambda: Logit(event.to_numpy(), exog, check_rank=False).fit(
+            method="newton", maxiter=_MAX_ITER, disp=0, **cov
+        )
     )
     largest_coefficient = float(np.max(np.abs(result.params)))
     if float(np.max(result.bse)) > _SEPARATION_SE or largest_coefficient > _SEPARATION_COEF:
@@ -432,14 +539,15 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
         DiagnosticResult(check="separation", value=float(np.max(result.bse)), bad=False),
         _convergence(None),
         *_vif(design),
-        *_few_clusters(cluster_groups(analysis)),
+        *_few_clusters(cluster_groups(informative_rows(analysis))),
     ]
 
 
 @family(AnalysisFamily.logistic_regression, p_kind="symmetric", diagnose=_diagnose_logistic)
 def logistic_regression(analysis: Analysis) -> Estimate:
     """The log odds ratio of the event level per exposure step, with Wald interval and test. Rows
-    of a repeated unit use standard errors clustered by unit (CR1)."""
+    of a repeated unit use standard errors clustered by unit (CR1). The rows of a covariate level
+    that holds one outcome level are left out (``informative_rows``); ``n_used`` counts the rest."""
     _, result = _logit(analysis)
     return _wald_estimate(
         "log_odds_ratio",
@@ -448,7 +556,7 @@ def logistic_regression(analysis: Analysis) -> Estimate:
         float(result.pvalues[1]),
         analysis,
         int(result.nobs),
-        min_cell=_smallest_cell(analysis, by_outcome=True),
+        min_cell=_smallest_cell(informative_rows(analysis), by_outcome=True),
     )
 
 

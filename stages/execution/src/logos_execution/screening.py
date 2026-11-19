@@ -25,9 +25,10 @@ from logos_execution.data.screen import (
     event_levels,
     fit_pair,
     one_sided,
+    order_words,
     screen,
 )
-from logos_execution.data.subgroups import PROCEDURE, prior_tests, unit_column
+from logos_execution.data.subgroups import PROCEDURE, prior_procedures, unit_column
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import pairs
 from logos_execution.validation import prepared
@@ -59,11 +60,13 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
     where = (
         f"{candidate['exposure']} = {candidate['one']}"
         if candidate["one"] is not None
-        else f"{candidate['exposure']} (per standard deviation)"
+        else f"{candidate['exposure']} (per one unit of it)"
     )
     kept = f", adjusted for {', '.join(adjusted_for)}" if adjusted_for else ""
+    caution = order_words(candidate["exposure"], candidate["outcome"], candidate.get("order"))
     return (
-        f"The screen found {where} associated with {candidate['outcome']} "
+        (f"{caution} " if caution else "")
+        + f"The screen found {where} associated with {candidate['outcome']} "
         f"({'higher' if candidate['estimate'] > 0 else 'lower'} {candidate['outcome']}){kept}. "
         "It was not planned; the reserve rows decide."
     )
@@ -97,7 +100,8 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
             margin=limits.scan_margin,
             min_rows=limits.scan_min_rows,
             min_cell=limits.min_cell,
-            prior_scans=prior_tests(views, PROCEDURE, rows) + prior_tests(views, SCREEN, rows),
+            prior_scans=prior_procedures(views, PROCEDURE, rows)
+            + prior_procedures(views, SCREEN, rows),
         )
     except DataUnavailable as error:
         put(ws, "screen", {"ran": False, "gaps": [str(error)]})
@@ -127,6 +131,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
                 "level": None if candidate["one"] is None else str(candidate["one"]),
                 "direction": "positive" if candidate["estimate"] > 0 else "negative",
                 "timing": "unknown",
+                "order": candidate.get("order", "unknown"),
                 "statement": _statement(candidate, adjusted_for),
                 "seen": {
                     k: candidate[k] for k in ("estimate", "se", "p_value", "q_value", "n", "effect")

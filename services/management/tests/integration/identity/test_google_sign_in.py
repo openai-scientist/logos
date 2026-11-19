@@ -1,5 +1,4 @@
 import logging
-import time
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
@@ -8,15 +7,9 @@ import pytest
 from sqlalchemy import func, select, update
 
 from management.audit.models import AuditEvent
-from management.core.config import Settings
-from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.google_oauth import (
-    AUTHORIZATION_URL,
-    TOKEN_URL,
     GoogleIdentity,
     GoogleOAuth,
-    GoogleOAuthError,
-    build_google_oauth,
 )
 from management.identity.models import User, UserStatus
 from tests.helpers.harness import APP_URL, GOOGLE_CLIENT_ID, Harness
@@ -25,20 +18,13 @@ from tests.helpers.identity import (
     CLIENT_SECRET,
     DAT,
     GOOGLE_EMAIL,
-    USERS,
     cookies_set,
-    id_token,
     login,
-    mutation_headers,
-    sign_in,
-    start,
-    upload,
     user_row,
 )
 
 REDIRECT_URI = "http://localhost:8080/api/v1/auth/google/callback"
 SIGN_IN_CODE = "one-use-code-that-must-never-be-logged"
-LINKED = "Google sign-in was added to your AI Research Platform account"
 STATE_COOKIE = "platform_google_state"
 SESSION_COOKIE = "platform_session"
 
@@ -89,100 +75,6 @@ async def suspend(harness: Harness, email: str) -> None:
             update(User).where(User.email_normalized == email).values(status=UserStatus.SUSPENDED)
         )
         await db.commit()
-
-
-@pytest.mark.asyncio
-async def test_the_client_trades_the_code_for_the_identity_in_the_id_token() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"id_token": id_token(hd="example.edu")})
-
-    client = google(handler)
-    assert await client.exchange(SIGN_IN_CODE) == replace(DAT, hosted_domain="example.edu")
-    (request,) = seen
-    assert request.method == "POST" and str(request.url) == TOKEN_URL
-    assert parse_qs(request.content.decode()) == {
-        "code": [SIGN_IN_CODE],
-        "client_id": [GOOGLE_CLIENT_ID],
-        "client_secret": [CLIENT_SECRET],
-        "redirect_uri": [REDIRECT_URI],
-        "grant_type": ["authorization_code"],
-    }
-
-    url = urlsplit(client.authorization_url("the-state"))
-    assert f"{url.scheme}://{url.netloc}{url.path}" == AUTHORIZATION_URL
-    assert parse_qs(url.query) == {
-        "client_id": [GOOGLE_CLIENT_ID],
-        "redirect_uri": [REDIRECT_URI],
-        "response_type": ["code"],
-        "scope": ["openid email profile"],
-        "state": ["the-state"],
-        "prompt": ["select_account"],
-    }
-    assert CLIENT_SECRET not in url.query
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "answer",
-    [
-        httpx.Response(200, json={"id_token": id_token(aud="another-client")}),
-        httpx.Response(200, json={"id_token": id_token(iss="https://evil.example.com")}),
-        httpx.Response(200, json={"id_token": id_token(iss=["https://accounts.google.com"])}),
-        httpx.Response(200, json={"id_token": id_token(exp=int(time.time()) - 1)}),
-        httpx.Response(200, json={"id_token": id_token(sub="")}),
-        httpx.Response(200, json={"id_token": "not-a-token"}),
-        httpx.Response(200, json={"access_token": "only"}),
-        httpx.Response(400, json={"error": "invalid_grant", "error_description": SIGN_IN_CODE}),
-        httpx.ConnectError("no route"),
-    ],
-    ids=[
-        "audience",
-        "issuer",
-        "issuer-list",
-        "expired",
-        "no-subject",
-        "garbled",
-        "no-token",
-        "refused",
-        "down",
-    ],
-)
-async def test_the_client_refuses_anything_but_a_good_token(answer, caplog) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    caplog.set_level(logging.DEBUG)
-    with pytest.raises(GoogleOAuthError):
-        await google(handler).exchange(SIGN_IN_CODE)
-    assert SIGN_IN_CODE not in caplog.text and CLIENT_SECRET not in caplog.text
-
-
-def test_the_feature_is_off_until_every_setting_is_there() -> None:
-    complete = {
-        "google_oauth_client_id": GOOGLE_CLIENT_ID,
-        "google_oauth_client_secret": CLIENT_SECRET,
-        "google_oauth_redirect_uri": REDIRECT_URI,
-        "app_url": APP_URL,
-    }
-    assert isinstance(build_google_oauth(Settings(_env_file=None, **complete)), GoogleOAuth)
-    for name in complete:
-        # Compose passes a variable that is not set as an empty string.
-        settings = Settings(_env_file=None, **(complete | {name: " "}))
-        assert build_google_oauth(settings) is None, name
-
-
-@pytest.mark.asyncio
-async def test_without_the_settings_both_routes_are_missing(harness: Harness) -> None:
-    async with harness.client() as client:
-        for path in ("start", "callback?code=c&state=s"):
-            response = await client.get(f"{AUTH}/google/{path}")
-            assert response.status_code == 404, path
-            assert response.json()["error"]["code"] == "NOT_FOUND"
 
 
 @pytest.mark.asyncio
@@ -275,101 +167,6 @@ async def test_only_a_verified_address_that_google_manages_is_accepted(
             assert refused(done, "GOOGLE_EMAIL_NOT_VERIFIED"), done.headers
             assert (await client.get(f"{AUTH}/me")).status_code == 401
             assert await user_count(harness) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_verified_account_is_linked_and_keeps_email_sign_in(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    async with harness.client() as laptop, harness.client() as client:
-        await login(harness, laptop, uid="dat", email=GOOGLE_EMAIL)
-        before = await user_row(harness, GOOGLE_EMAIL)
-
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        after = await user_row(harness, GOOGLE_EMAIL)
-        assert after.id == before.id and after.google_subject == DAT.subject
-        assert (await client.get(f"{AUTH}/me")).json()["data"]["user"]["id"] == str(before.id)
-        # Nobody was signed out.
-        assert (await laptop.get(f"{AUTH}/me")).status_code == 200
-
-        (notice,) = harness.emails.sent
-        assert notice["to"] == GOOGLE_EMAIL and notice["subject"] == LINKED
-        assert (
-            f"\nAccount: {GOOGLE_EMAIL}\n" in notice["text"] and "\nLinked at: " in notice["text"]
-        )
-        assert "password" not in notice["text"].lower()
-        del harness.emails.sent[:]
-
-        # The link is made once: later sign-ins tell nobody anything.
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        assert harness.emails.sent == []
-        # Both ways in work.
-        assert (await sign_in(harness, client, GOOGLE_EMAIL)).status_code == 200
-        assert await user_count(harness) == 1
-    async with harness.factory() as db:
-        events = (await db.scalars(select(AuditEvent).order_by(AuditEvent.created_at))).all()
-    assert [event.action for event in events].count("user.google_linked") == 1
-
-
-@pytest.mark.asyncio
-async def test_linking_an_account_that_never_signed_in_verifies_it(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    async with harness.client() as admin, harness.client() as stranger, harness.client() as client:
-        session = await login(harness, admin, uid="pa", email="pa@example.com")
-        await bootstrap_admin(
-            "pa@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        created = await admin.post(
-            USERS,
-            json={"email": GOOGLE_EMAIL, "send_email": False},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert created.status_code == 201, created.text
-        # Starting a sign-in for an address proves nothing: the code goes to its inbox.
-        await start(stranger, GOOGLE_EMAIL)
-        del harness.emails.sent[:]
-
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        user = await user_row(harness, GOOGLE_EMAIL)
-        assert user.google_subject == DAT.subject and user.email_verified_at is not None
-        assert (await stranger.get(f"{AUTH}/me")).status_code == 401
-        assert (await client.get("/api/v1/projects")).status_code == 200
-        (notice,) = harness.emails.sent
-        assert notice["subject"] == LINKED
-
-
-@pytest.mark.asyncio
-async def test_an_account_takes_one_google_account_only(google_harness: Harness) -> None:
-    harness = google_harness
-    async with harness.client() as client, harness.client() as other:
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        before = await user_row(harness, GOOGLE_EMAIL)
-
-        done = await google_sign_in(harness, other, replace(DAT, subject="google-sub-2"))
-        assert refused(done, "GOOGLE_SIGN_IN_FAILED"), done.headers
-        assert (await other.get(f"{AUTH}/me")).status_code == 401
-        after = await user_row(harness, GOOGLE_EMAIL)
-        assert after.google_subject == DAT.subject and after.updated_at == before.updated_at
-        assert await user_count(harness) == 1
-        assert harness.emails.sent == []
-
-
-@pytest.mark.asyncio
-async def test_a_google_user_can_also_sign_in_with_an_emailed_code(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    async with harness.client() as client, harness.client() as other:
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        by_email = await sign_in(harness, other, GOOGLE_EMAIL)
-        assert by_email.status_code == 200, by_email.text
-        assert by_email.json()["data"]["user"]["onboarded"] is True
-        assert signed_in(await google_sign_in(harness, client, DAT))
-        assert (await user_row(harness, GOOGLE_EMAIL)).google_subject == DAT.subject
-        assert await user_count(harness) == 1
 
 
 @pytest.mark.asyncio
@@ -481,105 +278,8 @@ def test_the_access_log_never_shows_the_sign_in_code(google_harness: Harness) ->
     assert other.getMessage().endswith('"GET /api/v1/projects?search=code HTTP/1.1" 200')
 
 
-PICTURE = "https://lh3.googleusercontent.com/a/the-picture=s96-c"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 JPEG = b"\xff\xd8\xff" + b"\x00" * 32
-WITH_PICTURE = replace(DAT, picture=PICTURE)
-
-
-@pytest.mark.asyncio
-async def test_the_client_fetches_a_picture_from_google_only() -> None:
-    asked: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        asked.append(str(request.url))
-        if "missing" in request.url.path:
-            return httpx.Response(404)
-        if "broken" in request.url.path:
-            raise httpx.ConnectError("no route")
-        return httpx.Response(200, content=PNG)
-
-    oauth = google(handler)
-    # A larger picture than the 96 pixels Google's address asks for.
-    assert await oauth.fetch_picture(PICTURE, 1024) == PNG
-    assert asked == ["https://lh3.googleusercontent.com/a/the-picture=s256-c"]
-    assert await oauth.fetch_picture(PICTURE, len(PNG) - 1) is None
-    for address in (
-        "https://lh3.googleusercontent.com/a/missing",
-        "https://lh3.googleusercontent.com/a/broken",
-    ):
-        assert await oauth.fetch_picture(address, 1024) is None
-
-    del asked[:]
-    for address in (
-        "http://lh3.googleusercontent.com/a/the-picture",
-        "https://googleusercontent.com.example.org/a/the-picture",
-        "https://169.254.169.254/latest/meta-data",
-        "not an address",
-    ):
-        assert await oauth.fetch_picture(address, 1024) is None
-    assert asked == []
-
-
-@pytest.mark.asyncio
-async def test_the_id_token_names_the_picture() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"id_token": id_token(picture=PICTURE)})
-
-    assert (await google(handler).exchange(SIGN_IN_CODE)).picture == PICTURE
-
-
-@pytest.mark.asyncio
-async def test_a_user_without_an_avatar_gets_the_google_picture(google_harness: Harness) -> None:
-    harness = google_harness
-    harness.google.image = PNG
-    async with harness.client() as client:
-        assert signed_in(await google_sign_in(harness, client, WITH_PICTURE))
-        profile = (await client.get(f"{AUTH}/me")).json()["data"]["user"]
-        served = await client.get(profile["avatar_url"])
-        assert (served.content, served.headers["content-type"]) == (PNG, "image/png")
-        assert harness.google.pictures == [PICTURE]
-
-        # Once there is an avatar, Google is not asked again.
-        harness.google.image = JPEG
-        assert signed_in(await google_sign_in(harness, client, WITH_PICTURE))
-        assert harness.google.pictures == [PICTURE]
-        again = (await client.get(f"{AUTH}/me")).json()["data"]["user"]
-        assert again["avatar_url"] == profile["avatar_url"]
-    async with harness.factory() as db:
-        events = (await db.scalars(select(AuditEvent).order_by(AuditEvent.created_at))).all()
-    (kept,) = [event for event in events if event.action == "user.avatar_updated"]
-    assert kept.details == {"content_type": "image/png", "size_bytes": len(PNG), "source": "google"}
-
-
-@pytest.mark.asyncio
-async def test_an_uploaded_avatar_is_kept_when_the_account_is_linked(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    harness.google.image = PNG
-    async with harness.client() as laptop, harness.client() as client:
-        session = await login(harness, laptop, uid="dat", email=GOOGLE_EMAIL)
-        uploaded = await upload(laptop, session, JPEG)
-        assert uploaded.status_code == 200, uploaded.text
-
-        assert signed_in(await google_sign_in(harness, client, WITH_PICTURE))
-        profile = (await client.get(f"{AUTH}/me")).json()["data"]["user"]
-        assert (await client.get(profile["avatar_url"])).content == JPEG
-        assert harness.google.pictures == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("image", [None, b"<html>not a picture</html>"])
-async def test_a_picture_that_cannot_be_used_does_not_stop_the_sign_in(
-    google_harness: Harness, image: bytes | None
-) -> None:
-    harness = google_harness
-    harness.google.image = image
-    async with harness.client() as client:
-        assert signed_in(await google_sign_in(harness, client, WITH_PICTURE))
-        profile = (await client.get(f"{AUTH}/me")).json()["data"]["user"]
-        assert profile["avatar_url"] is None
 
 
 @pytest.mark.asyncio

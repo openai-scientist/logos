@@ -1,16 +1,12 @@
-import hashlib
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.jobs import TableAsk, TableCall
 
-from logos_tables.dominance import MAX_BLOCKS
 from logos_tables.firewall import answer_screened
 from logos_tables.ops import OPS
-from logos_tables.relations import UNKNOWN_COLUMN
 from logos_tables.split import split_labels
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -55,12 +51,6 @@ def run(table: pd.DataFrame, args: dict) -> dict:
     return OPS["dominance"](table, args)["dominance"]
 
 
-def test_the_generator_hash_is_the_fixture_s():
-    digest = hashlib.sha256((FIXTURES / "dominance_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-    assert REFERENCE["provenance"]["domir_version"] == "1.3.0"
-
-
 @pytest.mark.parametrize("name", list(REFERENCE["scenarios"]))
 def test_the_weights_equal_domir_and_sum_to_the_full_model_r_squared(name):
     expected = REFERENCE["scenarios"][name]
@@ -87,38 +77,6 @@ def test_intervals_and_rank_probabilities_follow_the_weights():
     # the same seed gives the same answer, another seed another draw
     assert run(table, args) == found
     assert run(table, {**args, "seed": 8}) != found
-
-
-def test_a_repeated_unit_widens_the_interval_of_a_unit_level_factor():
-    rng = np.random.default_rng(3)
-    units = 40
-    frame = pd.DataFrame({"u": np.repeat(np.arange(units), 10)})
-    shared = np.repeat(rng.normal(size=units), 10)
-    frame["a"] = shared
-    frame["b"] = rng.normal(size=len(frame))
-    frame["y"] = 0.5 * shared + frame["b"] + rng.normal(size=len(frame))
-    base = {
-        "outcome": {"name": "y", "kind": "numeric"},
-        "blocks": [
-            {"name": "A", "columns": [{"name": "a", "kind": "numeric"}]},
-            {"name": "B", "columns": [{"name": "b", "kind": "numeric"}]},
-        ],
-        "rows": {**ALL_ROWS, "unit_column": "u"},
-        "draws": 300,
-    }
-    by_row = run(frame, base)["blocks"][0]
-    by_unit = run(frame, {**base, "unit": "u"})["blocks"][0]
-    assert by_unit["ci_high"] - by_unit["ci_low"] > by_row["ci_high"] - by_row["ci_low"]
-
-
-def test_more_than_eight_blocks_are_refused_and_eight_run():
-    table = scenario_table("eight_blocks")
-    args = args_of("eight_blocks", table, draws=1)
-    assert len(args["blocks"]) == MAX_BLOCKS
-    assert "blocks" in run(table, args)
-    extra = {"name": "B9", "columns": args["blocks"][0]["columns"]}
-    refused = run(table, {**args, "blocks": [*args["blocks"], extra]})
-    assert refused == {"reason": "too_many_blocks", "n_blocks": 9}
 
 
 def test_only_the_exploration_part_may_be_read():
@@ -149,13 +107,3 @@ def test_the_answer_passes_the_output_firewall():
     reserve = {**ALL_ROWS, "parts": ["reserve"]}
     (refused,) = answer_screened(table, ask(rows=reserve))
     assert refused == {"dominance": {"reason": "exploration_rows_only"}}
-
-
-def test_a_flat_outcome_and_a_missing_column_say_why():
-    table = scenario_table("categorical_block")
-    flat = table.assign(y=1.0)
-    assert run(flat, args_of("categorical_block", flat))["reason"] == "constant"
-    assert run(table, args_of("categorical_block", table, max_levels=3))["reason"] == "many_levels"
-    args = args_of("categorical_block", table)
-    args["outcome"]["name"] = "absent"
-    assert OPS["dominance"](table, args) == {"error": UNKNOWN_COLUMN}

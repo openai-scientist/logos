@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -47,6 +48,29 @@ PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The opening words of the question that asks the researcher to accept the final claim of a
+#: hypothesis, and the sentence the script types as its teach-back. The script writes it, not a
+#: student, so the proof says so.
+ACCEPT_CLAIM_WORDS = "Accept the final claim of"
+SCRIPTED_TEACH_BACK = (
+    "The result is the estimate and the verdict the code printed; it shows how the two columns "
+    "go together in this table and it does not show that one causes the other."
+)
+#: The sentence the script types when it approves the lock, as the teach-back of the design. The
+#: script writes it, not a student, so the proof says so.
+SCRIPTED_LOCK_TEACH_BACK = (
+    "This design can tell how the exposure and the outcome go together in this table after the "
+    "adjustment the plan names; it cannot tell that one causes the other, and it speaks only for "
+    "the people in the table."
+)
+#: The words of the question that asks which columns came before the exposure, its option to
+#: answer column by column, and the start of each line that lists a column.
+TIMING_WORDS = ("have changed each of these columns?", "come before its outcome?")
+TIMING_OPTION = "answer"
+#: The opening of the question that asks the smallest effect of one hypothesis that matters.
+MARGIN_WORDS = "For {hid}: what is the smallest"
+MARGIN_QUESTION = ": what is the smallest"
+TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
 STATE_CLAIM_OPTION = "state"
@@ -67,6 +91,31 @@ DISSENT = {
         "dropped why each of the rest is left out.",
     ),
 }
+#: The replies of the lock question that place columns: the word, a colon and the columns.
+ORDER_REPLIES = {"order_before": "before", "order_after": "changed"}
+
+
+def order_reply(options: list[str], timing: dict[str, str]) -> str | None:
+    """The reply of the lock question that places its columns as the script was told
+    (``--timing``): the reply whose word every column it names shares; None when the script does
+    not know them all, so it locks with "I do not know" (the approval)."""
+    for option in options:
+        head, _, named = option.partition(":")
+        columns = [c for c in named.split(",") if c]
+        if (
+            head in ORDER_REPLIES
+            and columns
+            and all(timing.get(c) == ORDER_REPLIES[head] for c in columns)
+        ):
+            return option
+    return None
+
+
+#: The reports of a stage the driver saves beside the hand-off objects, by file name.
+#: The pipeline that ends in a manuscript, and the one that ends when execution is accepted.
+FULL_PIPELINE = "dataset_first"
+RESEARCH_PIPELINE = "research"
+REPORT_FILES = frozenset({"results.md", "story.json", "records.json", "review_findings.json"})
 #: The files of the PI's close report that the driver saves.
 CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
@@ -75,6 +124,22 @@ TRANSIENT_POLLS = 5
 EVENT_PAGE = 1000
 #: The code of the Platform's refusal to accept a stage whose result the next stage cannot use.
 NEXT_INPUT_MISSING = "NEXT_STAGE_INPUT_MISSING"
+#: The reason of the attention the Platform raises when such a stage completes.
+NEXT_INPUT_MISSING_REASON = "next_stage_input_missing"
+
+
+def told_missing(events: Sequence[dict[str, Any]], stage_run_id: str) -> dict[str, Any] | None:
+    """What the Platform said when the stage run completed without what the next stage needs:
+    the payload of its latest attention with that reason, or None."""
+    for event in reversed(events):
+        payload = event.get("payload") or {}
+        if (
+            event.get("type") == "attention.required"
+            and payload.get("reason") == NEXT_INPUT_MISSING_REASON
+            and (payload.get("stage_run_id") or event.get("stage_run_id")) == stage_run_id
+        ):
+            return payload
+    return None
 
 
 class PlatformError(RuntimeError):
@@ -140,6 +205,9 @@ class Platform:
         for name, value in env.integrations.items():
             self.call("PUT", f"/admin/integrations/{name}", json={"value": value})
 
+    def set_engine_settings(self, engine: str, overrides: dict[str, Any]) -> None:
+        self.call("PUT", f"/admin/engines/{engine}/settings", json={"overrides": overrides})
+
     def create_project(self, name: str) -> str:
         return self.data("POST", "/projects", json={"name": name})["id"]
 
@@ -154,6 +222,15 @@ class Platform:
             )
         return envelope["meta"]["upload"]["version_id"]
 
+    def upload_file(self, project_id: str, path: Path) -> str:
+        """The id of the project file (a PDF that documents the dataset)."""
+        with path.open("rb") as handle:
+            return self.data(
+                "POST",
+                f"/projects/{project_id}/files",
+                files={"file": (path.name, handle, "application/pdf")},
+            )["id"]
+
     def start_run(
         self,
         project_id: str,
@@ -162,14 +239,19 @@ class Platform:
         domains: list[str],
         validation_version_id: str | None = None,
         mode: str = "light",
+        pipeline: str = FULL_PIPELINE,
+        documentation_file_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         body = {
+            "pipeline": pipeline,
             "problem": problem,
             "intent": INTENT,
             "dataset_version_id": version_id,
             "domains": domains,
             "interaction_mode": mode,
         }
+        if documentation_file_ids:
+            body["documentation_file_ids"] = documentation_file_ids
         if validation_version_id is not None:
             body["validation_dataset_version_id"] = validation_version_id
         return self.data("POST", f"/projects/{project_id}/runs", json=body)
@@ -210,6 +292,11 @@ class Platform:
     def endorse(self, project_id: str, run_id: str, consultation_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
         self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
+
+    def abandon(self, project_id: str, run_id: str) -> None:
+        """Give up on the run: its open stage fails with ``ABANDONED`` and the engine is asked to
+        cancel it, so the stage no longer holds a place of the engine."""
+        self.call("POST", f"/projects/{project_id}/runs/{run_id}/abandon")
 
     def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
@@ -263,6 +350,8 @@ def decide(
     gate: dict[str, Any],
     dissent: set[str] | None = None,
     claim: dict[str, str] | None = None,
+    timing: dict[str, str] | None = None,
+    margins: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
     selection and lock questions are approved: the question offers approve or reject on the
@@ -278,9 +367,14 @@ def decide(
         return {"action": "approve"}, "review gate: approve"
     options = [o["option_id"] for o in gate.get("options") or []]
     prompt = gate.get("prompt") or ""
+    if placed := order_reply(options, timing or {}):
+        return {"action": "answer", "option_id": placed}, (
+            "lock: the script places the columns it was given, not a student"
+        )
     for kind, (words, reason) in DISSENT.items():
         pinned = SELECT_SET if kind == "select" else LOCK_PLAN
-        asked = prompt.startswith(words) or f"Allow {pinned}" in prompt
+        # the engine opens a decision with "Decision: ", so the words may follow that label
+        asked = words in prompt.split("\n", 1)[0] or f"Allow {pinned}" in prompt
         if dissent and kind in dissent and asked and "other" in options:
             dissent.discard(kind)
             return {"action": "answer", "option_id": "other", "text": reason}, (
@@ -291,9 +385,39 @@ def decide(
             {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": claim_params(claim)},
             "state the claim of the student",
         )
-    for pinned in (SELECT_SET, LOCK_PLAN):
-        if pinned in prompt and "approve" in options:
-            return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if timing and TIMING_OPTION in options and any(words in prompt for words in TIMING_WORDS):
+        listed = set(TIMING_LINE.findall(prompt))
+        known = {column: word for column, word in timing.items() if column in listed}
+        if known:
+            return (
+                {"action": "answer", "option_id": TIMING_OPTION, "params": known},
+                "timing: the script places the columns it was given, not a student",
+            )
+    decision = prompt.split("\n", 1)[0]
+    for hid, value in (margins or {}).items():
+        # a key is a hypothesis id, or a column the question names: the ids follow the order of
+        # one run's hypotheses, a column of the outcome names the same question in every run
+        named = MARGIN_WORDS.format(hid=hid) in prompt or (
+            MARGIN_QUESTION in decision and re.search(rf"\b{re.escape(hid)}\b", decision)
+        )
+        if named and "other" in options:
+            return (
+                {"action": "answer", "option_id": "other", "text": value},
+                "margin: the script types the value it was given, not a student",
+            )
+    # the question opens with the decision words; an approval gate names the action instead
+    if (LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
+        return (
+            {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
+            f"{LOCK_PLAN}: approve with a teach-back written by the script, not by a student",
+        )
+    if SELECT_SET in prompt and "approve" in options:
+        return {"action": "answer", "option_id": "approve"}, f"{SELECT_SET}: approve"
+    if ACCEPT_CLAIM_WORDS in prompt and "approve" in options:
+        return (
+            {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
+            "accept claim: approve with a teach-back written by the script, not by a student",
+        )
     if PRIOR_KNOWLEDGE in prompt and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
@@ -328,8 +452,13 @@ class Config:
     dissent: bool = False
     #: The claim of the student (outcome, exposure, direction) that answers the claim question.
     claim: dict[str, str] | None = None
+    timing: dict[str, str] | None = None
+    #: The smallest effect that matters the scripted researcher types, by hypothesis id.
+    margins: dict[str, str] | None = None
     #: The interaction mode of the run: ``auto`` lets the Platform route signals into loops.
     mode: str = "light"
+    #: The pipeline of the run: the one that ends at execution when the proof ends there.
+    pipeline: str = FULL_PIPELINE
 
 
 @dataclass
@@ -345,6 +474,10 @@ class Record:
     #: The PI's close consultation after the last stage: its status, why it failed, and whether
     #: its report was saved.
     close: dict[str, Any] | None = None
+    #: Each time a stage ended without what the next stage needs: the stage, its stage run, the
+    #: missing inputs, the Platform's words, and where the driver learned it (``completion``: the
+    #: Platform said so when the stage completed; ``accept``: only the accept refused it).
+    handoff_missing: list[dict[str, Any]] = field(default_factory=list)
 
     def fail(self, stage: str | None, code: str, message: str) -> None:
         self.failure = {"stage": stage, "code": code, "message": message}
@@ -371,6 +504,19 @@ def save_objects(platform: Platform, record: Record, stage: dict[str, Any], out:
             raise PlatformError(0, "ARTIFACT_HASH", f"{schema} does not match its listed sha256")
         json.loads(body)  # a hand-off object is JSON
         (target / checks.schema_filename(schema)).write_bytes(body)
+    # what the researcher reads: the reports a stage published, by name, newest version; they
+    # hold computed results and words, never a data row
+    reports: dict[str, dict[str, Any]] = {}
+    for item in platform.artifacts(record.project_id, record.run_id, stage["stage_run_id"]):
+        name = item.get("filename")
+        if name in REPORT_FILES and (
+            name not in reports or (item["version"] or 0) >= (reports[name]["version"] or 0)
+        ):
+            reports[name] = item
+    for name, item in reports.items():
+        folder = out / "reports" / str(stage.get("stage_key") or "stage")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(platform.download(record.project_id, record.run_id, item["id"]))
 
 
 def write_run_files(record: Record, out: Path) -> None:
@@ -383,6 +529,7 @@ def write_run_files(record: Record, out: Path) -> None:
         "failure": record.failure,
         "commit": record.commit,
         "close": record.close,
+        "handoff_missing": record.handoff_missing,
     }
     (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
@@ -438,6 +585,39 @@ def await_close(
             raise PlatformError(0, "ARTIFACT_HASH", f"{name} does not match its listed sha256")
         (out / name).write_bytes(body)
     record.close["report"] = set(newest) == CLOSE_FILES
+
+
+def send_back_missing(
+    platform: Platform,
+    record: Record,
+    stage: dict[str, Any],
+    missing: list[str],
+    words: str,
+    seen_at: str,
+) -> bool:
+    """A stage ended without what the next stage needs: record it, and send the stage back to
+    itself once with the Platform's words as the note, so it goes on from where it stopped. The
+    same end after that is the finding: the run fails here. Returns whether it was sent back."""
+    assert record.project_id and record.run_id
+    key, sid = stage["stage_key"], stage["stage_run_id"]
+    record.handoff_missing.append(
+        {"stage": key, "stage_run_id": sid, "missing": missing, "text": words, "seen_at": seen_at}
+    )
+    print(f"{key} ended without its hand-off ({seen_at}): {words}")
+    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
+        record.fail(key, NEXT_INPUT_MISSING, words)
+        return False
+    platform.send_back(record.project_id, record.run_id, sid, key, words)
+    record.answers.append(
+        {
+            "stage": key,
+            "kind": "send_back",
+            "rule": f"send back: {NEXT_INPUT_MISSING}",
+            "prompt": words[:300],
+        }
+    )
+    print(f"sent {key} back: {NEXT_INPUT_MISSING}")
+    return True
 
 
 def drive(
@@ -504,11 +684,12 @@ def drive(
                 failure = stage.get("failure") or {}
                 record.fail(key, str(failure.get("code")), str(failure.get("message")))
                 return
+        before = set(sent_back)
         for stage in record.stages:
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate, dissent, config.claim)
+                body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -532,30 +713,26 @@ def drive(
                 if key in thinking and clock() < held.setdefault(sid, clock() + config.pi_seconds):
                     continue
                 save_objects(platform, record, stage, out)
+                told = told_missing(record.events, sid)
+                if told is not None:
+                    # the Platform said at the completion that the next stage cannot start
+                    missing = [str(m) for m in told.get("missing") or []]
+                    words = str(told.get("text") or "")
+                    if send_back_missing(platform, record, stage, missing, words, "completion"):
+                        sent_back.add(sid)
+                        continue
+                    return
                 chosen = offered_ids(selections[sid]) if sid in selections else {}
                 try:
                     platform.accept(project_id, run_id, sid, chosen)
                 except PlatformError as exc:
                     if exc.code != NEXT_INPUT_MISSING:
                         raise
-                    # The stage lacks what the next one needs. The researcher sends it back once,
-                    # with the Platform's words as the reason; the same refusal after that is the
-                    # finding.
-                    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
-                        record.fail(key, exc.code, exc.message)
-                        return
-                    platform.send_back(project_id, run_id, sid, key, exc.message)
-                    sent_back.add(sid)
-                    record.answers.append(
-                        {
-                            "stage": key,
-                            "kind": "send_back",
-                            "rule": f"send back: {exc.code}",
-                            "prompt": exc.message[:300],
-                        }
-                    )
-                    print(f"sent {key} back: {exc.code}")
-                    continue
+                    # the Platform could not check at the completion (its engine was down, say)
+                    if send_back_missing(platform, record, stage, [], exc.message, "accept"):
+                        sent_back.add(sid)
+                        continue
+                    return
                 accepted.add(sid)
                 print(f"accepted {key}")
         if any(
@@ -565,7 +742,8 @@ def drive(
             record.stages = platform.stages(project_id, run_id)
             record.events.extend(platform.events(project_id, run_id, seq))
             return
-        if run["status"] in FINISHED:
+        # a send-back reopens a run that ended on the missing input: its status was read before
+        if run["status"] in FINISHED and not sent_back - before:
             last = (record.stages or [{}])[-1]
             record.fail(
                 last.get("stage_key"),
@@ -578,6 +756,10 @@ def drive(
             record.fail(
                 current, "E2E_TIMEOUT", f"the run took more than {config.limit_seconds:.0f}s"
             )
+            try:
+                platform.abandon(record.project_id, record.run_id)
+            except PlatformError as error:
+                print(f"the run could not be abandoned: {error}", file=sys.stderr)
             return
         sleep(config.poll_seconds)
 
@@ -602,10 +784,14 @@ def start(
     config: Config,
     tag: str,
     validation_path: Path | None = None,
+    project_id: str | None = None,
+    documentation: Path | None = None,
 ) -> None:
+    """Start a run: in a new project, or with ``project_id`` in an existing one, so the run reads
+    what the earlier runs of that project recorded."""
     record.commit = checks.git_head()
     platform.set_models(env)
-    record.project_id = platform.create_project(f"E2E run {tag}")
+    record.project_id = project_id or platform.create_project(f"E2E run {tag}")
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
     validation_id = None
     if validation_path is not None:
@@ -613,9 +799,16 @@ def start(
             record.project_id, f"e2e-{validation_path.stem}-{tag}-validation", validation_path
         )
     run = platform.start_run(
-        record.project_id, version_id, config.problem, config.domains, validation_id, config.mode
+        record.project_id,
+        version_id,
+        config.problem,
+        config.domains,
+        validation_id,
+        config.mode,
+        config.pipeline,
+        [platform.upload_file(record.project_id, documentation)] if documentation else None,
     )
-    if run.get("pipeline_key") != "dataset_first":
+    if run.get("pipeline_key") != config.pipeline:
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
     record.run_id = run["id"]
     print(f"run {record.run_id} started in project {record.project_id}")
@@ -660,6 +853,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--resume", help="project_id:run_id of a run whose failed stage to start again"
     )
+    parser.add_argument(
+        "--project",
+        help="the id of an existing project to start the run in, instead of a new one: the run "
+        "then reads what earlier runs of the project recorded",
+    )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
     parser.add_argument(
         "--mode",
@@ -679,6 +877,32 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         metavar=("OUTCOME", "EXPOSURE", "DIRECTION"),
         help="the claim of the student: two columns of the table and a direction ('> 0', "
         "'< 0', '!= 0' or '≈ 0'); without it the claim question is skipped",
+    )
+    parser.add_argument(
+        "--timing",
+        action="append",
+        default=[],
+        metavar="COLUMN=WORD",
+        help="what the scripted researcher knows of one column in the timing question: before, "
+        "changed or unknown; a column not given keeps the question's default",
+    )
+    parser.add_argument(
+        "--margin",
+        action="append",
+        default=[],
+        metavar="HYPOTHESIS_OR_COLUMN=VALUE",
+        help="the smallest effect that matters the scripted researcher types for one hypothesis "
+        "(its id, or a column its question names, such as the outcome), in the units the "
+        "question names; without it the question keeps its default",
+    )
+    parser.add_argument(
+        "--engine-setting",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("ENGINE", "JSON"),
+        help="settings of one engine the Platform sends with each run, as a JSON object, for "
+        'example: experiment_design \'{"mode": "workbench"}\'; they stay set on the Platform',
     )
     parser.add_argument(
         "--last-stage",
@@ -715,20 +939,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.email,
         dissent=args.dissent,
         claim=claim,
+        timing=dict(item.split("=", 1) for item in args.timing) or None,
+        margins=dict(item.split("=", 1) for item in args.margin) or None,
         mode=args.mode,
+        pipeline=RESEARCH_PIPELINE if args.last_stage == "execution" else FULL_PIPELINE,
     )
     record = Record()
     platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
     try:
         sign_in(platform, config.email, args.code)
+        for engine, overrides in args.engine_setting:
+            platform.set_engine_settings(engine, json.loads(overrides))
         if args.resume:
             resume(platform, record, env, args.resume)
             saved = args.out / "run.json"
             if saved.exists():
                 record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
         else:
-            start(platform, record, env, args.file, config, tag, args.validation_file)
+            start(
+                platform,
+                record,
+                env,
+                args.file,
+                config,
+                tag,
+                args.validation_file,
+                args.project,
+            )
         drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
@@ -741,7 +979,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)
     second = ["--validation-file", str(args.validation_file)] if args.validation_file else []
-    recompute.main(["--out", str(args.out), "--csv", str(args.file), *second])
+    recompute.main(
+        [
+            "--out",
+            str(args.out),
+            "--csv",
+            str(args.file),
+            "--last-stage",
+            args.last_stage,
+            *second,
+        ]
+    )
     proof = json.loads((args.out / checks.PROOF_JSON).read_text(encoding="utf-8"))
     for check in proof["checks"]:
         print(f"{check['status']:9} {check['title']}: {check['reason']}")

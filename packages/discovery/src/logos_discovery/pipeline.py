@@ -8,6 +8,7 @@ measures each concept and how well the dataset fits.
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -21,18 +22,23 @@ from logos_contract.artifacts.discovery import (
     Purpose,
     SearchBrief,
 )
-from logos_engine import Finish, RunContext, run_call_blocking
-from logos_engine.framing import RULE, frame, nonce_for
+from logos_engine import Finish, RunContext
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness import call_blocking
+from logos_engine.harness.calls import FALLBACK
+from logos_engine.harness.rules import ACCEPTED
+from logos_engine.harness.timing import emit_span
 from logos_engine.structured import SUBMIT
 
 from logos_discovery.prompts import (
     BRIEF_SYSTEM,
     MAX_COLUMNS_SENT,
     MAX_DESCRIPTION,
+    SCREEN_CALL,
     SCREEN_SCHEMA,
     SCREEN_SYSTEM,
     Screened,
-    check_brief,
+    brief_call,
     check_screen,
 )
 from logos_discovery.rank import coverage, rank
@@ -138,18 +144,19 @@ def _brief(
     task: dict[str, Any] = {"problem": dict(problem), "note": note}
     if concepts is not None:
         task["concepts"] = list(concepts)
-    result = run_call_blocking(
+    result = call_blocking(
         ctx,
-        "discover.brief",
-        role="stage",
+        brief_call(concepts),
         system=BRIEF_SYSTEM,
+        whole=True,
+        role="stage",
         task=task,
-        finish=Finish(
-            SearchBrief, lambda brief, trace: check_brief(brief, trace, concepts=concepts)
-        ),
+        finish=Finish(SearchBrief, lambda brief, trace: []),
         finish_name=SUBMIT,
         key=f"discover.{purpose}.brief",
     )
+    if result is None:
+        raise DiscoveryError("the search brief failed: the call ran out of time")
     if result.error is not None:
         raise result.error
     if result.output is None:
@@ -180,23 +187,53 @@ def _pass(
     known: set[str],
     gaps: list[str],
 ) -> list[Candidate]:
-    found = _search(queries, sources, client, per_source, gaps)
-    found = _resolved(found, sources, client, gaps)
+    found = _search(ctx, queries, sources, client, per_source, gaps)
+    found = _resolved(ctx, found, sources, client, gaps)
     usable = [f for f in (_usable(f, max_bytes) for f in found) if f is not None]
     unique = _dedupe(usable, known)
     if len(unique) > MAX_ENRICHED:
         gaps.append(f"screened the first {MAX_ENRICHED} of {len(unique)} hits")
-    enriched = _enrich(unique[:MAX_ENRICHED], client, max_bytes, gaps)
+    enriched = _enrich(ctx, unique[:MAX_ENRICHED], client, max_bytes, gaps)
     return _screen(ctx, purpose, number, brief, [f.hit for f in enriched], gaps)
 
 
-def _each[T, R](items: Iterable[T], work: Callable[[T, list[str]], R], gaps: list[str]) -> list[R]:
+def _each[T, R](
+    ctx: RunContext,
+    name: str,
+    items: Iterable[T],
+    work: Callable[[T, list[str]], R],
+    gaps: list[str],
+) -> list[R]:
     """``work`` on every item at once (``WORKERS`` at a time), results and gaps in item order,
-    so the outcome does not depend on which request answers first."""
+    so the outcome does not depend on which request answers first.
+
+    The work is plain HTTP, not a model call, so it stays on a thread pool (``FanOut`` runs a
+    declared model call). Each item ends in one span of kind ``fanout`` named ``<name>[<index>]``:
+    how long it waited for a worker, how long it ran, and ``fallback`` when it noted a gap."""
     items = list(items)
     noted: list[list[str]] = [[] for _ in items]
+    queued = time.monotonic()
+
+    def timed(index: int, item: T, notes: list[str]) -> R:
+        started = time.monotonic()
+        waited = round((started - queued) * 1000)
+        outcome = "error"
+        try:
+            found = work(item, notes)
+            outcome = FALLBACK if notes else ACCEPTED
+            return found
+        finally:
+            emit_span(
+                ctx,
+                "fanout",
+                f"{name}[{index}]",
+                round((time.monotonic() - started) * 1000),
+                result=outcome,
+                queued_ms=waited,
+            )
+
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        results = list(pool.map(work, items, noted))
+        results = list(pool.map(timed, range(len(items)), items, noted))
     for texts in noted:
         for text in texts:
             _gap(gaps, text)
@@ -204,6 +241,7 @@ def _each[T, R](items: Iterable[T], work: Callable[[T, list[str]], R], gaps: lis
 
 
 def _search(
+    ctx: RunContext,
     queries: Sequence[str],
     sources: Sequence[Source],
     client: httpx.Client,
@@ -223,11 +261,15 @@ def _search(
         return [_Found(hit, source) for hit in hits]
 
     pairs = [(query, source) for query in queries for source in sources]
-    return [item for answer in _each(pairs, ask, gaps) for item in answer]
+    return [item for answer in _each(ctx, "search", pairs, ask, gaps) for item in answer]
 
 
 def _resolved(
-    found: list[_Found], sources: Sequence[Source], client: httpx.Client, gaps: list[str]
+    ctx: RunContext,
+    found: list[_Found],
+    sources: Sequence[Source],
+    client: httpx.Client,
+    gaps: list[str],
 ) -> list[_Found]:
     def one(item: _Found, noted: list[str]) -> _Found:
         if item.hit.source != "datacite":
@@ -239,7 +281,7 @@ def _resolved(
             return item
         return _Found(hit, _installation(sources, hit))
 
-    return _each(found, one, gaps)
+    return _each(ctx, "resolve", found, one, gaps)
 
 
 def _installation(sources: Sequence[Source], hit: Hit) -> Source | None:
@@ -305,7 +347,7 @@ def _dedupe(items: list[_Found], known: set[str]) -> list[_Found]:
 
 
 def _enrich(
-    items: list[_Found], client: httpx.Client, max_bytes: int, gaps: list[str]
+    ctx: RunContext, items: list[_Found], client: httpx.Client, max_bytes: int, gaps: list[str]
 ) -> list[_Found]:
     def one(item: _Found, noted: list[str]) -> _Found | None:
         hit = item.hit
@@ -323,7 +365,7 @@ def _enrich(
             noted.append(f"read file: {type(error).__name__}")
         return _Found(hit, item.origin)
 
-    return [found for found in _each(items, one, gaps) if found is not None]
+    return [found for found in _each(ctx, "enrich", items, one, gaps) if found is not None]
 
 
 def _look_inside(client: httpx.Client, hit: Hit, max_bytes: int) -> Hit:
@@ -418,11 +460,12 @@ def _screen(
     names = [concept.name for concept in brief.concepts]
     columns = {hit_id: hit.columns for hit_id, hit in by_id.items()}
     nonce = nonce_for(ctx, f"discover.{purpose}.screen.{number}")
-    result = run_call_blocking(
+    result = call_blocking(
         ctx,
-        "discover.screen",
+        SCREEN_CALL,
+        system=SCREEN_SYSTEM,
+        whole=True,
         role="stage",
-        system=f"{SCREEN_SYSTEM}\n{RULE}",
         task={
             "brief": brief.model_dump(mode="json"),
             "hits": [_view(hit_id, hit, nonce) for hit_id, hit in by_id.items()],
@@ -436,6 +479,9 @@ def _screen(
         finish_name=SUBMIT,
         key=f"discover.{purpose}.screen.{number}",
     )
+    if result is None:
+        _gap(gaps, "screen: the call ran out of time")
+        return []
     if result.error is not None:
         raise result.error
     screened = result.output

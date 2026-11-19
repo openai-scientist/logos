@@ -7,22 +7,28 @@ holds only the receipt."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.envelope import EnvelopeEntry, result_sha256
 from logos_contract.handoff import AnalysisPlan
 from logos_engine import EnvelopeRefused, RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import branches, names, run_record
 from logos_execution.data import doubts
 from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
-from logos_execution.data.results import freedman_lane_body, program_result
+from logos_execution.data.results import (
+    FORK,
+    NO_PERMUTATION,
+    freedman_lane_body,
+    program_result,
+)
 from logos_execution.data.tables import part_rows
+from logos_execution.second_path import UNPROVEN, second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -39,10 +45,22 @@ from logos_execution.workspace import (
     snapshot_of,
 )
 
-MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
+MAIN, NEGATIVE_CONTROL, SENSITIVITY = "main", "negative_control", "sensitivity"
 FREEDMAN_LANE = "freedman_lane"
 DATA_DOUBT = doubts.DATA_DOUBT
 CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
+#: The suffix of the envelope entry that holds a main program computed again under an amendment.
+AMENDED = "-amended"
+#: The event that names the program code starts to compute, its place and the count: in the
+#: sealed analysis (``SEALED``) and when every program is computed again after the unseal
+#: (``RERUN``). Every field comes from the locked plan and none from a result, so while the results
+#: are sealed the event says only what the plan already says.
+PROGRESS = f"{names.ENGINE_KEY}.progress"
+SEALED, RERUN = "sealed", "rerun"
+_PHASE_WORDS = {
+    SEALED: "Computing the sealed results",
+    RERUN: "Computing every result again after the unseal",
+}
 
 
 class NotDerived(Exception):
@@ -146,6 +164,40 @@ def main_program(plan: AnalysisPlan, hid: str) -> IndexedExperiment:
     return IndexedExperiment.model_validate(hypothesis["program"])
 
 
+#: The fields of a fork that may differ from its main program without changing the computation.
+_NAMING = ("experiment_id", "plan_section", "role")
+
+
+def _analysed_rows(dry_run: dict[str, Any] | None) -> int | None:
+    """The rows the dry run analysed (its last step), or None when it shows no exact count."""
+    steps = (dry_run or {}).get("steps") or []
+    rows = steps[-1].get("rows") if steps else None
+    return rows if isinstance(rows, int) else None
+
+
+def main_again(plan: AnalysisPlan, dry_runs: dict[str, Any], slot: Slot) -> str | None:
+    """Why a fork would compute its main program again, or None. It does when it differs from the
+    main program only by population filters it adds and its dry run analyses as many rows as the
+    main program's: a filter that removes no row leaves the same rows, so the fork is no
+    robustness check (a trim at a percentile that is the largest value). Only row counts of the
+    dry runs are read, never a result."""
+    main = main_program(plan, slot.hypothesis_id).model_dump(mode="json")
+    fork = IndexedExperiment.model_validate(slot.program).model_dump(mode="json")
+    added = [f for f in fork["population"] if f not in main["population"]]
+    same = all(fork[k] == main[k] for k in fork if k not in (*_NAMING, "population")) and all(
+        f in fork["population"] for f in main["population"]
+    )
+    rows = _analysed_rows(dry_runs.get(main["experiment_id"]))
+    if not added or not same or rows is None or rows != _analysed_rows(dry_runs.get(slot.entry_id)):
+        return None
+    filters = ", ".join(f["variable"] for f in added)
+    return (
+        f"{slot.entry_id} was not computed: its filter on {filters} removes none of the {rows} "
+        f"rows that {main['experiment_id']} analyses, so it is the main program again and not "
+        "a robustness check"
+    )
+
+
 def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperiment, DataCard]:
     """The program of the slot and the card it runs with: the card the rehearsal rebuilt for its
     hypothesis, widened by one release for a negative control and for each covariate of a fork
@@ -153,6 +205,8 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
     ``DataUnavailable`` when the tables are not there."""
     plan = plan_of(ws)
     if slot.kind == FORK:
+        if why := main_again(plan, mapping(ws, "dry_runs"), slot):
+            raise NotDerived(why)
         program = IndexedExperiment.model_validate(slot.program)
         card = card_for(ctx, ws, slot.hypothesis_id, [])
         try:
@@ -296,6 +350,7 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
+    planned = program
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
     extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
@@ -319,7 +374,28 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     result.pop("seconds")
+    if slot.kind == MAIN:
+        result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
     return result
+
+
+def second_path_of(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    as_planned: bool,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """The second computation of the estimate of a main program, on the same rows, before the
+    result is posted. ``as_planned`` is False when the program ran with levels merged by the
+    sparse branch, which the second computation does not apply."""
+    if as_planned:
+        return second_path(ctx, ws, program, result)
+    return {
+        "status": UNPROVEN,
+        "reason": "the program ran with levels merged by the sparse branch, which the second path "
+        "lacks",
+    }
 
 
 def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
@@ -354,7 +430,52 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
         "job_id": entry.job_id,
         "result_sha256": entry.result_sha256,
         "received_at": receipt.received_at,
+        # only the status: the numbers of the second path stay in the envelope until the unseal
+        **({"second_path": result["second_path"]["status"]} if "second_path" in result else {}),
     }
+
+
+def amended_entry(entry_id: str) -> str:
+    return entry_id + AMENDED
+
+
+def compute_amended(
+    ctx: RunContext, ws: Workspace, program: IndexedExperiment, amendment: dict[str, Any]
+) -> dict[str, Any]:
+    """The result of a main program under the amendment the researcher approved: the same rows,
+    seed, card and merges as the locked main program, with ``amendment`` (which carries the
+    amended program) in the result, so its hash covers what changed."""
+    plan = plan_of(ws)
+    slot = slot_of(plan, program.experiment_id)
+    assert slot is not None and slot.kind == MAIN
+    card = card_for(ctx, ws, slot.hypothesis_id, [])
+    found = held(ctx, ws)
+    merged = branches.merged(ws, slot.entry_id, program)
+    result = program_result(
+        merged,
+        card,
+        found.primary,
+        part_rows(found.labels, names.CONFIRMATION),
+        seed_of(ws, slot),
+        limits_of(ws).permutation_k,
+        kind=MAIN,
+        merge_rare_below=branches.separation_rows(plan),
+    )
+    result.pop("seconds")
+    # the amended main is a confirmatory estimate too: it has its second computation, on its own
+    # program
+    result["second_path"] = second_path_of(
+        ctx, ws, program.model_dump(mode="json"), merged == program, result
+    )
+    return {**result, "amendment": amendment}
+
+
+def post_amended(ctx: RunContext, ws: Workspace, result: dict[str, Any]) -> dict[str, Any]:
+    """Seal the amended result as a second confirmatory entry beside the locked one, which stays
+    final; the receipt that stays in the workspace."""
+    slot = slot_of(plan_of(ws), result["experiment_id"])
+    assert slot is not None
+    return post(ctx, ws, replace(slot, entry_id=amended_entry(slot.entry_id)), result)
 
 
 def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
@@ -380,6 +501,7 @@ def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
         "permutation_floor": None,
         "outcome_sd": None,
         "n_used": 0,
+        **({"permutation_not_run": NO_PERMUTATION} if slot.kind == FORK else {}),
     }
 
 
@@ -442,15 +564,45 @@ def _ended(
         )
 
 
+def say_progress(
+    ctx: RunContext, phase: str, place: int, total: int, entry_id: str, hid: str, kind: str
+) -> None:
+    """The ``PROGRESS`` event for the program code starts now. It never pauses the run: it is
+    sent between two computations of one step, and a pause there would drop the step's work."""
+    ctx.emit(
+        PROGRESS,
+        {
+            "phase": phase,
+            "place": place,
+            "total": total,
+            "entry_id": entry_id,
+            "hypothesis_id": hid,
+            "kind": kind,
+        },
+        f"{_PHASE_WORDS[phase]}: program {place} of {total}, {entry_id}",
+        check=False,
+    )
+
+
+def sealed_order(plan: AnalysisPlan) -> list[Slot]:
+    """The programs in the order the sealed analysis computes them: the confirmatory ones, then
+    the robustness ones, each in plan order."""
+    found = slots(plan, sensitivity=True)
+    return [s for kind in (CONFIRMATORY, ROBUSTNESS) for s in found if s.envelope_kind == kind]
+
+
 def post_kind(ctx: RunContext, ws: Workspace, envelope_kind: str) -> None:
-    """Compute and post every program of one envelope kind that has no receipt yet. Each entry is
-    written as soon as it exists, so a receipt is never lost when a later post fails."""
-    for slot in slots(plan_of(ws), sensitivity=True):
+    """Compute and post every program of one envelope kind that has no receipt yet, each after a
+    ``PROGRESS`` event with its place among all the programs. Each entry is written as soon as it
+    exists, so a receipt is never lost when a later post fails."""
+    order = sealed_order(plan_of(ws))
+    for place, slot in enumerate(order, start=1):
         envelope = mapping(ws, "envelope")
         if slot.envelope_kind != envelope_kind or "result_sha256" in envelope.get(
             slot.entry_id, {}
         ):
             continue
+        say_progress(ctx, SEALED, place, len(order), slot.entry_id, slot.hypothesis_id, slot.kind)
         put(ws, "envelope", {**envelope, slot.entry_id: compute_and_post(ctx, ws, slot)})
 
 
@@ -459,5 +611,8 @@ def receipts(ws: Workspace) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in mapping(ws, "envelope").items() if "result_sha256" in v}
 
 
-def deviate(ws: Workspace, what: str, why: str) -> None:
-    put(ws, "deviations", [*listing(ws, "deviations"), {"what": what, "why": why, "at": now()}])
+def deviate(ws: Workspace, what: str, why: str, *, actor: Actor) -> None:
+    """Add a deviation to the log; ``actor`` says who wrote it. Only an entry code wrote can change
+    the run status of a program."""
+    entry = {"what": what, "why": why, "at": now(), "actor": actor.value}
+    put(ws, "deviations", [*listing(ws, "deviations"), entry])

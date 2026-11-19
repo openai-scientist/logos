@@ -32,19 +32,21 @@ ignore = [
     ".gitignore",
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
-    "eval/cases/**",       # scored-bench inputs, read only by `python -m logos_eval` against real models
     "eval/freeze/**",      # the hash record of a bench's input tables; no test reads it
     "services/runner/sandbox/**",  # the sandbox image; the images job builds it
     "plans/**",            # local, gitignored working notes
+    "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
 "services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
-"eval/fixtures/**" = ["logos-eval:tests", "logos-eval:tests/kits", "logos-eval:tests/rival", "logos-eval:tests/suite_v"]
+"eval/fixtures/**" = ["logos-eval:tests"]
 "eval/fixtures/so2025/**" = ["logos-contract:tests", "logos-analysis:tests", "logos-hypothesis:tests/flow", "logos-execution:tests/data"]
-"eval/kits/**" = ["logos-eval:tests", "logos-eval:tests/kits"]
+"stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit", "logos-experiment-design:tests/contract"]
 "eval/recompute/**" = ["logos-eval:tests"]
+"packages/recompute/**" = ["logos-eval:tests"]  # tests load the command line, which imports the package by path
+"packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -58,7 +60,8 @@ shared = ["alembic/**", "alembic.ini", "docker/**", "scripts/**", "pyproject.tom
 code = ["scripts"]           # tests import scripts.export_contract and scripts.smoke_pipeline
 http_prefix = "/api/v1"      # tests call routes under it: a test that names a path of
                              # src/management/<area> runs when that area changes
-shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split)
+shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split),
+                             # balanced by the times in <dir>/.test_durations when it exists
 
 [projects.logos-oversight]
 dir = "services/oversight"
@@ -71,9 +74,11 @@ dir = "stages/hypothesis"
 
 [projects.logos-experiment-design]
 dir = "stages/experiment-design"
+shards = 2
 
 [projects.logos-writing]
 dir = "stages/writing"
+shards = 3
 
 [projects.logos-contract]
 dir = "packages/contract"
@@ -83,6 +88,7 @@ dir = "packages/engine"
 
 [projects.logos-eval]
 dir = "eval"
+shards = 2
 
 [projects.logos-tables]
 dir = "packages/tables"
@@ -92,6 +98,7 @@ dir = "services/runner"
 
 [projects.logos-execution]
 dir = "stages/execution"
+shards = 2
 
 [projects.logos-discovery]
 dir = "packages/discovery"
@@ -101,6 +108,9 @@ dir = "packages/connectors"
 
 [projects.logos-analysis]
 dir = "packages/analysis"
+
+[projects.logos-recompute]
+dir = "packages/recompute"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

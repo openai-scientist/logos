@@ -21,7 +21,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import names, programs, releases
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.report.interpretation import interpretation
@@ -41,6 +41,17 @@ from logos_experiment_design.workspace import (
     variables_of,
 )
 
+#: Sent before a computation of minutes starts and as it goes, so the researcher is not left
+#: with a silent run. It holds which hypothesis, which computation and how many of its rounds
+#: ran, and no value of any result.
+PROGRESS = f"{names.ENGINE_KEY}.progress"
+#: What each part of a diagnosis does, in the words of a progress event.
+_PART_WORDS = {
+    science.TWIN: "drawing a simulated table and timing one fit",
+    science.STRENGTH: "finding the planted effect that equals the stated effect",
+    science.REPLICATES: "running the design on fresh simulated tables, with no effect and with it",
+    science.GOLDEN: "fixing the reference output",
+}
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
 #: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
@@ -230,6 +241,23 @@ def _exposure_share(program: Any, sent: Any, card: Any, frame: Any, seed: int) -
     return len(full.frame) / len(rest.frame)
 
 
+def _say_progress(ctx: RunContext, hid: str) -> science.Progress:
+    """The progress of the diagnosis of ``hid`` as activity events: the part that runs and the
+    rounds of it done. A diagnosis reads stand-in rows drawn from released aggregates only, and
+    the event holds counts of rounds, never an estimate or whether a round computed."""
+
+    def say(part: str, done: int, total: int) -> None:
+        where = f" ({done} of {total})" if part == science.REPLICATES else ""
+        ctx.emit(
+            PROGRESS,
+            {"phase": "power", "hypothesis_id": hid, "part": part, "done": done, "total": total},
+            f"{hid}: {_PART_WORDS[part]}{where}",
+            check=False,
+        )
+
+    return say
+
+
 def _diagnose_one(
     ctx: RunContext,
     ws: Workspace,
@@ -299,7 +327,6 @@ def _diagnose_one(
     diagnosis_settings = science.DiagnosisSettings(
         alpha=diagnosis_alpha(ws, hid),
         power_reps=settings.power_reps,
-        min_permutations=settings.min_permutations,
         big_factor=settings.big_factor,
         max_rows=settings.max_rows,
         seconds=max(0.0, settings.diagnosis_seconds - (time.monotonic() - started)),
@@ -316,6 +343,7 @@ def _diagnose_one(
         diagnosis_settings,
         units,
         interpretation(hid, rule, rule.get("label", "")),
+        _say_progress(ctx, hid),
     )
     if unit_note is not None:
         entry["notes"].append(unit_note)
@@ -384,6 +412,8 @@ def _summary(entry: dict[str, Any], label: str) -> dict[str, Any]:
     return {
         "power": round(entry["power"]["value"], 3),
         "false_positive_rate": round(entry["null"]["false_positive_rate"], 3),
+        "false_positive_mcse": round(entry["null"]["mcse"], 3),
+        "false_positive_tables": entry["null"]["replicates"],
         "planted_effect": round(entry["planted"]["theta"], 4),
         "coverage": round(entry["planted"]["coverage"], 3),
         "bias": round(entry["planted"]["bias"], 4),
@@ -448,7 +478,8 @@ def diagnosis_tools() -> list[HarnessTool]:
                 "Diagnose the program of each hypothesis (all when none is named) on a twin "
                 "built only from aggregates the data host releases from the rows outside the "
                 "confirmation part (every row when the run has no split): planted-effect recovery, "
-                "the false-positive rate on permutations, power at the SESOI, bias, coverage and "
+                "the false-positive rate on simulated tables with no effect, power at the SESOI, "
+                "bias, coverage and "
                 "the golden output. It also compiles the robustness forks. It can take minutes. "
                 "The result tells which label each hypothesis must have.",
                 DiagnosisArgs,

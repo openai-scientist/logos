@@ -38,6 +38,7 @@ testpaths = ["tests"]
 addopts = "-ra -m 'not live'"
 markers = [
     "live: reads the pinned survey files; needs LOGOS_SO_CACHE; opt-in",
+    "slow: a small run of a bench or a scenario repeated over many seeds; run before a merge, not on every edit",
 ]
 
 [tool.uv.sources]

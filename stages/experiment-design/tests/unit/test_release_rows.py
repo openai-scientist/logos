@@ -2,14 +2,12 @@
 holds the confirmatory result. Without a split a release carries no population at all."""
 
 import pytest
-from logos_engine.harness import Actor
 from logos_engine.harness.loop import _builtins, _ReadArgs
 from logos_tables.relations import relations
 from logos_tables.split import CONFIRMATION, RESERVE, split_labels
 
 from logos_experiment_design import releases
 from logos_experiment_design.engine import harness_spec
-from logos_experiment_design.tools.diagnosis import twin_size
 from tests.support import world
 from tests.support.world import call
 
@@ -73,37 +71,6 @@ def test_two_populations_of_one_outcome_do_not_difference_out_the_confirmation_e
     assert leaked > 3
 
 
-def test_show_levels_counts_the_rows_outside_the_confirmation_part(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
-    shown = result["variables"]["RemoteWork"]["levels"]
-    assert 0 < sum(level["count"] for level in shown) < 700  # the reserve rows, not all 3000
-    (entry,) = ws.get("releases")
-    assert entry["args"]["rows"]["parts"] == ["reserve"]
-
-
-def test_without_a_split_a_release_reads_every_row(tmp_path):
-    ctx, ws = world.world(tmp_path, split_kind="none")
-    assert releases.rows_arg(ws) is None
-    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
-    assert sum(level["count"] for level in result["variables"]["RemoteWork"]["levels"]) == 3000
-    (entry,) = ws.get("releases")
-    assert "rows" not in entry["args"]
-
-
-def test_without_a_split_programs_with_two_populations_both_get_a_diagnosis(tmp_path):
-    ctx, ws = world.world(tmp_path, split_kind="none")
-    world.fill(ctx, ws, until="design_diagnosis")
-    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
-    for level in ("US", "IN"):
-        program = {**world.PROGRAMS[2], "population": population(level)}
-        assert "error" not in call(ctx, ws, "set_program", **program)
-        result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
-        assert "error" not in result, result
-    entry = ws.get("diagnosis")["H3"]
-    assert "the program's filters apply to the stand-in rows" in entry["twin"]["relations"]
-
-
 def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
@@ -116,34 +83,6 @@ def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path)
     assert any("JobSat" in r["columns"] for r in logged)  # positive control
     assert not [r for r in logged if r["population"]]
     assert not [r for r in logged if r["args"]["population"]]
-
-
-def test_with_a_split_a_release_keeps_the_population_of_the_program(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="design_diagnosis")
-    assert revised(ctx, ws, "US")["population"] == population("US")
-
-
-def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_would(tmp_path):
-    ctx, ws = world.world(tmp_path, split_kind="none")
-    world.fill(ctx, ws, until="design_diagnosis")
-    assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
-    open_program = {**world.PROGRAMS[2]}
-    assert "error" not in call(ctx, ws, "set_program", **open_program)
-    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
-    wide = ws.get("diagnosis")["H3"]["power"]["value"]
-    narrow = {**world.PROGRAMS[2], "population": population("US")}
-    assert "error" not in call(ctx, ws, "set_program", **narrow)
-    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
-    # fewer rows reach the analysis, so the power cannot be higher than on every row
-    entry = ws.get("diagnosis")["H3"]
-    assert entry["power"]["value"] <= wide
-    table = ws.get("releases")[-1]
-    answer = releases.answer_of(ws, table["id"])
-    assert entry["power"]["n"] == answer["complete_within"] < answer["complete"]
-    assert entry["split"]["n_confirmation"] == entry["power"]["n"]
-    # the twin keeps about as many rows as the real filter does
-    assert entry["twin"]["n"] > entry["power"]["n"]
 
 
 @pytest.mark.parametrize("split_kind", ["two_way", "none"])
@@ -172,32 +111,6 @@ def test_a_filter_on_an_exposure_cuts_the_twin_and_is_never_sent(tmp_path, split
     args = {**releases.relations_args(ws, ws.get("programs")["H3"]), key: filtered}
     _, (answer,) = releases.ask(ctx, ws, [args])
     assert "outcome_before_unseal" in answer["error"]
-
-
-def test_with_a_split_the_recorded_rows_are_the_rows_drawn(tmp_path):
-    ctx, ws = world.world(tmp_path)
-    world.fill(ctx, ws, until="design_diagnosis")
-    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
-    entry = ws.get("diagnosis")["H3"]
-    assert entry["power"]["n"] == entry["twin"]["n"]
-    assert not [r for r in ws.get("releases") if "complete_within" in r["args"]]
-
-
-@pytest.mark.parametrize(
-    ("fractions", "kind", "complete", "expected"),
-    [
-        ({"confirmation": 0.8, "reserve": 0.2}, "two_way", 600, 2400),
-        ({"exploration": 0.2, "confirmation": 0.6, "reserve": 0.2}, "three_way", 100, 150),
-        ({"exploration": 0.3, "confirmation": 0.7}, "two_way", 300, 700),
-        ({}, "none", 123, 123),
-    ],
-)
-def test_the_twin_has_the_size_of_the_confirmation_part(
-    tmp_path, fractions, kind, complete, expected
-):
-    _, ws = world.world(tmp_path)
-    ws.put("split", {**ws.get("split"), "kind": kind, "fractions": fractions}, Actor.code)
-    assert twin_size(ws, complete) == expected
 
 
 def test_the_answers_of_the_releases_are_hidden_from_the_agent(tmp_path):
@@ -230,15 +143,3 @@ def test_a_split_by_unit_reaches_the_release_and_the_release_reads_the_units_who
     # positive control: the draw by row keeps a different set of rows
     by_row = split_labels(len(frame), world.FILE_SHA, FRACTIONS)
     assert int((by_row == RESERVE).sum()) != int((labels == RESERVE).sum())
-
-
-def test_the_release_reads_the_rows_of_the_split_that_left_the_outcome_out(tmp_path):
-    snapshot = world.snapshot_dict()
-    snapshot["split"] = {**snapshot["split"], "outcomes": ["JobSat"]}
-    _, ws = world.world(tmp_path, snapshot=snapshot)
-    assert releases.rows_arg(ws)["outcomes"] == ["JobSat"]
-
-
-def test_a_split_by_row_names_no_unit_in_the_release(tmp_path):
-    _, ws = world.world(tmp_path)
-    assert "unit_column" not in releases.rows_arg(ws)

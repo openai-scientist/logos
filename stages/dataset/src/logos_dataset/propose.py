@@ -9,12 +9,15 @@ never writes a number.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.artifacts import DataCard, Question
 from logos_contract.case import ResearchCase
-from logos_engine import Finish, RunContext, StepError, run_call_blocking
-from logos_engine.framing import RULE, frame, nonce_for
+from logos_engine import Finish, RunContext, StepError
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.tool_rules import ToolRule, violations
 from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
@@ -61,29 +64,83 @@ def variable_view(v: Any) -> dict[str, Any]:
 # -- checks: traceability and shape ------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Proposed:
+    """What a rule of a proposed question checks: the card, the question a model sent and the ids
+    the questions before it took."""
+
+    card: DataCard
+    question: dict[str, Any]
+    seen_ids: set[str]
+
+
+def _id(p: Proposed) -> str | None:
+    qid = p.question.get("id")
+    if not isinstance(qid, str) or not qid.strip():
+        return "id must be text such as Q1"
+    return f"id {qid} is used twice" if qid in p.seen_ids else None
+
+
+def _text(p: Proposed) -> str | None:
+    text = p.question.get("text")
+    if not isinstance(text, str) or len(text.strip()) < MIN_TEXT:
+        return f"text must have at least {MIN_TEXT} characters"
+    return None
+
+
+def _names(p: Proposed) -> list[str] | None:
+    """The names of the question, once each, when they are a list of variables of the card."""
+    found = p.question.get("variables")
+    if not isinstance(found, list) or not all(isinstance(x, str) for x in found) or not found:
+        return None
+    names = list(dict.fromkeys(found))
+    return names if all(p.card.variable(n) for n in names) else None
+
+
+def _known(p: Proposed) -> str | None:
+    names = p.question.get("variables")
+    if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+        return "variables must be a list of variable names"
+    if not names:
+        return "variables must name at least one variable"
+    if unknown := [n for n in dict.fromkeys(names) if not p.card.variable(n)]:
+        return f"not variables of the data card: {unknown}"
+    return None
+
+
+def _allowed(p: Proposed) -> str | None:
+    names = _names(p)  # a list that is not one of known names is judged by the rule before
+    if names and (barred := [n for n in names if _barred(p.card.variable(n))]):
+        return f"identifier, free-text or possible-PII variables cannot be used: {barred}"
+    return None
+
+
+#: The hard rules of a proposed question: the prompt prints them and the same list checks each one.
+RULES = (
+    ToolRule("ids are Q1, Q2, ... each used once.", _id, "give each question its own id"),
+    ToolRule(f"Each text has at least {MIN_TEXT} characters.", _text, "write the question in full"),
+    ToolRule(
+        "Use exact variable names from the list in variables: every variable the question is "
+        "about.",
+        _known,
+        "name variables of the list, as written",
+    ),
+    ToolRule(
+        "Never use identifier, free-text or possible-PII variables.",
+        _allowed,
+        "ask about other variables",
+    ),
+)
+#: The call that proposes questions. With no valid question and nothing an earlier try gave, the
+#: step ends with a clear error: a run that explores has nothing else to go on.
+CALL = CallSpec("propose", RULES, "the questions an earlier try gave stand; with none, it fails")
+
+
 def check_question(card: DataCard, question: Any, seen_ids: set[str]) -> list[str]:
     """Why a question breaks provenance or shape; ``[]`` when it is traceable."""
     if not isinstance(question, dict):
         return ["a question must be an object"]
-    errors = []
-    qid = question.get("id")
-    if not isinstance(qid, str) or not qid.strip():
-        errors.append("id must be text such as Q1")
-    elif qid in seen_ids:
-        errors.append(f"id {qid} is used twice")
-    text = question.get("text")
-    if not isinstance(text, str) or len(text.strip()) < MIN_TEXT:
-        errors.append(f"text must have at least {MIN_TEXT} characters")
-    names = question.get("variables")
-    if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
-        errors.append("variables must be a list of variable names")
-    elif not names:
-        errors.append("variables must name at least one variable")
-    elif unknown := [n for n in dict.fromkeys(names) if not card.variable(n)]:
-        errors.append(f"not variables of the data card: {unknown}")
-    elif barred := [n for n in dict.fromkeys(names) if _barred(card.variable(n))]:
-        errors.append(f"identifier, free-text or possible-PII variables cannot be used: {barred}")
-    return errors
+    return [problem for _, problem in violations(RULES, Proposed(card, question, seen_ids))]
 
 
 def _barred(v: Any) -> bool:
@@ -264,11 +321,12 @@ def ask_questions(
             nonce,
         ),
     )
-    result = run_call_blocking(
+    result = call_blocking(
         ctx,
-        "propose",
+        CALL,
+        whole=True,
         role="stage",
-        system=f"{render(template['system'], max_questions=max_questions)}\n\n{RULE}",
+        system=render(template["system"], max_questions=max_questions),
         task=user,
         finish=Finish(
             QuestionsAnswer,
@@ -280,6 +338,8 @@ def ask_questions(
         finish_name=SUBMIT,
         llm=ctx.llm("stage"),
     )
+    if result is None:  # the call ran out of time
+        raise StepError("LLM_ERROR", "The model call for research questions ran out of time")
     earlier = list(kept(result.trace).values())  # a rejected try's questions, if the call stopped
     if result.stopped == "error" and not earlier:
         raise StepError(

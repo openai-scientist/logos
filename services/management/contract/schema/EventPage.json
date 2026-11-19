@@ -404,6 +404,19 @@
           "title": "Artifact Ids",
           "type": "array"
         },
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
         "default_option_id": {
           "anyOf": [
             {
@@ -418,6 +431,11 @@
         },
         "gate_id": {
           "title": "Gate Id",
+          "type": "string"
+        },
+        "header": {
+          "default": "",
+          "title": "Header",
           "type": "string"
         },
         "kind": {
@@ -514,6 +532,11 @@
     },
     "GateOption": {
       "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
         "label": {
           "title": "Label",
           "type": "string"

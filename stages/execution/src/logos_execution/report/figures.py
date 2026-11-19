@@ -20,7 +20,11 @@ _ESTIMATE_FIELDS = (
 )
 
 
-def _population(plan: AnalysisPlan, dry_runs: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def _population(
+    plan: AnalysisPlan,
+    dry_runs: Mapping[str, Mapping[str, Any]],
+    parts: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
     programs = {}
     for hypothesis in plan.hypotheses:
         experiment_id = hypothesis["program"]["experiment_id"]
@@ -29,7 +33,8 @@ def _population(plan: AnalysisPlan, dry_runs: Mapping[str, Mapping[str, Any]]) -
             programs[experiment_id] = list(steps)
     if not programs:
         return {"missing": "no dry run recorded the rows at each filter"}
-    return {"data": {"programs": programs}}
+    # the rows of each part the split gave, so a reader sees the whole table, not the one part read
+    return {"data": {"programs": programs, **({"rows_by_part": dict(parts)} if parts else {})}}
 
 
 def _estimate(results: Mapping[str, Mapping[str, Any]], experiment_id: str) -> dict[str, Any]:
@@ -75,6 +80,7 @@ def figure_data(
     plan: AnalysisPlan,
     results: Mapping[str, Mapping[str, Any]],
     dry_runs: Mapping[str, Mapping[str, Any]],
+    parts: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per figure slot: ``{"slot_id", "chart_key", "data"}``, or
     ``{"slot_id", "missing"}`` when the slot's data source is unknown or its data is absent."""
@@ -82,7 +88,7 @@ def figure_data(
     for slot in plan.figure_slots:
         source = slot.get("data_source") or ""
         if source == POPULATION_COUNTS:
-            found = _population(plan, dry_runs)
+            found = _population(plan, dry_runs, parts)
         elif source.startswith("bundle:"):
             found = _estimate(results, source.removeprefix("bundle:"))
         elif source.startswith("plan:") and source.endswith(".dag"):

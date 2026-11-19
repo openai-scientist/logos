@@ -1,5 +1,7 @@
 """Run settings of the experiment design engine. The Platform sends them with each run."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -7,7 +9,6 @@ class ExperimentDesignSettings(BaseModel):
     alpha: float = Field(0.05, gt=0, lt=1)  # level of every test of the plan
     min_power: float = Field(0.8, gt=0, lt=1)  # below it a hypothesis is labelled exploratory
     power_reps: int = Field(200, ge=1)  # fresh twins run to measure power, bias and coverage
-    min_permutations: int = Field(200, ge=1)  # permutations that measure the false-positive rate
     fpr_low: float = Field(0.02, ge=0, lt=1)  # lowest false-positive rate the diagnosis accepts
     fpr_high: float = Field(0.08, gt=0, le=1)  # highest false-positive rate the diagnosis accepts
     coverage_min: float = Field(
@@ -52,14 +53,17 @@ class ExperimentDesignSettings(BaseModel):
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
     # the code default
-    margin_tolerance: float = Field(
-        0.25, ge=0
-    )  # relative gap of the researcher's margin from the agent's above which the plan lists it
     rehearsal_permutations: int = Field(
         20, ge=1
     )  # runs of the planned analysis on a twin with the exposure scrambled, before the model
     # form is chosen; a starting value until calibration
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer
+    implication_level: float = Field(
+        0.05, gt=0, lt=1
+    )  # level of a test of what a stated role implies on the exploration rows, Holm over anchors
+    implication_power: float = Field(
+        0.8, gt=0, lt=1
+    )  # power a test needs against the relation a role implies before a miss counts against it
     branch_sparse_rows: int = Field(
         10, ge=1
     )  # a level of the exposure or of a categorical covariate with fewer rows than this is sparse
@@ -72,3 +76,8 @@ class ExperimentDesignSettings(BaseModel):
         0.2, ge=0, le=1
     )  # share of incomplete rows above which the plan names its missing-data branch, which is
     # deferred; a starting value until calibration
+    question_checks: bool = True  # check each question of a tool against the frame of a question
+    # and put it through the question queue before the researcher sees it; off asks it directly
+    mode: Literal["repair", "workbench"] = "repair"  # repair: the agent writes the plan item by
+    # item and every red item blocks the lock; workbench: code builds a valid design and a first
+    # answer at once, and only a failed check of that design blocks the lock

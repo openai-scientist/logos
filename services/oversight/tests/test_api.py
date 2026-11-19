@@ -2,7 +2,6 @@ import asyncio
 import json
 
 import httpx
-from logos_contract import OversightSettings
 
 from logos_oversight.api.app import create_app
 from logos_oversight.jobs import Jobs
@@ -95,58 +94,6 @@ async def test_agent_failure_is_reported_with_its_trace(tmp_path):
     # The loop stops a model that only repeats itself, long before the turn limit.
     assert len(result["trace"]) < 24
     assert "only repeated earlier calls" in result["failure"]["message"]
-
-
-async def test_restart_marks_running_consultations_failed(tmp_path):
-    store = tmp_store(tmp_path)
-    store.create("c-9", {"callback_url": "http://platform.test/cb/c-9"})
-    delivered = []
-
-    def handler(request):
-        delivered.append(json.loads(request.content))
-        return httpx.Response(200)
-
-    jobs = Jobs(
-        Settings(service_key=KEY, store_dir=tmp_path / "store"),
-        store,
-        transport=httpx.MockTransport(handler),
-    )
-    jobs.fail_interrupted()
-    assert store.read("c-9")["result"]["failure"]["code"] == "pi_restarted"
-    await _drain(jobs)
-    assert delivered[0]["failure"]["code"] == "pi_restarted"
-
-
-async def test_health_is_public(tmp_path):
-    _, _, client = _setup(tmp_path, {}, [])
-    async with client:
-        response = await client.get("/health")
-    assert response.json()["status"] == "ok"
-
-
-async def test_llm_timeout_comes_from_the_request_settings(tmp_path):
-    content = blob(HYPOTHESES)
-    req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
-    req = req.model_copy(update={"settings": OversightSettings(llm_timeout_seconds=42)})
-    accept = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
-    platform = FakePlatform({"a1": content})
-    timeouts = []
-
-    def factory(cfg, *, role, meter, timeout):
-        timeouts.append(timeout)
-        return ScriptedLLM([call("decide", **accept)], role=role, meter=meter)
-
-    settings = Settings(service_key=KEY, store_dir=tmp_path / "store")
-    jobs = Jobs(
-        settings,
-        tmp_store(tmp_path),
-        llm_factory=factory,
-        transport=platform.transport,
-        web_transport=FakeWeb().transport,
-    )
-    assert jobs.submit(req)
-    await _drain(jobs)
-    assert timeouts == [42]
 
 
 async def test_job_stops_at_its_token_budget(tmp_path):

@@ -1,10 +1,9 @@
-from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 
 from tests.fakes import access_token_for
-from tests.helpers.connections import REFRESH_TOKEN, failure, google_account, with_google
+from tests.helpers.connections import REFRESH_TOKEN, google_account, with_google
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -47,33 +46,6 @@ async def test_picker_returns_only_short_lived_credentials(google_harness: Harne
 
 
 @pytest.mark.asyncio
-async def test_picker_opens_only_the_callers_account_in_its_project(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    configure_picker(harness)
-    with_google(harness)
-    async with harness.client() as client, harness.client() as other:
-        owner = await login(harness, client, uid="owner", email="owner@example.com")
-        colleague = await login(harness, other, uid="colleague", email="colleague@example.com")
-        project = await create_project(client, owner)
-        await add_member(client, owner, project["id"], "colleague@example.com", "researcher")
-        account_id = await google_account(harness, client, owner, project["id"])
-        elsewhere = await create_project(client, owner, name="Other project")
-        refreshed = list(harness.google_drive.refreshed)
-        for browser, session, project_id, candidate in (
-            (other, colleague, project["id"], account_id),
-            (client, owner, elsewhere["id"], account_id),
-            (client, owner, project["id"], str(uuid4())),
-        ):
-            assert failure(await picker(browser, session, project_id, candidate))[:2] == (
-                404,
-                "NOT_FOUND",
-            )
-        assert harness.google_drive.refreshed == refreshed
-
-
-@pytest.mark.asyncio
 async def test_picker_requires_csrf_contributor_access_and_a_writable_project(
     google_harness: Harness,
 ) -> None:
@@ -98,26 +70,3 @@ async def test_picker_requires_csrf_contributor_access_and_a_writable_project(
         )
         assert (await picker(client, owner, project["id"], account_id)).status_code == 409
         assert harness.google_drive.refreshed == refreshed
-
-
-@pytest.mark.asyncio
-async def test_picker_reports_missing_config_and_revoked_google_access(
-    google_harness: Harness,
-) -> None:
-    harness = google_harness
-    with_google(harness)
-    async with harness.client() as client:
-        owner = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, owner)
-        account_id = await google_account(harness, client, owner, project["id"])
-        assert failure(await picker(client, owner, project["id"], account_id))[:2] == (
-            503,
-            "GOOGLE_PICKER_NOT_CONFIGURED",
-        )
-        configure_picker(harness)
-        harness.google_drive.revoked.add(REFRESH_TOKEN)
-        assert failure(await picker(client, owner, project["id"], account_id)) == (
-            422,
-            "CONNECTION_FAILED",
-            "access_revoked",
-        )

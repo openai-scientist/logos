@@ -24,6 +24,7 @@ from logos_contract import AnalysisPlan, DatasetSnapshot, Forecast, Lock
 from logos_contract.base import InteractionMode
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, UnsealRequest, UnsealResult
 from logos_contract.handoff import content_hash
+from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from logos_contract.runs import ArtifactRef, Inputs, PriorUnseal
 from logos_engine import EnvelopeRefused, InputFile
 from logos_engine.harness import Workspace, bound_workspace
@@ -43,7 +44,6 @@ FAST = {
     "permutation_k": 12,
     "explore_permutations": 40,
     "min_cell": 5,
-    "explore_min_procedures": 1,
 }
 TWIN_N, TWIN_SEED = 400, 7
 SESOI = {"H1": 0.2, "H2": 0.2}
@@ -57,6 +57,38 @@ DICTIONARY = [
 ]
 
 
+#: The columns ``masked`` adds: ``dose`` and ``hours`` are numeric exposures; ``severity`` raises
+#: ``dose`` and lowers ``m``, so the crude slope of ``m`` on ``dose`` is near zero and the slope
+#: adjusted for ``severity`` is 0.5; ``need`` does the same to ``hours`` and ``r``.
+MASKED = [
+    {"column": c, "type": "numeric", "measure": "scale", "missing_values": []}
+    for c in ("dose", "severity", "m", "hours", "need", "r")
+]
+MASKED_SLOPE = 0.5
+#: The reason an agent gave for the order of ``need``; nobody confirmed it.
+NEED_REASON = "need is assessed at intake, before any hours are given"
+
+
+def masked_columns(n: int, seed: int) -> pd.DataFrame:
+    """Two masked pairs, drawn from their own generator so the other columns stay as they are."""
+    rng = np.random.default_rng(seed + 2)
+    severity, need = rng.normal(0, 1, n), rng.normal(0, 1, n)
+    dose = 3 + severity + rng.normal(0, 1, n)
+    hours = 3 + need + rng.normal(0, 1, n)
+    m = MASKED_SLOPE * dose - 2 * MASKED_SLOPE * severity + rng.normal(0, 1, n)
+    r = MASKED_SLOPE * hours - 2 * MASKED_SLOPE * need + rng.normal(0, 1, n)
+    return pd.DataFrame(
+        {
+            "dose": dose.round(3),
+            "severity": severity.round(3),
+            "m": m.round(4),
+            "hours": hours.round(3),
+            "need": need.round(3),
+            "r": r.round(4),
+        }
+    )
+
+
 PILOT = {
     "column": "pilot",
     "type": "string",
@@ -66,9 +98,11 @@ PILOT = {
 }
 
 
-def make_frame(n: int = N_ROWS, seed: int = 11, extra: str | None = None) -> pd.DataFrame:
+def make_frame(
+    n: int = N_ROWS, seed: int = 11, extra: str | None = None, masked: bool = False
+) -> pd.DataFrame:
     """The table. ``extra`` adds a two-valued column ``pilot``: with ``planted`` it adds 0.8 to
-    ``y`` when it is "yes", with ``noise`` it has no effect."""
+    ``y`` when it is "yes", with ``noise`` it has no effect. ``masked`` adds ``MASKED``."""
     rng = np.random.default_rng(seed)
     group = rng.choice(["a", "b"], n)
     site = rng.choice(["n", "s", "e"], n)
@@ -91,6 +125,8 @@ def make_frame(n: int = N_ROWS, seed: int = 11, extra: str | None = None) -> pd.
         frame["pilot"] = pilot
         if extra == "planted":
             frame["y"] = (frame["y"] + 0.8 * (pilot == "yes")).round(4)
+    if masked:
+        frame = pd.concat([frame, masked_columns(n, seed)], axis=1)
     return frame
 
 
@@ -224,18 +260,22 @@ def build(
     *,
     reserve: float = 0.3,
     exploration: float = 0.2,
-    comparison: bool = False,
     extra: str | None = None,
     if_then: list[dict[str, Any]] | None = None,
     power: float = 1.0,
+    masked: bool = False,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
-    With ``comparison`` the plan holds the two adjustment-set forks that the design stage adds to
-    H1; ``extra`` adds the column ``pilot`` (see ``make_frame``). ``if_then`` is the tree of the
-    plan and ``power`` the diagnosed power of every hypothesis."""
+    ``extra`` adds the column ``pilot`` (see ``make_frame``). ``if_then`` is the tree of the
+    plan and ``power`` the diagnosed power of every hypothesis. ``masked`` adds the columns of
+    ``MASKED`` and two hypotheses on them: H3, ``dose`` on ``m`` with no adjustment and a
+    comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
+    for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
+    on ``m`` on rows no row matches, so it computes no estimate."""
     folder.mkdir(parents=True, exist_ok=True)
-    frame = make_frame(extra=extra)
+    frame = make_frame(extra=extra, masked=masked)
+    dictionary = [*DICTIONARY, *(MASKED if masked else [])]
     primary_csv = frame.to_csv(index=False).encode()
     validation_csv = validation_frame(extra=extra).to_csv(index=False).encode()
     columns = [("group", "grp"), ("y", "yv"), ("age", "agev"), ("site", "site_v")]
@@ -266,7 +306,7 @@ def build(
                 "harmonisation": {"pairs": pairs},
             },
         ],
-        "dictionary": [*DICTIONARY, *([PILOT] if extra else [])],
+        "dictionary": [*dictionary, *([PILOT] if extra else [])],
         "cleaning_recipe": {},
         "split": {
             "kind": "three_way" if fractions != {"confirmation": 1.0} else "none",
@@ -311,25 +351,73 @@ def build(
             rows="confirmation",
         ),
     }
+    comparisons: dict[str, dict[str, Any]] = {}
+    if masked:
+        for hid, exposure, outcome, column, adjusted in (
+            ("H3", "dose", "m", "severity", False),
+            ("H4", "hours", "r", "need", True),
+        ):
+            shared = {
+                "hypothesis_ids": [hid],
+                "exposure": [exposure],
+                "outcome": [outcome],
+                "reference_level": None,
+                "rows": "confirmation",
+            }
+            mains[hid] = make_program(
+                f"{hid}-main",
+                covariates=[column] if adjusted else [],
+                role="secondary",
+                **shared,
+            )
+            forks[hid] = make_program(
+                f"{hid}-fork-timing_{column}",
+                covariates=[] if adjusted else [column],
+                role="exploratory",
+                **shared,
+            )
+            moved = "taken out of" if adjusted else "added to"
+            comparisons[hid] = {
+                "name": f"timing_{column}",
+                "change": f"Comparison added by code: {column} {moved} the planned set.",
+                "comparison": "unconfirmed_timing_column",
+                "column": column,
+            }
+        # H5 keeps rows of a dose no row has, so its program computes no estimate
+        empty = [{"variable": "dose", "min": 1000.0}]
+        for name, role in (("H5-main", "secondary"), ("H5-fork-1", "exploratory")):
+            built = make_program(
+                name,
+                hypothesis_ids=["H5"],
+                exposure=["dose"],
+                outcome=["m"],
+                reference_level=None,
+                rows="confirmation",
+                role=role,
+                population=empty,
+            )
+            (mains if role == "secondary" else forks)["H5"] = built
     releases, diagnosed, hypotheses = [], {}, []
-    for number, hid in enumerate(("H1", "H2"), start=1):
+    for number, hid in enumerate(mains, start=1):
         main = mains[hid]
         covariates = list(main.covariates)
+        exposure = main.exposure[0]
+        kind = "categorical" if exposure == "group" else "numeric"
         args = {
             "columns": [
-                {"name": "group", "kind": "categorical", "levels": [], "missing": []},
+                {"name": exposure, "kind": kind, "levels": [], "missing": []},
                 *(
                     {"name": c, "kind": "numeric", "levels": [], "missing": []}
                     for c in (*covariates, main.outcome[0])
                 ),
             ],
-            "related": ["group", *covariates],
+            "related": [exposure, *covariates],
             "population": [],
             "min_cell": 5,
             "max_levels": 30,
         }
         answer = json.loads(json.dumps(OPS["relations"](loaded, args)))
-        card = twin_card(answer, DICTIONARY, 5)
+        card = twin_card(answer, dictionary, 5)
         drawn = draw_twin(answer, card, TWIN_N, TWIN_SEED)
         releases.append(
             {
@@ -353,8 +441,10 @@ def build(
         hypotheses.append(
             {
                 "id": hid,
-                "claim_key": f"group->{main.outcome[0]}",
-                "statement": f"Group b raises {main.outcome[0]}.",
+                "claim_key": f"{exposure}->{main.outcome[0]}",
+                "statement": f"Group b raises {main.outcome[0]}."
+                if exposure == "group"
+                else f"More {exposure} goes with higher {main.outcome[0]}.",
                 "claim_type": "causal" if hid == "H1" else "association",
                 "role": "primary" if hid == "H1" else "secondary",
                 "label": "confirmatory",
@@ -366,10 +456,10 @@ def build(
                 "program": main.model_dump(mode="json"),
                 "decision_rule": {
                     "alpha": 0.05,
-                    "sesoi": SESOI[hid],
+                    "sesoi": SESOI.get(hid, 0.2),
                     "sesoi_source": "a fifth of a point",
                     "direction": "> 0",
-                    "metric": "linear_coefficient" if hid == "H1" else "mean_difference",
+                    "metric": "mean_difference" if hid == "H2" else "linear_coefficient",
                 },
                 "interpretation": _interpretation(hid),
             }
@@ -378,8 +468,7 @@ def build(
         hid: {
             "forks": [
                 {
-                    "name": "variant",
-                    "change": "another family",
+                    **comparisons.get(hid, {"name": "variant", "change": "another family"}),
                     "program": forks[hid].model_dump(mode="json"),
                 }
             ],
@@ -388,23 +477,24 @@ def build(
         for hid in mains
     }
     robustness["H1"]["negative_control"] = {"variable": "w", "reason": "noise"}
-    if comparison:
-        for name, covariates in (("no_adjustment", []), ("wide_adjustment", ["age", "site"])):
-            fork = make_program(
-                f"H1-fork-{name}",
-                hypothesis_ids=["H1"],
-                covariates=covariates,
-                role="exploratory",
-                rows="confirmation",
+    decisions = []
+    if masked:
+        # the agent's order of need on a passage of the codebook, which nobody confirmed;
+        # severity has no record
+        decisions = [
+            Decision(
+                id="column_time:need#1",
+                kind=COLUMN_TIME,
+                subject="need",
+                value="before",
+                by="agent",
+                reason=NEED_REASON,
+                evidence_refs=["passage:codebook:codebook.csv"],
+                status="standing",
+                stage="experiment_design",
+                at="2026-10-27",
             )
-            robustness["H1"]["forks"].append(
-                {
-                    "name": name,
-                    "change": "comparison added by code",
-                    "program": fork.model_dump(mode="json"),
-                    "comparison": "adjustment_set",
-                }
-            )
+        ]
     plan = AnalysisPlan(
         id="analysis-plan",
         version=1,
@@ -450,12 +540,13 @@ def build(
         family_structure={
             "alpha": 0.05,
             "gatekeeping": "none",
-            "order": ["H1", "H2"],
+            "order": list(mains),
             "primary": "H1",
             "secondary_correction": "holm",
             "secondary_power_alpha": 0.025,
             "rule": "Every hypothesis is tested with the Holm correction at the same alpha.",
         },
+        decisions=decisions,
     )
     lock = Lock(
         id="analysis-lock",
@@ -564,6 +655,7 @@ class StubCtx:
         self.params: dict[str, Any] = params or {}
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
+        self.events: list[dict[str, Any]] = []
         self.platform = StubPlatform(world.plan)
         self.request = SimpleNamespace(
             inputs=Inputs(prior_unseals=prior_unseals or []),
@@ -582,6 +674,16 @@ class StubCtx:
 
     def checkpoint(self) -> None:
         return None
+
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
+        self.events.append({"type": activity_type, "summary": summary, **payload})
 
     def envelope_post_blocking(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
         return self.platform.post(entry)

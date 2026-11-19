@@ -25,15 +25,3 @@ def so_csv(tmp_path):
     path = tmp_path / "so.csv"
     path.write_bytes(make.so_csv_bytes())
     return path
-
-
-@pytest.fixture
-def so_zip(tmp_path):
-    path = tmp_path / "so.zip"
-    path.write_bytes(make.so_zip_bytes())
-    return path
-
-
-@pytest.fixture
-def sav_file(tmp_path):
-    return make.write_sav(tmp_path / "survey.sav")

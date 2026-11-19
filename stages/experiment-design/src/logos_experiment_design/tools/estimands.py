@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import answer_findings
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.releases import label_problems
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.workspace import (
@@ -283,11 +284,19 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
         and all(str(c).strip() for c in contrast)
         and contrast[0] != contrast[1]
     )
+    # an ordered scale of numbers is read either per one step over every level or as two levels
+    ordered = variable in known and not scale and ordered_numbers(ws, variable)
     if variable in known and scale and contrast != PER_UNIT:
         found.append(
             f"{hid}: {variable} is a numeric scale, so estimand.exposure.contrast is 'per unit'"
         )
-    elif variable in known and not scale and not pair:
+    elif ordered and contrast != PER_UNIT and not pair:
+        found.append(
+            f"{hid}: {variable} is an ordered scale of numbers, so estimand.exposure.contrast is "
+            "'per unit' (one step over every level) or a pair of two different levels "
+            "[reference, comparison]"
+        )
+    elif variable in known and not scale and not ordered and not pair:
         found.append(
             f"{hid}: {variable} is categorical, so estimand.exposure.contrast is a pair of two "
             "different levels [reference, comparison], not 'per unit'"

@@ -30,6 +30,7 @@ from logos_eval.e2e_checks import (
     OBJECTS_DIR,
     PROOF_JSON,
     RECOMPUTE_REPORT,
+    STAGES,
     build_proof,
     schema_filename,
     write_proof,
@@ -65,6 +66,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--csv", required=True, type=Path)
     parser.add_argument("--frozen", help="the frozen commit, or a file that holds it")
     parser.add_argument("--validation-file", type=Path, help="the second file of the run")
+    parser.add_argument(
+        "--last-stage",
+        choices=STAGES,
+        default=STAGES[-1],
+        help="the last stage the proof requires to be accepted",
+    )
     args = parser.parse_args(argv)
     inputs = [args.csv] + [
         args.out / OBJECTS_DIR / schema_filename(HANDOFF_SCHEMAS[cls])
@@ -83,7 +90,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check["key"] == replication.KEY
         for check in json.loads(earlier.read_text(encoding="utf-8"))["checks"]
     )
-    proof = build_proof(args.out, args.csv, args.frozen)
+    proof = build_proof(args.out, args.csv, args.frozen, args.last_stage)
     if args.validation_file is not None or had_replication:
         replication.extend_proof(proof, args.out, args.validation_file)
     write_proof(args.out, proof)

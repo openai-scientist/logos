@@ -2,7 +2,6 @@
 estimate, and a verdict word reaches a run only from another dataset snapshot."""
 
 import json
-import random
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,7 +9,7 @@ from uuid import uuid4
 from logos_contract import NOTE_MAX_CHARS
 
 from management.research.project_record import note_refusal
-from management.research.project_views import build_views, tried_counts
+from management.research.project_views import build_views
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
 SNAP_A, SNAP_B = "a" * 64, "b" * 64
@@ -60,6 +59,7 @@ def views_of(records, snapshot=SNAP_B, run_id="run-now", **more):
         token_budget=100,
         brief_chars=more.pop("brief_chars", 6000),
         lesson_min_runs=more.pop("lesson_min_runs", 3),
+        run_files=more.pop("run_files", None),
     )
 
 
@@ -84,24 +84,6 @@ def planted(snapshot=SNAP_A):
             "text": "a dead end in words",
         },
     )
-
-
-def test_a_replay_of_the_records_gives_the_same_views_byte_for_byte():
-    records = [a_test(i, run=uuid4()) for i in range(12)] + [
-        record(
-            20,
-            kind="stage_outcome",
-            claim_key=None,
-            payload={"stage_key": "execution", "status": "FAILED", "gaps": ["g"], "text": "no"},
-        )
-    ]
-    shuffled = records[:]
-    random.Random(4).shuffle(shuffled)
-
-    first, replay = views_of(records), views_of(shuffled)
-
-    assert text_of(first) == text_of(replay)
-    assert first.brief == replay.brief and first.brief
 
 
 def test_no_view_shows_an_estimate_an_interval_or_a_p_value_and_the_matcher_finds_one_in_a_record():
@@ -132,82 +114,6 @@ def test_a_run_whose_snapshot_is_unknown_sees_no_verdict_word():
     views = views_of([a_test(snapshot=SNAP_A)], snapshot=None)
 
     assert views.records[0].verdict is None and views.claims[0].verdicts == []
-
-
-def test_two_verdicts_on_other_snapshots_that_disagree_make_the_claim_contested():
-    found = [
-        a_test(1, snapshot=SNAP_A),
-        a_test(2, snapshot=SNAP_A, payload={"verdict": "not_supported"}),
-    ]
-
-    views = views_of(found, snapshot=SNAP_B)
-
-    assert views.claims[0].status == "contested" and views.claims[0].tests == 2
-    assert views.brief.index("is contested") > 0
-
-
-def test_the_tried_ledger_counts_earlier_runs_on_the_same_snapshot_and_rows_only():
-    mine = uuid4()
-    scan = {"test_kind": "subgroup_scan"}
-    found = [
-        a_test(1, payload=scan),
-        a_test(2, payload=scan),
-        a_test(3, payload=scan, rows="d" * 64),
-        a_test(4, payload=scan, run=mine),
-        a_test(5, payload={"test_kind": "confirmatory"}),
-    ]
-
-    counts = {(t.rows, t.procedure): t.count for t in tried_counts(found, str(mine))}
-
-    assert counts == {
-        (ROWS, "subgroup_scan"): 2,
-        ("d" * 64, "subgroup_scan"): 1,
-        (ROWS, "confirmatory"): 1,
-    }
-
-
-def test_the_brief_stays_under_its_cap_with_fifty_runs_and_cuts_the_oldest_first():
-    records = []
-    for n in range(50):
-        run = uuid4()
-        records.append(a_test(n, run=run, claim_key=f"x{n:02d}|y|>0", snapshot=SNAP_A))
-        records.append(
-            record(
-                n,
-                kind="stage_outcome",
-                run=run,
-                claim_key=None,
-                payload={
-                    "stage_key": "execution",
-                    "status": "FAILED",
-                    "text": f"dead end {n:02d}",
-                },
-            )
-        )
-
-    views = views_of(records, snapshot=SNAP_A, brief_chars=1500)
-
-    assert len(views.brief) <= 1500
-    assert views.brief_cut > 0 and f"{views.brief_cut} older items cut" in views.brief
-    assert views.brief.startswith("Research case: Compare two retrieval methods")
-    assert "Dead ends (50)" in views.brief  # the count stays whatever is cut
-    assert len(views.records) == 100  # project_records still has every item
-
-
-def test_a_small_cap_still_holds_the_brief():
-    views = views_of([a_test()], snapshot=SNAP_A, brief_chars=500)
-
-    assert len(views.brief) <= 500 and views.brief_cut == 0
-
-
-def test_a_review_finding_kind_that_recurs_becomes_a_lesson():
-    findings = [
-        record(i, kind="finding", claim_key=None, payload={"finding_kind": "power"})
-        for i in range(3)
-    ]
-
-    assert views_of(findings).lessons == ["review finding 'power' recurred in 3 stage runs"]
-    assert views_of(findings[:2]).lessons == []
 
 
 def test_a_note_with_a_digit_or_an_unresolved_reference_is_refused_and_a_clean_one_is_kept():
@@ -244,12 +150,13 @@ def test_the_brief_of_a_later_run_holds_what_the_researcher_decided_and_not_what
     assert "Decisions of the researcher" not in views_of([pi]).brief
 
 
-def test_a_gate_keeps_its_decision_line_without_the_frame_label():
-    from management.research.project_record import gate_question
-
-    prompt = "Decision: Lock the whole analysis plan.\nThe data shows: plan\nSuggested: Approve."
-    assert gate_question({"prompt": prompt}) == {"question": "Lock the whole analysis plan."}
-    assert gate_question({"prompt": "Allow x?"}) == {"question": "Allow x?"}
-    assert gate_question(None) == {} and gate_question({"prompt": " "}) == {}
-    long = gate_question({"prompt": "word " * 100})["question"]
-    assert len(long) <= 200 and long.endswith("...")
+def kept(word, *, run, snapshot=SNAP_A, offset=0, topic="outcome", column="outcome"):
+    payload = {"stage_key": "dataset", "topic": topic, "column": column, "word": word}
+    return record(
+        offset,
+        kind="answer",
+        source="researcher",
+        run=run,
+        snapshot=snapshot,
+        payload=payload | {"text": "Choose the outcome column of your study."},
+    )

@@ -114,6 +114,16 @@ TableOp = Literal[
     "dominance",
     "screening",
     "cross_rules",
+    "exposure_scan",
+    "lead_scan",
+    "marginals",
+    "balance",
+    "positivity",
+    "sparsity",
+    "missing_by",
+    "reliability",
+    "estimate",
+    "partial_association",
 ]
 
 
@@ -149,6 +159,11 @@ class TableAsk(ContractModel):
     scramble_exposure: bool = False
     scramble_within: list[str] = []
     scramble_seed: int = 0
+    # The outcomes of a locked analysis whose results are sealed. While it names any and the run is
+    # not unsealed, a call on rows other than the exploration part answers only when its operation
+    # is outcome-blind and declares every one of them, and an answer that changes when their
+    # values are shuffled among their rows is withheld.
+    blind_outcomes: list[str] = []
 
 
 class JobRequest(ContractModel):

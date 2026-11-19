@@ -5,6 +5,7 @@ import itertools
 import json
 import pickle
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,6 @@ from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
 from logos_tables import ops
-from logos_tables.profiling import is_merged
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
 from logos_tables.split import make_split
@@ -242,7 +242,11 @@ def prepared(
     shared = not fresh and _table_seams() == _UNPATCHED_SEAMS
     if shared and key in _after_prelude:
         return _thawed(_after_prelude[key], files, jobs)
-    ctx = StubCtx(DatasetSettings(split_effect_size=0.5, **(settings or {})), params, files)
+    ctx = StubCtx(
+        DatasetSettings(split_effect_size=0.5, **(settings or {})),
+        params,
+        files,
+    )
     ctx.jobs = jobs
     if away:
         ctx.request.interaction_mode = InteractionMode.auto
@@ -250,6 +254,7 @@ def prepared(
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
+        screen.settle(ctx, ws)  # type: ignore[arg-type]  # records the screening the prelude began
     if not shared:
         return ctx, ws
     ctx.inputs, ctx.jobs = [], None  # the files and the runner belong to this test
@@ -297,19 +302,6 @@ def one_row(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
 def one_check(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
     """``propose_check`` with a single entry."""
     return call(ctx, ws, "propose_check", checks=[fields])
-
-
-def held_values(ws: Workspace, column: str) -> list[str]:
-    """The values the data card lists for ``column``, without missing codes or merged levels."""
-    found = next(v for v in ws.get("data_card")["variables"] if v["name"] == column)
-    return [
-        x["value"] for x in found["values"] if not x.get("missing") and not is_merged(x["value"])
-    ]
-
-
-def one_no_rule(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
-    """``record_no_rule`` with a single entry."""
-    return call(ctx, ws, "record_no_rule", entries=[fields])
 
 
 def with_codebook(ws) -> None:
@@ -424,3 +416,24 @@ def _map(ctx, ws) -> None:
     put(ws, "outcome", {"column": "JobSat", "question_id": None, "concerns": []})
     derived.refresh_split(ctx, ws)
     screen.settle(ctx, ws)
+
+
+def per_batch(fake: Callable[..., None]) -> Callable[..., None]:
+    """A stand-in for ``describe.describe_batches`` that gives each batch to ``fake(ctx, client,
+    card, names, notes, log)``, ``describe_parallel`` of them at a time in threads, as the model
+    calls of the real one wait side by side."""
+
+    def run(ctx, client, card, batches, notes, logs) -> None:
+        def one(position: int) -> None:
+            ctx.checkpoint()
+            fake(ctx, client, card, batches[position], notes, logs[position])
+
+        width = min(ctx.settings.describe_parallel, len(batches))
+        if width > 1:
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                list(pool.map(one, range(len(batches))))
+        else:
+            for position in range(len(batches)):
+                one(position)
+
+    return run

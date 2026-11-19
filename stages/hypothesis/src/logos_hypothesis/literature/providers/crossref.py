@@ -29,7 +29,10 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.crossref.org/works"
 MAX_PER_REQUEST = 100
-_SELECT = "DOI,title,author,issued,container-title,is-referenced-by-count,abstract,URL"
+_SELECT = (
+    "DOI,title,author,issued,container-title,is-referenced-by-count,abstract,URL,"
+    "volume,issue,page,type"
+)
 #: A generic client name. No person's address is sent, so the request uses the public pool.
 USER_AGENT = "logos-hypothesis/0.1 (+https://github.com/openai-scientist/logos)"
 _TAG = re.compile(r"<[^>]+>")
@@ -118,19 +121,22 @@ def _first(value: Any) -> str:
     return str(value or "")
 
 
+def _author(raw: Any) -> Author | None:
+    """The author as Crossref names them, or None for an entry that names nobody."""
+    if not isinstance(raw, dict):
+        return None
+    given, family = str(raw.get("given") or ""), str(raw.get("family") or "")
+    name = " ".join(part for part in (given, family) if part) or str(raw.get("name") or "").strip()
+    if not name:
+        return None
+    return Author(
+        name=name, affiliation=str(((raw.get("affiliation") or [{}])[0] or {}).get("name") or "")
+    )
+
+
 def parse_work(item: dict[str, Any]) -> Paper:
     title = re.sub(r"\s+", " ", _first(item.get("title"))).strip()
-    authors = tuple(
-        Author(
-            name=" ".join(
-                part for part in (str(a.get("given") or ""), str(a.get("family") or "")) if part
-            )
-            or str(a.get("name") or "Unknown"),
-            affiliation=str(((a.get("affiliation") or [{}])[0] or {}).get("name") or ""),
-        )
-        for a in item.get("author") or []
-        if isinstance(a, dict)
-    )
+    authors = tuple(a for a in map(_author, item.get("author") or []) if a is not None)
     parts = ((item.get("issued") or {}).get("date-parts") or [[]])[0] or []
     year = int(parts[0]) if parts and parts[0] else 0
     published = ""
@@ -148,6 +154,10 @@ def parse_work(item: dict[str, Any]) -> Paper:
         abstract=clean_abstract(str(item.get("abstract") or "")),
         venue=_first(item.get("container-title")).strip(),
         citation_count=int(item.get("is-referenced-by-count") or 0),
+        volume=str(item.get("volume") or "").strip(),
+        issue=str(item.get("issue") or "").strip(),
+        pages=str(item.get("page") or "").strip(),
+        pub_type=str(item.get("type") or "").strip(),
         doi=doi,
         url=url,
         source_records=(record,),

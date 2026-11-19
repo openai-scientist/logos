@@ -1,8 +1,10 @@
 """The words of each question the researcher meets in the dataset stage."""
 
+from dataclasses import replace
+
 from logos_engine.harness import Checkpoint
 
-CHECKPOINTS: dict[str, Checkpoint] = {
+_WORDS: dict[str, Checkpoint] = {
     "dataset.describe_columns": Checkpoint(
         decides="Let a model write what the columns of your data mean.",
         why="A clear meaning for each column keeps later steps from misreading the data.",
@@ -68,12 +70,14 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "card says so.",
     ),
     "dataset.set_provenance": Checkpoint(
-        decides="Say when your data was collected, who made it and whether the people agreed to "
-        "take part.",
-        why="A data card needs these to say how old the data is and whether it may be used for "
-        "this study. Only you know them, so the assistant must not guess.",
-        if_approved="Your answers are saved and printed on the data card. A part you leave as "
-        "Unknown stays Unknown.",
+        decides="Tell us where your data came from: who collected it, when, where and how; the "
+        "licence and how to cite it, if any; and how the exposure and outcome columns were "
+        "measured and over what period. Answer only what you know.",
+        why="A methods section needs these, and only you know them, so the assistant must not "
+        "guess. Every part is optional and nothing waits on it.",
+        if_approved="Your answers are saved and printed on the data card and in the dataset "
+        "snapshot. A part you leave out is recorded as not stated by you and is listed as a "
+        "limit of the data.",
         risk="A wrong answer puts a false statement about the origin of the data on the card.",
     ),
     "dataset.state_blank_meaning": Checkpoint(
@@ -165,6 +169,70 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The links are saved and the columns take their roles from them.",
         risk="A stand-in column that measures something else can change what the question means.",
     ),
+    "dataset.explain_finding": Checkpoint(
+        decides="Put the reason a finding of the screening holds into words.",
+        why="Empty cells that follow the structure of the questionnaire mean something other than "
+        "missing answers.",
+        if_approved="The sentence is kept beside the finding as a reading of the file and goes "
+        "into the limits of the question. It is never taken as a fact.",
+        risk="A reading that sounds right can be wrong about why the people were not asked.",
+    ),
+    "dataset.quote_method": Checkpoint(
+        decides="Note what the documentation says of how the data came to be.",
+        why="How people were recruited, when the data were collected and how a column is measured "
+        "decide whom a result can speak for.",
+        if_approved="The sentence and its passage go on the data card as a reading of the "
+        "documents. No limit is removed.",
+        risk="A passage can be read too widely, so a limit of the data may seem to be lifted.",
+    ),
+    "dataset.group_labels": Checkpoint(
+        decides="Propose groups for the many labels of a column.",
+        why="Many labels with few people each are too thin to compare; grouping them by "
+        "meaning makes a comparison possible.",
+        if_approved="The groups go on the data card as a proposal. No column is made and the "
+        "data do not change.",
+        risk="A grouping can hide a difference between the labels that matters to your question.",
+    ),
+    "dataset.propose_variant": Checkpoint(
+        decides="Offer variants of your question that more rows can answer.",
+        why="Most rows leave a column of your question empty, so few rows can answer it.",
+        if_approved="The variants go on the data card as options. Your question is not "
+        "changed and nothing is applied.",
+        risk="A stand-in column can measure something other than what your question means.",
+    ),
+    "dataset.read_sample": Checkpoint(
+        decides="Look at a few rows of public data to see how the cells are written.",
+        why="Only public data that are already on the platform may be read this way; any "
+        "other data stay aggregate only.",
+        if_approved="The rows are read for this run and never copied into a published file.",
+        risk="A row can hold something personal even in public data, so identifiers and "
+        "free text are never read.",
+    ),
+    "dataset.encode_order": Checkpoint(
+        decides="Code the ordered text labels of a column as numbers.",
+        why="A column such as years of experience written as words cannot be read as a number "
+        "until each label has one.",
+        if_approved="The coding goes on the data card as a proposal for you to confirm. The "
+        "values of the column do not change.",
+        risk="The number of an open label such as 'more than fifty years' is only a floor, so a "
+        "mean can come out too low.",
+    ),
+    "dataset.investigate": Checkpoint(
+        decides="Search the exploration rows for columns related to a column a finding is about.",
+        why="A relation the data already shows can suggest a hypothesis worth testing later.",
+        if_approved="Code relates the columns on the exploration rows only and keeps a lead only "
+        "above the noise of shuffled data. Leads go to the hypothesis stage as exploratory.",
+        risk="A lead is a pattern in part of the data, not a result: it must be tested on rows it "
+        "never saw.",
+    ),
+    "dataset.undo_kind_fix": Checkpoint(
+        decides="Undo a change code made to the values of a column.",
+        why="Code set to missing the few values that lie outside the limits of the column's "
+        "kind, such as an age above any person's; you may know they are right.",
+        if_approved="The values come back. The check stays, and the values that fail it are a "
+        "finding on the data card.",
+        risk="A value that really is wrong stays in the table and can pull a result.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -238,4 +306,49 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A dataset you did not collect may not match your population or may use a licence you "
         "cannot use.",
     ),
+}
+
+#: The topic label of each question, at most 12 characters: with it the question has the full frame
+#: (a label, a description for each option, the approval first and marked).
+HEADERS: dict[str, str] = {
+    "dataset.describe_columns": "Meanings",
+    "dataset.set_dictionary_row": "Column",
+    "dataset.confirm_key_meaning": "Key column",
+    "dataset.set_source_attributes": "Source",
+    "dataset.confirm_source_attributes": "Source",
+    "dataset.set_survey_design": "Survey",
+    "dataset.set_provenance": "Provenance",
+    "dataset.state_blank_meaning": "Blank cells",
+    "dataset.confirm_sensitive": "Sensitive",
+    "dataset.propose_check": "Data check",
+    "dataset.replace_check": "Data check",
+    "dataset.record_no_rule": "No rule",
+    "dataset.write_recipe_step": "Cleaning",
+    "dataset.record_requirement": "Requirement",
+    "dataset.answer_word": "Word",
+    "dataset.confirm_rule": "Rule",
+    "dataset.propose_questions": "Questions",
+    "dataset.map_question": "Question",
+    "dataset.explain_finding": "Finding",
+    "dataset.quote_method": "Method",
+    "dataset.group_labels": "Groups",
+    "dataset.propose_variant": "Variants",
+    "dataset.read_sample": "Sample",
+    "dataset.undo_kind_fix": "Undo",
+    "dataset.encode_order": "Order",
+    "dataset.investigate": "Leads",
+    "dataset.ask_population": "Audience",
+    "dataset.define_outcome": "Outcome",
+    "dataset.join_public_data": "Join",
+    "dataset.harmonise_pair": "Pairing",
+    "dataset.accept_fitness": "Verdict",
+    "dataset.read_document": "Document",
+    "dataset.search_public_data": "Search",
+    "dataset.import_public_data": "Import",
+}
+#: The topic label of the question at the end of the stage.
+STAGE_REVIEW_HEADER = "Stage review"
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    name: replace(words, header=HEADERS[name]) for name, words in _WORDS.items()
 }

@@ -29,6 +29,7 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    shown_levels,
     split_kind,
     variables_of,
     word_labels,
@@ -52,6 +53,47 @@ def read_columns(program: dict[str, Any], known: Collection[str]) -> list[str]:
         *(f["variable"] for f in program.get("population") or []),
     ]
     return list(dict.fromkeys(n for n in names if n not in produced))
+
+
+#: The fewest levels for which the form of an ordered exposure is a choice: with two, a trend and
+#: a contrast of the two levels are the same comparison.
+ORDERED_MIN_LEVELS = 3
+
+
+def ordered_numbers(ws: Workspace, name: str) -> bool:
+    """Whether ``name`` is an exposure with an order whose levels are numbers: a numeric column
+    the dataset stage reads as an ordered scale, with at least ``ORDERED_MIN_LEVELS`` released
+    levels, each a number. Such a column can be read per one step of its scale (a trend over every
+    level) or as a contrast of two of its levels."""
+    row = variables_of(ws).get(name) or {}
+    if row.get("type") != "numeric" or row.get("measure") != "ordinal":
+        return False
+    column = shown_levels(ws, name) or {}
+    labels = [str(level["label"]).strip() for level in column.get("levels") or []]
+    return len(labels) >= ORDERED_MIN_LEVELS and all(_is_number(x) for x in labels)
+
+
+def _is_number(label: str) -> bool:
+    try:
+        float(label)
+    except ValueError:
+        return False
+    return True
+
+
+def per_step(exposure: str) -> dict[str, Any]:
+    """The transform that reads the codes of an ordered exposure as numbers, in place: the
+    program then estimates one slope per step of the scale over every level (a trend)."""
+    return {"kind": "scale_mean", "variables": [exposure], "into": exposure}
+
+
+def reads_per_step(program: dict[str, Any]) -> bool:
+    """Whether the program reads its exposure as a number through ``per_step``."""
+    exposure = (program.get("exposure") or [None])[0]
+    return bool(exposure) and any(
+        t["kind"] == "scale_mean" and t["variables"] == [exposure] and t.get("into") == exposure
+        for t in program.get("transforms") or []
+    )
 
 
 def build(ws: Workspace, hid: str, choice: dict[str, Any]) -> dict[str, Any]:
@@ -141,6 +183,7 @@ def _level_fields(
         family in {f.value for f in TWO_LEVEL_EXPOSURE}
         and program.get("reference_level") is None
         and not (row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES)
+        and not reads_per_step(program)
     ):
         use = (
             f"set reference_level to {contrast[0]!r}, the estimand's reference level"

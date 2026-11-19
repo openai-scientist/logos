@@ -19,7 +19,7 @@ from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_tables.blind import Scan, associations, leakage_screen, unconfirmed_screen
 from logos_tables.masks import coded_cells
 from logos_tables.quality import suppress_together
-from logos_tables.relations import UNKNOWN_COLUMN
+from logos_tables.relations import UNKNOWN_COLUMN, _part_rows
 from logos_tables.screening import cells, completeness, distribution, structure
 from logos_tables.screening.model import (
     CHECK_FAILED,
@@ -27,6 +27,7 @@ from logos_tables.screening.model import (
     CONFORMANCE,
     MAJOR,
     MINOR,
+    NO_EXPLORATION_ROWS,
     NOT_FINITE,
     NOT_READ,
     NOT_ROWS,
@@ -238,6 +239,13 @@ def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
     return {**entry, "levels": hit.levels} if hit.levels else entry
 
 
+def _readable_rows(typed: pd.DataFrame, raw: pd.DataFrame, a: ScreeningArgs) -> pd.DataFrame:
+    """The rows a check that reads an outcome may see: those of the parts ``a.rows`` names, or every
+    row when none are named. The parts are drawn from the cells as the file gave them, as every
+    other operation draws them, so the parts are the same parts."""
+    return typed if a.rows is None else typed.loc[_part_rows(raw, a.rows).index]
+
+
 def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     """The operation ``screening``: every check of the registry over one table, with the thresholds
     of ``args``. The answer lists the findings and, under ``not_applicable``, the columns a check
@@ -247,6 +255,8 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
+    if a.rows is not None and a.rows.unit_column not in (None, *map(str, frame.columns)):
+        return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
     table, gate_skips = _gated(_prepared(typed, a))
     single, skipped = _shapes_of(_single_columns(typed, frame, table))
@@ -255,17 +265,28 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     findings: list[Answer] = []
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
 
+    readable = _readable_rows(typed, frame, a)
+
     def views(check: Check) -> Table:
         view = single if check.own_column else table
-        return replace(view, frame=typed) if check.reads_outcome else view
+        return replace(view, frame=readable) if check.reads_outcome else view
+
+    unreadable = a.rows is not None and readable.empty
+
+    def run(check: Check) -> list[Found]:
+        if unreadable and check.reads_outcome:
+            # a check that reads an outcome has no row to read: it did not judge, which is not the
+            # same as finding nothing
+            return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes else []
+        return _results(check, views(check))
 
     # the checks only read their table: with threads they run side by side, and their results are
     # listed in the order of ``CHECKS`` as they are with one
     if a.threads > 1 and len(running) > 1:
         with ThreadPoolExecutor(max_workers=min(a.threads, len(running))) as pool:
-            ran = list(pool.map(lambda c: _results(c, views(c)), running))
+            ran = list(pool.map(run, running))
     else:
-        ran = [_results(c, views(c)) for c in running]
+        ran = [run(c) for c in running]
     results = {id(c): r for c, r in zip(running, ran, strict=True)}  # by object: ids may repeat
     for check in CHECKS:
         if id(check) not in results:

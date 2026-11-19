@@ -48,9 +48,6 @@ DEFECTS = (
     "skip_logic",
     "selective_break_off",
 )
-#: Tables with no defect and with blank cells: the stage must say nothing of a gate or a stop.
-#: They are built on request and are not in the catalogue.
-NEGATIVES = ("random_blanks",)
 #: Defect kinds that the stage already reports: they show that the bench can see a report at all.
 CONTROLS = (
     "structured_missingness",

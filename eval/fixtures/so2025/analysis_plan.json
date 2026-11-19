@@ -1532,7 +1532,7 @@
   "id": "analysis-plan",
   "pinned": {
     "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12",
-    "so2025-hypothesis-set": "c5f4051ef1b55063dd60ea5a7316165714da8aea502a36e75ac9d2b296f32843"
+    "so2025-hypothesis-set": "4edcaa194d3e81e36e24f3fdd0d86c116dc8298476a1afae69eac4b9123d72d7"
   },
   "robustness": {
     "H1": {

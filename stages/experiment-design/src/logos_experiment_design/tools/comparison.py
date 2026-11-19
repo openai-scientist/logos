@@ -3,10 +3,12 @@ want to compare with whom.
 
 The estimand is the researcher's own question, so the plan asks it in the words of a student and
 code translates the reply into the exposure contrast. Code builds the two options from the
-released levels of the exposure: the two largest groups, each in turn the group compared. A numeric
-exposure and a plan with no such hypothesis get no question, because a question with one real
-option decides nothing; a numeric exposure is compared per unit and the approval text says so. The
-group of the estimand stays the agent's proposal and the approval text shows it.
+released levels of the exposure: the two largest groups, each in turn the group compared, and for
+an ordered exposure whose levels are numbers, first, one step over every level (a trend that reads
+every row). A numeric exposure and a plan with no such hypothesis get no question, because a
+question with one real option decides nothing; a numeric exposure is compared per unit and the
+approval text says so. The group of the estimand stays the agent's proposal and the approval text
+shows it.
 
 Only the researcher's recorded reply counts. A reply of "I don't know" and an auto answer keep the
 agent's proposal. define_estimands applies a mapped reply to the estimand it is given; a reply that
@@ -24,13 +26,25 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.programs import ordered_numbers
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.estimands import COMPARISON_KEY as KEY
-from logos_experiment_design.tools.estimands import reapply_replies
+from logos_experiment_design.tools.estimands import PER_UNIT, reapply_replies
+from logos_experiment_design.tools.workbench_rules import PER_STEP
+from logos_experiment_design.workbench import build
+from logos_experiment_design.workbench import state as workbench_state
 from logos_experiment_design.workspace import (
     hypotheses_of,
     put,
@@ -46,7 +60,11 @@ UNKNOWN = "unknown"
 _VERSUS = re.compile(
     r"^(?P<a>.+?)\s+(?:compared with|compared to|versus|vs\.?|against)\s+(?P<b>.+)$"
 )
-_UNKNOWN_OPTION = AskOption(id=UNKNOWN, label="I don't know: use the agent's proposal")
+_UNKNOWN_OPTION = AskOption(
+    id=UNKNOWN,
+    label="I don't know: use the agent's proposal",
+    description="The comparison the agent proposed stays and the plan says nobody confirmed it.",
+)
 ASKED = "Whom do you want to compare with whom?"
 WHY = "Only you know whom you want to compare."
 
@@ -98,9 +116,31 @@ def _pairs(levels: list[str]) -> list[list[str]]:
 
 
 def comparison_options(ws: Workspace, variable: str) -> list[AskOption]:
+    """The pairs of the two largest groups and, for an ordered exposure whose levels are numbers,
+    first the reading per step over every level, then the option to keep the agent's proposal."""
+    steps = (
+        [
+            AskOption(
+                id=PER_STEP,
+                label=f"Per one step of {variable}, over every level",
+                description=(
+                    "Every row counts and the answer reads 'per one more step'. A pair of two "
+                    "levels reads only the rows of those two levels and says one against the "
+                    "other."
+                ),
+            )
+        ]
+        if ordered_numbers(ws, variable)
+        else []
+    )
     return [
+        *steps,
         *(
-            AskOption(id=f"pair_{i}", label=f"{pair[1]} compared with {pair[0]}")
+            AskOption(
+                id=f"pair_{i}",
+                label=f"{pair[1]} compared with {pair[0]}",
+                description=f"The estimand compares {pair[1]} with {pair[0]}.",
+            )
             for i, pair in enumerate(_pairs(_levels(ws, variable)))
         ),
         _UNKNOWN_OPTION,
@@ -120,10 +160,24 @@ def _comparison_question(hypothesis: dict[str, Any], variable: str, outcome: str
     )
 
 
+def _comparison_ask(ws: Workspace, hypothesis: dict[str, Any], variable: str) -> Ask:
+    """The question of one hypothesis. The suggestion, to keep the agent's proposal, comes first."""
+    *pairs, unknown = comparison_options(ws, variable)
+    return Ask(
+        header="Comparison",
+        text=_comparison_question(hypothesis, variable, (hypothesis.get("outcome") or [""])[0]),
+        options=(unknown, *pairs),
+        recommended=UNKNOWN,
+        why=WHY,
+    )
+
+
 def _read_comparison(
     ws: Workspace, variable: str, option_id: str, text: str
 ) -> tuple[Any, str | None]:
     """``(contrast, unread)``: the contrast the reply names, and why it could not be read."""
+    if option_id == PER_STEP and ordered_numbers(ws, variable):
+        return PER_UNIT, None
     if option_id.startswith("pair_"):
         pairs = _pairs(_levels(ws, variable))
         index = option_id.removeprefix("pair_")
@@ -162,13 +216,15 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         variable = _exposure_of(h)
         entry: dict[str, Any] = {"variable": variable, "contrast": None, "unread": []}
         # The lock waits for this question, so the limit on an agent's own questions never applies.
-        said = ctx.ask(
-            _comparison_question(h, variable, (h.get("outcome") or [""])[0]),
-            comparison_options(ws, variable),
-            UNKNOWN,
-            WHY,
-            counted=False,
-        )
+        try:
+            said = ask_researcher(
+                ctx,
+                f"{KEY}:{h['id']}",
+                lambda ws, h=h, variable=variable: _comparison_ask(ws, h, variable),
+                (KEY,),
+            )
+        except QuestionRefused as exc:
+            return refuse(str(exc))
         if said.by == "researcher":
             by_researcher = True
             entry["contrast"], why = _read_comparison(
@@ -183,6 +239,11 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         Actor.user if by_researcher else Actor.code,
     )
     reapply_replies(ws)
+    if workbench_state.on(ws):
+        # the workbench builds its designs from the reply: each one is built again
+        for h in hypotheses_of(ws):
+            if (entries.get(h["id"]) or {}).get("contrast"):
+                build.rebuild(ctx, ws, h)
     return {"ok": True, "status": "researcher" if by_researcher else "not_confirmed"}
 
 

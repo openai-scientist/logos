@@ -6,17 +6,22 @@ does not apply to the run passes on its own."""
 
 from __future__ import annotations
 
+import json
+import math
 import re
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset import describe, population
+from logos_dataset import describe, population, sample
+from logos_dataset.card import listed_levels
+from logos_dataset.case import earlier_outcome_of
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
     CODE_ORIGIN,
@@ -27,13 +32,14 @@ from logos_dataset.derived import (
     verdict,
     wide_failures,
 )
-from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.handoff import build_data_card, build_data_card_markdown, build_snapshot
 from logos_dataset.tools.cleaning import AnswerWordArgs, RequirementArgs
 from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.population import AskPopulationArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
+from logos_dataset.tools.question import MapArgs, OutcomeArgs, outcome_refusal
 from logos_dataset.words import open_words
 from logos_dataset.workspace import (
     COVERAGES,
@@ -387,10 +393,50 @@ def check_question_map(ws: Workspace) -> CheckResult:
     return _red(problems)
 
 
+#: The workspace object that holds the draft of the question map a model wrote before any agent
+#: task: ``{"requirements": [...]}``, or ``{"requirements": None}`` when none could be written.
+MAP_DRAFT = "map_draft"
+
+
+def _mapped_outcome(ws: Workspace) -> str | None:
+    """The column to propose as the outcome: the one the researcher approved for this same
+    question on this file when the map names it among its outcome columns, else the one column
+    the map names as the outcome, or None."""
+    columns = {r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]}
+    if (earlier := (earlier_outcome_of(ws) or {}).get("column")) in columns:
+        return earlier
+    return next(iter(columns)) if len(columns) == 1 else None
+
+
+def question_call(ws: Workspace) -> tuple[str, Any] | None:
+    """The next call of the question map that code makes: the map from the draft, then the
+    question about who the question is about, then the outcome the map names. A run that looks for
+    its own question in the data leaves the map and the outcome to the agent."""
+    if call := population_call(ws):
+        return call
+    if is_exploring(ws):
+        return None
+    if not question_rows(ws):
+        requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
+        question = str((ws.get("intent") or {}).get("objective") or "").strip()
+        if requirements and question:
+            return ("map_question", MapArgs(question=question, requirements=requirements))
+        return None
+    column = _mapped_outcome(ws)
+    if (
+        ws.get("outcome") is None
+        and column
+        and outcome_refusal(ws, {"column": column, "question_id": None}) is None
+    ):
+        return ("define_outcome", OutcomeArgs(column=column))
+    return None
+
+
 def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
-    """The question to the researcher about who the question is about, once the map is stored and
-    a column lists a label of the question: code makes it, and the answer sets the population
-    row."""
+    """The question to the researcher about who the question is about, when a column lists a label
+    of the question and the stored answer does not stand for it: code makes it. The prelude
+    already asked it before the map; this call is left for the offers that only the map brings, and
+    the answer sets the population row."""
     return ("ask_population", AskPopulationArgs()) if population.pending(ws) else None
 
 
@@ -512,6 +558,53 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     return _red([p for p in problems if p])
 
 
+def data_check_draft(ws: Workspace) -> str:
+    """One draft check, as JSON, for each question column that no stated check covers, built from
+    the data card: the levels as the file spells them (only when the card lists every value, so the
+    rule marked file holds), or the range the file holds. Nothing in it is a guess, so the agent
+    keeps the spelling and changes only the bounds or the mark where its judgment differs."""
+    stored = ws.get("data_checks") or {}
+    entries = [e for e in stored.get("checks", []) if e.get("origin") != CODE_ORIGIN]
+    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    numeric = numeric_columns(ws)
+    lines = []
+    for column in question_columns(ws):
+        found = variables.get(column)
+        if column in covered or found is None:
+            continue
+        draft = _draft_check(found, column in numeric)
+        if draft is not None:
+            lines.append(json.dumps(draft, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _outward(value: float, side: int) -> float:
+    """``value`` moved one unit of its sixth significant digit toward ``side`` (-1 or 1). The card
+    keeps six significant digits, so the file's own value lies within half a unit of the card's:
+    the draft range never ends inside it, and a rule marked file does not fail on a boundary row."""
+    exponent = math.floor(math.log10(abs(value))) if value else 0
+    step = 10.0 ** (exponent - 5)
+    return round(value + side * step, max(0, 5 - exponent))
+
+
+def _draft_check(found: dict[str, Any], numeric: bool) -> dict[str, Any] | None:
+    name, summary = found["name"], found.get("summary") or {}
+    if (numeric or found.get("measure") in NUMERIC_MEASURES) and summary.get("min") is not None:
+        bounds = {"min": _outward(summary["min"], -1), "max": _outward(summary["max"], 1)}
+        return {"kind": "range", "columns": [name], "params": bounds, "source_mark": "file"}
+    held = [x for x in found.get("values") or [] if not x.get("missing")]
+    levels = listed_levels(found)
+    if levels and len(levels) == len(held):
+        return {
+            "kind": "levels",
+            "columns": [name],
+            "params": {"allowed": levels},
+            "source_mark": "file",
+        }
+    return None
+
+
 def _attribute_problems(ws: Workspace) -> list[str]:
     attributes = ws.get("source_attributes") or {}
     problems = []
@@ -572,6 +665,13 @@ def check_disclosure(ws: Workspace) -> CheckResult:
     min_cell = limits_of(ws).min_cell
     found = disclosure_violations(build_snapshot(ws).model_dump(mode="json"), min_cell)
     found += disclosure_violations(build_data_card(ws), min_cell)
+    copied = sample.leaks(ws, json.dumps(build_data_card(ws), ensure_ascii=False, default=str))
+    copied += sample.leaks(ws, build_data_card_markdown(ws))
+    copied += sample.leaks(ws, json.dumps(build_snapshot(ws).model_dump(mode="json")))
+    if copied:
+        return CheckResult(
+            False, f"{copied} rows shown to a model are copied into a published file"
+        )
     if found:
         return CheckResult(False, f"counts below {min_cell} appear at: {short_list(found)}")
     return CheckResult(True)

@@ -10,7 +10,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import adjustment
+from logos_experiment_design import adjustment, ledger
 from logos_experiment_design.science.dag import (
     backdoor_problems,
     dag_problems,
@@ -68,10 +68,14 @@ def _variables_of_claim(ws: Workspace, hid: str, hypothesis: dict[str, Any]) -> 
     return exposure, outcome
 
 
-def _confounders_of(hypothesis: dict[str, Any]) -> list[str]:
-    """The names of the confounders the hypothesis gives (a ``name``, or a dataset ``variable``)."""
-    named = (c.get("name") or c.get("variable") for c in hypothesis.get("confounders") or [])
-    return [str(n) for n in named if n]
+def confounders_of(hypothesis: dict[str, Any]) -> list[str]:
+    """The confounders the hypothesis gives: the column that measures each when the hypothesis
+    stage named one, else its name in words (a concept no column measures)."""
+    named = (
+        c.get("column") or c.get("name") or c.get("variable")
+        for c in hypothesis.get("confounders") or []
+    )
+    return list(dict.fromkeys(str(n) for n in named if n))
 
 
 def _words_on_exposure(ws: Workspace, exposure: str) -> dict[str, str]:
@@ -88,7 +92,7 @@ def ruled_out_confounders(ws: Workspace, hid: str, exposure: str) -> list[str]:
     """The confounders the hypothesis names that the researcher said the exposure could have
     changed: such a column is no cause of the exposure, so the diagram cannot draw it as one."""
     changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == CHANGED]
-    return named_among(_confounders_of(hypothesis_of(ws, hid) or {}), changed)
+    return named_among(confounders_of(hypothesis_of(ws, hid) or {}), changed)
 
 
 def _placed_before(ws: Workspace, hid: str, name: str) -> bool:
@@ -98,10 +102,31 @@ def _placed_before(ws: Workspace, hid: str, name: str) -> bool:
     return dated_before(timeline_of(ws), name, exposure)
 
 
+def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
+    """Whether nobody ordered ``name`` and the exposure of ``hid``: the timeline, with the
+    researcher's answers, puts it neither before nor after the exposure."""
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    timeline = timeline_of(ws)
+    return not dated_before(timeline, name, exposure) and not any(
+        timeline.precedes(first, name) for first in exposure
+    )
+
+
+def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
+    """Whether ``name`` may stand before the exposure: the timeline says so, or, with ``agent``,
+    nobody ordered it either way and an agent's order of it stands on a checked ground or its
+    role stated in parts admits it (``ledger.role_problem``); such an order stays a premise."""
+    if _placed_before(ws, hid, name):
+        return True
+    if not agent or not order_is_open(ws, hid, name):
+        return False
+    return name in ledger.standing_orders(ws, hid) or ledger.role_problem(ws, hid, name) is None
+
+
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
     """The adjustment set may hold only columns ordered before the exposure, on a snapshot with a
     timeline; a label in the dictionary orders nothing there."""
-    late = [n for n in dag.get("adjustment_set") or [] if not _placed_before(ws, hid, n)]
+    late = [n for n in dag.get("adjustment_set") or [] if not _ordered(ws, hid, n)]
     if not late:
         return []
     return [
@@ -110,9 +135,16 @@ def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]
     ]
 
 
-def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | None:
+#: Why a column whose order with the exposure nobody confirmed is barred from the adjustment.
+NOT_PLACED = "the timeline does not confirm that it came before the exposure"
+
+
+def barred_reason(
+    ws: Workspace, hid: str, name: str, outcome: str, agent: bool = True
+) -> str | None:
     """Why code bars the dictionary column ``name`` from the adjustment set of ``hid``, in words;
-    None when it may adjust, or is no column of the dictionary."""
+    None when it may adjust, or is no column of the dictionary. With ``agent`` a column whose order
+    nobody confirmed may adjust when the agent gave its reason for the order."""
     row = variables_of(ws).get(name)
     if row is None:
         return None
@@ -120,8 +152,14 @@ def barred_reason(ws: Workspace, hid: str, name: str, outcome: str) -> str | Non
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):
         return "it is a near copy of the outcome"
-    if not _placed_before(ws, hid, name):
-        return "the timeline does not confirm that it came before the exposure"
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    if name in adjustment.exposure_copies_of(ws, exposure):
+        return "it is a copy of the exposure: " + adjustment.COPY_REASON
+    if not _ordered(ws, hid, name, agent):
+        problem = ledger.role_problem(ws, hid, name) if agent else None
+        if problem and order_is_open(ws, hid, name):
+            return f"{NOT_PLACED}, and an agent's word cannot place it: {problem}"
+        return NOT_PLACED
     return None
 
 
@@ -249,7 +287,7 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
             exposure,
             outcome,
             list(dag.get("adjustment_set") or []),
-            confounders=[c for c in _confounders_of(hypothesis) if c not in ruled_out],
+            confounders=[c for c in confounders_of(hypothesis) if c not in ruled_out],
             residual=list(dag.get("residual_confounders") or []),
             barred=barred,
         )

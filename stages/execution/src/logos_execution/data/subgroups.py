@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -49,6 +50,21 @@ def prior_tests(views: ProjectViews | None, procedure: str, rows: str | None) ->
         return 0
     return sum(
         t.count
+        for t in views.tried
+        if t.procedure == procedure
+        and t.snapshot_sha256 == views.snapshot_sha256
+        and t.rows == rows
+    )
+
+
+def prior_procedures(views: ProjectViews | None, procedure: str, rows: str | None) -> int:
+    """How many procedures (each screen or scan once, whatever its number of tests) earlier work
+    of the project ran as ``procedure`` on the snapshot of this run and on ``rows``. 0 when
+    there are no views or the snapshot is not known."""
+    if views is None or views.snapshot_sha256 is None:
+        return 0
+    return sum(
+        t.procedures
         for t in views.tried
         if t.procedure == procedure
         and t.snapshot_sha256 == views.snapshot_sha256
@@ -265,45 +281,77 @@ _AXIS_WORDS = {
 }
 
 
-def snapshot_axes(snapshot: DatasetSnapshot) -> dict[str, str | None]:
-    """The time axes the run may act on: the tier of a confirmed claim only, so that a proposed
-    tier places no column and a snapshot without a timeline places none."""
+def snapshot_order(snapshot: DatasetSnapshot) -> dict[str, tuple[str, str]]:
+    """Each column the timeline places on a tier, with that tier and the status of the placement
+    (``confirmed`` or ``proposed``). A column with no tier is left out, and so is every column of
+    a snapshot without a timeline. A proposed tier may only bar a column, never let one in."""
     timeline = snapshot.timeline or NO_TIMELINE
     return {
-        column: None if claim.status != "confirmed" else str(claim.value)
+        column: (str(claim.value), str(claim.status))
         for column, claim in timeline.columns.items()
+        if claim.status in ("confirmed", "proposed") and claim.value in TIME_TIERS
     }
 
 
-def _axis(program: IndexedExperiment, timeline: Timeline, names: list[str]) -> str | None:
-    """Where ``names`` stand on the time axis: the latest tier of the columns the timeline holds
-    among them and the columns that the program's transforms made them from. None when one of
-    those columns has no confirmed tier, or when the timeline has none of them."""
+def _axis(
+    program: IndexedExperiment, timeline: Timeline, names: list[str]
+) -> tuple[str, str] | None:
+    """Where ``names`` stand on the time axis, with the status of that placement: the latest tier
+    of the columns the timeline holds among them and the columns that the program's transforms
+    made them from. A tier later than the first bars on a proposal as on a confirmation, so the
+    latest such tier comes first, ``proposed`` when no confirmed claim reaches it. Otherwise the
+    first tier holds only when every one of those columns is confirmed on it. None when the
+    timeline has none of them or one has no confirmed tier."""
     found = set(names)
     for transform in program.transforms:
         if transform.into in found:
             found |= set(transform.variables)
     claims = {n: timeline.columns[n] for n in found if n in timeline.columns}
+    late = [
+        c
+        for c in claims.values()
+        if c.status in ("confirmed", "proposed")
+        and c.value in TIME_TIERS
+        and c.value != TIME_TIERS[0]
+    ]
+    if late:
+        tier = max((str(c.value) for c in late), key=TIME_TIERS.index)
+        sure = any(c.status == "confirmed" and c.value == tier for c in late)
+        return tier, "confirmed" if sure else "proposed"
     if not claims or any(
         c.status != "confirmed" or c.value not in TIME_TIERS for c in claims.values()
     ):
         return None
     latest = next(n for n in claims if not any(timeline.precedes(n, other) for other in claims))
-    return str(claims[latest].value)
+    return str(claims[latest].value), "confirmed"
 
 
 def modifier_timing(
-    program: IndexedExperiment, timeline: Timeline, modifier: str
+    program: IndexedExperiment,
+    timeline: Timeline,
+    modifier: str,
+    answers: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """When the modifier stands against the exposure, and the words that say why.
 
+    The researcher's own answer for the column at the design stage (``answers``, the plan's
+    ``timing_answers``) comes first: the order is theirs to say.
+
     The dictionary says of each column whether an exposure could have changed it. The timing is
-    ``before`` when no exposure could have changed the modifier, ``after`` when an exposure may have
-    changed it or it comes from an outcome, and ``unknown`` when the modifier has no axis."""
-    on = _axis(program, timeline, [modifier])
-    if on is None:
+    ``before`` when a confirmed claim says no exposure could have changed the modifier, ``after``
+    when a confirmed or a proposed claim says an exposure may have changed it or it comes from an
+    outcome, and ``unknown`` when the modifier has no axis."""
+    word = (answers or {}).get(modifier)
+    if word == "before":
+        return "before", f"the researcher said {modifier} came before the exposure"
+    if word == "changed":
+        return "after", f"the researcher said the exposure could have changed {modifier}"
+    found = _axis(program, timeline, [modifier])
+    if found is None:
         return "unknown", "the dictionary gives no time axis for the modifier"
-    said = f"the dictionary says {modifier} {_AXIS_WORDS[on]}"
+    on, status = found
+    verb = "says" if status == "confirmed" else "proposes, and nobody has confirmed, that"
+    said = f"the dictionary {verb} {modifier} {_AXIS_WORDS[on]}"
     return ("before" if on == "before" else "after"), said
 
 
@@ -312,6 +360,7 @@ def _refusal(
     card: DataCard,
     modifiers: list[str],
     timeline: Timeline,
+    answers: Mapping[str, str] | None = None,
 ) -> str | None:
     if program.family not in LINEAR_FAMILIES:
         family = program.family.value if program.family else "none"
@@ -332,7 +381,7 @@ def _refusal(
             return f"the modifier {name} is not a variable of the card"
         if described.measure in NUMERIC_MEASURES:
             return f"the modifier {name} is a number; it has no levels to compare"
-        timing, said = modifier_timing(program, timeline, name)
+        timing, said = modifier_timing(program, timeline, name, answers)
         if timing == "after":
             return (
                 f"the modifier {name} is measured after the exposure ({said}): the exposure may "
@@ -381,7 +430,8 @@ def interaction_scan(
     levels = analysis.frame[modifier].astype(str)
     cells: list[Cell] = []
     fits: list[Fit] = []
-    for level in sorted(levels.unique()):
+    names = sorted(levels.unique())
+    for level in names:
         inside = (levels == level).to_numpy()
         if binary:
             arms = min(int((inside & (codes == 1)).sum()), int((inside & (codes == 0)).sum()))
@@ -390,7 +440,11 @@ def interaction_scan(
         if arms < min_cell:
             continue
         indicator = inside.astype(float)
-        x = np.column_stack([np.ones(rows), codes, indicator, codes * indicator, others])
+        # the other levels keep their own mean: a modifier that is a common cause of the exposure
+        # and the outcome would otherwise leave the pooled slope confounded, and the difference
+        # from the slope inside one level would read as an interaction
+        rest = [(levels == other).to_numpy(dtype=float) for other in names if other != level][1:]
+        x = np.column_stack([np.ones(rows), codes, indicator, codes * indicator, others, *rest])
         try:
             if np.abs(np.diag(np.linalg.qr(x, mode="r"))).min() < _FULL_RANK:
                 continue
@@ -421,6 +475,7 @@ def subgroup_scan(
     max_failed_share: float,
     timeline: Timeline = NO_TIMELINE,
     prior_scans: int = 0,
+    timing_answers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
 
@@ -444,7 +499,7 @@ def subgroup_scan(
     (``prior_tests`` of the project views). The bar is read at ``bar_quantile(prior_scans)``, and
     the entry then names the count and the quantile. A scan with no earlier scan has the bar and
     the entry it always had."""
-    reason = _refusal(program, card, modifiers, timeline)
+    reason = _refusal(program, card, modifiers, timeline, timing_answers)
     if reason is not None:
         return {"refused": reason}
     entry: dict[str, Any] = {
@@ -456,7 +511,7 @@ def subgroup_scan(
             "permutations": permutations,
             "seed": seed,
         },
-        "timing": {m: modifier_timing(program, timeline, m)[0] for m in modifiers},
+        "timing": {m: modifier_timing(program, timeline, m, timing_answers)[0] for m in modifiers},
         "rows_used": 0,
         "levels_tried": 0,
         "signal": None,

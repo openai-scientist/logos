@@ -3,14 +3,35 @@
 from logos_engine.harness import HarnessTool
 
 from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
+from logos_experiment_design.tools.challenges import ANSWER_CHALLENGE, challenge_tools
 from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
+from logos_experiment_design.tools.design_choices import (
+    SET_FORK,
+    SET_NEGATIVE_CONTROL,
+    SET_POPULATION,
+    design_choice_tools,
+)
 from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
 from logos_experiment_design.tools.estimands import estimand_tools
+from logos_experiment_design.tools.family import (
+    CHANGE_FAMILY,
+    SET_ADJUSTMENT,
+    SET_COMPARISON,
+    TRY_ADJUSTMENT,
+    family_tools,
+)
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
+from logos_experiment_design.tools.implication import TEST_IMPLICATION, implication_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
+from logos_experiment_design.tools.own_question import (
+    ASK_RESEARCHER,
+    KEEP_DESIGN,
+    own_question_tools,
+)
 from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
 from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
@@ -52,6 +73,19 @@ ACTIONS = {
         LOCK_COVARIATES,
         REHEARSE,
         CHOOSE_MODEL_FORM,
+        CHANGE_FAMILY,
+        ASK_MARGIN,
+        MEASURE_POWER,
+        TRY_ADJUSTMENT,
+        SET_ADJUSTMENT,
+        SET_COMPARISON,
+        SET_POPULATION,
+        SET_NEGATIVE_CONTROL,
+        SET_FORK,
+        ASK_RESEARCHER,
+        KEEP_DESIGN,
+        ANSWER_CHALLENGE,
+        TEST_IMPLICATION,
     )
 }
 
@@ -75,5 +109,11 @@ def design_tools() -> list[HarnessTool]:
         *student_forecast_tools(),
         *premortem_tools(),
         *tier_tools(),
+        *family_tools(),
+        *design_choice_tools(),
+        *margin_tools(),
+        *own_question_tools(),
         *lock_tools(),
+        *challenge_tools(),
+        *implication_tools(),
     ]

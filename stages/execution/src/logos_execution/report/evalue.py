@@ -1,4 +1,8 @@
-"""The confounding E-value of an estimate on a causal claim (VanderWeele and Ding, 2017).
+"""The confounding E-value of an estimate (VanderWeele and Ding, 2017).
+
+It is given for a causal claim and for an association claim: for an association it measures how
+robust the association is to unmeasured confounding, it does not state a cause. A prediction has
+no exposure to confound.
 
 The E-value of a risk ratio RR >= 1 is RR + sqrt(RR (RR - 1)); a ratio below 1 is inverted first.
 Other effect measures are turned into an approximate risk ratio, as the paper's second table
@@ -27,6 +31,7 @@ from typing import Any
 
 from logos_analysis.confounding import confounding_evalue as ratio_evalue
 from logos_analysis.confounding import smd_confounding_evalue
+from logos_contract.artifacts import AnalysisFamily
 
 # Standard errors of d from the estimate to each limit that the calculator assumes: its limits are
 # exp(0.91 d -+ 1.78 se).
@@ -35,6 +40,15 @@ _LIMIT_Z = 1.78 / 0.91
 COMMON_OUTCOME = 0.15
 _CONTINUOUS_METRICS = ("linear_coefficient", "mean_difference")
 _ODDS_METRIC = "log_odds_ratio"
+#: The families whose estimate the calculators read: a coefficient, a mean difference and a log
+#: odds ratio. Any other family has no E-value here and its gap names it.
+EVALUE_FAMILIES = frozenset(
+    {
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.mean_difference,
+        AnalysisFamily.logistic_regression,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +74,7 @@ def confounding_evalue(
     outcome_sd: float | None,
     claim_type: str = "causal",
     contrast: Contrast | None = None,
+    family: str | None = None,
 ) -> dict[str, Any] | None:
     """The strength of association an unmeasured confounder needs with both exposure and outcome
     to explain the estimate away: ``point`` for the estimate, ``interval`` for the limit of the
@@ -68,12 +83,19 @@ def confounding_evalue(
     outcome's standard deviation; a log odds ratio gives ``conversion``, the rule that turned the
     odds ratio into a risk ratio.
 
-    None unless the claim is causal and there is an estimate. ``{"gap": reason}`` when the claim is
-    causal and no value can be given: the metric has no E-value here, the contrast is unknown, or
+    None when there is no estimate. ``{"gap": reason}`` when no value can be given: the claim is a
+    prediction, the family has no E-value here (the reason names it), the contrast is unknown, or
     the outcome has no standard deviation or event rate to read it on."""
-    if claim_type != "causal" or not estimate:
+    if not estimate:
         return None
+    if claim_type == "prediction":
+        return _gap("a prediction has no exposure to confound, so no E-value is read for it")
     metric = estimate.get("metric")
+    if family is not None and family not in EVALUE_FAMILIES:
+        return _gap(
+            f"no E-value is given for the {family} family (metric {metric}); it is given for "
+            "linear regression, logistic regression and mean difference"
+        )
     if metric not in (*_CONTINUOUS_METRICS, _ODDS_METRIC):
         return _gap(
             f"the E-value is given for a coefficient, a mean difference and a log odds ratio, "

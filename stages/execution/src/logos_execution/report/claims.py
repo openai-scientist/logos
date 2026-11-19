@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import (
     ASSOCIATION,
     CEILING_RANK,
@@ -26,20 +26,132 @@ from logos_execution.data.tables import column_facts
 DATASET_FITNESS = "dataset_fitness"
 EMULATION_NOT_HELD = "emulation_not_held"
 POPULATION_LIMITED = "population_limited"
+#: The question names a population through a column and the plan filters no level of it: the
+#: result speaks for every row of the table, not for the people the question names.
+POPULATION_NOT_FILTERED = "population_not_filtered"
+NOT_FILTERED = "not_filtered"
+#: The plan keeps rows the question does not name, or other levels than it names: the result
+#: speaks for other people than the question asked about.
+POPULATION_DIFFERS = "population_differs"
+#: The kinds of difference (the plan's ``speaks_for``) after which no filter keeps the people the
+#: question names, so the result speaks for every row.
+EVERY_ROW = ("unconfirmed", "no_levels", "not_filtered")
+
+
+def population_musts(hypothesis: dict[str, Any]) -> list[FailedMust]:
+    """Each way the rows the plan runs differ from the population the question names, from the
+    plan's ``speaks_for``, which code stated from the program. A plan saved before it existed
+    gives the not-filtered rows of its population limitations."""
+    said = hypothesis.get("speaks_for")
+    outcomes = set((hypothesis.get("program") or {}).get("outcome") or [])
+    if said is None:
+        rows = [
+            row
+            for row in hypothesis.get("population_limitations") or []
+            if row.get("why") == NOT_FILTERED and row["column"] not in outcomes
+        ]
+        if not rows:
+            return []
+        words = "; ".join(every_row_words(row) for row in rows)
+        return [FailedMust(POPULATION_NOT_FILTERED, "experiment_design", words)]
+    differs = said.get("differs") or []
+    found = []
+    for code, rows in (
+        (POPULATION_NOT_FILTERED, [d for d in differs if d["kind"] in EVERY_ROW]),
+        (POPULATION_DIFFERS, [d for d in differs if d["kind"] not in EVERY_ROW]),
+    ):
+        if rows:
+            words = f"the result speaks for {said['rows_words']}: " + "; ".join(
+                d["words"] for d in rows
+            )
+            if said.get("reason"):
+                words += f" (the agent's reason: {said['reason']})"
+            found.append(FailedMust(code, "experiment_design", words))
+    return found
+
+
+def every_row_words(row: dict[str, Any]) -> str:
+    """What a result speaks for when the plan did not filter the population the question names."""
+    return (
+        f"the question names {row['requirement']} through {row['column']} and no level of it "
+        "was chosen, so the result speaks for every row of the table"
+    )
+
+
 PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
 COVARIATE_WAIVED = "covariate_waived"
 
 
+#: The next step that can meet a failed requirement, and why, by kind. A requirement that only other
+#: rows can meet collects data; one that a plan can meet (the rows it chooses, the covariates it
+#: adjusts for, the design it emulates) revises the plan, because a new test of the same plan would
+#: fail it again; one that only rows the researcher has not seen can meet is a replication.
+MUST_STEPS: dict[str, tuple[str, str]] = {
+    DATASET_FITNESS: (
+        "collect_more_data",
+        "the table cannot carry the claim, so only data that can will settle it",
+    ),
+    EMULATION_NOT_HELD: (
+        "revise_plan",
+        "the design does not emulate the target trial, so a new test of the same design would "
+        "not either",
+    ),
+    POPULATION_LIMITED: (
+        "collect_more_data",
+        "the outcome sets the population the question names and no filter can choose it, so only "
+        "rows of that population can settle the claim",
+    ),
+    POPULATION_NOT_FILTERED: (
+        "revise_plan",
+        "the question names a population that the plan did not choose, so the next plan chooses "
+        "its rows; a new test of the same plan would speak for every row again",
+    ),
+    POPULATION_DIFFERS: (
+        "revise_plan",
+        "the plan keeps other rows than the question names, so the next plan keeps the rows the "
+        "question names or the question names the rows the agent chose; a new test of the same "
+        "plan would speak for the same other rows",
+    ),
+    COVARIATE_WAIVED: (
+        "revise_plan",
+        "the estimate is not adjusted for covariates the requirement asks for, so a new test of "
+        "the same plan would leave them out again",
+    ),
+    PRIOR_KNOWLEDGE_NOT_RECORDED: (
+        "replicate",
+        "what the researcher knew of these rows is not recorded, so only rows they have not seen "
+        "can settle the claim",
+    ),
+}
+#: The step of a ``dataset_fitness`` failure that comes from an anomaly of a column the hypothesis
+#: reads: a plan can repair the column or read another, and a new test of the same plan meets the
+#: anomaly again.
+ANOMALY_STEP = (
+    "revise_plan",
+    "an anomaly of a column the hypothesis reads can be repaired or avoided by the plan, and a new "
+    "test of the same plan would meet it again",
+)
+
+
 @dataclass(frozen=True)
 class FailedMust:
-    """One failed requirement: a stable ``kind``, the ``source`` stage and one plain ``reason``."""
+    """One failed requirement: a stable ``kind``, the ``source`` stage and one plain ``reason``.
+    ``step`` is the next step that can meet it with why (``MUST_STEPS`` of its kind when None)."""
 
     kind: str
     source: str
     reason: str
+    step: tuple[str, str] | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {"kind": self.kind, "source": self.source, "reason": self.reason}
+
+    def next_step(self) -> tuple[str, str]:
+        """The step that can meet the requirement, and why."""
+        return self.step or MUST_STEPS.get(
+            self.kind,
+            ("replicate", "only a new test that meets the requirement can settle the claim"),
+        )
 
 
 #: Anomalies of the data that a column of a hypothesis can carry: they can be repaired, or they
@@ -121,7 +233,7 @@ def held_claim_of(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> str:
 
 def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     """A note on the grade when the claim type says more than its ceiling: it names the claim the
-    text may state instead. The claim is already held at the ceiling, so the note costs no point."""
+    text may state instead. The claim is already held at the ceiling, so the note bears on none."""
     if held_claim(claim_type, ceiling) == claim_type:
         return []
     return [f"the {claim_type} claim can go only as far as {_CEILING_WORDS[ceiling]}"]
@@ -156,21 +268,16 @@ def _not_testable(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list
     ]
 
 
-def _uncovered(question_map: list[dict[str, Any]], kind: str) -> bool:
-    """Whether the map leaves ``kind`` without a column: a row that is a gap, or no row of that
-    kind in a map that has rows. A snapshot with no map at all says nothing about its question."""
-    named = [row for row in question_map if row.get("kind") == kind]
-    return any(row.get("coverage") == "gap" for row in named) or (bool(question_map) and not named)
-
-
 def _table_not_fit(snapshot: DatasetSnapshot) -> list[str]:
-    """Why the table can carry no claim at all, in the words of the dataset stage: too few rows,
-    or an exposure or outcome of the question that no column covers."""
-    gaps = [kind for kind in ("exposure", "outcome") if _uncovered(snapshot.question_map, kind)]
-    found = ["no column covers the " + " and ".join(gaps)] if gaps else []
-    if snapshot.split.get("code") == "too_few_rows":
-        found.append(str(snapshot.split.get("reason") or "the table has too few rows"))
-    return found
+    """Why the table can carry no claim at all, read from the verdict the dataset stage published
+    for the question (``fitness_verdict``): its reasons when the verdict is not_fit, none otherwise,
+    and none when the snapshot holds no verdict."""
+    verdict = snapshot.fitness_verdict
+    if verdict.get("verdict") != Fitness.not_fit.value:
+        return []
+    return [str(reason) for reason in verdict.get("reasons") or []] or [
+        "the dataset stage found the table not fit for the question"
+    ]
 
 
 def assumption_notes(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[str]:
@@ -201,7 +308,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
     if reasons := [*_table_not_fit(snapshot), *_not_testable(snapshot, hypothesis)]:
         found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(dict.fromkeys(reasons))))
     elif touching := _named_anomalies(snapshot, hypothesis):
-        found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(touching)))
+        found.append(FailedMust(DATASET_FITNESS, "dataset", "; ".join(touching), ANOMALY_STEP))
     for limit in (hypothesis.get("dag") or {}).get("limitations") or []:
         if limit.get("kind") == EMULATION_NOT_HELD:
             found.append(FailedMust(EMULATION_NOT_HELD, "experiment_design", limit["text"]))
@@ -219,6 +326,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
                 "limitation: " + "; ".join(f"{r['column']}: {r['requirement']}" for r in named),
             )
         )
+    found += population_musts(hypothesis)
     if waived := hypothesis.get("waived_covariates") or {}:
         found.append(
             FailedMust(
@@ -230,7 +338,8 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
             )
         )
     prior = hypothesis.get("prior_knowledge") or {}
-    if prior.get("status") == "not_recorded":
+    # a design made on the workbench never asks the question, so its answer cannot be missing
+    if prior.get("status") == "not_recorded" and not hypothesis.get("workbench"):
         found.append(
             FailedMust(
                 PRIOR_KNOWLEDGE_NOT_RECORDED,

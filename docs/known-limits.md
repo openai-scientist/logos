@@ -7,8 +7,9 @@ reference: a change that removes a limit removes its entry here too.
 ## Contents
 
 1. [Science](#science): unmeasured confounding, the timing of an adjustment column, the negative
-   control, records from before the split digest, two dataset screens that read the outcome on
-   every row, screening time on a wide survey table
+   control, the two computations of an estimate, a claim computed once and what the writing stage
+   reads, records from before the split digest, two
+   dataset screens that read the outcome on every row, screening time on a wide survey table
 2. [Writing](#writing): `equivalent` and `trivial` verdicts, raw markup and an empty reference list
 3. [Questions to the researcher](#questions-to-the-researcher): an agent note hidden for its code
    words
@@ -55,11 +56,13 @@ reference: a change that removes a limit removes its entry here too.
   nothing. For each column whose timing stays unconfirmed (answered `unknown`, no researcher
   answered, or ranked below the limit of the question), code keeps the default, adds a comparison
   fork that moves only that column into or out of the planned set, and the plan states that its
-  timing is not confirmed (`tools/timing.py`). In execution, a `supported` or `equivalent` main
-  verdict is withheld when that fork reaches another verdict; `planned_verdict` keeps the planned
-  word and the reason names the columns. The fork itself can adjust for a mediator or a collider,
-  so a real effect can be withheld when the researcher leaves the timing unconfirmed.
-- **Owner.** `experiment-design` (the question and the forks); `execution` (the withheld verdict).
+  timing is not confirmed (`tools/timing.py`). In execution, the claim of a `supported` or
+  `equivalent` main verdict is withheld when that fork reaches another verdict: the verdict stays
+  the word of the locked table, the claim assessment is `invalid` with the code `timing`,
+  `timing_withheld` names the strongest word the claim can carry and its reason names the
+  columns. The fork itself can adjust for a mediator or a collider, so the claim of a real effect
+  can be withheld when the researcher leaves the timing unconfirmed.
+- **Owner.** `experiment-design` (the question and the forks); `execution` (the withheld claim).
 
 ### The negative control
 
@@ -75,6 +78,36 @@ reference: a change that removes a limit removes its entry here too.
   with the exposure at the plan's alpha raises `negative_control_associated`: the grade loses a
   point and the next step becomes `revise_plan`.
 - **Owner.** `experiment-design` (the choice and its checks); `execution` (the flag).
+
+### The two computations of an estimate
+
+- **What you notice.** A main result with the label `equal` was computed twice, and both
+  computations fit the model with statsmodels. A defect of statsmodels would give the same wrong
+  number twice, and the second computation would not see it. A table that goes through the runner
+  is computed once for now: the second path needs the file, which the runner does not send.
+- **Why it holds.** The second computation (`packages/recompute`) is independent of the first in
+  its own code: it imports no other package of the workspace, rebuilds the rows from the raw file
+  and fits the model itself. It still calls the same fitting library for the fit.
+- **What code does.** Nothing separates the library. The two paths share no project code
+  (import-linter enforces it), and the reference tests of the registry compare the first path with
+  R values. A result whose second computation did not run (`unproven`) is not confirmed: its claim
+  assessment is `inconclusive` with the code `not_computed`, and the student report lists it under
+  "Computed once".
+- **Owner.** `execution` (the second computation of each main estimate); `analysis` (the first).
+
+### A claim computed once, and what the writing stage reads
+
+- **What you notice.** A claim whose second computation did not run is `inconclusive` in the
+  execution stage, and its result package says so (`assessment` and `second_path` beside the
+  verdict). The writing stage does not read those fields yet, so it can still write that claim by
+  its verdict, which is `supported`.
+- **Why it holds.** Until Writing reads `assessment`, its input step takes only the verdict of the
+  second layer. Reading the new fields changes the input of Writing, which belongs to the writing
+  team.
+- **What code does.** The package carries the fields for each hypothesis, with the researcher's
+  acceptance of the claim (`claim_acceptance`). Reading them is the first blocking task of the
+  Writing wave (W9); nothing in the writing stage changes before it.
+- **Owner.** The writing team (the input step); `execution` (the fields).
 
 ### Records from before the split digest
 

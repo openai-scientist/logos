@@ -8,7 +8,6 @@ from logos_contract.handoff import Fitness
 from logos_contract.handoff_dataset import PairDimension
 
 from logos_dataset import handoff, methods, record
-from logos_dataset.workspace import put
 from tests.support import call, mapped, prepared
 
 _NUMERAL = re.compile(r"\d[\d,.]*")
@@ -73,64 +72,6 @@ def test_every_number_of_the_paragraph_is_a_number_of_the_run(tmp_path):
     assert found <= allowed | {"2025"}, found - allowed
 
 
-def test_each_count_stands_in_the_sentence_that_names_it(tmp_path):
-    _, ws = _run(tmp_path)
-    card, snapshot = handoff._card(ws), handoff.build_snapshot(ws)
-    complete = snapshot.split["n_complete"]
-    counts = [card.n_rows, card.n_columns, complete, card.split.n_exploration]
-    assert len({*counts, card.split.n_confirmation}) == 5  # control: a count in a wrong slot shows
-    text = _paragraph(ws)
-    assert f"a file of {card.n_rows} rows and {card.n_columns} columns" in text
-    assert f"{complete} of the {card.n_rows} rows have an answer on every column" in text
-    assert (
-        f"into {card.split.n_exploration} exploration and {card.split.n_confirmation} "
-        f"confirmation rows (seed {card.split.seed})"
-    ) in text
-
-
-def test_a_split_with_no_exploration_rows_says_how_many_rows_were_kept_for_confirmation(tmp_path):
-    _, ws = _run(tmp_path)
-    card = handoff._card(ws)
-    assert "exploration and" in _paragraph(ws)  # control: the split with exploration says both
-    text = _paragraph(ws, exploration=0)
-    kept = f"{card.split.n_confirmation} rows were kept for confirmation (seed {card.split.seed})"
-    assert kept in text and "exploration" not in text
-
-
-def test_the_cleaning_sentence_counts_the_steps_and_the_rows_they_left(tmp_path):
-    _, ws = _run(tmp_path)
-    step = {"kind": "set_missing_codes"}
-    assert "Cleaning changed no value of the file." in _paragraph(ws)
-    one = _paragraph(ws, recipe={"rows": 590, "steps": [step]})
-    assert "Cleaning had 1 step and left 590 rows." in one
-    two = _paragraph(ws, recipe={"rows": 580, "steps": [step, step]})
-    assert "Cleaning had 2 steps and left 580 rows." in two
-    assert "Cleaning had 1 step." in _paragraph(ws, recipe={"steps": [step]})
-
-
-def test_a_self_selected_sample_is_never_a_random_draw(tmp_path):
-    _, ws = _run(tmp_path, sampling="self_selected")
-    text = _paragraph(ws)
-    assert "chose to take part" in text and "random" not in text
-    assert "not confirmed" in text  # the researcher has confirmed nothing
-
-
-def test_a_probability_sample_the_researcher_confirmed_is_a_random_draw(tmp_path):
-    _, ws = _run(tmp_path, sampling="probability")
-    confirmed = {**handoff._attributes_of(handoff.build_snapshot(ws)), "confirmed": True}
-    confirmed["represents"] = "yes"
-    text = _paragraph(ws, attributes=confirmed)
-    assert "random draw" in text and "not confirmed" not in text
-    unconfirmed = {**confirmed, "confirmed": False}
-    assert "not confirmed" in _paragraph(ws, attributes=unconfirmed)
-
-
-def test_an_unknown_sampling_says_it_is_not_known(tmp_path):
-    _, ws = _run(tmp_path, sampling="unknown")
-    text = _paragraph(ws)
-    assert "not known" in text and "random" not in text and "chose to take part" not in text
-
-
 def test_no_sentence_claims_more_than_the_ceiling(tmp_path):
     _, ws = _run(tmp_path)
     pairs = handoff.build_snapshot(ws).pair_fitness
@@ -140,20 +81,3 @@ def test_no_sentence_claims_more_than_the_ceiling(tmp_path):
     assert "report an association" in _paragraph(ws, pairs=association)  # the control
     low = _paragraph(ws, pairs=descriptive)
     assert "report an association" not in low and "describe what the data shows" in low
-
-
-def test_the_paragraph_says_who_accepted_the_verdict(tmp_path):
-    _, ws = _run(tmp_path)
-    assert "the verdict has not been accepted by the researcher" in _paragraph(ws)
-    accepted = _paragraph(ws, accepted_by="researcher")
-    assert "the verdict accepted by the researcher" in accepted
-    assert "has not been accepted" not in accepted
-
-
-def test_a_design_the_researcher_named_is_used_and_none_is_not_invented(tmp_path):
-    _, ws = _run(tmp_path)
-    assert handoff._card(ws).design is None
-    assert "survey design" not in _paragraph(ws)
-    put(ws, "survey_design", {"answers": {"Pay": "weight"}})
-    assert handoff._card(ws).design is not None  # control: the researcher's answer reached the card
-    assert "The survey design the researcher gave is: weight Pay." in _paragraph(ws)

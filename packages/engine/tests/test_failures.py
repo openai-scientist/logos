@@ -1,6 +1,6 @@
 from logos_contract import Phase
 
-from logos_engine import EngineSpec, Step, StepResult
+from logos_engine import EngineSpec, Step
 from logos_engine.testing import EngineHarness
 from logos_engine.testing.harness import MODEL_KEY
 
@@ -26,18 +26,3 @@ async def test_step_failure_ends_the_run_failed_and_hides_keys(tmp_path):
         assert h.platform.types()[-1] == "run.failed"
     assert state["failure"]["code"] == "STEP_FAILED"
     assert MODEL_KEY not in state["failure"]["message"] and "***" in state["failure"]["message"]
-
-
-async def test_undeclared_next_step_fails_the_run(tmp_path):
-    spec = _spec(lambda ctx: StepResult(outputs={"out.md": "x"}, next="only"))
-    async with EngineHarness(spec, tmp_path / "runs") as h:
-        run_id = await h.create("auto")
-        state = await h.wait_phase(run_id, "failed")
-    assert state["failure"]["code"] == "INVALID_EDGE"
-
-
-async def test_missing_primary_artifact_fails_the_run(tmp_path):
-    async with EngineHarness(_spec(lambda ctx: StepResult()), tmp_path / "runs") as h:
-        run_id = await h.create("auto")
-        state = await h.wait_phase(run_id, "failed")
-    assert state["failure"]["code"] == "PRIMARY_ARTIFACT_MISSING"

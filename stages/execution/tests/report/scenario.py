@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from logos_analysis.finding import computation_state
 from logos_contract.handoff import ConfirmationTier, LaneCandidate
 
 from logos_execution.report.bundle import build_bundle
@@ -68,14 +69,15 @@ def parts() -> dict[str, Any]:
     grades = {
         v["experiment_id"]: grade(
             v["verdict"],
+            computation_state(results.get(v["experiment_id"])),
             v.get("flags") or [],
             observational=True,
             exploratory=v["experiment_id"] not in ("H1-main", "H2-main", "H3-main"),
         )
         for v in all_verdicts
     }
-    grades["C1"] = grade("supported", [], True, True)
-    grades["C2"] = grade("inconclusive", [], True, True)
+    grades["C1"] = grade("supported", "computed once", [], True, True)
+    grades["C2"] = grade("inconclusive", "computed once", [], True, True)
     entries = [
         {"entry_id": key, "result_sha256": result_sha256(value)}
         for key, value in results.items()

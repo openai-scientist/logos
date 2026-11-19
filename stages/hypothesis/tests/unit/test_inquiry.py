@@ -1,0 +1,92 @@
+"""The rivals of each hypothesis: a closed list that the prompt and the checks share, columns and
+cards checked by code, whether the table can tell each apart decided by code, the check on the
+exploration rows logged as a scan, and the inquiry with its stakes in the hand-off, the selection
+question and the Skeptic's view."""
+
+import copy
+from types import SimpleNamespace
+from typing import Any
+
+from logos_engine.harness import Workspace
+
+from logos_hypothesis import exploration, inquiry
+from logos_hypothesis.evidence import rivals
+from logos_hypothesis.evidence.rivals import EntryAnswer, RivalAnswer, RivalsAnswer
+from logos_hypothesis.settings import HypothesisSettings
+from tests.unit.test_student_claim import SNAPSHOT, agent_claim, workspace
+
+
+def _rival(kind: str = "confounder", columns=("Age",), cards=(), statement="Age drives both."):
+    return RivalAnswer(kind=kind, statement=statement, columns=list(columns), card_ids=list(cards))
+
+
+def _unmeasured():
+    return _rival("confounder", (), (), "A cause of both that no column measures.")
+
+
+def _entry_of(*found: RivalAnswer, hid: str = "H1") -> EntryAnswer:
+    return EntryAnswer(hypothesis_id=hid, rivals=list(found))
+
+
+SPLIT_SNAPSHOT = {
+    **SNAPSHOT,
+    "sources": [{"role": "primary", "sha256": "a" * 64, "filename": "t.csv"}],
+    "split": {
+        "fractions": {"exploration": 0.3, "confirmation": 0.55, "reserve": 0.15},
+        "parts": {"exploration": 300, "confirmation": 800, "reserve": 150},
+    },
+}
+
+
+def _ws(snapshot=SPLIT_SNAPSHOT) -> Workspace:
+    ws = workspace(copy.deepcopy(snapshot))
+    agent_claim(ws)
+    return ws
+
+
+class _Ctx:
+    settings = HypothesisSettings()
+    run_id = "run-1"
+
+
+def _answers(monkeypatch, *outputs: RivalsAnswer | None) -> list[dict[str, Any]]:
+    """The answers of the model call, in turn; returns the tasks it was given."""
+    tasks: list[dict[str, Any]] = []
+    queue = list(outputs)
+
+    def call(ctx, name, **kwargs):
+        tasks.append(kwargs)
+        output = queue.pop(0)
+        return SimpleNamespace(output=output, reason="" if output else "no valid answer")
+
+    monkeypatch.setattr(inquiry, "run_call_blocking", call)
+    return tasks
+
+
+def _record(ws: Workspace) -> list[str]:
+    return inquiry.write_rivals(_Ctx(), ws)
+
+
+GOOD = RivalsAnswer(
+    entries=[
+        _entry_of(
+            _rival("confounder", ("Age",), ("c1",), "Older staff sit in larger firms."),
+            _rival("reverse_order", ("OrgSize", "JobSat")),
+            _unmeasured(),
+        )
+    ]
+)
+
+
+def test_a_check_that_gave_no_answer_is_not_shown_as_checked(monkeypatch):
+    ws = _ws()
+    _answers(monkeypatch, GOOD)
+    monkeypatch.setattr(
+        exploration, "_answer", lambda *_: {"exposure_scan": {"reason": "too few rows"}}
+    )
+    _record(ws)
+    confounder = ws.get(rivals.RIVALS)["H1"]["rivals"][0]
+    assert confounder["scan_id"] == "scan-1"  # the check is logged all the same
+    assert rivals.line(ws.get(rivals.RIVALS)["H1"]).startswith(
+        " Rivals: confounder (Age; the table could tell it apart, not checked on it yet)"
+    )

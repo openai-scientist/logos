@@ -26,9 +26,15 @@ from logos_engine.harness.spec import WORK
 from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
+from logos_tables.tiers import (
+    MAX_BEFORE_UNSEAL,
+    REFUSED_BEFORE_UNSEAL,
+    refused_before_unseal,
+    tier_of,
+)
 
 from logos_dataset import local, progress
-from logos_dataset.workspace import sources_of
+from logos_dataset.workspace import columns_of, declared_outcomes, question_rows, sources_of
 
 _KEPT = 4  # frames held in memory at once
 _lock = threading.Lock()
@@ -125,16 +131,63 @@ def answered(
     for a caller that can go on without it."""
     source = next(s for s in sources_of(ws) if s["id"] == source_id)
     limit = ctx.settings.max_unpacked_bytes
-    request = TableAsk(
-        filename=source["filename"], max_unpacked_bytes=limit, recipe=recipe, calls=calls
-    )
-    with progress.reporting(ctx, calls[0].op if calls else ""):
-        if source["location"] == "local":
-            return local.table(ctx, request)
-        # the answers a model may see pass the firewall of the runner; one that breaks a rule is
-        # withheld
-        kept = kept_words(recipe.steps) if recipe is not None else None
-        return answer_screened(read_table(ctx, source_id, kept), request)
+    # a call that reads an outcome with another column outside the exploration rows is refused
+    # before the table is read, for every outcome of the question; the gate of the computation
+    # refuses it again for the first
+    refused = refused_calls(ws, calls)
+    asked = [c for c, no in zip(calls, refused, strict=True) if not no]
+    answers: list[dict[str, Any]] = []
+    if asked:
+        outcomes, exposure = roles_of_question(ws)
+        request = TableAsk(
+            filename=source["filename"],
+            max_unpacked_bytes=limit,
+            recipe=recipe,
+            calls=asked,
+            outcome=outcomes[0] if outcomes else None,
+            exposure=exposure,
+        )
+        with progress.reporting(ctx, asked[0].op):
+            if source["location"] == "local":
+                answers = local.table(ctx, request)
+            else:
+                # the answers a model may see pass the firewall of the runner; one that breaks a
+                # rule is withheld
+                kept = kept_words(recipe.steps) if recipe is not None else None
+                answers = answer_screened(read_table(ctx, source_id, kept), request)
+    found = iter(answers)
+    return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(found) for no in refused]
+
+
+def roles_of_question(ws: Workspace) -> tuple[list[str], str | None]:
+    """The outcomes the question map names and the table has, and its first exposure: the roles
+    every table job declares, so the gate that keeps an outcome unread before unseal decides. Before
+    the question names an outcome there is none, and nothing is refused."""
+    present = set(columns_of(ws))
+    exposures = [
+        r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r["column"] in present
+    ]
+    return declared_outcomes(ws), (exposures[0] if exposures else None)
+
+
+def reads_outcome(ws: Workspace, call: TableCall) -> bool:
+    """Whether ``call`` reads an outcome of the question with another column, as the gate that
+    keeps an outcome unread before unseal counts it (``logos_tables.tiers``)."""
+    outcomes, exposure = roles_of_question(ws)
+    return any(tier_of(call, outcome, exposure) > MAX_BEFORE_UNSEAL for outcome in outcomes)
+
+
+def refused_calls(ws: Workspace, calls: list[TableCall]) -> list[bool]:
+    """For each of ``calls``, whether the gate refuses it for an outcome of the question: it reads
+    the outcome with another column, and not on the exploration rows alone."""
+    refused = [False] * len(calls)
+    if not calls:
+        return refused
+    outcomes, exposure = roles_of_question(ws)
+    for outcome in outcomes:
+        ask = TableAsk(filename="", calls=calls, outcome=outcome, exposure=exposure)
+        refused = [a or b for a, b in zip(refused, refused_before_unseal(ask), strict=True)]
+    return refused
 
 
 def is_withheld(answer: dict[str, Any]) -> bool:

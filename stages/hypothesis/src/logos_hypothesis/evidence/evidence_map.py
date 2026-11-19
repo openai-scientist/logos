@@ -6,17 +6,19 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import CERTAINTY
 from logos_contract.handoff import ContributionType
 from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.appraisal import check_appraisal
 from logos_hypothesis.evidence.cards import check_cards
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -24,6 +26,7 @@ from .models import (
     DESIGN_ORDER,
     Appraisal,
     Card,
+    ColumnPair,
     Concept,
     Design,
     Effect,
@@ -31,6 +34,7 @@ from .models import (
     GapType,
     MapCell,
     Protocol,
+    direction_std,
 )
 
 BUILD_MAP = ActionType(name="hypothesis.build_map", group=ActionGroup.read_compute)
@@ -41,9 +45,52 @@ _CROSS_SECTIONAL_RANK = DESIGN_ORDER.index(Design.cross_sectional)
 # -- the map --------------------------------------------------------------------------------------
 
 
-def _card_direction(effects: list[Effect]) -> str:
-    directions = {e.direction for e in effects}
+def _card_direction(effects: list[Effect]) -> str | None:
+    """The direction of a card on the good side of the outcome; None when every effect is
+    descriptive."""
+    directions = {d for d in map(direction_std, effects) if d is not None}
+    if not directions:
+        return None
     return directions.pop() if len(directions) == 1 else "mixed"
+
+
+def _column_directions(cards: list[Card], exposure: str, outcome: str) -> dict[str, dict[str, int]]:
+    """For each exposure column the effects of the cell name, the cards by direction. An effect
+    that names no column belongs to no column, so it cannot oppose one."""
+    by_column: dict[str, dict[str, int]] = {}
+    for card in cards:
+        effects = [e for e in card.effects if (e.exposure, e.outcome) == (exposure, outcome)]
+        for column in sorted({e.exposure_column for e in effects if e.exposure_column}):
+            direction = _card_direction([e for e in effects if e.exposure_column == column])
+            if direction is not None:
+                counts = by_column.setdefault(column, {})
+                counts[direction] = counts.get(direction, 0) + 1
+    return by_column
+
+
+def _card_side(cards: list[Card], exposure: str, outcome: str) -> str | None:
+    """The side the cell's effects call good for the outcome: ``down`` or ``up`` when more effects
+    say so than the other, else None."""
+    goods = Counter(
+        e.outcome_good
+        for card in cards
+        for e in card.effects
+        if (e.exposure, e.outcome) == (exposure, outcome)
+    )
+    if goods["down"] > goods["up"]:
+        return "down"
+    return "up" if goods["up"] > goods["down"] else None
+
+
+def _read_sides(
+    cards: list[Card], exposure: str, outcome: str, proposed: str | None
+) -> tuple[bool, bool]:
+    """``(falling_is_good, direction_unclear)`` of a cell. The cards' side is used when no side was
+    proposed for the outcome or the proposal agrees; when they differ the cell is not flipped and is
+    marked unclear. A proposal alone, with no card side to meet it, changes nothing."""
+    side = _card_side(cards, exposure, outcome)
+    differs = proposed is not None and side is not None and proposed != side
+    return side == "down", differs
 
 
 def _testable(
@@ -55,24 +102,18 @@ def _testable(
     outcome_columns = next(c.columns for c in protocol.outcomes if c.key == outcome)
     if not exposure_columns or not outcome_columns:
         return False
+    # a pair the dataset stage can only describe stays testable: its claim is held at a
+    # description, by the risk written on its hypothesis and by the ceiling the next stages read
     known = {row.get("column") for row in snapshot.get("dictionary", [])}
-    gap_columns = {
-        column
-        for question in snapshot.get("question_map", [])
-        for need in question.get("requirements", [])
-        if need.get("coverage") == "gap"
-        for column in need.get("columns", [])
-    }
-    needed = {*exposure_columns, *outcome_columns}
-    return needed <= known and not (needed & gap_columns)
+    return {*exposure_columns, *outcome_columns} <= known
 
 
 def _conflicting(directions: dict[str, int], minority_share: float) -> bool:
-    """Both directions occur and the less common one is at least ``minority_share`` of the
-    cards of the cell."""
-    cards = sum(directions.values())
-    minority = min(directions.get("positive", 0), directions.get("negative", 0))
-    return minority > 0 and minority / cards >= minority_share
+    """On one exposure column both directions occur and the less common one is at least
+    ``minority_share`` of the cards that point one way or the other."""
+    positive, negative = directions.get("positive", 0), directions.get("negative", 0)
+    minority = min(positive, negative)
+    return minority > 0 and minority / (positive + negative) >= minority_share
 
 
 #: Words of a measure that say the exposure was cut into groups, so the number gives no size or
@@ -97,7 +138,7 @@ def _has_magnitude(cards: list[Card], exposure: str, outcome: str) -> bool:
 def _gaps(
     cards: list[Card],
     appraisals: list[Appraisal],
-    directions: dict[str, int],
+    by_column: dict[str, dict[str, int]],
     minority_share: float,
     unplaced: bool,
     pair: tuple[str, str],
@@ -106,7 +147,7 @@ def _gaps(
         # A card with no effect may belong to this cell, so the cell is empty only without one.
         return [] if unplaced else [GapType.no_studies]
     gaps: list[GapType] = []
-    if _conflicting(directions, minority_share):
+    if any(_conflicting(counts, minority_share) for counts in by_column.values()):
         gaps.append(GapType.conflicting)
     if all(DESIGN_ORDER.index(a.design) >= _CROSS_SECTIONAL_RANK for a in appraisals):
         gaps.append(GapType.only_cross_sectional)
@@ -114,8 +155,6 @@ def _gaps(
         gaps.append(GapType.not_in_this_population)
     if appraisals and all(a.risk_of_bias == "high" for a in appraisals):
         gaps.append(GapType.high_risk_of_bias)
-    if all(c.scope == "abstract" for c in cards):
-        gaps.append(GapType.abstract_only)
     if not _has_magnitude(cards, *pair):
         gaps.append(GapType.magnitude_shape)
     return gaps
@@ -130,17 +169,18 @@ MIN_STUDIES_FOR_PRECISION = 3
 DOWNGRADE_SHARE = 0.5
 
 
-def certainty_floor(
+def certainty_ceiling(
     strongest: Design | None,
     appraisals: list[Appraisal],
     gaps: list[GapType],
     study_count: int,
     mismatch_share: float | None,
+    abstracts_only: bool,
 ) -> tuple[str | None, list[str]]:
     """The certainty a cell's evidence cannot rise above, and the downgrades that set it. The
     start is high for a randomized trial and low for every other design; each of risk of bias,
-    inconsistency, indirectness and imprecision lowers it by one, down to very low. A cell with no
-    study has none."""
+    opposite directions, indirectness, imprecision and a reading of abstracts alone lowers it by
+    one, down to very low. A cell with no study has none."""
     if strongest is None or study_count == 0:
         return None, []
     level = _LEVELS.index("high" if strongest is Design.rct else "low")
@@ -149,13 +189,15 @@ def certainty_floor(
     if appraisals and high / len(appraisals) >= DOWNGRADE_SHARE:
         reasons.append(f"risk of bias: {high} of {len(appraisals)} cards high risk")
     if GapType.conflicting in gaps:
-        reasons.append("inconsistency: the cards disagree on the direction")
+        reasons.append("opposite directions: the cards of one exposure column disagree")
     if mismatch_share is not None and mismatch_share >= DOWNGRADE_SHARE:
         reasons.append("indirectness: most cards study another population")
     if study_count < MIN_STUDIES_FOR_PRECISION:
         reasons.append(
             f"imprecision: {study_count} studies, fewer than {MIN_STUDIES_FOR_PRECISION}"
         )
+    if abstracts_only:
+        reasons.append("abstracts only: no card of the cell was read from a full text")
     return _LEVELS[max(0, level - len(reasons))], reasons
 
 
@@ -171,13 +213,14 @@ MIN_SOURCES_FOR_GAP = 2
 
 def _search_of_cell(
     search_log: list[dict[str, Any]] | None, exposure: Concept, outcome: Concept
-) -> tuple[int | None, bool | None]:
+) -> tuple[int | None, bool | None, set[str] | None]:
     """How many sources returned hits, without an error, for a search string that names the cell,
-    and whether any of those pages was full (hits at the limit, so more papers exist than the page
-    shows). A source with zero hits did not show the cell has literature, so it does not count.
-    Both are None when no search log was given."""
+    whether any of those pages was full (hits at the limit, so more papers exist than the page
+    shows), and the ids of the records those pages returned. A source with zero hits did not show
+    the cell has literature, so it does not count. All are None when no search log was given; the
+    ids are None when the log records none."""
     if search_log is None:
-        return None, None
+        return None, None, None
     entries = [
         e
         for e in search_log
@@ -187,7 +230,98 @@ def _search_of_cell(
         and names_cell(e["query"], exposure, outcome)
     ]
     capped = any(e["hits"] >= e.get("limit", e["hits"] + 1) for e in entries)
-    return len({e["source"] for e in entries}), capped
+    returned = (
+        {i for e in entries for i in e.get("record_ids") or []}
+        if any("record_ids" in e for e in search_log)
+        else None
+    )
+    return len({e["source"] for e in entries}), capped, returned
+
+
+def _may_belong(
+    unplaced: list[Card],
+    search_log: list[dict[str, Any]] | None,
+    exposure: Concept,
+    outcome: Concept,
+) -> bool:
+    """Whether a card with no effect may belong to the cell: its record came back for a search
+    string that names the cell. A log that records no ids cannot say, so any such card may."""
+    if search_log is None or not any(e.get("record_ids") for e in search_log):
+        return bool(unplaced)
+    found = {
+        record_id
+        for e in search_log
+        if e.get("query") and names_cell(e["query"], exposure, outcome)
+        for record_id in e.get("record_ids") or []
+    }
+    return any(c.record_id in found for c in unplaced)
+
+
+def _column_pairs(
+    exposure: Concept,
+    outcome: Concept,
+    members: list[Card],
+    appraisal_of: dict[str, Appraisal],
+    minority_share: float,
+    unplaced: bool,
+) -> list[ColumnPair]:
+    """The column pairs of a cell, each with the cards whose effects name its exposure column. A
+    card of the cell that names no column may be about any pair, so no pair is called empty beside
+    one."""
+    keys = (exposure.key, outcome.key)
+    effects = [(c, e) for c in members for e in c.effects if (e.exposure, e.outcome) == keys]
+    unnamed = any(e.exposure_column is None for _, e in effects)
+    pairs: list[ColumnPair] = []
+    for column in exposure.columns:
+        cards = [
+            m for m in members if any(c is m and e.exposure_column == column for c, e in effects)
+        ]
+        counts = _column_directions(cards, *keys).get(column, {})
+        gaps = _gaps(
+            cards,
+            [appraisal_of[c.card_id] for c in cards if c.card_id in appraisal_of],
+            {column: counts},
+            minority_share,
+            unplaced or unnamed,
+            keys,
+        )
+        pairs += [
+            ColumnPair(
+                exposure_column=column,
+                outcome_column=target,
+                card_ids=[c.card_id for c in cards],
+                study_count=len(cards),
+                directions=counts,
+                gaps=gaps,
+            )
+            for target in outcome.columns
+        ]
+    return pairs
+
+
+def pair_view(cell: MapCell, pair: ColumnPair) -> MapCell:
+    """The cell as one of its column pairs sees it: the cards and gaps of the pair, the search of
+    the cell, since a search is run for concepts."""
+    return cell.model_copy(
+        update={
+            "card_ids": pair.card_ids,
+            "study_count": pair.study_count,
+            "directions": pair.directions,
+            "gaps": pair.gaps,
+            "pairs": [],
+        }
+    )
+
+
+def cell_for_columns(cell: MapCell, variables: dict[str, list[str]] | None) -> MapCell:
+    """The view of the first column pair a hypothesis reads, or the cell when it reads none."""
+    wanted = variables or {}
+    for pair in cell.pairs:
+        if pair.exposure_column in wanted.get("exposure", []) and (
+            pair.outcome_column in wanted.get("outcome", [])
+        ):
+            return pair_view(cell, pair)
+    return cell
 
 
 def build_map(
@@ -197,9 +331,14 @@ def build_map(
     snapshot: dict | None,
     conflict_minority_share: float = HypothesisSettings().conflict_minority_share,
     search_log: list[dict[str, Any]] | None = None,
+    outcome_sides: Mapping[str, str] | None = None,
+    screened: set[str] | None = None,
 ) -> EvidenceMap:
+    """``screened`` holds the ids of the records that have a screening; with a search log that
+    records ids, each cell counts the records its search returned that were never screened."""
     appraisal_of = {a.card_id: a for a in appraisals}
-    unplaced = sorted(c.card_id for c in cards if not c.effects)
+    no_effect = [c for c in cards if not c.effects]
+    unplaced = sorted(c.card_id for c in no_effect)
     cells: list[MapCell] = []
     for exposure in protocol.exposures:
         for outcome in protocol.outcomes:
@@ -224,22 +363,32 @@ def build_map(
                     if e.exposure == exposure.key and e.outcome == outcome.key
                 ]
                 direction = _card_direction(effects)
-                directions[direction] = directions.get(direction, 0) + 1
+                if direction is not None:
+                    directions[direction] = directions.get(direction, 0) + 1
             strongest = min(
                 (a.design for a in cell_appraisals), key=DESIGN_ORDER.index, default=None
             )
             searched = _search_of_cell(search_log, exposure, outcome)
+            may_belong = _may_belong(no_effect, search_log, exposure, outcome)
             gaps = _gaps(
                 members,
                 cell_appraisals,
-                directions,
+                _column_directions(members, exposure.key, outcome.key),
                 conflict_minority_share,
-                bool(unplaced),
+                may_belong,
                 (exposure.key, outcome.key),
             )
+            falling, unclear = _read_sides(
+                members, exposure.key, outcome.key, (outcome_sides or {}).get(outcome.key)
+            )
             mismatch = _mismatch_share(cell_appraisals)
-            certainty, reasons = certainty_floor(
-                strongest, cell_appraisals, gaps, len(members), mismatch
+            certainty, reasons = certainty_ceiling(
+                strongest,
+                cell_appraisals,
+                gaps,
+                len(members),
+                mismatch,
+                all(c.scope == "abstract" for c in members),
             )
             cells.append(
                 MapCell(
@@ -248,15 +397,30 @@ def build_map(
                     card_ids=[c.card_id for c in members],
                     study_count=len(members),
                     directions=directions,
+                    falling_is_good=falling,
+                    direction_unclear=unclear,
                     strongest_design=strongest,
                     risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
                     population_mismatch_share=mismatch,
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
                     sources_answered=searched[0],
                     search_capped=searched[1],
+                    unscreened=(
+                        len(searched[2] - screened)
+                        if searched[2] is not None and screened is not None
+                        else None
+                    ),
                     gaps=gaps,
                     certainty=certainty,
                     certainty_reasons=reasons,
+                    pairs=_column_pairs(
+                        exposure,
+                        outcome,
+                        members,
+                        appraisal_of,
+                        conflict_minority_share,
+                        may_belong,
+                    ),
                 )
             )
     return EvidenceMap(
@@ -268,15 +432,57 @@ def build_map(
     )
 
 
+#: The four reasons a gap can stay open, after the framework of Robinson, Saldanha and McKoy
+#: (2011), in the words the researcher reads.
+GAP_REASON_WORDS = {
+    "insufficient": "too little or too imprecise information",
+    "biased": "the information is at risk of bias",
+    "inconsistent": "the results disagree, or whether they agree is not known",
+    "not_right": "the information is not about this population",
+}
+
+
+def not_read(cell: MapCell) -> str:
+    """Why the search did not read the literature of a cell with no study, in plain words; empty
+    when it did (a true gap). Each reason is a fact of the cell, never a threshold of taste."""
+    if GapType.no_studies not in cell.gaps:
+        return "a card with no placed effect may belong here"
+    answered = cell.sources_answered
+    if answered is not None and answered < MIN_SOURCES_FOR_GAP:
+        return f"{answered} source returned records for it, and a gap needs two"
+    if cell.unscreened:
+        return f"the search returned {cell.unscreened} records for it that were never screened"
+    if cell.search_capped:
+        return "a page of its search was full, so records beyond the page were never seen"
+    return ""
+
+
+def gap_reasons(cell: MapCell) -> list[str]:
+    """Why a cell or column pair stays open. Every reason is read from the gaps code set."""
+    gaps = set(cell.gaps)
+    reasons: list[str] = []
+    if gaps & {GapType.no_studies, GapType.magnitude_shape} or (
+        cell.study_count < MIN_STUDIES_FOR_PRECISION
+    ):
+        reasons.append("insufficient")
+    if gaps & {GapType.high_risk_of_bias, GapType.only_cross_sectional}:
+        reasons.append("biased")
+    if GapType.conflicting in gaps or cell.study_count == 1:
+        reasons.append("inconsistent")
+    if GapType.not_in_this_population in gaps:
+        reasons.append("not_right")
+    return reasons
+
+
 def contribution_type(cell: MapCell) -> ContributionType:
+    """What a study on this cell or column pair would add. True gap: no study, at least two
+    sources answered the search, no page of theirs was full, and every record they returned was
+    screened. Search limited: no study, but the search did not read the cell's literature - a card
+    may belong here, too few sources answered, a full page left records unseen, or records it
+    returned were never screened. A study is only absent from what the search read."""
     gaps = set(cell.gaps)
     if GapType.no_studies in gaps or cell.study_count == 0:
-        # Without a no_studies gap, a card with no effect might belong to the cell, so nobody can
-        # say it is empty. A thin or full search shows no gap either.
-        unplaced = GapType.no_studies not in gaps
-        answered = cell.sources_answered
-        thin = answered is not None and answered < MIN_SOURCES_FOR_GAP
-        if unplaced or thin or cell.search_capped:
+        if not_read(cell):
             return ContributionType.search_limited
         return ContributionType.true_gap
     if GapType.conflicting in gaps:
@@ -289,12 +495,12 @@ def contribution_type(cell: MapCell) -> ContributionType:
 
 
 def cell_sentence(cell: MapCell) -> str:
-    """The certainty floor and the risk-of-bias count of a cell in plain words for the researcher
+    """The certainty ceiling and the risk-of-bias count of a cell in plain words for the researcher
     who approves a selection."""
     if cell.certainty is None:
         return "no study in the cell"
     appraised = sum(cell.risk_of_bias.values())
-    text = f"certainty floor {cell.certainty.replace('_', ' ')}"
+    text = f"certainty at most {cell.certainty.replace('_', ' ')}"
     if cell.certainty_reasons:
         text += f" ({'; '.join(cell.certainty_reasons)})"
     return f"{text}; {cell.risk_of_bias.get('high', 0)} of {appraised} appraised cards high risk"
@@ -349,6 +555,7 @@ def prior_effect_range(
     exposure: str,
     outcome: str,
     supported: set[tuple[str, int]] | None = None,
+    exposure_columns: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
     when no cited card reports a number for the pair in a measure that can be compared. Effects
@@ -356,7 +563,8 @@ def prior_effect_range(
     cards use (the first by name on a tie); an effect whose measure is not in the allow-list adds
     no number. Every number is one a card quotes; none comes from model text. With ``supported``
     (the card id and 1-based number of each effect whose quote supports the claim), only those
-    effects count."""
+    effects count. With ``exposure_columns``, an effect that names another column is left out; one
+    that names no column may be about any of them, so it stays."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
@@ -364,6 +572,9 @@ def prior_effect_range(
         for number, effect in enumerate(card.get("effects") or [], start=1):
             pair = (effect["exposure"], effect["outcome"]) == (exposure, outcome)
             if supported is not None and (card["card_id"], number) not in supported:
+                continue
+            named = effect.get("exposure_column")
+            if exposure_columns is not None and named is not None and named not in exposure_columns:
                 continue
             if pair and effect.get("value") is not None:
                 measure = measure_family(effect["measure"])
@@ -403,28 +614,57 @@ _PLANNED: dict[str, tuple[str, ...]] = {
 }
 
 
+def _planned_on_good_side(prediction: str | None, falling_is_good: bool) -> tuple[str, ...] | None:
+    """The card directions a prediction on the outcome column counts as planned. Cards read on the
+    good side of the outcome, so where a fall is good a rise of the column is the bad side. None
+    when the prediction is not one of the four."""
+    planned = _PLANNED.get(prediction or "")
+    if planned is not None and falling_is_good:
+        flip = {"positive": "negative", "negative": "positive"}
+        return tuple(flip.get(d, d) for d in planned)
+    return planned
+
+
+def prediction_is_shared(cell: MapCell, prediction: str | None) -> bool:
+    """Whether at least half of the cell's cards with a clear direction point the way a prediction
+    on the outcome column says. A prediction that is not one of the four says nothing, so nothing
+    opposes it."""
+    planned = _planned_on_good_side(prediction, cell.falling_is_good)
+    if planned is None:
+        return True
+    clear = sum(cell.directions.get(d, 0) for d in ("positive", "negative", "null"))
+    return clear > 0 and 2 * sum(cell.directions.get(d, 0) for d in planned) >= clear
+
+
 def literature_summary(
-    cards: list[dict[str, Any]], exposure: str, outcome: str, prediction: str | None
+    cards: list[dict[str, Any]],
+    exposure: str,
+    outcome: str,
+    prediction: str | None,
+    falling_is_good: bool = False,
 ) -> dict[str, Any]:
-    """The direction of every card of the cell, counted by code (vote counting by direction of
-    effect, with no regard to significance). A card whose effects for the pair disagree is
-    "unclear". The share in the planned direction is over every card of the cell, unclear ones
-    included, with its Wilson interval; both are None when the prediction is not one of the four.
+    """The direction of each given card that reports the pair, read on the good side of the
+    outcome and counted by code (vote counting by direction of effect, with no regard to
+    significance). A card whose effects for the pair disagree is "unclear"; a card with only
+    descriptive results relates nothing and is not counted. The share in the planned direction is
+    over those cards, unclear ones included, with its Wilson interval; both are None when the
+    prediction is not one of the four. ``falling_is_good`` is the reading of the hypothesis's cell.
     Size figures are those of ``prior_effect_range`` and are not repeated here."""
     counts = {"positive": 0, "negative": 0, "null": 0, UNCLEAR: 0}
     members: list[str] = []
     for card in sorted(cards, key=lambda c: c["card_id"]):
-        found = {
-            e["direction"]
-            for e in card.get("effects") or []
-            if (e["exposure"], e["outcome"]) == (exposure, outcome)
-        }
-        if not found:
+        direction = _card_direction(
+            [
+                Effect.model_validate(e)
+                for e in card.get("effects") or []
+                if (e["exposure"], e["outcome"]) == (exposure, outcome)
+            ]
+        )
+        if direction is None:
             continue
         members.append(card["card_id"])
-        direction = found.pop() if len(found) == 1 else UNCLEAR
         counts[direction if direction in counts else UNCLEAR] += 1
-    planned = _PLANNED.get(prediction or "")
+    planned = _planned_on_good_side(prediction, falling_is_good)
     share = interval = None
     if planned and members:
         agreeing = sum(counts[d] for d in planned)
@@ -443,6 +683,39 @@ def literature_summary(
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
+def placed_effects(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None = None,
+) -> list[Card]:
+    """``cards`` without the effects whose quote the support check judged ``no`` and without the
+    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
+    result about another construct than the concept, places no study in a cell. The card keeps
+    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
+    effect stay."""
+    refuted = {
+        (s["card_id"], e["effect"])
+        for s in support or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "no"
+    } | {
+        (s["card_id"], e["effect"])
+        for s in concepts or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "different"
+    }
+    return [
+        c.model_copy(
+            update={
+                "effects": [
+                    e for n, e in enumerate(c.effects, start=1) if (c.card_id, n) not in refuted
+                ]
+            }
+        )
+        for c in cards
+    ]
+
+
 def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
@@ -452,7 +725,9 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    card_models = [Card.model_validate(c) for c in cards]
+    card_models = placed_effects(
+        [Card.model_validate(c) for c in cards], ws.get("quote_support"), ws.get(CONCEPT_MATCH)
+    )
     # A check sees no settings, so the build stores the share it used.
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share
@@ -464,15 +739,61 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         ws.get("snapshot"),
         share,
         ws.get("search_log"),
+        ws.get("outcome_sides"),
+        {s["record_id"] for s in ws.get("screening") or []},
     )
 
 
-class _NoArgs(BaseModel):
-    pass
+class OutcomeSide(BaseModel):
+    outcome: str  # a key of an outcome concept of the protocol
+    #: Which way of the outcome column is good for those studied.
+    good: Literal["up", "down", "neither"]
 
 
-def _build_map_tool(ctx: Any, args: _NoArgs) -> dict[str, Any]:
+class BuildMapArgs(BaseModel):
+    #: The good side of each outcome concept, written once from the dictionary meaning of the
+    #: column. It is a proposal: the cards' own side is used when they agree with it.
+    outcome_sides: list[OutcomeSide] = Field(default_factory=list)
+
+
+class _CodeBuildArgs(BuildMapArgs):
+    """The build code makes when the agent has not (or not fully) given the sides: it proposes no
+    side, so the cells read as the cards say. Only code builds this; the tool's schema is
+    ``BuildMapArgs``."""
+
+    without_sides: bool = True
+
+
+_NoArgs = _CodeBuildArgs
+
+
+def _side_problem(ws: Workspace, args: BuildMapArgs) -> str | None:
+    """A side for a concept the protocol lacks, or the first build that leaves an outcome concept
+    without a side (when no complete set is stored). Code's own build is exempt."""
+    known = {o["key"] for o in (ws.get("protocol") or {}).get("outcomes") or []}
+    if unknown := sorted({s.outcome for s in args.outcome_sides} - known):
+        return f"these are not outcome concepts of the protocol: {', '.join(unknown)}"
+    if getattr(args, "without_sides", False):
+        return None
+    given = {s.outcome for s in args.outcome_sides} | set(ws.get("outcome_sides") or {})
+    if missing := sorted(known - given):
+        return (
+            f"no side was given for these outcome concepts: {', '.join(missing)}. Call build_map "
+            "again with outcome_sides holding one entry for each outcome concept of the protocol: "
+            "up, down or neither is good for those studied, read from the meaning of the column."
+        )
+    return None
+
+
+def _build_map_tool(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if problem := _side_problem(ws, args):
+        return {"error": problem}
+    if args.outcome_sides:
+        # A later call adds to or changes the stored sides; it never drops the others.
+        sides = dict(ws.get("outcome_sides") or {})
+        sides.update({s.outcome: s.good for s in args.outcome_sides})
+        ws.put("outcome_sides", sides, Actor.agent)
     ws.put(
         "map_rules",
         {"conflict_minority_share": ctx.settings.conflict_minority_share},
@@ -508,8 +829,9 @@ def map_tools() -> list[HarnessTool]:
                 "build_map",
                 "Build the evidence map from the protocol, cards and appraisals. Counts, gaps, "
                 "risk-of-bias counts and population mismatch come from code; call it again after "
-                "the cards change.",
-                _NoArgs,
+                "the cards change. Give outcome_sides once: for each outcome concept, whether up, "
+                "down or neither is good for those studied; the sides stay proposals.",
+                BuildMapArgs,
                 _build_map_tool,
             ),
             BUILD_MAP.name,
@@ -517,12 +839,12 @@ def map_tools() -> list[HarnessTool]:
     ]
 
 
-def build_map_call(ws: Workspace) -> tuple[str, _NoArgs] | None:
+def build_map_call(ws: Workspace) -> tuple[str, BuildMapArgs] | None:
     """The build of the map, when the cards and the appraisals are final and the stored map is
     missing or differs from them."""
     if not (check_cards(ws).ok and check_appraisal(ws).ok):
         return None
-    return None if check_map(ws).ok else ("build_map", _NoArgs())
+    return None if check_map(ws).ok else ("build_map", _CodeBuildArgs())
 
 
 def check_map(ws: Workspace) -> CheckResult:

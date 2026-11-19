@@ -17,10 +17,13 @@ from logos_engine.harness import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame_quotes, nonce_for
+from logos_hypothesis.names import ENGINE_KEY
 
 from .models import Appraisal, Card, Design, Protocol
 
 APPRAISE = ActionType(name="hypothesis.appraise", group=ActionGroup.content_judgment)
+#: The activity event of the appraisal's progress: one each time a batch of cards ends.
+APPRAISE_PROGRESS = f"{ENGINE_KEY}.appraise_progress"
 
 _SHOWN = 6
 
@@ -115,12 +118,20 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             task=task,
             finish=Finish(AppraisalBatch, check),
         )
+        ended = start + len(ids)
+        ctx.emit(
+            APPRAISE_PROGRESS,
+            {"done": ended, "total": len(wanted)},
+            summary=f"appraisal: {ended} of {len(wanted)} cards",
+        )
         if result.output is None:
             failed.append({"card_ids": ids, "reason": result.reason})
             continue
         done.update({a.card_id: a for a in result.output.appraisals})
         appraised += ids
-    if appraised:
+    # The appraisal of a card that is gone (its record left the review) goes with the card.
+    stale = any(i not in cards for i in done)
+    if appraised or stale or (ws.get("appraisals") is None and not wanted):
         ordered = [done[i] for i in cards if i in done]
         ws.put("appraisals", [a.model_dump(mode="json") for a in ordered], Actor.agent)
     return {"appraised": appraised, "failed": failed}
@@ -138,10 +149,13 @@ def appraisal_tools() -> list[HarnessTool]:
 
 
 def appraise_call(ws: Workspace) -> tuple[str, AppraiseArgs] | None:
-    """The appraisal of every card that has none: the call the tool makes with no card ids."""
+    """The appraisal of every card that has none, and the removal of the appraisal of a card that
+    is gone: the call the tool makes with no card ids. Cards stored empty get an empty appraisal."""
+    if ws.get("cards") == [] and ws.get("appraisals") is None:
+        return ("appraise", AppraiseArgs())
     done = {a["card_id"] for a in ws.get("appraisals") or []}
-    missing = any(c["card_id"] not in done for c in ws.get("cards") or [])
-    return ("appraise", AppraiseArgs()) if missing else None
+    cards = {c["card_id"] for c in ws.get("cards") or []}
+    return ("appraise", AppraiseArgs()) if cards ^ done else None
 
 
 def check_appraisal(ws: Workspace) -> CheckResult:

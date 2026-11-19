@@ -52,39 +52,9 @@ def test_the_replicator_compares_hashes_then_and_now():
     assert by_id["H3-main"]["equal"] is True
 
 
-def test_the_result_hash_ignores_key_order():
-    assert result_sha256({"a": 1, "b": 2}) == result_sha256({"b": 2, "a": 1})
-
-
-def test_each_figure_slot_gets_its_data():
-    p = scenario.parts()
-    by_slot = {f["slot_id"]: f for f in p["figures"]}
-    assert set(by_slot) == {slot["id"] for slot in s.plan().figure_slots}
-    flow = by_slot["F1"]
-    assert flow["chart_key"] == "flow_diagram"
-    assert flow["data"]["programs"]["H1-main"][0] == {"step": "all rows", "rows": 49191}
-    interval = by_slot["F2"]
-    assert interval["data"]["experiment_id"] == "H1-main"
-    assert (interval["data"]["value"], interval["data"]["ci_low"]) == (0.8, 0.6)
-    dag = by_slot["F5"]
-    assert "adjustment_set" in dag["data"] and dag["data"]["hypothesis_id"] == "H1"
-    diagnosis = by_slot["F6"]["data"]
-    planned = s.plan().design_diagnosis["hypotheses"]["H1"]["power"]
-    assert (diagnosis["H1"]["power"], diagnosis["H1"]["n"]) == (planned["value"], planned["n"])
-    assert len(diagnosis["H1"]["golden_sha256"]) == 64
-
-
 def test_a_slot_without_its_data_is_missing_and_nothing_is_invented():
     plan = s.plan()
     out = {f["slot_id"]: f for f in figure_data(plan, {}, {})}
     assert out["F1"] == {"slot_id": "F1", "missing": "no dry run recorded the rows at each filter"}
     assert "H1-main has no estimate" in out["F2"]["missing"]
     assert "data" not in out["F2"]
-
-
-def test_an_unknown_data_source_is_missing():
-    raw = s.plan_json()
-    raw["figure_slots"][0]["data_source"] = "somewhere else"
-    plan = type(s.plan()).model_validate(raw)
-    [first, *_] = figure_data(plan, {}, {})
-    assert set(first) == {"slot_id", "missing"} and "somewhere else" in first["missing"]

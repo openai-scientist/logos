@@ -22,7 +22,14 @@ class FakeCtx:
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
 
-    def emit(self, activity_type: str, payload: dict[str, Any], summary: str | None = None) -> None:
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
         assert activity_type.startswith(self.engine_key + ".")
         self.emitted.append((activity_type, payload))
 
@@ -65,11 +72,6 @@ def build_pipeline(
 @pytest.fixture
 def pipeline(ctx, ws):
     return build_pipeline(ctx, ws, Preset.co_work, Presence.present)
-
-
-@pytest.fixture
-def pipeline_milestones(ctx, ws):
-    return build_pipeline(ctx, ws, Preset.milestones, Presence.present)
 
 
 @pytest.fixture

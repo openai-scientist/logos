@@ -18,7 +18,6 @@ class ExecutionSettings(BaseModel):
     sensitivity_imputations: int = Field(20, ge=2)  # imputed tables behind the sensitivity pool
     # shifts of the imputed outcome, in standard deviations of the observed outcome
     sensitivity_deltas: list[float] = [-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]
-    explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
     explore_max_failed_share: float = Field(0.2, ge=0, le=1)  # failed permuted fits that void a bar
@@ -32,3 +31,8 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
+    # blind checks the Engineer may run on the confirmation rows before the unseal; once spent, no
+    # new check runs, the findings of the checks that ran are still recorded and the unseal goes on
+    investigation_max_checks: int = Field(12, ge=0)
+    # how long a blind check of a table held on the researcher's machine may wait for its runner
+    table_job_timeout_seconds: int = Field(1800, ge=1)

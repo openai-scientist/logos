@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from logos_tables.relations import Rows
+
 Answer = dict[str, Any]
 Category = Literal["conformance", "completeness", "plausibility"]
 Severity = Literal["major", "minor"]
@@ -28,6 +30,7 @@ PLAUSIBILITY: Category = "plausibility"
 MAJOR: Severity = "major"
 MINOR: Severity = "minor"
 TOO_FEW_ROWS = "too_few_rows"
+NO_EXPLORATION_ROWS = "no_exploration_rows"  # the split leaves no row for a check to read
 NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 CHECK_FAILED = "check_failed"  # the check raised; its message may quote a cell, so it stays here
 NOT_FINITE = "not_finite"  # the number a finding rests on is not a finite number
@@ -45,6 +48,9 @@ class ScreeningArgs(BaseModel):
     numeric: list[str]  # columns the profile reads as numbers
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column: no value
     outcomes: list[str] = []  # their values are read only by a check that declares it
+    # when set, a check that reads an outcome beside other columns reads only these rows: the
+    # exploration part of the split, so the rows that confirm never shape which columns are named
+    rows: Rows | None = None
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
     # columns whose values hold several answers or free text: their values name no group of rows
     not_groups: list[str] = []

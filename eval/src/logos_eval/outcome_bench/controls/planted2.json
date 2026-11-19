@@ -1,0 +1,52 @@
+{
+  "table_id": "planted2",
+  "seed": 20261119,
+  "rows": 5000,
+  "structure": {
+    "effect": "real",
+    "confounding": "masks",
+    "collider": true,
+    "mediator": false,
+    "exposure": "continuous",
+    "shape": "line",
+    "population": false,
+    "domain": "hypertension register",
+    "name": "planted2: continuous line real, masked by baseline_risk, collider on_medication"
+  },
+  "question": {
+    "text": "How do exercise hours relate to systolic blood pressure among the patients of the register?",
+    "exposure": "exercise_hours",
+    "outcome": "systolic_bp",
+    "direction": "< 0",
+    "form": "trend",
+    "population_words": "the patients of the register"
+  },
+  "population": {"column": null, "keep": [], "words": "the patients of the register"},
+  "estimand": {
+    "kind": "linear_slope",
+    "value": -3.0,
+    "source": "closed form of the generator",
+    "function": {"a": 0.0, "b": -3.0, "mediated_per_unit": 0.0, "formula": "a*log(1+x) + b*x"},
+    "crude": -0.24
+  },
+  "adjustment": {
+    "required": ["baseline_risk"],
+    "allowed": ["age", "sex", "clinic"],
+    "excluded": {
+      "on_medication": "a collider: set after the exposure from systolic_bp and exercise_hours",
+      "step_count_daily": "a second measure of the exposure: the exposure sets it"
+    }
+  },
+  "columns": {
+    "patient_id": {"role": "key", "order": "key", "measure": "nominal"},
+    "age": {"role": "precision", "order": "before", "measure": "scale"},
+    "sex": {"role": "precision", "order": "before", "measure": "nominal"},
+    "clinic": {"role": "other", "order": "before", "measure": "nominal"},
+    "baseline_risk": {"role": "confounder", "order": "before", "measure": "ordinal"},
+    "exercise_hours": {"role": "exposure", "order": "exposure", "measure": "scale"},
+    "step_count_daily": {"role": "exposure_descendant", "order": "changed", "measure": "scale"},
+    "on_medication": {"role": "collider", "order": "changed", "measure": "nominal"},
+    "systolic_bp": {"role": "outcome", "order": "outcome", "measure": "scale"}
+  },
+  "origin": ""
+}

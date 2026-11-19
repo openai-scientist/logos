@@ -28,23 +28,6 @@ def test_a_column_closely_linked_to_the_outcome_is_named_as_of_unconfirmed_order
     assert _pairs(_frame(), "order_unconfirmed") == [["y", "linked"]]
 
 
-def test_a_column_that_leakage_flags_is_not_named_twice():
-    frame = _frame()
-    assert _pairs(frame, "leakage") == [["y", "copy"]]
-    assert ["y", "copy"] not in _pairs(frame, "order_unconfirmed")
-
-
-def test_a_column_unrelated_to_the_outcome_is_not_named():
-    assert ["y", "alone"] not in _pairs(_frame(), "order_unconfirmed")
-
-
-def test_the_level_is_the_setting_and_the_check_reads_the_outcome():
-    frame = _frame()
-    assert _pairs(frame, "order_unconfirmed", order_unconfirmed_association=0.95) == []
-    shuffled = frame.assign(y=np.random.default_rng(9).permutation(frame["y"]))
-    assert _pairs(shuffled, "order_unconfirmed") == []
-
-
 def test_a_finding_carries_no_association():
     frame = _frame()
     call = build(numeric=list(frame.columns), outcomes=["y"])

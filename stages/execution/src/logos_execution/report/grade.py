@@ -1,33 +1,55 @@
-"""The evidence grade of a verdict: four points, minus one for each weakness."""
+"""The evidence grade of a verdict: the limits that bear on its claim, kept apart from the notes
+that do not, and the letter the wire carries, read from the computation and those limits by one
+mapping (``LETTERS``). No weakness costs a point and none is added to another."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.registry.core import CI_LEVEL
+
 from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import FLAGS
 
-_GRADES = {4: "A", 3: "B", 2: "C"}
-
-
-NOT_FRESH_REASON = (
-    "not fresh: earlier runs on this dataset file already saw the result of this claim"
+#: The rule id the evidence records carry for this grade.
+GRADE_RULE = "grade/7"
+#: The one mapping from the dimensions to the letter that ``EvidenceRecord.grade`` and the
+#: bundle's ``grade`` keep for the wire, read top-down: the first row whose computation state
+#: and bearing (whether any limit bears on the claim; None for either) hold.
+LETTERS: tuple[tuple[str, tuple[str, ...], bool | None], ...] = (
+    ("D", ("not computed", "differs"), None),
+    ("C", ("computed once",), None),
+    ("B", ("agreed",), True),
+    ("A", ("agreed",), False),
 )
+#: The rank of each letter, which the bundle's ``grade`` keeps under its old key ``points``.
+RANK = {"A": 4, "B": 3, "C": 2, "D": 0}
 
 
-def lose_not_fresh_point(found: Mapping[str, Any]) -> dict[str, Any]:
-    """``found`` (a grade) with one point less and the reason that earlier runs saw the claim;
-    ``found`` itself when it is grade D with no points or already carries that reason."""
-    if NOT_FRESH_REASON in found["reasons"] or found["points"] == 0:
-        return dict(found)
-    points = found["points"] - 1
-    return {
-        **found,
-        "grade": _GRADES.get(points, "D"),
-        "points": points,
-        "reasons": [*found["reasons"], NOT_FRESH_REASON],
-    }
+def letter(computation: str, bearing: bool) -> str:
+    """The letter of ``LETTERS`` for a computation state and whether a limit bears on the claim."""
+    return next(
+        found
+        for found, states, bears in LETTERS
+        if computation in states and bears in (None, bearing)
+    )
+
+
+#: The limit a computation that is not two agreeing ones states, by its state.
+_UNCONFIRMED = {
+    "not computed": "not computed: no estimate exists",
+    "differs": "the two computations differ: a separate implementation computed the estimate "
+    "again from the raw file and gave another number",
+    "computed once": "computed once: the second, independent computation did not run",
+}
+
+
+#: Said once among the notes of a grade on observational data; it bears on no claim alone.
+OBSERVATIONAL_NOTE = (
+    "observational data: the exposure was not assigned by the researcher, so a result shows an "
+    "association, not that one column causes the other"
+)
 
 
 UNCONFIRMED_LABEL_REASON = (
@@ -37,7 +59,8 @@ UNCONFIRMED_LABEL_REASON = (
 #: The same label when no fork shows a different verdict: an assumption, a note on the grade.
 UNCONFIRMED_LABEL_NOTE = (
     "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
-    "measured before the exposure; no comparison fork reaches another verdict"
+    "measured before the exposure; adding the columns of unconfirmed timing does not change "
+    "the verdict"
 )
 
 
@@ -47,6 +70,11 @@ NOT_ASSESSED = "not_assessed"
 #: The claim whose grade an identification that is fragile lowers; an unmeasured confounder does
 #: not make an association false, and a prediction has no exposure to confound.
 _IDENTIFIED_CLAIM = "causal"
+
+
+def _percent(share: float) -> str:
+    """A share as a percentage with three significant digits."""
+    return f"{100 * share:.3g}%"
 
 
 def _not_assessed(reason: str) -> dict[str, Any]:
@@ -81,21 +109,28 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
     strongest = max(bounds, key=lambda b: max(b["r2dz_x"], b["r2yz_dx"]))
     bound = max(strongest["r2dz_x"], strongest["r2yz_dx"])
     name = strongest["covariate"]
+    exposure, outcome = _percent(strongest["r2dz_x"]), _percent(strongest["r2yz_dx"])
     numbers = (
-        f"the robustness value {rv:.3g} against the partial R2 bound {bound:.3g} of {name} "
-        f"(exposure {strongest['r2dz_x']:.3g}, outcome {strongest['r2yz_dx']:.3g})"
+        f"a hidden cause would have to explain {_percent(rv)} of what the adjustment leaves of "
+        f"both the exposure and the outcome to take the estimate below significance (robustness "
+        f"value {rv:.3g}); the strongest adjusted column, {name}, explains {exposure} of the "
+        f"exposure and {outcome} of the outcome (partial R2)"
+    )
+    caveat = (
+        "this compares only with the columns the plan adjusted for; a column left out of the "
+        "adjustment may be a stronger cause"
     )
     if rv > bound:
         status = ROBUST
         reason = (
-            f"robust: an unmeasured confounder as strong as {name}, the strongest measured "
-            f"covariate, could not explain the estimate away; {numbers}"
+            f"{numbers}, so an unmeasured confounder as strong as {name} could not explain the "
+            f"estimate away; {caveat}"
         )
     else:
         status = FRAGILE
         reason = (
-            f"fragile: an unmeasured confounder as strong as {name}, the strongest measured "
-            f"covariate, could explain the estimate away; {numbers}"
+            f"{numbers}, so an unmeasured confounder as strong as {name} could explain the "
+            f"estimate away; {caveat}"
         )
     return {
         "status": status,
@@ -107,8 +142,8 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def identification_reason(found: Mapping[str, Any] | None, claim_type: str) -> str | None:
-    """The reason of the grade point that a causal claim with a fragile identification loses;
-    None for any other claim or identification."""
+    """The limit a fragile identification sets on a causal claim; None for any other claim or
+    identification."""
     if claim_type != _IDENTIFIED_CLAIM or not found or found.get("status") != FRAGILE:
         return None
     return (
@@ -125,24 +160,14 @@ def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
     if not (low < sesoi < high or low < -sesoi < high):
         return None
     return (
-        f"imprecise: the interval [{low:.3g}, {high:.3g}] crosses the margin {sesoi:.3g}, so the "
-        "data do not settle whether the difference reaches it"
-    )
-
-
-def inconsistency_reason(forks: Sequence[str]) -> str | None:
-    """The reason that comparison forks (named in ``forks``) estimate the other sign than the
-    planned set; None for no fork."""
-    if not forks:
-        return None
-    return (
-        "inconsistent: the comparison set " + ", ".join(forks) + " gives the other sign than the "
-        "planned set"
+        f"imprecise: the {CI_LEVEL:.0%} interval [{low:.3g}, {high:.3g}] crosses the margin "
+        f"{sesoi:.3g}, so the data do not settle whether the difference reaches it"
     )
 
 
 def grade(
     verdict: str,
+    computation: str,
     flags: Sequence[str],
     observational: bool,
     exploratory: bool,
@@ -152,54 +177,52 @@ def grade(
     flag_reasons: Mapping[str, str] | None = None,
     weaknesses: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The grade, its points and one reason for every point lost. A flag costs the points of its
-    row in ``FLAGS`` (``fallback_used`` and ``adjustment_dependent`` cost none); a flag the table
-    does not hold costs a point. ``flag_reasons`` gives the reason of
-    a flag in place of the standard one. Each recorded limitation (a
-    tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
-    point and its reason is the limitation's own text. Each failed requirement of an earlier stage
-    costs a point and its reason is its own line; the grade then lists them under
-    ``failed_musts``. A limit of the data that fails no requirement is a note: it costs no point
-    and the grade lists it under ``notes``. Each of ``weaknesses`` (imprecision, an unconfirmed
-    timing label whose fork reaches another verdict, a comparison fork with the other sign, a
-    fragile identification of a causal claim; the reasons come from the functions above) costs a
-    point and is its own reason. A verdict that is
-    not computed has no result to rest on and is grade D."""
+    """The grade of one verdict: its computation state (``computation_state`` of its result),
+    each limit that bears on its claim once (``bearing``, by kind, and their texts as
+    ``reasons``), the notes that bear on none, and the letter ``letter`` reads from the
+    computation and whether any limit bears. Nothing is counted: two limits weigh what one does.
+
+    A limit bears on the claim when it changes what the number can claim against what the data
+    could have given: a program that is not a main program of the plan (``exploratory``: a fork
+    or a validation); a flag whose row in ``FLAGS`` has points (``fallback_used`` and
+    ``adjustment_dependent`` have none), or one the table does not hold, with ``flag_reasons``
+    in place of the standard reason; a recorded limitation of the missing-data sensitivity
+    analysis; a failed requirement of an earlier stage (listed again under ``failed_musts``); and
+    each of ``weaknesses`` (imprecision against the margin, an unconfirmed timing label whose
+    fork reaches another verdict, a fragile identification of a causal claim). Observational data
+    is a fact of every claim of the table: it is the first note. A limit of the data that fails
+    no requirement is a note. A verdict that is not computed has no computation."""
     if verdict == "not_computed":
-        return {
-            "grade": "D",
-            "points": 0,
-            "reasons": ["not computed: there is no result to grade"],
-        }
-    points = 4
-    reasons: list[str] = []
+        computation = "not computed"
+    bearing: list[tuple[str, str]] = []
+    if computation in _UNCONFIRMED:
+        bearing.append(("computation", _UNCONFIRMED[computation]))
     if observational:
-        points -= 1
-        reasons.append("observational data: the exposure was not assigned by the researcher")
+        notes = [OBSERVATIONAL_NOTE, *notes]
     if exploratory:
-        points -= 1
-        reasons.append("exploratory: not a confirmatory test")
+        bearing.append(("role", "exploratory: not a confirmatory test"))
     for flag in flags:
         entry = FLAGS.get(flag)
         if entry is not None and entry.points == 0:
             continue
-        points -= entry.points if entry is not None else 1
         standard = entry.reason if entry is not None and entry.reason else f"flag raised: {flag}"
-        reasons.append((flag_reasons or {}).get(flag) or standard)
+        bearing.append(("flag", (flag_reasons or {}).get(flag) or standard))
     for limitation in limitations:
-        points -= 1
-        reasons.append(f"missing-data sensitivity: {limitation}")
+        bearing.append(("limitation", f"missing-data sensitivity: {limitation}"))
     for must in failed_musts:
-        points -= 1
-        reasons.append(f"required step not met ({must.kind}, {must.source}): {must.reason}")
+        bearing.append(
+            ("must", f"required step not met ({must.kind}, {must.source}): {must.reason}")
+        )
     for weakness in weaknesses:
-        points -= 1
-        reasons.append(weakness)
-    points = max(points, 0)
+        bearing.append(("weakness", weakness))
+    found = letter(computation, bool(bearing))
     result: dict[str, Any] = {
-        "grade": _GRADES.get(points, "D"),
-        "points": points,
-        "reasons": reasons,
+        "grade": found,
+        "points": RANK[found],
+        "rule": GRADE_RULE,
+        "computation": computation,
+        "reasons": [text for _, text in bearing],
+        "bearing": [{"kind": kind, "text": text} for kind, text in bearing],
     }
     if notes:
         result["notes"] = list(notes)

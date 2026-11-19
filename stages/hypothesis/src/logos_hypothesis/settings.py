@@ -32,12 +32,28 @@ class HypothesisSettings(BaseModel):
     openalex_email: str = ""
 
     # -- rapid review
+    #: How deep the literature review goes. ``brief`` answers what the design needs of each pair
+    #: of the question: one search round whose strings also ask for the confounding, the mechanism
+    #: and the size of the effect, one screener, then a brief whose claims each rest on a card.
+    #: ``systematic`` is the full rapid review: two screeners with their agreement, the stopping
+    #: rule over up to ``max_search_rounds`` rounds and no brief. Both appraise every card, since
+    #: the evidence map grades its cells from the appraisals, and both state in the PRISMA flow
+    #: what they did not do.
+    review_depth: Literal["brief", "systematic"] = "brief"
     #: The search stops when its last round added fewer than this many eligible papers.
     saturation_k: int = Field(2, ge=1)
     #: The search does not stop before this many records are screened.
     min_screened: int = Field(20, ge=0)
-    #: Most search rounds of one review; an unmet stopping rule after them is a gap.
-    max_search_rounds: int = Field(3, ge=1)
+    #: Most search rounds of one review; an unmet stopping rule after them is a gap. Two is the
+    #: default: the second round asks a failed source again or widens once. On live runs a third
+    #: round cost minutes and changed no hypothesis, and a review that did not reach saturation
+    #: says so. A study that needs a fuller review raises it.
+    max_search_rounds: int = Field(2, ge=1)
+
+    def search_rounds(self) -> int:
+        """The rounds the review may run: one for a brief."""
+        return 1 if self.review_depth == "brief" else self.max_search_rounds
+
     #: A search round after the first starts only while the stage has spent at most this share of
     #: its token cap, and screening, the first round's too, starts no new batch past it: what is
     #: screened stays and the other records are counted as not screened. The cards, the map and
@@ -63,16 +79,41 @@ class HypothesisSettings(BaseModel):
     max_screened_per_round: int = Field(200, ge=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
+    #: While screening batches are out, the stage reports how far it is at least this often, in
+    #: seconds: one batch runs two or three screeners in a row and can take minutes.
+    progress_seconds: float = Field(30, gt=0)
+    #: Cards filled at the same time: each is one call that fills it from its abstract, then the
+    #: call that checks its quotes. The stage reports its progress after each card.
+    card_concurrency: int = Field(4, ge=1)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True
-    #: A cell of the evidence map is conflicting when the cards of the less common direction
-    #: (positive or negative) are at least this share of its cards.
+    #: One call of the review model per card asks whether each effect measures the concepts its
+    #: card files it under; an effect judged about another construct is placed in no cell.
+    check_concept_match: bool = True
+    #: A cell of the evidence map is conflicting when, on one exposure column, the cards of the
+    #: less common direction are at least this share of the cards that are positive or negative.
     conflict_minority_share: float = Field(0.2, ge=0, le=0.5)
 
     # -- hypotheses
-    #: The pool holds at least this many hypotheses on distinct exposure-outcome pairs, and so
-    #: does the selected set; the floor is lower when the gaps the researcher chose offer fewer
-    #: testable pairs, and never below one hypothesis. An unmet floor is a gap, never a failed
-    #: run: the stage hands over its best set and records the failed checks.
-    hypotheses_min: int = Field(4, ge=2)
+
+    # -- exploration of the rows the dataset stage set aside for it
+    #: False discovery rate over all the tests of a scan.
+    exploration_fdr: float = Field(0.05, gt=0, lt=1)
+    #: The level a test of what a stated role implies is read at, on the exploration rows
+    #: (``logos_engine.refute``), after Holm's adjustment over its anchors where it applies.
+    implication_level: float = Field(0.05, gt=0, lt=1)
+    #: The power a test needs against the relation a role implies before seeing no relation
+    #: counts against the role; with less the test is not informative.
+    implication_power: float = Field(0.8, gt=0, lt=1)
+    #: Complete rows a test of the scan needs; a test with fewer is skipped and counted.
+    exploration_min_rows: int = Field(30, ge=3)
+    #: Rows each arm of a two-valued exposure needs.
+    exploration_min_cell: int = Field(5, ge=1)
+    #: How long a runner may take to answer the scan.
+    exploration_job_timeout_seconds: int = Field(600, ge=1)
+
+    # -- the harness
+    #: The stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
+    #: the items still red are gaps of the stage, so a run ends in a time known beforehand.
+    enforce_budgets: bool = True

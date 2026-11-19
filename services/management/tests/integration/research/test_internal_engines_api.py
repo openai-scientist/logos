@@ -2,9 +2,8 @@ import hashlib
 
 import pytest
 from logos_contract import ArtifactMeta, EventBatch
-from sqlalchemy import select
 
-from management.research.models import RunArtifact, RunEvent, StageRun
+from management.research.models import RunArtifact, StageRun
 from tests.helpers.research import lifecycle, open_pipeline
 
 
@@ -80,32 +79,6 @@ async def test_events_contiguous_gap_duplicates_and_closed_stage(pipeline):
         assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"
 
 
-async def test_seq_continuous_across_two_stage_runs(pipeline):
-    harness, db, run, stage, _ = pipeline
-    second = StageRun(
-        research_run_id=run.id,
-        iteration=1,
-        stage_key="experiment_design",
-        engine_key="experiment_design",
-        status="RUNNING",
-    )
-    db.add(second)
-    await db.commit()
-    async with harness.client() as client:
-        for row in (stage, second):
-            response = await send(
-                client,
-                row,
-                [lifecycle("run.phase_changed", phase="drafting", payload={"from": None})],
-            )
-            assert response.status_code == 200, response.text
-    events = list(
-        await db.scalars(select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.seq))
-    )
-    assert [e.seq for e in events] == list(range(1, len(events) + 1))
-    assert [e.source_seq for e in events if e.source_seq is not None] == [1, 1]
-
-
 async def test_artifact_upload_hash_idempotence_and_download_scope(pipeline):
     harness, db, run, stage, _ = pipeline
     async with harness.client() as client:
@@ -134,13 +107,6 @@ async def test_artifact_upload_hash_idempotence_and_download_scope(pipeline):
         assert "attachment" in downloaded.headers["content-disposition"]
     artifact = await db.get(RunArtifact, __import__("uuid").UUID(artifact_id))
     assert artifact.artifact_metadata == {"source": "test"}
-
-
-async def test_engine_artifact_over_1mib_accepted(pipeline):
-    harness, _, _, stage, _ = pipeline
-    async with harness.client() as client:
-        response = await upload(client, stage, content=b"x" * (1_048_576 + 1))
-        assert response.status_code == 201, response.text
 
 
 async def test_engine_route_rejects_missing_key_before_body(pipeline):

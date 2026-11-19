@@ -476,6 +476,74 @@ def check_seal(
     )
 
 
+# -- the question -------------------------------------------------------------------------------
+
+
+def _levels(rows: Iterable[Mapping[str, Any]], key: str) -> dict[str, frozenset[str]]:
+    """The levels a population keeps, by column (a range has no levels and keeps an empty set)."""
+    return {str(r[key]): frozenset(str(v) for v in r.get("levels") or ()) for r in rows}
+
+
+def question_problems(hypothesis: Mapping[str, Any], planned: Mapping[str, Any]) -> list[str]:
+    """Where the locked program of a hypothesis answers another question than the hypothesis
+    asks: other exposure or outcome columns, or other rows than the confirmed population the
+    question names, or rows the question did not ask for, that the plan does not state
+    (``speaks_for.differs``). A population the researcher did not confirm is not the question's,
+    so it is not held against the program. A column the program derives (``transforms``) stands
+    for the columns it is derived from."""
+    program, problems = planned.get("program") or {}, []
+    sources = {t["into"]: set(t.get("variables") or ()) for t in program.get("transforms") or ()}
+    for role in ("exposure", "outcome"):
+        used = set().union(*(sources.get(c, {c}) for c in program.get(role) or ()))
+        if set(hypothesis.get(role) or ()) != used:
+            problems.append(
+                f"{role} {program.get(role)} is not the hypothesis's {hypothesis.get(role)}"
+            )
+    asked = _levels((p for p in hypothesis.get("population") or () if p.get("confirmed")), "column")
+    kept = _levels(program.get("population") or (), "variable")
+    scope = planned.get("speaks_for")
+    stated = {d.get("column") for d in (scope or {}).get("differs") or ()}
+    for column, levels in asked.items():
+        if column in stated:
+            continue  # the plan says the rows differ from the question's, and how
+        if column not in kept:
+            problems.append(f"the question keeps rows by {column}; the program keeps them all")
+        elif levels != kept[column]:
+            problems.append(
+                f"{column}: the program keeps {sorted(kept[column])}, the question {sorted(levels)}"
+            )
+    for column in sorted(set(kept) - set(asked)):
+        if scope is not None and not scope.get("differs"):
+            problems.append(
+                f"the program filters {column}, which the question does not, and says not"
+            )
+    return problems
+
+
+def check_question(objects: Mapping[str, Any]) -> Check | None:
+    """The locked programs answer the questions the hypotheses ask: the same exposure and
+    outcome, the same population, and a filter of another column stated as a difference. None
+    for a plan that states for no hypothesis who its result speaks for (written before
+    ``speaks_for``), whose filters cannot be read against the question."""
+    title = "Each locked program answers the question of its hypothesis"
+    hypotheses = (objects.get(HANDOFF_SCHEMAS[HypothesisSet]) or {}).get("hypotheses") or []
+    plan = (objects.get(HANDOFF_SCHEMAS[AnalysisPlan]) or {}).get("hypotheses") or []
+    if plan and not any("speaks_for" in p for p in plan):
+        return None
+    if not hypotheses or not plan:
+        return Check("question", title, UNPROVEN, "the hypothesis set or the plan was not saved")
+    # an entry with no id is named by its place, as the design stage names it
+    asked = {h.get("id") or f"H{n}": h for n, h in enumerate(hypotheses, start=1)}
+    detail = {p["id"]: question_problems(asked[p["id"]], p) for p in plan if p.get("id") in asked}
+    if not detail:
+        return Check("question", title, UNPROVEN, "no planned hypothesis is in the hypothesis set")
+    wrong = {hid: found for hid, found in detail.items() if found}
+    if wrong:
+        reason = "; ".join(f"{hid}: {', '.join(found)}" for hid, found in wrong.items())
+        return Check("question", title, FAIL, reason, detail)
+    return Check("question", title, PASS, f"{len(detail)} programs answer their question", detail)
+
+
 # -- 4: the verdicts ----------------------------------------------------------------------------
 
 
@@ -487,18 +555,21 @@ def replayed_verdicts(
     plan: AnalysisPlan, bundle: EvidenceBundle, snapshot: DatasetSnapshot
 ) -> list[dict[str, Any]]:
     """The main verdicts as the stage writes them: the judge on the saved plan and results, then
-    the next step changed by the flags of the bundle and by a requirement of an earlier stage
-    that failed, read from the saved snapshot, then a ``supported`` or ``equivalent`` verdict
-    withheld when a fork of unconfirmed timing, judged again from the saved robustness results,
-    reaches another verdict."""
+    the next step settled by the stage's one claim rule over the flags of the bundle, a
+    requirement of an earlier stage that failed (read from the saved snapshot) and the forks of
+    unconfirmed timing judged again from the saved robustness results. The sentence on the
+    comparison adjustment sets (``adjustment_note``: one that places the effect elsewhere against
+    the margin, else one that only moves the estimate, else None) is written again from the saved
+    results, so a bundle judged by another comparison rule differs here."""
+    from logos_execution.report.assessment import second_path_differs, second_path_unproven
     from logos_execution.report.claims import failed_musts
     from logos_execution.report.judge import (
+        adjustment_flip_note,
+        adjustment_move_note,
         fork_verdict,
         judge,
         main_adjustment,
-        next_step_after_failed_musts,
-        next_step_after_flags,
-        withhold_for_timing,
+        settle_next_step,
     )
 
     results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
@@ -521,16 +592,25 @@ def replayed_verdicts(
         hypothesis = next(h for h in plan.hypotheses if h["id"] == verdict["hypothesis_id"])
         failed = failed_musts(snapshot, hypothesis)
 
-        def settle(verdict: dict[str, Any] = verdict, saved: dict[str, Any] = saved) -> None:
-            flagged = {**verdict, "flags": saved.get("flags") or []}
-            next_step_after_flags(flagged)
-            verdict.update({k: v for k, v in flagged.items() if k != "flags"})
-
-        settle()
-        next_step_after_failed_musts(verdict, failed)
-        if withhold_for_timing(plan, verdict, forks):
-            settle()
-            next_step_after_failed_musts(verdict, failed)
+        result = results.get(verdict["experiment_id"])
+        flagged = {**verdict, "flags": saved.get("flags") or []}
+        settle_next_step(
+            plan,
+            flagged,
+            forks,
+            failed,
+            unproven=second_path_unproven(result),
+            differs=second_path_differs(result),
+        )
+        verdict.update({k: v for k, v in flagged.items() if k != "flags"})
+    # a robustness entry may carry the id of a main program (a description of it): the
+    # program's own result is the one the judge reads
+    every = {**{r.get("experiment_id"): r for r in bundle.robustness}, **results}
+    for verdict in recomputed:
+        hid = verdict["hypothesis_id"]
+        verdict["adjustment_note"] = adjustment_flip_note(plan, hid, every) or adjustment_move_note(
+            plan, hid, every
+        )
     return recomputed
 
 
@@ -1018,11 +1098,14 @@ def verdict_rows(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def check_facts(saved: Saved) -> tuple[Check, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+def check_facts(
+    saved: Saved, last_stage: str = STAGES[-1]
+) -> tuple[Check, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     title = "Facts per stage and the source of each verdict"
     facts = stage_facts(saved)
     verdicts = verdict_rows(saved.objects)
-    silent = [key for key, f in facts.items() if not f["events"]]
+    scope = STAGES[: STAGES.index(last_stage) + 1]
+    silent = [key for key, f in facts.items() if not f["events"] and key in scope]
     detail = {"stages": facts, "verdicts": verdicts}
     if silent:
         reason = f"the timeline has no event of: {', '.join(silent)}"
@@ -1106,7 +1189,7 @@ def build_proof(
 ) -> dict[str, Any]:
     saved = load_saved(out)
     info = provenance(Path(__file__), frozen, saved.run.get("commit"))
-    facts_check, facts, verdicts = check_facts(saved)
+    facts_check, facts, verdicts = check_facts(saved, last_stage)
     checks = [
         check_stages(saved.run, last_stage),
         check_hash_chain(saved.objects),
@@ -1120,6 +1203,8 @@ def build_proof(
     ]
     if (packaged := check_result_package_saved(saved.objects)) is not None:
         checks.append(packaged)
+    if (question := check_question(saved.objects)) is not None:
+        checks.append(question)
     if info["freeze"] != NOT_FROZEN:
         checks.append(check_freeze(info))
     return {

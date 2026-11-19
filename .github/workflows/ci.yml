@@ -175,32 +175,29 @@ jobs:
         run: uv run python scripts/lanes.py run --plan plan.json --project ${{ matrix.project }} -n auto -- $SPLIT_ARGS
 
   images:
-    name: images
+    # One job per image, all at once: the builds share no layer, so they gain nothing from one disk.
+    name: images (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: management, dockerfile: services/management/Dockerfile, context: . }
+          - { image: oversight, dockerfile: services/oversight/Dockerfile, context: . }
+          - { image: runner, dockerfile: services/runner/Dockerfile, context: . }
+          - { image: sandbox, dockerfile: services/runner/sandbox/Dockerfile, context: . }
+          - { image: dataset, dockerfile: stages/dataset/Dockerfile, context: . }
+          - { image: hypothesis, dockerfile: stages/hypothesis/Dockerfile, context: . }
+          - { image: experiment-design, dockerfile: stages/experiment-design/Dockerfile, context: . }
+          - { image: execution, dockerfile: stages/execution/Dockerfile, context: . }
+          - { image: writing, dockerfile: stages/writing/Dockerfile, context: . }
+          # the backup image builds from its own folder, as the production Compose file builds it
+          - { image: backup, dockerfile: deploy/backup/Dockerfile, context: deploy/backup }
     steps:
       - name: Check out
         uses: actions/checkout@v4
-      - name: Build every image
-        run: |
-          set -e
-          for dockerfile in \
-            services/management/Dockerfile \
-            services/oversight/Dockerfile \
-            services/runner/Dockerfile \
-            services/runner/sandbox/Dockerfile \
-            stages/dataset/Dockerfile \
-            stages/hypothesis/Dockerfile \
-            stages/experiment-design/Dockerfile \
-            stages/execution/Dockerfile \
-            stages/writing/Dockerfile
-          do
-            echo "::group::$dockerfile"
-            docker build --file "$dockerfile" --tag logos-ci:test .
-            docker system prune --all --force > /dev/null  # the runner's disk holds one image at a time
-            echo "::endgroup::"
-          done
-          # the backup image builds from its own folder, as the production Compose file builds it
-          docker build --tag logos-ci:test deploy/backup
+      - name: Build the image
+        run: docker build --file "${{ matrix.dockerfile }}" --tag logos-ci:test "${{ matrix.context }}"
 
   bench:
     # The recovery bench of the registry and the judge rules: simulated data, no model.

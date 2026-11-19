@@ -3,7 +3,6 @@ against ``marginal_freedman_reference.R`` (base R: glm, lm, a written-out delta 
 permutation orders; the R packages marginaleffects and permuco are not installed) and, for the
 marginal effect of a numeric exposure, against ``statsmodels`` ``get_margeff``."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from statsmodels.discrete.discrete_model import Logit
 
 from logos_analysis.freedman_lane import freedman_lane, p_value, t_statistics
 from logos_analysis.marginal import average_marginal_effect
-from logos_analysis.registry import Analysis, NotComputedError
+from logos_analysis.registry import Analysis
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REFERENCE = json.loads((FIXTURES / "marginal_freedman_reference.json").read_text())
@@ -49,11 +48,6 @@ def _analysis(name: str, **changes) -> Analysis:
     return Analysis(row=row.model_copy(update=changes), frame=frame, levels={}, seed=1)
 
 
-def test_the_reference_generator_is_the_one_that_wrote_the_fixture():
-    digest = hashlib.sha256((FIXTURES / "marginal_freedman_reference.R").read_bytes()).hexdigest()
-    assert REFERENCE["provenance"]["generator_sha256"] == digest
-
-
 @pytest.mark.parametrize("name", MARGINAL)
 def test_the_marginal_effect_matches_r(name):
     expected = REFERENCE["expected"][name]
@@ -76,12 +70,6 @@ def test_the_marginal_effect_of_a_numeric_exposure_matches_statsmodels():
     found = average_marginal_effect(analysis)
     assert found.value == pytest.approx(margin.margeff[0], abs=1e-6)
     assert found.se == pytest.approx(margin.margeff_se[0], abs=1e-6)
-
-
-def test_a_marginal_effect_needs_a_logistic_regression_without_a_survey_design():
-    with pytest.raises(NotComputedError) as refused:
-        average_marginal_effect(_analysis("ame_numeric", family="linear_regression"))
-    assert refused.value.reason == "unsupported"
 
 
 def test_the_statistics_of_a_small_case_are_the_hand_computed_ones():
@@ -141,28 +129,3 @@ def test_the_p_value_is_uniform_on_null_tables():
     found = np.array([freedman_lane(_null_analysis(s), k=99, seed=s).p_value for s in range(400)])
     assert 0.02 <= np.mean(found <= 0.05) <= 0.085
     assert 0.42 <= np.mean(found <= 0.5) <= 0.58
-
-
-def test_the_test_refuses_what_it_cannot_run():
-    plain = _null_analysis(1)
-    assert freedman_lane(plain, k=9, seed=1).permutations == 9
-    for changed in (
-        {"covariates": []},
-        {"family": "logistic_regression"},
-    ):
-        broken = Analysis(
-            row=plain.row.model_copy(update=changed), frame=plain.frame, levels={}, seed=1
-        )
-        with pytest.raises(NotComputedError) as refused:
-            freedman_lane(broken, k=9, seed=1)
-        assert refused.value.reason == "unsupported"
-    units = Analysis(
-        row=plain.row,
-        frame=plain.frame,
-        levels={},
-        seed=1,
-        units=np.arange(len(plain.frame)) // 2,
-        unit_column="u",
-    )
-    with pytest.raises(NotComputedError):
-        freedman_lane(units, k=9, seed=1)

@@ -93,6 +93,89 @@ def _equivalence_rows(
     ]
 
 
+def _no_margin_rows(
+    hid: str, lead: str, exploratory: bool, direction: str, adjusted: str
+) -> list[dict[str, Any]]:
+    """The table of a hypothesis whose plan sets no smallest effect that matters. The test can
+    say a direction and nothing about size, so ``trivial`` and ``equivalent`` never hold, and the
+    supported row says that it does not show an effect large enough to matter."""
+    estimate, interval, p_value = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "p_value")
+    predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
+    opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
+    sign_clause = (
+        f"the sign is {predicted} as predicted"
+        if opposite
+        else "the hypothesis predicts a difference of either sign"
+    )
+    no_margin = (
+        " The plan set no smallest effect that matters, so this says the direction and not "
+        "whether the difference is large enough to matter."
+    )
+    never = {"never": True}
+    not_applicable = (
+        f"{lead}This verdict does not apply: the plan set no smallest effect that matters, so no "
+        "difference can be called smaller than it."
+    )
+    contradicted: dict[str, Any] = (
+        {
+            "verdict": "contradicted",
+            "condition": {"p_below_adjusted_alpha": True, "sign": "opposite"},
+            "statement": (
+                f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
+                f"interval {interval}, the p value is {p_value}, below the adjusted level, and "
+                f"the sign is {opposite} while the hypothesis predicted a {predicted} sign."
+                f"{adjusted}{no_margin}"
+            ),
+        }
+        if opposite
+        else {
+            "verdict": "contradicted",
+            "condition": never,
+            "statement": (
+                f"{lead}This verdict does not apply: the hypothesis predicts a difference of "
+                "either sign, so no sign can contradict it."
+            ),
+        }
+    )
+    contradicted["next_step"] = _NEXT_STEP["contradicted"].value
+    return [
+        {
+            "verdict": "supported",
+            "condition": {"p_below_adjusted_alpha": True, "sign": "predicted"},
+            "statement": (
+                f"{lead}The data support the direction of the hypothesis: the estimate is "
+                f"{estimate} with interval {interval}, the p value is {p_value}, below the "
+                f"adjusted level, and {sign_clause}.{adjusted}{no_margin}"
+            ),
+            "next_step": (NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]).value,
+        },
+        {
+            "verdict": "trivial",
+            "condition": never,
+            "statement": not_applicable,
+            "next_step": _NEXT_STEP["trivial"].value,
+        },
+        contradicted,
+        {
+            "verdict": "equivalent",
+            "condition": never,
+            "statement": not_applicable,
+            "next_step": _NEXT_STEP["equivalent"].value,
+        },
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": (
+                f"{lead}The data do not settle the question: the estimate is {estimate} with "
+                f"interval {interval} and the p value is {p_value}, not below the adjusted "
+                f"level.{no_margin}"
+            ),
+            "next_step": _NEXT_STEP["inconclusive"].value,
+        },
+        _not_computed(lead),
+    ]
+
+
 def _not_computed(lead: str) -> dict[str, Any]:
     return {
         "verdict": "not_computed",
@@ -111,8 +194,11 @@ def interpretation(
     label: str,
     emulation_held: bool = True,
     unadjusted: bool = False,
+    why: str = "",
 ) -> list[dict[str, Any]]:
-    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders. When
+    """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders.
+    ``why`` says, with no digit, why an exploratory label holds for a test planned before the
+    confirmation rows were opened; the statement then opens with it instead of the bare label. When
     the target trial emulation does not hold, the rows say association where they would say effect
     and a verdict that favours the hypothesis states that the estimate is an adjusted
     association. When ``unadjusted`` (a claim that is not causal whose family cannot adjust for its
@@ -133,12 +219,23 @@ def interpretation(
     sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")
     direction = rule.get("direction", "> 0")
     exploratory = label == "exploratory"
-    lead = "This result is exploratory. " if exploratory else ""
+    lead = (
+        (
+            f"This test was planned before the confirmation rows were opened, but {why}, so this "
+            "one result cannot confirm the claim. "
+        )
+        if exploratory and why
+        else "This result is exploratory. "
+        if exploratory
+        else ""
+    )
     margin_kind = (
         " The margin is a generic convention for a small effect, not a value from the field."
         if rule.get("sesoi_source_kind") == "convention"
         else ""
     )
+    if rule.get("sesoi") is None:
+        return _no_margin_rows(hid, lead, exploratory, direction, adjusted)
     if direction == "≈ 0":
         return _equivalence_rows(hid, lead, exploratory, margin_kind, thing)
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
@@ -168,7 +265,11 @@ def interpretation(
         },
         {
             "verdict": "trivial",
-            "condition": {"p_below_adjusted_alpha": True, "tost_p_below_adjusted_alpha": True},
+            "condition": {
+                "p_below_adjusted_alpha": True,
+                "sign": "predicted",
+                "tost_p_below_adjusted_alpha": True,
+            },
             "statement": (
                 f"{lead}The estimate is {estimate} with interval {interval}. It differs from "
                 f"zero, but the equivalence test, adjusted for the family, shows the {thing} "

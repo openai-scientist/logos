@@ -1,7 +1,9 @@
 """The bounded independent review loop: reviewers judge one object, a fixer repairs the findings
 that are confirmed and blocking, and the loop ends after a fixed number of rounds."""
 
-from collections.abc import Awaitable, Callable, Sequence
+import asyncio
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -13,6 +15,7 @@ from pydantic import BaseModel
 from ..budget import BudgetExhausted, StageCapReached
 from ..context import RunContext
 from .contract import Actor, Workspace
+from .timing import emit_span
 
 #: The workspace key that maps each reviewer that gave no answer to the reason.
 REVIEWERS_FAILED = "reviewers_failed"
@@ -35,12 +38,25 @@ class HarnessFinding(BaseModel):
     verification: Verification | None = None
 
 
+#: When a reviewer runs: at the end of the stage (``end``), as soon as the object it judges is
+#: stable while the rest of the stage goes on (``stable``), or never (``off``).
+STARTS = ("end", "stable", "off")
+
+
 @dataclass(frozen=True)
 class Reviewer:
     name: str
     taxonomy: frozenset[str]
     review: Callable[[RunContext, Any], Awaitable[list[HarnessFinding]]]
     verify: Callable[[RunContext, HarnessFinding], Awaitable[Verification]]
+    #: One of ``STARTS``. A ``stable`` reviewer judges the object once every contract item that
+    #: covers it is met and no work is due to write it; its findings stand for that version of
+    #: the object, and the end of the stage reviews it again only when the object changed since.
+    start: str = "end"
+
+    def __post_init__(self) -> None:
+        if self.start not in STARTS:
+            raise ValueError(f"reviewer {self.name!r}: start {self.start!r} is not one of {STARTS}")
 
 
 @dataclass
@@ -87,6 +103,18 @@ def _keeper(
     return keep
 
 
+async def _judge(ctx: RunContext, obj: Any, reviewer: Reviewer, sink: list[HarnessFinding]) -> None:
+    """The well-formed findings of one reviewer, each verified by it, added to ``sink`` one by
+    one as each is verified."""
+    for finding in await reviewer.review(ctx, obj):
+        if not finding.anchor.strip() or not finding.evidence.strip():
+            continue
+        if finding.category not in reviewer.taxonomy:
+            continue
+        verdict = await reviewer.verify(ctx, finding)
+        sink.append(finding.model_copy(update={"verification": verdict}))
+
+
 async def _round(
     ctx: RunContext,
     obj: Any,
@@ -94,25 +122,52 @@ async def _round(
     outcome: ReviewOutcome,
     pending: list[HarnessFinding],
     keep: Callable[[HarnessFinding], bool],
+    together: bool = False,
+    seeded: Mapping[str, list[HarnessFinding]] | None = None,
 ) -> list[HarnessFinding]:
     """The well-formed findings of every reviewer, each verified by the reviewer that raised it.
     Each finding joins ``outcome.findings`` (and ``pending``, when it is blocking) as soon as it is
-    verified, so a stop in a later call loses none of them."""
+    verified, so a stop in a later call loses none of them. ``together`` runs the reviewers at
+    once; their findings join in the order of the reviewers, and a stop of one keeps what the
+    others verified. A reviewer of ``seeded`` is not called: its verified findings of the same
+    version of the object stand."""
     found: list[HarnessFinding] = []
-    for reviewer in reviewers:
-        for finding in await reviewer.review(ctx, obj):
-            if not finding.anchor.strip() or not finding.evidence.strip():
-                continue
-            if finding.category not in reviewer.taxonomy:
-                continue
-            verdict = await reviewer.verify(ctx, finding)
-            verified = finding.model_copy(update={"verification": verdict})
+
+    def take(sink: list[HarnessFinding]) -> None:
+        for verified in sink:
             if not keep(verified):
                 continue
             found.append(verified)
             outcome.findings.append(verified)
             if _is_blocking(verified):
                 pending.append(verified)
+
+    seeded = seeded or {}
+    if not together:
+        for reviewer in reviewers:
+            if reviewer.name in seeded:
+                take(list(seeded[reviewer.name]))
+                continue
+            sink: list[HarnessFinding] = []
+            try:
+                await _judge(ctx, obj, reviewer, sink)
+            finally:
+                take(sink)
+        return found
+    sinks: list[list[HarnessFinding]] = [list(seeded.get(r.name, [])) for r in reviewers]
+    ended = await asyncio.gather(
+        *(
+            _judge(ctx, obj, reviewer, sink)
+            for reviewer, sink in zip(reviewers, sinks, strict=True)
+            if reviewer.name not in seeded
+        ),
+        return_exceptions=True,
+    )
+    for sink in sinks:
+        take(sink)
+    for error in ended:
+        if isinstance(error, BaseException):
+            raise error
     return found
 
 
@@ -123,6 +178,9 @@ async def review_loop(
     reviewers: Sequence[Reviewer],
     fix: Callable[[list[HarnessFinding]], Awaitable[set[str]]],
     max_rounds: int = 2,
+    *,
+    together: bool = False,
+    seeded: Mapping[str, list[HarnessFinding]] | None = None,
 ) -> ReviewOutcome:
     """Up to ``max_rounds`` rounds. A finding with no anchor or evidence, or a category outside its
     reviewer's taxonomy, is dropped. Only confirmed blocking findings reach ``fix``, which returns
@@ -134,14 +192,29 @@ async def review_loop(
     what it has (every finding verified so far, and the blocking ones still open as known risks) and
     says why in ``stopped``. A blocking finding whose field the fix changed is resolved only when
     the next round runs to its end: when that round stops, or a reviewer gives no answer in it,
-    the finding is a known risk. A rerun starts with no recorded reviewer failure."""
+    the finding is a known risk. A rerun starts with no recorded reviewer failure.
+
+    ``together`` runs the reviewers of a round at once. In the first round a reviewer of
+    ``seeded`` is not called again: its verified findings of the current version stand."""
     outcome = ReviewOutcome()
     pending: list[HarnessFinding] = []  # confirmed blocking findings no fix has answered yet
     awaiting: list[HarnessFinding] = []  # findings a fix answered that the next round must confirm
     if ws.get(REVIEWERS_FAILED):
         ws.put(REVIEWERS_FAILED, {}, Actor.code)
     try:
-        await _rounds(ctx, obj_name, ws, reviewers, fix, max_rounds, outcome, pending, awaiting)
+        await _rounds(
+            ctx,
+            obj_name,
+            ws,
+            reviewers,
+            fix,
+            max_rounds,
+            outcome,
+            pending,
+            awaiting,
+            together,
+            seeded,
+        )
     except StageCapReached as exc:
         # the stage ends on what the review found so far; the run budget is another limit (the
         # Platform's budget pause) and passes through
@@ -160,12 +233,15 @@ async def _rounds(
     outcome: ReviewOutcome,
     pending: list[HarnessFinding],
     awaiting: list[HarnessFinding],
+    together: bool = False,
+    seeded: Mapping[str, list[HarnessFinding]] | None = None,
 ) -> None:
     changed: set[str] = set()
     seen_facts: set[str] = set()
     for round_no in range(1, max_rounds + 1):
         outcome.rounds = round_no
         pending.clear()
+        round_started = time.monotonic()
 
         # from round two a repeat of an unchanged field with no new computed fact is dropped
         keep = _keeper(round_no, changed, seen_facts)
@@ -174,7 +250,16 @@ async def _rounds(
         if earlier:
             ws.put(REVIEWERS_FAILED, {}, Actor.code)
         try:
-            found = await _round(ctx, ws.get(obj_name), reviewers, outcome, pending, keep)
+            found = await _round(
+                ctx,
+                ws.get(obj_name),
+                reviewers,
+                outcome,
+                pending,
+                keep,
+                together,
+                seeded if round_no == 1 else None,
+            )
         finally:
             this_round = dict(ws.get(REVIEWERS_FAILED) or {}) if awaiting else {}
             if earlier:
@@ -185,6 +270,7 @@ async def _rounds(
             awaiting.clear()
         seen_facts |= {f.computed_fact for f in found if f.computed_fact is not None}
         blocking = list(pending)
+        ms = round((time.monotonic() - round_started) * 1000)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -192,6 +278,7 @@ async def _rounds(
                 "round": round_no,
                 "findings": len(found),
                 "blocking": len(blocking),
+                "ms": ms,
             },
             summary=f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
         )
@@ -415,6 +502,7 @@ async def review_before(
         return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
 
     round_no = previous["rounds"] + 1 if previous else 1
+    round_started = time.monotonic()
     outcome = ReviewOutcome(known_risks=carried, rounds=round_no)
     seen_facts = {
         f["computed_fact"]
@@ -459,9 +547,76 @@ async def review_before(
     ws.put(PRE_REVIEWS, store, Actor.code)
     if not outcome.stopped:
         blocking = sum(1 for f in confirmed if _is_blocking(f))
+        ms = round((time.monotonic() - round_started) * 1000)
         ctx.emit(
             f"{ctx.engine_key}.review",
-            {"object": obj_name, "round": round_no, "findings": len(new), "blocking": blocking},
+            {
+                "object": obj_name,
+                "round": round_no,
+                "findings": len(new),
+                "blocking": blocking,
+                "ms": ms,
+            },
             summary=f"Review round {round_no} of {obj_name}: {blocking} blocking",
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
+
+
+#: The workspace key that maps each object to the record of its review by ``stable`` reviewers.
+STABLE_REVIEWS = "stable_reviews"
+
+
+def stable_findings(ws: Workspace, obj_name: str) -> dict[str, list[HarnessFinding]]:
+    """The verified findings of each ``stable`` reviewer that judged the current version of the
+    object, by reviewer name; empty when that version was not judged (the object changed since)."""
+    record = (ws.get(STABLE_REVIEWS) or {}).get(obj_name)
+    if not record or not _same_version(ws, obj_name, record):
+        return {}
+    return {
+        name: [HarnessFinding.model_validate(f) for f in found]
+        for name, found in record["by"].items()
+    }
+
+
+async def review_stable(
+    ctx: RunContext, obj_name: str, ws: Workspace, reviewers: Sequence[Reviewer]
+) -> None:
+    """Judge the current version of ``obj_name`` once with ``reviewers``, at once, with no fix,
+    and record each reviewer's verified findings against that version. A reviewer that gives no
+    answer, or that a stage cap stops, is not recorded: the end of the stage calls it again. The
+    run budget passes through."""
+    obj = ws.get(obj_name)
+    if obj is None:
+        return
+    version = len(ws.history(obj_name))
+    started = time.monotonic()
+    sinks: list[list[HarnessFinding]] = [[] for _ in reviewers]
+    ended = await asyncio.gather(
+        *(_judge(ctx, obj, r, sink) for r, sink in zip(reviewers, sinks, strict=True)),
+        return_exceptions=True,
+    )
+    by: dict[str, list[dict[str, Any]]] = {}
+    for reviewer, sink, error in zip(reviewers, sinks, ended, strict=True):
+        if isinstance(error, BudgetExhausted):
+            raise error
+        if isinstance(error, BaseException):
+            continue
+        by[reviewer.name] = [f.model_dump(mode="json") for f in sink]
+    store = dict(ws.get(STABLE_REVIEWS) or {})
+    store[obj_name] = {"version": version, "by": by}
+    ws.put(STABLE_REVIEWS, store, Actor.code)
+    found = [f for sink in sinks for f in sink]
+    blocking = sum(1 for f in found if _is_blocking(f))
+    ms = round((time.monotonic() - started) * 1000)
+    emit_span(ctx, "review", f"stable:{obj_name}", ms)
+    ctx.emit(
+        f"{ctx.engine_key}.review",
+        {
+            "object": obj_name,
+            "round": 0,
+            "findings": len(found),
+            "blocking": blocking,
+            "ms": ms,
+        },
+        summary=f"Review of {obj_name} once it was stable: {blocking} blocking",
+    )
