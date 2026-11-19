@@ -139,7 +139,7 @@ async def overview(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -178,7 +178,7 @@ async def notebook(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -212,7 +212,7 @@ async def consultations(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -236,7 +236,7 @@ async def endorse_consultation(
     request: Request,
     body: EndorseIn | None = None,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     run = await _writable_run(db, request, principal, project_id, run_id)
     consultation = await db.get(PiConsultation, consultation_id)
@@ -275,7 +275,7 @@ async def retry_consultation(
     consultation_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     run = await _writable_run(db, request, principal, project_id, run_id)
     consultation = await db.get(PiConsultation, consultation_id)
@@ -299,7 +299,7 @@ async def write_charter(
     body: CharterIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     run = await _writable_run(db, request, principal, project_id, run_id)
     await put_charter(db, request.app.state, run, body.charter, reason=body.reason)
@@ -322,7 +322,7 @@ async def add_directive(
     body: DirectiveIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     run = await _writable_run(db, request, principal, project_id, run_id)
     if run.charter_status == "none":

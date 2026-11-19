@@ -158,7 +158,9 @@ class IntegrationIn(BaseModel):
 
 
 @router.get("/models")
-async def get_models(principal: Principal = Depends(require_platform_admin), db=Depends(get_db)):
+async def get_models(
+    principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
+):
     profiles = {
         p.role: p
         for p in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
@@ -177,7 +179,7 @@ async def put_model(
     body: ModelProfileIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     box = require_secret_box(request.app.state.secret_box)
     # Stage and review must differ.
@@ -245,7 +247,7 @@ async def put_model(
 async def list_credentials(
     role: Literal["stage", "review"],
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     """Every key version of the role, newest first, without any value."""
     versions = await db.scalars(
@@ -261,7 +263,7 @@ async def revoke_credential(
     role: Literal["stage", "review"],
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     """Revoke the key in force at once: its sealed value is wiped and no run starts with this
     role until a new key is saved."""
@@ -296,7 +298,7 @@ async def test_model(
     request: Request,
     body: ModelTestIn | None = None,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     """Send one small request with the form's values (the saved ones where a field is left out)."""
     body = body or ModelTestIn()
@@ -318,7 +320,7 @@ async def test_model(
 
 @router.get("/integrations")
 async def get_integrations(
-    principal: Principal = Depends(require_platform_admin), db=Depends(get_db)
+    principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
     rows = await db.scalars(select(IntegrationSecret).order_by(IntegrationSecret.name))
     return ok(
@@ -332,7 +334,7 @@ async def put_integration(
     body: IntegrationIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     box = require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)
@@ -358,7 +360,7 @@ async def delete_integration(
     name: str,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)

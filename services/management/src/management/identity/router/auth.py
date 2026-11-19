@@ -177,7 +177,7 @@ async def start_email_sign_in(
     request: Request,
     background: BackgroundTasks,
     _: None = Depends(require_origin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[VerificationPending]:
     settings: Settings = request.app.state.settings
@@ -237,7 +237,7 @@ async def verify_email_code(
     request: Request,
     response: Response,
     _: None = Depends(require_origin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionResult]:
     settings: Settings = request.app.state.settings
     user = await _find_user(db, body.email)
@@ -264,7 +264,7 @@ async def verify_email_code(
 async def sign_in_link_info(
     body: SignInLink,
     _: None = Depends(require_origin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SignInLinkInfo]:
     owner_id = await sign_in_link_owner(db, body.token)
     user = await db.get(User, owner_id) if owner_id else None
@@ -288,7 +288,7 @@ async def verify_sign_in_link(
     request: Request,
     response: Response,
     _: None = Depends(require_origin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionResult]:
     settings: Settings = request.app.state.settings
     owner_id = await sign_in_link_owner(db, body.token)
@@ -312,7 +312,7 @@ async def verify_sign_in_link(
 )
 async def me(
     principal: Principal = Depends(get_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[CurrentUser]:
     rows = await db.execute(
@@ -348,7 +348,7 @@ async def me(
 async def update_my_profile(
     body: ProfileUpdate,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserProfile]:
@@ -374,7 +374,7 @@ async def update_my_profile(
 async def upload_my_avatar(
     request: Request,
     file: UploadFile = File(description="A PNG, JPEG or WebP image"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
@@ -398,7 +398,7 @@ async def upload_my_avatar(
 )
 async def delete_my_avatar(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
@@ -433,7 +433,7 @@ async def delete_my_avatar(
 async def delete_my_account(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
@@ -530,7 +530,7 @@ async def get_csrf_token(
 async def logout(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
 ) -> ApiResponse[None]:
     principal.session.revoked_at = datetime.now(UTC)
@@ -553,7 +553,7 @@ async def logout(
 async def logout_all(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(require_csrf),
 ) -> ApiResponse[None]:
     await db.execute(

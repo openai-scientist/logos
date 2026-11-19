@@ -64,7 +64,7 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
 
 async def get_principal(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Principal:
     return await _get_principal(request, db, touch_session=True)
 

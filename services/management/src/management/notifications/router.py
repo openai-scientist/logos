@@ -145,7 +145,7 @@ async def list_notifications(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[NotificationItem]]:
     filters = _mine(principal.user.id)
@@ -269,7 +269,7 @@ async def stream_notifications(
 )
 async def unread_count(
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[UnreadCount]:
     count = await db.scalar(
         select(func.count())
@@ -286,7 +286,7 @@ async def unread_count(
 )
 async def mark_all_read(
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MarkedRead]:
     result = await db.execute(
         update(Notification)
@@ -308,7 +308,7 @@ async def mark_all_read(
 async def mark_read(
     notification_id: UUID,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NotificationItem]:
     row = (

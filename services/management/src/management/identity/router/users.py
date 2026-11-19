@@ -72,7 +72,7 @@ async def list_users(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[UserAdminItem]]:
     filters = []
@@ -123,7 +123,7 @@ async def create_user(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[UserCreated]:
@@ -213,7 +213,7 @@ async def resend_account_invite(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[UserCreated]:
@@ -261,7 +261,7 @@ async def update_user_profile(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
     target = await lock_user(db, require_user_id(user_id))
@@ -285,7 +285,7 @@ async def upload_user_avatar(
     file: UploadFile = File(description="A PNG, JPEG or WebP image"),
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
@@ -306,7 +306,7 @@ async def delete_user_avatar(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
@@ -336,7 +336,7 @@ async def get_user_avatar(
     user_id: UUID,
     v: str | None = Query(default=None, max_length=32),
     _: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     return await serve_avatar(db, store, user_id, v)
@@ -349,7 +349,7 @@ async def update_user_status(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
     target_id = require_user_id(user_id)
@@ -395,7 +395,7 @@ async def update_platform_role(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
     target_id = require_user_id(user_id)

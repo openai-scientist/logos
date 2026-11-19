@@ -117,7 +117,7 @@ async def list_invitations(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[InvitationItem]]:
     filters = _mine(principal.user.id)
@@ -162,7 +162,7 @@ async def accept_invitation(
     membership_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[InvitationItem]:
     membership, project, inviter = await _locked_invitation(db, principal, membership_id)
@@ -247,7 +247,7 @@ async def decline_invitation(
     membership_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[InvitationItem]:
     membership, project, inviter = await _locked_invitation(db, principal, membership_id)

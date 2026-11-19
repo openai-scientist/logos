@@ -161,7 +161,7 @@ async def list_stages(
     request: Request,
     iteration: int | None = Query(default=None, ge=1),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[StageItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -197,7 +197,7 @@ async def answer_stage_gate(
     body: GateAnswerIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -231,7 +231,7 @@ async def list_reviews(
     run_id: UUID,
     stage_run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ReviewRoundItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -251,7 +251,7 @@ async def accept(
     body: AcceptIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -313,7 +313,7 @@ async def send_back_stage(
     body: SendBackIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -368,7 +368,7 @@ async def rerun(
     body: RerunIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)

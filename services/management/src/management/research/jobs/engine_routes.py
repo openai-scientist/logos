@@ -31,7 +31,7 @@ router = APIRouter(
 
 @router.post("", status_code=201)
 async def submit(
-    engine_key: str, stage_run_id: UUID, body: JobRequest, db=Depends(get_db)
+    engine_key: str, stage_run_id: UUID, body: JobRequest, db=Depends(get_db, scope="function")
 ) -> dict[str, str]:
     stage = await db.scalar(
         select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
@@ -59,7 +59,11 @@ async def submit(
 
 @router.get("/{job_id}")
 async def poll(
-    engine_key: str, stage_run_id: UUID, job_id: UUID, request: Request, db=Depends(get_db)
+    engine_key: str,
+    stage_run_id: UUID,
+    job_id: UUID,
+    request: Request,
+    db=Depends(get_db, scope="function"),
 ) -> JobState:
     job = await service.get_job(db, job_id)
     if job.stage_run_id != stage_run_id or job.engine_key != engine_key:
@@ -87,7 +91,11 @@ async def _open_stage(db, engine_key: str, stage_run_id: UUID):
 
 @callback_router.post(paths.CALLBACK_ENVELOPE)
 async def post_envelope(
-    engine_key: str, stage_run_id: UUID, body: EnvelopeEntry, request: Request, db=Depends(get_db)
+    engine_key: str,
+    stage_run_id: UUID,
+    body: EnvelopeEntry,
+    request: Request,
+    db=Depends(get_db, scope="function"),
 ) -> EnvelopeReceipt:
     """Hold one program result in the envelope. The same result again returns the same receipt."""
     stage = await _open_stage(db, engine_key, stage_run_id)
@@ -97,7 +105,11 @@ async def post_envelope(
 
 @callback_router.post(paths.CALLBACK_UNSEAL)
 async def unseal_envelope(
-    engine_key: str, stage_run_id: UUID, body: UnsealRequest, request: Request, db=Depends(get_db)
+    engine_key: str,
+    stage_run_id: UUID,
+    body: UnsealRequest,
+    request: Request,
+    db=Depends(get_db, scope="function"),
 ) -> UnsealResult:
     """Release every result of a lock at once. A second unseal returns the first answer."""
     stage = await _open_stage(db, engine_key, stage_run_id)

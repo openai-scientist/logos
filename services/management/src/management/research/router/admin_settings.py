@@ -53,7 +53,7 @@ async def get_engine_settings(
     engine_key: str,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
     return ok(await _engine_view(db, engine_key, schema))
@@ -65,7 +65,7 @@ async def put_engine_settings(
     body: EngineSettingsIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
     validate_overrides(schema, body.overrides)
@@ -88,7 +88,7 @@ async def reset_engine_settings(
     engine_key: str,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
     if await engine_overrides(db, engine_key):
@@ -107,7 +107,7 @@ async def reset_engine_settings(
 
 @router.get("/settings")
 async def get_platform_settings(
-    principal: Principal = Depends(require_platform_admin), db=Depends(get_db)
+    principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
     return ok((await load_platform_settings(db)).model_dump(mode="json"))
 
@@ -127,7 +127,7 @@ async def put_platform_settings(
     body: PlatformSettings,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     await save_platform_settings(db, body, principal.user.id)
     record_audit(

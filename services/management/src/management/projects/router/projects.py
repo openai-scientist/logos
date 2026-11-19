@@ -101,7 +101,7 @@ async def list_projects(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ProjectItem]]:
     own_membership = and_(
         ProjectMembership.project_id == Project.id,
@@ -145,7 +145,7 @@ async def create_project(
     body: ProjectCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     request_id = getattr(request.state, "request_id", None)
     project = Project(
@@ -202,7 +202,7 @@ async def create_project(
 async def get_project_route(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await require_project_access(db, principal, project_id)
     return ok(_project_item(project, membership))
@@ -219,7 +219,7 @@ async def update_project(
     body: ProjectPatch,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
@@ -251,7 +251,7 @@ async def archive_project(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     if project.archived_at is None:
@@ -279,7 +279,7 @@ async def restore_project(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     if project.archived_at is not None:
@@ -308,7 +308,7 @@ async def complete_project(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
@@ -346,7 +346,7 @@ async def reopen_project(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
@@ -380,7 +380,7 @@ async def list_project_members(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[ProjectMemberItem]]:
     await require_project_access(db, principal, project_id)
@@ -444,7 +444,7 @@ async def list_project_invite_candidates(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[ProjectInviteCandidate]]:
     rights = await require_invite_access(db, principal, project_id)
@@ -561,7 +561,7 @@ async def add_project_member(
     body: ProjectMemberCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[ProjectMemberItem]:
@@ -649,7 +649,7 @@ async def resend_project_invitation(
     membership_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[ProjectMemberItem]:
@@ -705,7 +705,7 @@ async def update_project_member_role(
     body: ProjectMemberRoleUpdate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[ProjectMemberItem]:
     await lock_project_scope(db, project_id)
@@ -760,7 +760,7 @@ async def remove_project_member(
     membership_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[None]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, manage=True)

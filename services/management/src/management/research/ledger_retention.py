@@ -61,7 +61,7 @@ class PurgeOut(BaseModel):
 async def purge(
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[PurgeOut]:
     days = request.app.state.settings.ledger_retention_days
     purged = await purge_expired(db, days)

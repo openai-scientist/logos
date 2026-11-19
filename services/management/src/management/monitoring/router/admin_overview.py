@@ -167,7 +167,7 @@ async def get_admin_overview(
         description="IANA timezone of the caller; buckets start at `from`.",
     ),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AdminOverviewData]:
     generated_at = datetime.now(UTC)
     start, end, timezone = effective_window(

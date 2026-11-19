@@ -55,7 +55,7 @@ async def list_run_artifacts(
     schema_id: str | None = Query(default=None, alias="schema"),
     version: int | None = Query(default=None, ge=1),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunArtifactItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -108,7 +108,7 @@ async def export_run(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     await require_project_access(db, principal, project_id)
@@ -143,7 +143,7 @@ async def download_run_artifact(
     run_id: UUID,
     artifact_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     await require_project_access(db, principal, project_id)

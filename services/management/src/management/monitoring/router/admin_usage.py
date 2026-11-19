@@ -50,7 +50,7 @@ async def project_usage(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ProjectUsageItem]]:
     if any(value is not None and value.utcoffset() is None for value in (from_time, to_time)):
         raise APIError(422, "TIMEZONE_REQUIRED", "Time filters must include a timezone")

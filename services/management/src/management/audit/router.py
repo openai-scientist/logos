@@ -38,7 +38,7 @@ async def list_audit_events(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[AuditItem]]:
     if any(value is not None and value.utcoffset() is None for value in (from_time, to_time)):
         raise APIError(422, "TIMEZONE_REQUIRED", "Audit time filters must include a timezone")
@@ -111,7 +111,7 @@ class IntegrityReportOut(BaseModel):
 async def audit_integrity(
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[IntegrityReportOut]:
     if not (await decide(db, principal.user.id, Action.PLATFORM_ADMIN)).allowed:
         raise APIError(404, "NOT_FOUND", "Audit scope was not found")

@@ -194,7 +194,7 @@ async def import_public_dataset(
     stage_run_id: UUID,
     body: DatasetImport,
     request: Request,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ArtifactRef:
     """Download the file, store it as a dataset version of the run's project and attach it to

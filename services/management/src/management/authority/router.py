@@ -180,7 +180,7 @@ async def list_approvals(
     project_id: UUID,
     state: Literal["open", "closed"] | None = None,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ApprovalItem]]:
     await require_project_access(db, principal, project_id)
     query = select(ApprovalRequest).where(ApprovalRequest.project_id == project_id)
@@ -210,7 +210,7 @@ async def vote_on_approval(
     body: VoteIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ApprovalItem]:
     await require_project_access(db, principal, project_id)
     approval = await lock_request(db, project_id, approval_id)
@@ -239,7 +239,7 @@ async def withdraw_approval(
     approval_id: UUID,
     body: WithdrawIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ApprovalItem]:
     await require_project_access(db, principal, project_id)
     approval = await lock_request(db, project_id, approval_id)
@@ -264,7 +264,7 @@ async def list_receipts(
     subject_type: str | None = Query(default=None, max_length=40),
     subject_id: str | None = Query(default=None, max_length=64),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ReceiptItem]]:
     await require_project_access(db, principal, project_id)
     query = select(AuthorityReceipt).where(AuthorityReceipt.project_id == project_id)
@@ -287,7 +287,7 @@ async def verify_authority_receipt(
     project_id: UUID,
     body: VerifyIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[VerifyOut]:
     await require_project_access(db, principal, project_id)
     mismatches = await verify_receipt(

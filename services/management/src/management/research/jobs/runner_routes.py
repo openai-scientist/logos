@@ -56,7 +56,7 @@ async def result(
     job_id: UUID,
     body: JobResult,
     caller: RunnerCaller = Depends(require_runner_caller),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ) -> dict[str, str]:
     job = await service.get_job_of_runner(db, job_id, caller.runner_id, lock=True)
     service.finish(job, body)
@@ -68,7 +68,7 @@ async def dataset(
     job_id: UUID,
     request: Request,
     caller: RunnerCaller = Depends(require_runner_caller),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     """The stored file of the dataset version of a job that is running."""
     job = await service.get_job_of_runner(db, job_id, caller.runner_id)
@@ -98,7 +98,7 @@ async def register_dataset(
     body: LocalDatasetRegistration,
     request: Request,
     caller: RunnerCaller = Depends(require_local_runner),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ) -> LocalDatasetRegistered:
     """A local runner tells the Platform about a file that stays on its machine: a new dataset in
     the runner's project, or a new version of one of that project's datasets."""

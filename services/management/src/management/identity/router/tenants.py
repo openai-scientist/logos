@@ -48,7 +48,8 @@ def _item(tenant: Tenant) -> TenantItem:
 
 @router.get("", response_model=ApiResponse[list[TenantItem]])
 async def list_tenants(
-    principal: Principal = Depends(require_platform_admin), db: AsyncSession = Depends(get_db)
+    principal: Principal = Depends(require_platform_admin),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[TenantItem]]:
     return ok([_item(t) for t in await db.scalars(select(Tenant).order_by(Tenant.created_at))])
 
@@ -63,7 +64,7 @@ async def create_tenant(
     body: TenantIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TenantItem]:
     name = body.name.strip()
     if await db.scalar(select(Tenant.id).where(func.lower(Tenant.name) == name.lower())):
@@ -94,7 +95,7 @@ async def change_tenant(
     change: Literal["suspend", "reactivate"],
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TenantItem]:
     tenant = await db.get(Tenant, tenant_id, with_for_update=True)
     if tenant is None:

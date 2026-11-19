@@ -142,7 +142,7 @@ async def create_manifest(
     project_id: UUID,
     body: ManifestIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ManifestItem]:
     await require_project_access(db, principal, project_id, contribute=True)
@@ -219,7 +219,7 @@ async def create_manifest(
 async def list_manifests(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ManifestItem]]:
     await require_project_access(db, principal, project_id)
     rows = (
@@ -244,7 +244,7 @@ async def create_grant(
     manifest_id: UUID,
     body: GrantIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     manifest, approval = await _manifest(db, project_id, manifest_id)
@@ -296,7 +296,7 @@ async def list_grants(
     project_id: UUID,
     manifest_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[GrantItem]]:
     await require_project_access(db, principal, project_id)
     manifest, _ = await _manifest(db, project_id, manifest_id)
@@ -318,7 +318,7 @@ async def revoke_grant(
     manifest_id: UUID,
     grant_id: UUID,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantItem]:
     await require_project_access(db, principal, project_id, contribute=True)
     grant = await db.get(ShareGrant, grant_id, with_for_update=True)
@@ -348,7 +348,7 @@ async def revoke_grant(
 )
 async def my_shares(
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[GrantItem]]:
     grants = await db.scalars(
         select(ShareGrant)
@@ -368,7 +368,7 @@ async def download(
     path: str,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
     grant = await db.get(ShareGrant, grant_id)

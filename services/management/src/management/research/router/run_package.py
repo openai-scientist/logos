@@ -86,7 +86,7 @@ async def get_package(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ResearchPackage]:
     _, built, _, _ = await _built(db, store, project_id, run_id, principal)
@@ -106,7 +106,7 @@ async def get_report(
     run_id: UUID,
     report_format: Literal["markdown", "html"] = Query("markdown", alias="format"),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
     objects, built, _, said = await _built(db, store, project_id, run_id, principal)
@@ -127,7 +127,7 @@ async def export_package(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> Response:
     objects, built, blobs, said = await _built(db, store, project_id, run_id, principal)
@@ -186,7 +186,7 @@ async def start_manuscript(
     body: ManuscriptIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ManuscriptStarted]:
     await lock_project_scope(db, project_id)
@@ -328,7 +328,7 @@ async def select_answer(
     run_id: UUID,
     body: SelectionIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ResearchFinding]:
     await lock_project_scope(db, project_id)

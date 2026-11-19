@@ -98,7 +98,7 @@ async def get_classification(
     project_id: UUID,
     dataset_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ClassificationOut]:
     await require_project_access(db, principal, project_id)
     await _dataset(db, project_id, dataset_id)
@@ -117,7 +117,7 @@ async def set_classification(
     dataset_id: UUID,
     body: ClassificationIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ClassificationOut]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -189,7 +189,7 @@ async def request_grant(
     project_id: UUID,
     body: GrantIn,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantOut]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -254,7 +254,7 @@ async def request_grant(
 async def list_grants(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[GrantOut]]:
     await require_project_access(db, principal, project_id)
     grants = await db.scalars(
@@ -274,7 +274,7 @@ async def revoke_grant(
     project_id: UUID,
     grant_id: UUID,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantOut]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, manage=True, lock=True)

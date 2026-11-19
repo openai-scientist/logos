@@ -109,7 +109,7 @@ async def google_callback(
     code: str | None = None,
     state: str | None = None,
     oauth: GoogleOAuth = Depends(get_google_oauth),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     sender: EmailSender = Depends(get_email_sender),
     store: FileStore = Depends(get_file_store),
 ) -> RedirectResponse:

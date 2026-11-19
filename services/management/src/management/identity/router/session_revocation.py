@@ -50,7 +50,7 @@ async def revoke_user_sessions(
     user_id: UUID,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[Revoked]:
     if await db.get(User, user_id) is None:
         raise APIError(404, "NOT_FOUND", "User was not found")
@@ -77,7 +77,7 @@ async def revoke_tenant_sessions(
     tenant_id: UUID,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[Revoked]:
     if await db.get(Tenant, tenant_id) is None:
         raise APIError(404, "NOT_FOUND", "Tenant was not found")

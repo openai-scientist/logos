@@ -48,7 +48,7 @@ async def read_access_context(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AccessContext]:
     rights = await project_access(db, principal, project_id)
     snapshot = await get_snapshot(db, project_id)
@@ -92,7 +92,7 @@ async def read_access_context(
 async def read_project_settings(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectSettingsData]:
     await require_project_access(db, principal, project_id, manage=True)
     return ok(await get_snapshot(db, project_id), "Project settings loaded")
@@ -125,7 +125,7 @@ async def update_project_settings(
     body: ProjectSettingsPatch,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectSettingsData]:
     project, _ = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)

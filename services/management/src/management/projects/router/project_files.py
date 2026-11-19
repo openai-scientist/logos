@@ -135,7 +135,7 @@ async def list_project_files(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ProjectFileItem]]:
     await require_project_access(db, principal, project_id)
     filters = [ProjectFile.project_id == project_id]
@@ -172,7 +172,7 @@ async def upload_project_file(
     request: Request,
     file: UploadFile = File(description="A .pdf, .csv, .xlsx or .xls file"),
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ProjectFileItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -240,7 +240,7 @@ async def download_project_file(
     project_id: UUID,
     file_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     await require_project_access(db, principal, project_id)
@@ -274,7 +274,7 @@ async def delete_project_file(
     file_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)

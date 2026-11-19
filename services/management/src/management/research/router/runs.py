@@ -137,7 +137,7 @@ async def list_runs(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunItem]]:
     await require_project_access(db, principal, project_id)
     filters = [ResearchRun.project_id == project_id]
@@ -192,7 +192,7 @@ async def create_run(
     body: RunCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     settings: Settings = request.app.state.settings
     request_id = getattr(request.state, "request_id", None)
@@ -403,7 +403,7 @@ async def get_run_route(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id)
     return ok(await _item(db, await get_run(db, project_id, run_id), request.app.state))
@@ -419,7 +419,7 @@ async def get_config_snapshot(
     project_id: UUID,
     run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ConfigSnapshotItem]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -452,7 +452,7 @@ async def get_run_events(
     limit: int = Query(default=500, ge=1, le=1000),
     stage_run_id: UUID | None = None,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunEventItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -604,7 +604,7 @@ async def answer_gate(
     body: GateAnswer,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
@@ -743,7 +743,7 @@ async def pause_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
@@ -807,7 +807,7 @@ async def resume_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
@@ -887,7 +887,7 @@ async def stop_run(
     request: Request,
     body: StopIn | None = None,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -932,7 +932,7 @@ async def raise_budget(
     body: BudgetIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -970,7 +970,7 @@ async def sync_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id, contribute=True)
     run = await get_run(db, project_id, run_id)
@@ -1005,7 +1005,7 @@ async def abandon_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, manage=True)

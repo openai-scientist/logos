@@ -77,7 +77,7 @@ async def events(
     body: EventBatch,
     request: Request,
     background: BackgroundTasks,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     run, stage = await locked_stage(db, engine_key, stage_run_id)
     delivered = stage.last_source_seq
@@ -152,7 +152,7 @@ async def artifacts(
     request: Request,
     meta: str = Form(...),
     file: UploadFile = File(...),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     try:
         descriptor = ArtifactMeta.model_validate_json(meta)
@@ -211,7 +211,9 @@ async def artifacts(
 
 
 @router.get("/{engine_key}/artifacts/{artifact_id}")
-async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depends(get_db)):
+async def download(
+    engine_key: str, artifact_id: UUID, request: Request, db=Depends(get_db, scope="function")
+):
     artifact = await db.get(RunArtifact, artifact_id)
     if (
         artifact is None
@@ -239,7 +241,7 @@ async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depe
 
 @router.get("/{engine_key}/files/{file_id}")
 async def download_documentation(
-    engine_key: str, file_id: UUID, request: Request, db=Depends(get_db)
+    engine_key: str, file_id: UUID, request: Request, db=Depends(get_db, scope="function")
 ):
     """A project file, for an engine with an open stage in a run that names it as documentation."""
     row = await db.get(ProjectFile, file_id)
@@ -275,7 +277,9 @@ async def download_documentation(
 
 
 @router.get("/{engine_key}/datasets/{version_id}")
-async def download_dataset(engine_key: str, version_id: UUID, request: Request, db=Depends(get_db)):
+async def download_dataset(
+    engine_key: str, version_id: UUID, request: Request, db=Depends(get_db, scope="function")
+):
     """The stored file of a dataset version, for an engine with an open stage in a run that uses
     it as its dataset or as its validation file."""
     version = await db.get(DatasetVersion, version_id)

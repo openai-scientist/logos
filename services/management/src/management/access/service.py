@@ -183,7 +183,7 @@ async def require_project_access(
 async def require_platform_admin(
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Principal:
     decision = await decide(db, principal.user.id, Action.PLATFORM_ADMIN)
     if not decision.allowed:

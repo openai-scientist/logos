@@ -104,7 +104,7 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
 async def get_account(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AccountOut]:
     await require_project_access(db, principal, project_id)
     return ok(await _account_out(db, project_id))
@@ -121,7 +121,7 @@ async def allocate(
     body: AllocationIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AccountOut]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -176,7 +176,7 @@ async def reopen(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AccountOut]:
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, manage=True, lock=True)

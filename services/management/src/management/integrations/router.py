@@ -109,7 +109,7 @@ async def read_catalog(
 async def list_integrations(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[IntegrationItem]]:
     await require_project_access(db, principal, project_id)
     rows = (
@@ -138,7 +138,7 @@ async def add_integration(
     body: CreateIntegration,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
 ) -> ApiResponse[IntegrationItem]:
     await lock_project_scope(db, project_id)
@@ -167,7 +167,7 @@ async def try_new_webhook(
     body: WebhookTest,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     sender: WebhookSender = Depends(get_webhook_sender),
 ) -> ApiResponse[WebhookTestResult]:
     await lock_project_scope(db, project_id)
@@ -210,7 +210,7 @@ async def try_saved_webhook(
     integration_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     sender: WebhookSender = Depends(get_webhook_sender),
 ) -> ApiResponse[WebhookTestResult]:
@@ -253,7 +253,7 @@ async def get_integration(
     project_id: UUID,
     integration_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[IntegrationItem]:
     await require_project_access(db, principal, project_id)
     return ok(item(await find_integration(db, project_id, integration_id)))
@@ -276,7 +276,7 @@ async def change_integration(
     body: UpdateIntegration,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
 ) -> ApiResponse[IntegrationItem]:
     await lock_project_scope(db, project_id)
@@ -306,7 +306,7 @@ async def remove_integration(
     integration_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[None]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, manage=True, lock=True)
@@ -333,7 +333,7 @@ async def list_deliveries(
     integration_id: UUID,
     limit: int = Query(20, ge=1, le=50),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[DeliveryItem]]:
     await require_project_access(db, principal, project_id, manage=True)
     await find_integration(db, project_id, integration_id)

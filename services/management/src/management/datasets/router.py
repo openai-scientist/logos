@@ -168,7 +168,7 @@ async def list_datasets(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[DatasetItem]]:
     await require_dataset_reader(db, principal, project_id)
     filters = [Dataset.project_id == project_id]
@@ -218,7 +218,7 @@ async def create_dataset(
         description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
     ),
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
@@ -277,7 +277,7 @@ async def import_dataset(
     body: ImportDataset,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
@@ -313,7 +313,7 @@ async def get_dataset(
     project_id: UUID,
     dataset_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[DatasetItem]:
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
@@ -334,7 +334,7 @@ async def update_dataset(
     body: DatasetPatch,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[DatasetItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -378,7 +378,7 @@ async def delete_dataset(
     dataset_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     await lock_project_scope(db, project_id)
@@ -447,7 +447,7 @@ async def list_dataset_versions(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[DatasetVersionItem]]:
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
@@ -493,7 +493,7 @@ async def add_dataset_version(
         description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
     ),
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[DatasetVersionItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -542,7 +542,7 @@ async def import_dataset_version(
     body: ImportVersion,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
@@ -580,7 +580,7 @@ async def download_dataset_version(
     dataset_id: UUID,
     version_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
@@ -640,7 +640,7 @@ async def preview_dataset_version(
     response: Response,
     limit: int = Query(default=100, ge=1, le=500),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)

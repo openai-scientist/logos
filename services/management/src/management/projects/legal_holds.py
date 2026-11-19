@@ -80,7 +80,8 @@ async def _item(db: AsyncSession, hold: LegalHold) -> HoldItem:
 
 @router.get("", response_model=ApiResponse[list[HoldItem]])
 async def list_holds(
-    principal: Principal = Depends(require_platform_admin), db: AsyncSession = Depends(get_db)
+    principal: Principal = Depends(require_platform_admin),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[HoldItem]]:
     holds = await db.scalars(select(LegalHold).order_by(LegalHold.placed_at.desc()))
     return ok([await _item(db, h) for h in holds])
@@ -96,7 +97,7 @@ async def place_hold(
     body: HoldIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[HoldItem]:
     await get_project(db, body.project_id, lock=True)
     hold = LegalHold(
@@ -130,7 +131,7 @@ async def request_release(
     hold_id: UUID,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[HoldItem]:
     hold = await db.get(LegalHold, hold_id, with_for_update=True)
     if hold is None:

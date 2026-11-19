@@ -41,7 +41,8 @@ class OutboxStatus(BaseModel):
 
 @router.get("", response_model=ApiResponse[OutboxStatus])
 async def outbox_status(
-    principal: Principal = Depends(require_platform_admin), db: AsyncSession = Depends(get_db)
+    principal: Principal = Depends(require_platform_admin),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[OutboxStatus]:
     newest = await newest_seq(db)
     readers = await db.scalars(select(DomainEventCursor).order_by(DomainEventCursor.consumer))
@@ -61,7 +62,7 @@ async def outbox_events(
     after: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     principal: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[EventItem]]:
     """Events after `after`, oldest first; ids and states only."""
     return ok(

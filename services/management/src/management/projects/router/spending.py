@@ -40,7 +40,7 @@ async def read_spending_usage(
         default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="YYYY-MM; default now"
     ),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SpendingUsage]:
     project, _ = await require_project_access(db, principal, project_id, manage=True)
     return ok(await read_usage(db, project.id, month))

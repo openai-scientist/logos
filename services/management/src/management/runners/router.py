@@ -57,7 +57,7 @@ async def create_runner(
     body: RunnerCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunnerCreated]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
@@ -101,7 +101,7 @@ async def list_runners(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunnerItem]]:
     await require_project_access(db, principal, project_id)
     runners = await db.scalars(
@@ -126,7 +126,7 @@ async def revoke_runner(
     runner_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)

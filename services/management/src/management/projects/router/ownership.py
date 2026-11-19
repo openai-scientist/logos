@@ -60,7 +60,7 @@ async def transfer_project_ownership(
     body: ProjectOwnershipTransfer,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _owned_project(db, principal, project_id)
     ensure_writable_project(project)
@@ -123,7 +123,7 @@ async def delete_project(
     project_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     project, _ = await _owned_project(db, principal, project_id)
