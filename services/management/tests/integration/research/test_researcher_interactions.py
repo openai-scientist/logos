@@ -69,6 +69,13 @@ async def test_the_runs_open_gate_carries_the_data_of_its_question(interaction):
     assert (open_gate["gate_id"], open_gate["data"]) == (gate.gate_id, data)
     assert (await stage(interaction)).open_gate["data"] == data
 
+    # The lock of a plan is answered only on the digest the researcher read.
+    unbound = await answer(interaction, gate, {"action": "answer", "option_id": "b"})
+    assert unbound.status_code == 422
+    assert unbound.json()["error"]["reason"] == "M05.GATE_DIGEST_REQUIRED"
+    bound = {"action": "answer", "option_id": "b", "gate_digest": open_gate["digest"]}
+    assert (await answer(interaction, gate, bound)).status_code == 200
+
 
 async def test_invalid_option_422(interaction):
     gate = await question(interaction)

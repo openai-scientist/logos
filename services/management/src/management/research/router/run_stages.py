@@ -74,7 +74,8 @@ class GateAnswerIn(BaseModel):
         min_length=64,
         max_length=64,
         description="`open_gate.digest` of the gate you answer. When the gate changed since, the "
-        "answer is refused with 409 RECEIPT_STALE.",
+        "answer is refused with 409 RECEIPT_STALE. Required for the lock of a plan (a gate whose "
+        "`data` holds `records`): 422 M05.GATE_DIGEST_REQUIRED without it.",
     )
 
 
@@ -204,6 +205,19 @@ async def answer_stage_gate(
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
     stage = await _stage(db, run, stage_run_id, lock=True)
+    gate = stage.open_gate or {}
+    if (
+        gate.get("gate_id") == gate_id
+        and "records" in (gate.get("data") or {})
+        and body.gate_digest is None
+    ):
+        # The lock of a plan binds the researcher to exactly the records they read.
+        raise APIError(
+            422,
+            "VALIDATION_FAILED",
+            "Send gate_digest, the open_gate.digest you read, to answer the lock of a plan",
+            reason="M05.GATE_DIGEST_REQUIRED",
+        )
     payload = await normalize_comment(
         db, stage, body.model_dump(mode="json", exclude={"reason", "gate_digest"})
     )

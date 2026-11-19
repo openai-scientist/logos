@@ -255,3 +255,27 @@ async def test_a_stage_or_pipeline_the_settings_do_not_know_gets_no_seal_and_no_
         assert await _with_run_seal(db, harness.app.state, stored, unknown_stage, inputs) is inputs
         stored.pipeline_key = "not_a_pipeline"
         assert await _with_run_seal(db, harness.app.state, stored, execution, inputs) is inputs
+
+
+async def test_a_seal_is_handed_on_only_while_its_accept_receipt_matches_it(env):
+    from management.authority.models import AuthorityReceipt
+
+    harness = env[0]
+    run = await _sealed_run(env)
+    execution = await _stage(harness, run["id"], "execution")
+    inputs = Inputs(artifacts=[], params={})
+    (seal,) = await _seals(harness)
+    async with harness.factory() as db:
+        receipt = await db.get(AuthorityReceipt, seal.receipt_id)
+        assert (receipt.subject_type, receipt.subject_id, receipt.outcome) == (
+            "research_seal",
+            str(seal.id),
+            "approved",
+        )
+        stored = await db.get(ResearchRun, UUID(run["id"]))
+        sealed = await _with_run_seal(db, harness.app.state, stored, execution, inputs)
+        assert "seal" in sealed.params  # positive control
+        row = await db.get(ResearchSeal, seal.id)
+        row.plan_sha256 = "f" * 64  # a seal changed after its accept
+        await db.flush()
+        assert await _with_run_seal(db, harness.app.state, stored, execution, inputs) is inputs

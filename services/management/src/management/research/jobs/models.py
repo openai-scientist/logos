@@ -76,3 +76,5 @@ class ResearchSeal(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+    #: The authority receipt of the accept that wrote the seal, bound to the seal's digest.
+    receipt_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

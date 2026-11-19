@@ -1261,7 +1261,14 @@ async def accept_stage(
                 **connection_provenance(version.source_type, version.source_details),
             ),
         )
-    await write_seal(db, app_state, run, stage_run, artifact)
+    await write_seal(
+        db,
+        app_state,
+        run,
+        stage_run,
+        artifact,
+        decided_by_user_id=user_id or run.created_by_user_id,
+    )
     if pi_active(app_state, run):
         await carry_forward(db, app_state, run, stage_run, selection, next_config)
     decision = StageDecision(

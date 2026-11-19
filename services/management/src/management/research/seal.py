@@ -4,8 +4,9 @@ A seal is written when the experiment design stage is accepted, from the publish
 experiment index, the case and the case's dataset block.
 """
 
+import logging
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from logos_contract import Seal
 from logos_contract.artifacts import (
@@ -15,11 +16,20 @@ from logos_contract.artifacts import (
 )
 from sqlalchemy import select
 
+from management.authority.models import AuthorityReceipt
+from management.authority.service import digest_of, record_decision
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.case import load
 from management.research.jobs.models import ResearchSeal
 from management.research.models import RunArtifact
+
+logger = logging.getLogger("management.seal")
+
+
+def seal_digest(row: ResearchSeal) -> str:
+    """What the accept that wrote the seal is bound to: every fixed field but the time."""
+    return digest_of(to_contract(row).model_dump(mode="json", exclude={"created_at"}))
 
 
 async def latest_artifact(db, stage_run, schema_id: str) -> RunArtifact | None:
@@ -64,15 +74,20 @@ async def _split_digest(db, app_state, run, card_sha256: str) -> str | None:
     return await card_split_digest(app_state, card) if card is not None else None
 
 
-async def write_seal(db, app_state, run, stage_run, plan: RunArtifact) -> ResearchSeal | None:
-    """Seal the plan a run just accepted. None when the run has no dataset block or the stage
-    published no experiment index (the stage is not an experiment design)."""
+async def write_seal(
+    db, app_state, run, stage_run, plan: RunArtifact, *, decided_by_user_id
+) -> ResearchSeal | None:
+    """Seal the plan a run just accepted, with the authority receipt of that accept bound to the
+    seal's digest. None when the run has no dataset block or the stage published no experiment
+    index (the stage is not an experiment design)."""
     case = load(run)
     index = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXPERIMENT_INDEX)
     if case.dataset is None or index is None:
         return None
     version = await db.get(DatasetVersion, UUID(case.dataset.dataset_version_id))
     seal = ResearchSeal(
+        id=uuid4(),
+        created_at=datetime.now(UTC),
         research_run_id=run.id,
         stage_key=stage_run.stage_key,
         plan_sha256=plan.sha256,
@@ -84,6 +99,17 @@ async def write_seal(db, app_state, run, stage_run, plan: RunArtifact) -> Resear
         split_mask_sha256=await _split_digest(db, app_state, run, case.dataset.card_sha256),
         confirmatory=True,
     )
+    receipt = await record_decision(
+        db,
+        project_id=run.project_id,
+        decision_ref=f"seal:{seal.id}",
+        subject_type="research_seal",
+        subject_id=str(seal.id),
+        subject_digest=seal_digest(seal),
+        decided_by_user_id=decided_by_user_id,
+        outcome="approved",
+    )
+    seal.receipt_id = receipt.id
     db.add(seal)
     await db.flush()
     return seal
@@ -106,9 +132,19 @@ def to_contract(row: ResearchSeal) -> Seal:
 
 
 async def latest_seal(db, run) -> ResearchSeal | None:
-    return await db.scalar(
+    """The run's newest seal, only when its receipt still matches it. A seal with no receipt or
+    with a receipt for other content is not handed on: no later stage can then compute a
+    confirmatory result under it."""
+    seal = await db.scalar(
         select(ResearchSeal)
         .where(ResearchSeal.research_run_id == run.id)
         .order_by(ResearchSeal.created_at.desc())
         .limit(1)
     )
+    if seal is None:
+        return None
+    receipt = await db.get(AuthorityReceipt, seal.receipt_id) if seal.receipt_id else None
+    if receipt is None or receipt.subject_digest != seal_digest(seal):
+        logger.warning("seal %s of run %s has no matching receipt", seal.id, run.id)
+        return None
+    return seal
