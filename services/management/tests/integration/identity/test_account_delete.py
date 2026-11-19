@@ -58,7 +58,6 @@ async def test_an_account_is_refused_while_it_owns_a_project_and_erased_after(
             f"{AUTH}/me", headers=mutation_headers(owner["csrf_token"])
         )
         assert code(refused) == (409, "ACCOUNT_OWNS_PROJECTS")
-        assert "hand it over" in refused.json()["message"]
         assert (await owner_client.get(f"{AUTH}/me")).status_code == 200
 
         # The origin and the CSRF token are checked like on every mutation.

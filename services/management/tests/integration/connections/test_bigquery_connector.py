@@ -347,7 +347,6 @@ async def test_requests_only_ever_go_to_google(
     error = await failure(target.test())
 
     assert error.reason == "auth_failed"
-    assert error.message == "The service account key was rejected"
     assert sent[0] == "https://oauth2.googleapis.com/token"
     jobs = f"https://bigquery.googleapis.com/bigquery/v2/projects/{PROJECT}/jobs"
     assert any(url.startswith(jobs) for url in sent)

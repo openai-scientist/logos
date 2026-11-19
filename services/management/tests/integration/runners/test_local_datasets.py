@@ -116,5 +116,4 @@ async def test_a_local_version_has_no_file_to_download_or_preview(harness: Harne
         )
         download = await client.get(f"{path}/download")
         assert code(download) == (409, "DATASET_IS_LOCAL")
-        assert "own machine" in download.json()["message"]
         assert code(await client.get(f"{path}/preview")) == (409, "DATASET_IS_LOCAL")

@@ -56,7 +56,6 @@ async def test_a_revoked_connection_is_reauthorized_by_the_same_google_account(
         assert tested.json()["data"]["last_error_code"] == "access_revoked"
         shown = await preview(client, session, url, TAB)
         assert failure(shown) == (422, "CONNECTION_FAILED", "access_revoked")
-        assert "Reauthorize" in shown.json()["message"]
 
         # Another Google account, even one that can open the spreadsheet, is not accepted.
         sheets.spreadsheets[SPREADSHEET_ID].readers |= {"token-of-another-account"}

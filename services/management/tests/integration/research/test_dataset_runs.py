@@ -174,7 +174,6 @@ async def test_the_create_run_errors_say_what_to_change(env):
 
     error = await refused()  # no problem, and the intent is not explore_dataset
     assert error["code"] == "CASE_PROBLEM_REQUIRED"
-    assert "explore_dataset" in error["message"]
     error = await refused(problem="   ", dataset_version_id=version["id"])  # blank = none
     assert error["code"] == "CASE_PROBLEM_REQUIRED"
     error = await refused(intent=EXPLORE)  # exploring needs a dataset

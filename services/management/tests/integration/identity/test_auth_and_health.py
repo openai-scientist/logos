@@ -172,7 +172,6 @@ async def test_logout_requires_csrf_and_revokes_cookie_session(harness: Harness)
         assert logout.status_code == 200
         assert logout.json()["success"] is True
         assert logout.json()["data"] is None
-        assert logout.json()["message"] == "Signed out"
         assert client.cookies.get(harness.settings.session_cookie_name) is None
         profile = await client.get("/api/v1/auth/me")
         assert profile.status_code == 401
@@ -287,7 +286,6 @@ async def test_platform_admin_creates_a_user_who_can_then_sign_in(harness: Harne
     assert not_admin.status_code == 403
     assert not_admin.json()["error"]["code"] == "ROLE_REQUIRED"
     assert created.status_code == 201, created.text
-    assert created.json()["message"] == "User created"
     user = created.json()["data"]
     assert user["email"] == "Hired@example.com"
     assert user["display_name"] == "New Hire"

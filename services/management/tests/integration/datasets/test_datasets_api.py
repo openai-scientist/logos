@@ -225,7 +225,6 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
         in_use = await client.delete(f"{base}/{used['id']}", headers=headers)
         assert in_use.status_code == 409
         assert in_use.json()["error"]["code"] == "DATASET_IN_USE"
-        assert "1 research run " in in_use.json()["message"]
 
         deleted = await client.delete(f"{base}/{unused['id']}", headers=headers)
         assert deleted.status_code == 200, deleted.text

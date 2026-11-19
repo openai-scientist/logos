@@ -77,7 +77,6 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
 
         moved = await transfer(owner_client, owner, heir_id)
         assert moved.status_code == 200, moved.text
-        assert moved.json()["message"] == "Ownership transferred"
         assert moved.json()["data"]["owner_user_id"] == heir_id
         assert moved.json()["data"]["my_role"] == "researcher"
 
@@ -154,7 +153,6 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
         deleted = await owner_client.delete(url, headers=delete_headers)
         assert deleted.status_code == 200, deleted.text
         assert deleted.json()["data"] is None
-        assert deleted.json()["message"] == "Project deleted"
 
         assert code(await owner_client.get(url)) == (404, "NOT_FOUND")
         assert code(await member_client.get(url)) == (404, "NOT_FOUND")

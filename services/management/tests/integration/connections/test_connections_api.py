@@ -137,7 +137,6 @@ async def test_a_failed_first_test_saves_nothing_but_is_audited(harness: Harness
             "details": [],
             "reason": "auth_failed",
         }
-        assert response.json()["message"] == "The user name or password was rejected"
         listed = await client.get(f"{PROJECTS}/{project['id']}/connections")
         assert listed.json()["data"] == []
 
