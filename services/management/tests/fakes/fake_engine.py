@@ -1,7 +1,6 @@
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -116,7 +115,6 @@ class FakeEngine:
         self.deleted: list[str] = []
         self._scripted = False
         self._unreachable = False
-        self._health: Literal["ok", "degraded", "down"] = "ok"
         self._routes()
 
     @staticmethod
@@ -150,7 +148,7 @@ class FakeEngine:
         @self.app.get("/health")
         async def health(x_service_key: str | None = Header(default=None)):
             model = Health(
-                status=self._health,
+                status="ok",
                 engine_version="test",
                 contract_version=CONTRACT_VERSION,
                 active_runs=sum(s.phase not in TERMINAL_PHASES for s in self.states.values()),
@@ -313,9 +311,6 @@ class FakeEngine:
 
     def scripted(self) -> None:
         self._scripted = True
-
-    def set_health(self, status: Literal["ok", "degraded", "down"]) -> None:
-        self._health = status
 
     def set_unreachable(self, value: bool) -> None:
         self._unreachable = value

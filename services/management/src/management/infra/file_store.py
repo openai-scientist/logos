@@ -121,10 +121,6 @@ async def put_json(store: FileStore, key: str, value: Any) -> StoredFile:
     return await store.put(key, chunks())
 
 
-async def read_json(store: FileStore, key: str) -> Any:
-    return json.loads(b"".join([chunk async for chunk in store.open(key)]))
-
-
 def safe_filename(name: str | None, fallback: str) -> str:
     """Keep only the base name and drop characters that could break a header or a path."""
     base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]

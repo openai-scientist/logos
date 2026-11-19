@@ -42,11 +42,6 @@ class _Message:
     notes: list[str] = field(default_factory=list)
 
 
-def _one_line(value: str) -> str:
-    """A value safe for a subject line: no line breaks, no runs of spaces."""
-    return " ".join(value.split())
-
-
 def _render(message: _Message) -> tuple[str, str]:
     footer = [message.reason, "This is an automated message. Please do not reply to it."]
 
