@@ -61,6 +61,10 @@ async def test_light_opens_the_review_gate_and_approve_continues(make):
     assert bad.status_code == 422 and bad.json()["code"] == "GATE_ACTION_INVALID"
     ok = await h.answer(run_id, gate["gate_id"])
     assert ok.status_code == 200 and ok.json()["waiting_input"] is False
+    again = await h.answer(run_id, gate["gate_id"])  # a retry of the same answer is a success
+    assert again.status_code == 200
+    other = await h.answer(run_id, gate["gate_id"], params={"section_ids": ["intro"]})
+    assert other.status_code == 409 and other.json()["code"] == "GATE_NOT_OPEN"
     await _published(h, run_id)
     assert h.platform.types().count("run.gate_opened") == 1
     assert h.platform.types().count("run.gate_closed") == 1
