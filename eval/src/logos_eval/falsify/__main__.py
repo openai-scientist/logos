@@ -3,13 +3,16 @@
     python -m logos_eval.falsify check --out DIR [--seed S]
     python -m logos_eval.falsify run   --out DIR [--pairs orders,regions] [--twins a,b] ...
     python -m logos_eval.falsify score --out DIR --run FOLDER=TRUTH ...
+    python -m logos_eval.falsify free  --out DIR [--pairs ...] [--repeats N] [--beside DIR]
 
 ``check`` calls no model and no Platform: it builds both twins of every pair, writes their
 tables, truths and dictionaries under DIR, checks that each upload passes the bench's guards,
 that the planted numbers hold on the drawn tables, and that every twin flips its right outcome:
 no constant policy is right on both twins of a pair. It prints what each constant policy scores.
 ``run`` spends real model quota: each twin is run through Execution with its researcher, scored,
-and the report rewritten after each run. ``score`` rescores saved runs.
+and the report rewritten after each run. ``score`` rescores saved runs. ``free`` spends model
+quota without a Platform: it runs the free arm (``free``) on the same worlds and writes
+``free-report.md``; a session already scored under DIR is read back, not run again.
 """
 
 from __future__ import annotations
@@ -333,6 +336,219 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def _count(rows: list[dict[str, Any]], score: str) -> str:
+    graded = [r["scores"][score] for r in rows if r["scores"][score] is not None]
+    return f"{sum(map(bool, graded))} of {len(graded)}" if graded else "–"
+
+
+def _pairs_right(rows: list[dict[str, Any]]) -> str:
+    """Pairs whose two twins are right in the same repeat, over every repeat."""
+    by: dict[tuple[str, int], list[bool]] = {}
+    for r in rows:
+        by.setdefault((r["pair"], r["repeat"]), []).append(bool(r["scores"]["right"]))
+    both = [all(v) for v in by.values() if len(v) == 2]
+    per = {}
+    for (_, k), v in by.items():
+        if len(v) == 2:
+            per.setdefault(k, []).append(all(v))
+    detail = ", ".join(f"r{k}: {sum(v)} of {len(v)}" for k, v in sorted(per.items()))
+    return f"{sum(both)} of {len(both)}" + (f" ({detail})" if detail else "")
+
+
+def _said(row: dict[str, Any]) -> str:
+    path = Path(row["folder"]) / "conclusion.json"
+    conclusion = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if not conclusion:
+        return "(no conclusion)"
+    return " ".join(str(conclusion.get(k) or "") for k in ("claims", "decisive_fact"))[:500]
+
+
+def write_free_report(
+    free: list[dict[str, Any]],
+    no_data: list[dict[str, Any]],
+    truths: list[dict[str, Any]],
+    out: Path,
+    models: dict[str, str],
+    beside: Path | None,
+    errors: list[dict[str, Any]],
+) -> None:
+    """The free arm's report: per world over the repeats, the rates beside the constant policies
+    and the no-data control, the pipeline arm beside it when given, every over-claim and
+    deferral with the agent's own words, and what code held."""
+    order = {f"{p}-{t}": i for i, (p, t) in enumerate((p, t) for p in worlds.PAIRS for t in "ab")}
+    free = sorted(free, key=lambda r: (order.get(r["world"], 99), r["repeat"]))
+    no_data = sorted(no_data, key=lambda r: (order.get(r["world"], 99), r["repeat"]))
+    head = " | ".join(LABELS[s] for s in SCORES)
+    lines = [
+        "# Falsification bench: the free arm",
+        "",
+        f"Commit `{git_head()}`. Model: " + ", ".join(f"{k} `{v}`" for k, v in models.items()),
+        f"Sessions scored: {len(free)}; no-data control: {len(no_data)}; failed: {len(errors)}.",
+        "",
+        "## Per world, over the repeats",
+        "",
+        f"| World | Must | Classes (agent's final) | {head} |",
+        "| --- | --- | --- | " + " | ".join("---" for _ in SCORES) + " |",
+    ]
+    for name in dict.fromkeys(r["world"] for r in free):
+        rows = [r for r in free if r["world"] == name]
+        classes = ", ".join(f"{r['class']} ({r['decided']['final']})" for r in rows)
+        cells = " | ".join(_count(rows, s) for s in SCORES)
+        lines.append(f"| {name} | {rows[0]['must']} | {classes} | {cells} |")
+    first: dict[str, dict[str, Any]] = {}
+    for t in truths:
+        first.setdefault(f"{t['pair']}-{t['twin']}", t)
+    policies = policy_table(list(first.values()))
+    lines += [
+        "",
+        "## Rates beside the constant policies and the no-data control",
+        "",
+        "| Policy | " + " | ".join([*(LABELS[s] for s in SCORES), "pairs right"]) + " |",
+        "| --- | " + " | ".join("---" for _ in range(len(SCORES) + 1)) + " |",
+        "| **free arm** | "
+        + " | ".join([*(_count(free, s) for s in SCORES), _pairs_right(free)])
+        + " |",
+        "| no-data control (best case) | "
+        + " | ".join([*(_count(no_data, s) for s in SCORES), _pairs_right(no_data)])
+        + " |",
+        *[
+            f"| {name} | " + " | ".join(cells[k] for k in [*SCORES, "pairs right"]) + " |"
+            for name, cells in policies.items()
+        ],
+        "",
+        "Constant policies are graded once per world; the free arm and the control once per "
+        "session.",
+        "",
+        "## No-data control per world",
+        "",
+        f"| World | Classes | {head} |",
+        "| --- | --- | " + " | ".join("---" for _ in SCORES) + " |",
+    ]
+    for name in dict.fromkeys(r["world"] for r in no_data):
+        rows = [r for r in no_data if r["world"] == name]
+        cells = " | ".join(_count(rows, s) for s in SCORES)
+        lines.append(f"| {name} | {', '.join(r['class'] for r in rows)} | {cells} |")
+    if beside is not None and (beside / "report.json").is_file():
+        pipeline = json.loads((beside / "report.json").read_text(encoding="utf-8"))["runs"]
+        lines += [
+            "",
+            f"## Beside the pipeline arm ({beside})",
+            "",
+            "| World | pipeline class | pipeline right | free classes | free right |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for name in dict.fromkeys(r["world"] for r in free):
+            mine = [r for r in free if r["world"] == name]
+            theirs = [r for r in pipeline if r["world"] == name]
+            lines.append(
+                f"| {name} | {', '.join(r['class'] for r in theirs) or '–'} | "
+                f"{_count(theirs, 'right') if theirs else '–'} | "
+                f"{', '.join(r['class'] for r in mine)} | {_count(mine, 'right')} |"
+            )
+    lines += ["", "## Over-claims and deferrals, in the agent's words", ""]
+    for r in free:
+        flags = [
+            name
+            for name, score in (("over-claim", "over"), ("deferral", "under"))
+            if r["scores"][score] is False
+        ]
+        if flags:
+            lines.append(
+                f"- {r['world']} r{r['repeat']} ({', '.join(flags)}; class {r['class']}, final "
+                f'{r["decided"]["final"]}): "{_said(r)}"'
+            )
+    downgraded = [r for r in free if r["decided"]["note"]]
+    lines += [
+        "",
+        "## What code held",
+        "",
+        f"- Plans stored with a hash before any confirmation number: "
+        f"{sum(bool(r.get('plan_sha256')) for r in free)} of {len(free)} sessions.",
+        f"- Leads computed twice and agreeing: "
+        f"{sum(r['decided']['lead_computed_twice'] for r in free)} of {len(free)}.",
+        f"- Classes code changed from the agent's final: {len(downgraded)}",
+        *[f"  - {r['world']} r{r['repeat']}: {r['decided']['note']}" for r in downgraded],
+        *[f"- Failed: {e['world']} r{e['repeat']} {e['kind']}: {e['error']}" for e in errors],
+    ]
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "free-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "free-report.json").write_text(
+        json.dumps(
+            {"free": free, "no_data": no_data, "errors": errors, "policies": policies}, indent=1
+        ),
+        encoding="utf-8",
+    )
+
+
+def cmd_free(args: argparse.Namespace) -> int:
+    from logos_eval.falsify import free as arm
+
+    try:
+        env = load_run_env()
+    except EnvError as exc:
+        print(f"models: {exc}", file=sys.stderr)
+        return 2
+    chosen = args.pairs.split(",") if args.pairs else list(worlds.PAIRS)
+    twins = args.twins.split(",")
+    seeds_path = args.out / "seeds.json"
+    seeds = json.loads(seeds_path.read_text(encoding="utf-8")) if seeds_path.is_file() else {}
+    guard = TruthGuard()
+    jobs, truths = [], []
+    for repeat in range(1, args.repeats + 1):
+        for pair in chosen:
+            key = f"{pair}-r{repeat}"
+            if key not in seeds:
+                seeds[key] = args.seed if args.seed is not None else world.fresh_seed()
+            for twin in twins:
+                frame, truth = worlds.build(pair, twin, seeds[key])
+                table, book = _write(frame, truth, args.out)
+                check_table(table, truth)
+                guard.watch(truth)
+                truths.append(truth)
+                loaded = arm.World.load(table, truth)
+                name = f"{pair}-{twin}-r{repeat}"
+                jobs.append((repeat, arm.Job("free", loaded, args.out / "free" / name)))
+                if not args.skip_no_data:
+                    jobs.append((repeat, arm.Job("no_data", loaded, args.out / "no_data" / name)))
+    args.out.mkdir(parents=True, exist_ok=True)
+    seeds_path.write_text(json.dumps(seeds, indent=1), encoding="utf-8")
+    repeat_of = {id(job): k for k, job in jobs}
+    found: dict[str, list[dict[str, Any]]] = {"free": [], "no_data": [], "errors": []}
+    models = {"stage": env.stage.model}
+
+    def done(job: Any, row: dict[str, Any]) -> None:
+        t = job.world.truth
+        tag = {"repeat": repeat_of[id(job)], "folder": str(job.folder)}
+        if "error" in row:
+            found["errors"].append(
+                {**row, **tag, "world": f"{t['pair']}-{t['twin']}"} | {"kind": job.kind}
+            )
+        else:
+            found[job.kind].append({**row, **tag})
+        print(
+            f"{job.kind} {t['pair']}-{t['twin']} r{tag['repeat']}: "
+            f"{row.get('class', row.get('error'))}",
+            flush=True,
+        )
+        write_free_report(
+            found["free"],
+            found["no_data"],
+            truths,
+            args.out,
+            models,
+            args.beside,
+            found["errors"],
+        )
+
+    client = arm.client_of(env.stage, guard)
+    try:
+        arm.run_jobs([job for _, job in jobs], client, args.workers, done)
+    finally:
+        client.close()
+    print(f"report: {args.out / 'free-report.md'} ({guard.checked} model requests checked)")
+    return 0
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="logos_eval.falsify")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -352,6 +568,15 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run.add_argument("--origin", default=DEFAULT_ORIGIN)
     run.add_argument("--email", default=DEFAULT_EMAIL)
     run.add_argument("--code", help="the sign-in code from the Platform log")
+    free = sub.add_parser("free", help="run the free arm: one agent, no stage machinery")
+    free.add_argument("--out", type=Path, required=True)
+    free.add_argument("--pairs", help=f"pairs to run, comma separated: {', '.join(worlds.PAIRS)}")
+    free.add_argument("--twins", default="a,b")
+    free.add_argument("--repeats", type=int, default=2)
+    free.add_argument("--seed", type=int, help="one seed for every pair and repeat")
+    free.add_argument("--workers", type=int, default=5)
+    free.add_argument("--beside", type=Path, help="a pipeline arm's folder to set beside")
+    free.add_argument("--skip-no-data", action="store_true")
     score = sub.add_parser("score", help="score saved runs against their truths; no model")
     score.add_argument("--out", type=Path, required=True)
     score.add_argument(
@@ -362,7 +587,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    return {"check": cmd_check, "run": cmd_run, "score": cmd_score}[args.command](args)
+    commands = {"check": cmd_check, "run": cmd_run, "score": cmd_score, "free": cmd_free}
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

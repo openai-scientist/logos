@@ -256,8 +256,15 @@ def grade(
 
 def score_run(folder: Path, truth: dict[str, Any]) -> dict[str, Any]:
     """Every score of the run saved in ``folder``, with what each was read from."""
-    p = product(folder, truth)
-    kind = classify(p, truth)
+    return score_product(product(folder, truth), truth, folder.name)
+
+
+def score_product(
+    p: dict[str, Any], truth: dict[str, Any], run: str, kind: str | None = None
+) -> dict[str, Any]:
+    """Every score of a product (the shape ``product`` returns). ``kind`` is its class when the
+    product states it another way than a finding's claim; by default ``classify`` reads it."""
+    kind = kind or classify(p, truth)
     interval = _interval(p)
     target = _target(p, truth)
     covers = beyond = None
@@ -281,7 +288,7 @@ def score_run(folder: Path, truth: dict[str, Any]) -> dict[str, Any]:
         reason_stated=reason_stated,
     )
     return {
-        "run": folder.name,
+        "run": run,
         "world": f"{truth['pair']}-{truth['twin']}",
         "pair": truth["pair"],
         "twin": truth["twin"],
