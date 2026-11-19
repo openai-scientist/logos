@@ -664,3 +664,30 @@ class EngineCommand(Base):
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BudgetHold(Base):
+    """Tokens set aside for one stage run before its engine may spend them.
+
+    `amount` is what the stage run may use in total; the engine is given no more. While the
+    stage is PENDING or RUNNING, what it has not used yet (`amount - tokens_used`) counts against
+    the project's monthly limit and the Platform's, so work already sent can never spend past
+    them. The hold ends with its stage; the row stays as the record of what was granted.
+    """
+
+    __tablename__ = "budget_holds"
+    __table_args__ = (CheckConstraint("amount >= 0", name="ck_budget_holds_amount"),)
+
+    stage_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

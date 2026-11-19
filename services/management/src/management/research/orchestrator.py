@@ -129,8 +129,7 @@ from management.research.project_artifact import (
 )
 from management.research.project_budget import (
     ensure_token_limits,
-    over_budget,
-    platform_over_token_limit,
+    hold_tokens,
 )
 from management.research.project_record import (
     QUESTION_KEYS,
@@ -440,13 +439,18 @@ def tokens_left(run) -> int:
     return run.token_budget - run.tokens_used
 
 
-async def build_resume_request(
-    db, app_state, engine_key, *, run, token_budget=None
-) -> RunResumeRequest:
-    """`token_budget` is the tokens the run has left now (the run's own remainder by default)."""
-    caps = await engine_capabilities(app_state, engine_key)
+async def build_resume_request(db, app_state, stage, *, run, token_budget=None) -> RunResumeRequest:
+    """`token_budget` is the tokens the run has left now (the run's own remainder by default).
+
+    The stage holds what the engine is given, which may be less than the run has left when the
+    project or the Platform has fewer tokens free; with none free it raises 409."""
+    caps = await engine_capabilities(app_state, stage.engine_key)
     models, integrations = await _engine_keys(db, app_state, caps)
     left = tokens_left(run) if token_budget is None else token_budget
+    if left > 0:
+        left, limit = await hold_tokens(db, stage, run.project_id, left)
+        if limit:
+            raise _held_back(limit)
     return RunResumeRequest(
         models=models, integrations=integrations, token_budget=left if left > 0 else None
     )
@@ -622,13 +626,8 @@ async def start_stage(
         run.status, row.phase = "budget_exceeded", "paused"
         await db.commit()
         return row
-    stop_reason = (
-        "project_budget_exceeded"
-        if await over_budget(db, run.project_id)
-        else "platform_token_limit"
-        if await platform_over_token_limit(db)
-        else None
-    )
+    await db.flush()  # the hold names the stage row
+    remaining, stop_reason = await hold_tokens(db, row, run.project_id, remaining)
     if stop_reason:
         # Stop the run rather than hold it, so the project is free for a new run once the
         # limit is raised. Never raise here: an engine callback that leads to this stage
@@ -950,7 +949,7 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
         try:
             engine_key = stage.engine_key
             if action == "resume":
-                req = await build_resume_request(db, app_state, engine_key, run=run)
+                req = await build_resume_request(db, app_state, stage, run=run)
                 await db.commit()  # the engine calls back while it resumes
                 await gateway.resume(app_state, engine_key, engine_run_id, req)
             else:
@@ -2485,7 +2484,7 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
         await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
         return
     req = await build_resume_request(
-        db, app_state, stage.engine_key, run=run, token_budget=token_budget - run.tokens_used
+        db, app_state, stage, run=run, token_budget=token_budget - run.tokens_used
     )
     run_id, stage_id = run.id, stage.id
     engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
@@ -2506,6 +2505,22 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
     run = await _relock(db, ResearchRun, run_id)
     stage = await _relock(db, StageRun, stage_id)
     record()
+
+
+def _held_back(limit: str) -> APIError:
+    if limit == "project_budget_exceeded":
+        return APIError(
+            409,
+            "PROJECT_BUDGET_EXCEEDED",
+            "This project has no model budget left this month for more work. A Project Manager "
+            "can raise the limit in Settings → Spending.",
+        )
+    return APIError(
+        409,
+        "PLATFORM_TOKEN_LIMIT",
+        "The Platform has no model tokens left this month for more work. Try again next month, "
+        "or ask an administrator to raise the limit.",
+    )
 
 
 async def sync_stage_with_engine(db, app_state, run, stage) -> bool:

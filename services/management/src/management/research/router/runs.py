@@ -779,9 +779,7 @@ async def resume_run(
         if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
             raise APIError(409, "STAGE_STATE_CONFLICT", "The stage is not running on an engine")
         # Keys first: when they are missing, nothing has changed yet.
-        resume_request = await build_resume_request(
-            db, request.app.state, stage.engine_key, run=run
-        )
+        resume_request = await build_resume_request(db, request.app.state, stage, run=run)
     await ensure_within_budget(db, project_id)
 
     open_gate = await db.scalar(

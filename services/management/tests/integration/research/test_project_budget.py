@@ -9,6 +9,7 @@ from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.projects.spending_service import read_usage
 from management.research.models import (
+    BudgetHold,
     CostLedgerStart,
     ResearchRun,
     RunEvent,
@@ -92,6 +93,23 @@ async def test_the_run_stops_at_the_next_stage_and_the_callback_still_commits(pi
     await db.rollback()
     # The callback's own report was committed before the stage was held.
     assert (await read_usage(db, project_id, None)).totals.tokens == 2000
+
+
+async def test_a_stage_is_given_only_the_tokens_the_project_has_free(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    await budget(db, run, token_limit=1000, at_limit="stop")
+    await spend(db, stage, 300, 1)
+    await publish(db, run, stage)
+
+    next_stage = await accept_stage(
+        db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+    )
+
+    sent = [
+        r for fake in fakes.values() for r in fake.requests if r.stage_run_id == str(next_stage.id)
+    ]
+    assert [r.token_budget for r in sent] == [700]
+    assert (await db.get(BudgetHold, next_stage.id)).amount == 700
 
 
 async def test_starting_a_run_over_budget_is_refused(tmp_path):
