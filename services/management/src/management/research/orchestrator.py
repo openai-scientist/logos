@@ -1523,6 +1523,10 @@ class MissingInput:
 
     schemas: tuple[str, ...]
     message: str
+    #: The send-back that can repair it: `revise` (go on from where it stopped), `redo` (start
+    #: again: a revise already ended the same way, or the engine cannot revise), or None when no
+    #: send-back of this stage is the repair.
+    repair: str | None = None
 
     def error(self) -> APIError:
         return APIError(
@@ -1541,13 +1545,15 @@ async def find_missing_input(
     also: Sequence[str] = (),
     why: str = "",
     resumes: bool = False,
+    revise_failed: bool = False,
 ) -> MissingInput | None:
     """What keeps `stage_key` from starting: an input its engine requires that `refs` do not hold,
     or a stored file that is gone; None when it can start. `accepting` is the stage being accepted;
     without it the refs are the stored inputs of a stage that starts again (send back, rerun).
     `also` lists more schemas the refs must hold, beyond the engine's required inputs. For the
     stage being accepted, `why` is the cause its engine gave, and `resumes` says that a send-back
-    goes on from where it stopped."""
+    goes on from where it stopped; `revise_failed` that it already went on from where it stopped
+    for this cause and ended the same way, so only starting it again can repair it."""
     store = app_state.file_store
     by_schema: dict[tuple[str, int], list[ArtifactRef]] = {}
     for ref in refs:
@@ -1559,17 +1565,28 @@ async def find_missing_input(
     missing = [s for s in needed if parse_schema_id(s) not in by_schema]
     if missing and accepting is not None:
         cause = f" Why: {why.strip()}" if why.strip() else ""
-        todo = (
-            "Send this stage back with a note: it goes on from where it stopped, keeps the "
-            "answers already given and reads your note"
-            if resumes
-            else "Send this stage back so it can finish what is missing"
-        )
+        if resumes and not revise_failed:
+            repair = "revise"
+            todo = (
+                "Send this stage back with a note: it goes on from where it stopped, keeps the "
+                "answers already given and reads your note. If it ends the same way, send it "
+                "back again: it then starts afresh"
+            )
+        else:
+            repair = "redo"
+            todo = (
+                "Going on from where it stopped already ended the same way, so send this stage "
+                "back to start again (redo): it rebuilds its work and asks its questions again"
+                if revise_failed
+                else "Send this stage back to start again (redo)"
+            )
         return MissingInput(
             tuple(missing),
             f"The {stage_key} stage cannot start: this stage did not produce "
             f"{', '.join(missing)}.{cause} {todo}; accepting it now would only stop the next "
-            "stage at once.",
+            "stage at once. If the cause is the data itself (too few rows, say), no send-back "
+            "repairs it: start a run on a table that has what the cause names.",
+            repair,
         )
     if missing:
         return MissingInput(
@@ -1648,8 +1665,23 @@ async def _next_stage_inputs(
         also=await _read_from_this_stage(app_state, pipeline[index].engine, caps),
         why=_handoff_cause(artifact),
         resumes=await _revises(app_state, pipeline[index].engine),
+        revise_failed=await revise_already_failed(db, stage_run),
     )
     return extra_refs, missing
+
+
+async def revise_already_failed(db, stage_run) -> bool:
+    """This stage run came from a send-back that went on from where it stopped to repair a missing
+    hand-off; if it ends without its hand-off again, going on cannot repair it."""
+    if stage_run.origin_decision_id is None:
+        return False
+    decision = await db.get(StageDecision, stage_run.origin_decision_id)
+    return (
+        decision is not None
+        and decision.action == "send_back"
+        and decision.payload.get("mode") == "revise"
+        and bool(decision.payload.get("repairs_missing"))
+    )
 
 
 async def _revises(app_state, engine) -> bool:
@@ -1728,7 +1760,7 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
     ]
     metadata["signals"] = [*kept, signal.model_dump(mode="json")]
     artifact.artifact_metadata = metadata
-    words = {"missing": list(missing.schemas), "text": missing.message}
+    words = {"missing": list(missing.schemas), "text": missing.message, "repair": missing.repair}
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
     if run.interaction_mode != "auto":
         await emit_attention(db, run, stage_run, reason | words)
@@ -2183,6 +2215,7 @@ async def send_back(
     """
     findings = list(findings)
     chose = mode is not None or bool(findings)
+    repairs_missing: list[str] = []
     mode = mode or ("revise" if findings else "redo")
     feedback_note = note
     run = await db.get(ResearchRun, stage_run.research_run_id)
@@ -2238,9 +2271,10 @@ async def send_back(
         and stage_run.status == "COMPLETED"
         and (missing := await missing_next_input(db, app_state, run, stage_run)) is not None
     ):
-        # redoing a stage that ended without its hand-off asks again what was answered and
-        # meets the same cause; going on from where it stopped keeps both
-        mode = "revise"
+        # The repair the stop offered: going on from where it stopped keeps what was answered,
+        # unless that already ended the same way; then only starting again can repair it.
+        mode = missing.repair or "redo"
+        repairs_missing = list(missing.schemas)
         if missing.message not in (note or ""):
             feedback_note = "\n\n".join(filter(None, [missing.message, note]))
     revision_findings: list[Finding] = []
@@ -2297,6 +2331,7 @@ async def send_back(
             "artifact_ids": artifact_ids,
             "mode": mode,
         }
+        | ({"repairs_missing": repairs_missing} if repairs_missing else {})
         | ({"findings": findings_json} if revision_findings else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),

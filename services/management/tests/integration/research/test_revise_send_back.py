@@ -130,3 +130,58 @@ async def test_a_finding_needs_a_locator_and_an_issue(api):
         headers=csrf(session),
     )
     assert response.status_code == 422
+
+
+async def test_a_stop_offers_redo_once_going_on_ended_the_same_way(api):
+    harness, client, session, project, fakes = api
+    # The next stage needs an object the hypothesis stage never makes.
+    needs = ["hypothesis.hypotheses/v2", "hypothesis.extra/v1"]
+    fakes["experiment_design"].capabilities = fakes["experiment_design"].capabilities.model_copy(
+        update={"input_schemas": needs, "required_input_schemas": needs}
+    )
+    created = await client.post(
+        f"{PROJECTS}/{project['id']}/runs",
+        json={
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+            "interaction_mode": "light",
+        },
+        headers=csrf(session),
+    )
+    run = created.json()["data"]
+
+    async def stop_and_send_back():
+        stage = await current(client, project, run)
+        base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
+        gate = stage["open_gate"]["gate_id"]
+        approved = await client.post(
+            f"{base}/gates/{gate}", json={"action": "approve"}, headers=csrf(session)
+        )
+        assert approved.status_code == 200, approved.text
+        events = (await client.get(run_url(project, run, "/events"))).json()["data"]
+        stop = [e["payload"] for e in events if e["type"] == "attention.required"][-1]
+        assert stop["reason"] == "next_stage_input_missing"
+        sent = await client.post(
+            f"{base}/send-back",
+            json={"target_stage_key": "hypothesis", "note": "Make what the next stage needs"},
+            headers=csrf(session),
+        )
+        assert sent.status_code == 200, sent.text
+        return stop["repair"]
+
+    first = await stop_and_send_back()
+    second = await stop_and_send_back()
+
+    assert (first, second) == ("revise", "redo")
+    async with harness.factory() as db:
+        modes = [
+            d.payload["mode"]
+            for d in await db.scalars(
+                select(StageDecision)
+                .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+                .where(StageDecision.action == "send_back")
+                .order_by(StageRun.iteration)
+            )
+        ]
+    assert modes == ["revise", "redo"]
