@@ -974,9 +974,41 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
                 await db.commit()
             else:
                 logger.warning("Engine rejected %s: %s", action, exc)
-        except (APIError, EngineUnavailable, EngineContractMismatch) as exc:
+        except APIError as exc:
+            logger.warning("Could not %s the engine run: %s", action, exc)
+            if action == "resume":
+                # The Platform refused its own resume (no tokens or credits to hold, data use or
+                # model key withdrawn): the run stays paused, and the researcher is told why.
+                await db.rollback()
+                await _resume_refused(db, run_id, stage_id, exc)
+                await db.commit()
+        except (EngineUnavailable, EngineContractMismatch) as exc:
             # The engine stays paused. Resume it later by hand (a budget top-up or /sync).
             logger.warning("Could not %s the engine run: %s", action, exc)
+
+
+async def _resume_refused(db, run_id, stage_id, error: APIError) -> None:
+    run = await _relock(db, ResearchRun, run_id)
+    stage_run = await _relock(db, StageRun, stage_id)
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "attention.required",
+        {
+            "stage_run_id": str(stage_run.id),
+            "kind": "resume_refused",
+            "reason": error.code,
+            "message": error.message,
+        },
+    )
+    await notify_project_members(
+        db,
+        run.project_id,
+        "run_awaiting_review",
+        run_id=run.id,
+        roles=(ProjectRole.MANAGER, ProjectRole.RESEARCHER),
+    )
 
 
 async def engine_action_safely(app_state, stage_id, action) -> None:

@@ -6,7 +6,7 @@ from logos_contract import Phase
 from sqlalchemy import select, update
 
 from management.research.engines.client import EngineUnavailable
-from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.models import BudgetAccount, ResearchRun, RunEvent, StageRun
 from management.research.orchestrator import restart_unreached_stages
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
@@ -185,3 +185,25 @@ async def test_a_resume_after_the_engine_run_ended_settles_the_stage_instead_of_
     assert resumed.status_code == 200, resumed.text
     assert (await stage_row(harness, run)).status == "FAILED"
     assert (await run_row(harness, run)).status != "paused"
+
+
+async def test_an_automatic_resume_the_platform_refuses_tells_the_researcher_why(api):
+    harness, client, session, project, run, fakes = api
+    stage = await stage_row(harness, run)
+    async with harness.factory() as db:
+        # The budget was raised while the engine ran, and the project's credits froze meanwhile.
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        row.token_budget = RAISED
+        db.add(BudgetAccount(project_id=UUID(project["id"]), state="frozen"))
+        await db.commit()
+    await fakes["hypothesis"].pause_for_budget(stage.engine_run_id)
+
+    assert fakes["hypothesis"].resumes == []
+    async with harness.factory() as db:
+        told = await db.scalar(
+            select(RunEvent).where(
+                RunEvent.run_id == UUID(run["id"]), RunEvent.type == "attention.required"
+            )
+        )
+    assert told is not None
+    assert (told.payload["kind"], told.payload["reason"]) == ("resume_refused", "ACCOUNT_FROZEN")
