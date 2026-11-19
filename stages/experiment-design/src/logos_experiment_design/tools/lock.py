@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract import Inputs
+from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
@@ -42,8 +43,20 @@ from logos_experiment_design.workspace import (
 )
 
 LOCK_PLAN = "experiment_design.lock_plan"
+#: Pinned: only the researcher reopens a lock (S4); the call runs once they approve it.
+REOPEN = ActionType(name="experiment_design.reopen_lock", group=ActionGroup.pinned)
+REOPEN_LOCK = REOPEN.name
 #: The call runs only when the researcher approved it, so the approving actor is the researcher.
 LOCKED_BY = "researcher"
+
+
+class ReopenArgs(BaseModel):
+    change: str = Field(
+        min_length=1,
+        max_length=600,
+        description="What in the plan must change and why, in plain words; shown to the "
+        "researcher, who decides whether to reopen the lock.",
+    )
 
 
 class LockArgs(BaseModel):
@@ -643,6 +656,27 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     return {"ok": True, "spec_hash": lock.spec_hash}
 
 
+REOPEN_NOTE = (
+    "The plan was locked with your approval. Reopening it lets the agent change the plan; the "
+    "lock is then asked of you again, and nothing goes to the execution stage until you lock it."
+)
+
+
+def reopen_words(args: Any) -> str:
+    return "\n\n".join(
+        [f"The agent asks to reopen the locked plan to change this: {args.change}", REOPEN_NOTE]
+    )
+
+
+def _reopen(_ctx: RunContext, _args: ReopenArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if ws.get("lock") is None:
+        return refuse("the plan is not locked: nothing to reopen")
+    put(ws, "lock", None, Actor.agent)
+    put(ws, "lock_renders", None, Actor.code)
+    return {"ok": True, "next": "change the plan, then call lock_plan, which asks the researcher"}
+
+
 def lock_records(_args: Any) -> dict[str, Any]:
     """The plan as data beside the lock question: each record in force the designs rest on, with
     its id, so the researcher can object to one by naming it in a typed reply."""
@@ -685,5 +719,18 @@ def lock_tools() -> list[HarnessTool]:
             on_option=record_lock_option,
             data=lock_records,
             on_words=record_objection,
-        )
+        ),
+        HarnessTool(
+            Tool(
+                "reopen_lock",
+                "Ask the researcher to reopen the locked plan, when it must change: a tool that "
+                "changes the plan refuses while it is locked. Say what must change and why. Once "
+                "they approve, change the plan and call lock_plan again.",
+                ReopenArgs,
+                _reopen,
+                mutates=True,
+            ),
+            REOPEN_LOCK,
+            describe=reopen_words,
+        ),
     ]

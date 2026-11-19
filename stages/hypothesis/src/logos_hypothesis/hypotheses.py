@@ -138,6 +138,27 @@ class ProposeArgs(BaseModel):
         "falsification hold those."
     )
     claim_type: Literal["association", "causal"]
+    question_kind: Literal["describe", "compare", "associate", "effect"] | None = Field(
+        default=None,
+        description="What the researcher's question asks, read from its words: describe (how "
+        "large a quantity is, or how groups' levels look, with no effect asked), compare (do "
+        "named groups differ, with no cause asked), associate (do the exposure and the outcome "
+        "go together), effect (does the exposure change the outcome). It decides what the "
+        "finding states; the researcher can change it. A describe or compare question takes "
+        "claim_type association.",
+    )
+    kind_reason: str = Field(
+        default="",
+        description="Why the question is that kind, in one sentence citing its words; for "
+        "effect, also how the exposure was assigned, as the documents say it.",
+    )
+    assignment_refs: list[str] = Field(
+        default_factory=list,
+        description="For an effect question: the passages (passage:...) of the documents that "
+        "state the exposure was assigned at random, by a lottery, a random draw or a coin flip, "
+        "so nobody and nothing chose who got it. Leave empty when people chose, staff chose, or "
+        "no document says how it was assigned; the researcher confirms what you cite.",
+    )
     # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
     # so a tool call cannot claim it any other way
     basis: Literal[HypothesisBasis.gap, HypothesisBasis.question, HypothesisBasis.theory] = Field(
@@ -917,6 +938,15 @@ def _draft(
         else (DATA if trace is not None else ("literature" if args.card_ids else "model")),
         "statement": args.statement,
         "claim_type": args.claim_type,
+        **(
+            {
+                "question_kind": args.question_kind,
+                "kind_reason": args.kind_reason.strip(),
+                "assignment_refs": list(args.assignment_refs),
+            }
+            if args.question_kind
+            else {}
+        ),
         "basis": basis.value,
         **({"mechanism": mechanism} if (mechanism := args.mechanism.strip()) else {}),
         "exposure": args.exposure,
@@ -970,6 +1000,13 @@ def _draft(
     }
     if problems := hypothesis_problems(stored, ws):
         return {"error": "; ".join(problems)}
+    if args.question_kind in ("describe", "compare") and args.claim_type == "causal":
+        return {"error": f"a {args.question_kind} question takes claim_type association"}
+    if unknown := [r for r in args.assignment_refs if r not in ledger.readable_refs(ws)]:
+        return {
+            "error": f"assignment_refs {unknown} are no passage the stage holds; cite a passage "
+            "a record of the snapshot rests on, or leave them out"
+        }
     pair = [*stored["variables"]["exposure"], *stored["variables"]["outcome"]]
     if not user and (problems := parts_problems(ws, args.confounders, pair)):
         return {"error": "; ".join(problems)}

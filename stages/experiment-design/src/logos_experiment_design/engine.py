@@ -63,9 +63,12 @@ The objects are "hypotheses", "hypothesis_variables" (the dictionary rows of the
 variables and the names of every other column; variable_rows gives the row of any other column),
 "families" (the registry families
 that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
-estimate, each with its families, whether they adjust for covariates and the outcome transform
-they need), "default_covariates" (what code chose for each hypothesis, with the p value of each
-candidate's relation with the exposure, a diagnostic that picks nothing), "limits", "split",
+estimate, each with its families, whether they adjust for covariates, the outcome transform
+they need and "second_path": computed_once means no second, independent computation exists, so
+a confirmatory result of that family can never be called supported or contradicted; prefer a
+covered family that answers the question), "default_covariates" (what code chose for each
+hypothesis, with the p value of each candidate's relation with the exposure, a diagnostic that
+picks nothing), "limits", "split",
 "plan_requirements", "population_requirements", "findings", "sensitivity_requests" and
 "validation_sources". The covariates of every
 hypothesis in "hypotheses" are the default code chose; you do not propose covariates. Read

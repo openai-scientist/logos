@@ -22,6 +22,8 @@ from logos_contract.handoff_decisions import (
     EXPOSURE_FORM,
     FAMILY,
     MARGIN,
+    QUESTION_KIND,
+    QUESTION_KINDS,
     ROLE_PARTS,
     ROWS_KEPT,
     Decision,
@@ -39,6 +41,7 @@ from logos_contract.handoff_finding import (
     FindingAnswer,
     FindingBound,
     FindingComparability,
+    FindingEstimate,
     FindingExposure,
     FindingLimit,
     FindingPremise,
@@ -204,17 +207,51 @@ def _hypothesis(plan: Mapping[str, Any], hid: str) -> dict[str, Any]:
     return next((h for h in _list(plan.get("hypotheses")) if h.get("id") == hid), {})
 
 
+def premise_orders(
+    entry: Mapping[str, Any], records: Sequence[Decision], columns: Sequence[str]
+) -> dict[str, str]:
+    """The order each column's premise states (``before``, ``concurrent``, ``after``) where it
+    rests on the researcher's word or on a passage of a document: the value of the record in
+    force of its tier when the objects carry records; else the plan's researcher answers. Only
+    such an order may overrule the planned set (``verdict.misfits``); an agent's order that
+    stands on the exploration rows alone does not, since the design weighed it already."""
+    if records:
+        found: dict[str, str] = {}
+        for column in columns:
+            record = in_force(records, COLUMN_TIME, column)
+            if record is None or record.value not in ("before", "concurrent", "after"):
+                continue
+            documented = any(ref.startswith("passage:") for ref in record.evidence_refs)
+            if record.status == "confirmed" or (record.status == "standing" and documented):
+                found[column] = str(record.value)
+        return found
+    return {
+        str(c): str(v)
+        for c, v in _dict(entry.get("timing_answers")).items()
+        if v in ("before", "concurrent", "after")
+    }
+
+
+def _result_estimate(results: Mapping[str, Any], experiment_id: Any) -> dict[str, Any] | None:
+    found = _dict(_dict(results.get(experiment_id)).get("estimate"))
+    return found or None
+
+
 def claim_inputs(
     plan: Mapping[str, Any],
     hid: str,
     experiment_id: str,
     forks: Sequence[Mapping[str, Any]],
     records: Sequence[Decision] = (),
+    results: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """What ``verdict.judge_claim`` reads of the locked plan and the fork verdicts for the main
     program ``experiment_id`` of hypothesis ``hid``: each comparison fork that moves columns of
-    unconfirmed order, with its verdict, the columns it moves and its change as its premise; the
-    state of each column's order (``premise_states``); the main program and the exposure."""
+    unconfirmed order, with its verdict, the columns it moves, its adjustment set, its estimate
+    (from ``results``, by program) and its change as its premise; the state of each column's
+    order (``premise_states``) and the order it states (``premise_orders``); the main program's
+    set, its estimate and margin, and the exposure."""
+    results = results or {}
     entry = _dict(_dict(plan.get("robustness")).get(hid))
     comparisons: list[dict[str, Any]] = []
     for fork in _forks(plan, hid):
@@ -232,16 +269,25 @@ def claim_inputs(
                 "columns": columns,
                 "verdict": found["verdict"],
                 "experiment_id": fork_id,
+                "covariates": sorted(_covariates(_dict(fork.get("program")))),
                 **({"premise": fork["change"]} if fork.get("change") else {}),
+                **(
+                    {"estimate": e} if (e := _result_estimate(results, fork_id)) is not None else {}
+                ),
             }
         )
     named = list(dict.fromkeys(c for m in comparisons for c in m["columns"]))
-    program = _dict(_hypothesis(plan, hid).get("program"))
+    hypothesis = _hypothesis(plan, hid)
+    program = _dict(hypothesis.get("program"))
     return {
         "comparisons": comparisons,
         "premises": premise_states(entry, records, named),
+        "orders": premise_orders(entry, records, named),
         "experiment_id": experiment_id,
         "exposure": list(program.get("exposure") or []),
+        "main_covariates": sorted(_covariates(program)),
+        "estimate": _result_estimate(results, experiment_id),
+        "sesoi": _number(_dict(hypothesis.get("decision_rule")).get("sesoi")),
     }
 
 
@@ -1146,6 +1192,171 @@ def settling_step(
     return None
 
 
+#: The chart key of the summaries of the confirmation rows by exposure group.
+TABLE_ONE = "table_one"
+#: The claim kind each question kind makes before an effect is identified.
+_CLAIM_OF_KIND = {"describe": "describes", "compare": "compares", "associate": "associates"}
+#: The kinds of rival an assignment the documents state rules out: nothing chose the exposure,
+#: so no cause of it, measured or not, and not the outcome, runs back to it.
+_ASSIGNMENT_RULES_OUT = ("confounder", "reverse_order")
+
+
+def question_kind(records: Sequence[Decision], hypothesis: Mapping[str, Any]) -> tuple[str, Any]:
+    """The kind of the question of ``hypothesis`` and the record it comes from: the
+    ``question_kind`` record in force, else the hypothesis's claim type (``causal`` asks for an
+    effect, anything else for an association), with no record."""
+    record = in_force(records, QUESTION_KIND, str(hypothesis.get("id"))) if records else None
+    if record is not None and record.value in QUESTION_KINDS:
+        return str(record.value), record
+    return ("effect" if hypothesis.get("claim_type") == "causal" else "associate"), None
+
+
+def claim_kind_of(
+    records: Sequence[Decision],
+    hypothesis: Mapping[str, Any],
+    codes: Sequence[str],
+    open_columns: Sequence[str],
+    conditional: bool,
+) -> tuple[str, str]:
+    """The kind of claim a finding makes and why, in words. A describing or comparing question
+    makes that claim and no other. An effect is claimed only on an identification the records
+    state: a random assignment of the exposure that a passage of a document states and the
+    researcher confirmed (the question's kind record is the researcher's, or confirmed, and cites
+    the passage), which rules out a common cause and the reverse order; or an adjustment with no
+    open order and no rival left open, a cause that no column measures included: that rival is
+    closed only by a decision the records hold, never by the adjustment. An agent's
+    reading of an assignment is not an identification:
+    whether a passage describes a random draw is the researcher's to confirm. Otherwise the claim
+    is an association, and the words say what is missing."""
+    kind, record = question_kind(records, hypothesis)
+    if kind in _CLAIM_OF_KIND:
+        return _CLAIM_OF_KIND[kind], ""
+    if kind != "effect":
+        return "associates", ""
+    rivals = [r for r in _list(hypothesis.get("rivals")) if not _dict(r).get("handled")]
+    passages = [
+        ref for ref in (record.evidence_refs if record is not None else []) if "passage:" in ref
+    ]
+    read = (
+        f"An agent reads the exposure as assigned at random ({', '.join(passages)}); that is an "
+        "identification only once the researcher confirms it. "
+        if record is not None and passages and record.status != "confirmed"
+        else ""
+    )
+    if record is not None and record.status == "confirmed" and passages:
+        left = [r for r in rivals if r.get("kind") not in _ASSIGNMENT_RULES_OUT]
+        if not left:
+            return "effect", (
+                f"Identified by assignment: {_sentence(record.reason)[:-1]} ({', '.join(passages)})"
+                ", so no common cause of the exposure and not the outcome chose it."
+            )
+        return "associates", (
+            "The exposure was assigned as the documents state, but "
+            + "; ".join(str(r.get("statement") or r.get("kind")) for r in left)
+            + " stays open, so the claim stays an association."
+        )
+    if conditional or open_columns:
+        return "associates", read + (
+            "An effect would rest on an adjustment, and the order of "
+            f"{', '.join(open_columns) or 'a column'} with the exposure is open, so the claim "
+            "stays an association."
+        )
+    if rivals:  # a cause no column measures is a rival like any other: adjustment cannot remove it
+        return "associates", read + (
+            "An effect would rest on an adjustment, and these rivals stay open: "
+            + "; ".join(str(r.get("statement") or r.get("kind")) for r in rivals)
+            + "."
+        )
+    if "not_computed" in codes:
+        return "associates", read + "The answer was not computed twice, so no effect is claimed."
+    return "effect", read + (
+        "Identified by adjustment: every order the adjustment rests on is stated and no rival "
+        "stays open."
+    )
+
+
+def _mean(entry: Mapping[str, Any]) -> float | None:
+    mean = _dict(entry.get("mean"))
+    if _number(mean.get("abs")) is None:
+        return None
+    return -float(mean["abs"]) if mean.get("negative") else float(mean["abs"])
+
+
+def group_estimates(bundle: Mapping[str, Any], hid: str, outcome: str) -> list[FindingEstimate]:
+    """The mean of the outcome in each exposure group of the confirmation rows, with its 95%
+    interval from Student's t (mean ± t(0.975, n − 1) · sd / √n), read from the bundle's table
+    of the groups. One computation stands behind each: the table is computed once."""
+    from scipy import stats  # noqa: PLC0415
+
+    found: list[FindingEstimate] = []
+    for entry in _list(bundle.get("tables_and_figures")):
+        if _dict(entry).get("chart_key") != TABLE_ONE:
+            continue
+        held = _dict(_dict(_dict(entry.get("data")).get("hypotheses")).get(hid))
+        for group in _list(held.get("groups")):
+            column = next(
+                (c for c in _list(group.get("columns")) if c.get("column") == outcome), None
+            )
+            if column is None or (value := _mean(column)) is None:
+                continue
+            n, sd = int(column.get("n") or 0), _number(column.get("sd"))
+            half = (
+                float(stats.t.ppf(0.975, n - 1)) * sd / n**0.5 if sd is not None and n > 1 else None
+            )
+            found.append(
+                FindingEstimate(
+                    label=str(group.get("label")),
+                    statistic="mean",
+                    value=value,
+                    ci_low=None if half is None else value - half,
+                    ci_high=None if half is None else value + half,
+                    n=n,
+                )
+            )
+    return found
+
+
+def _with_lead(
+    plan: Mapping[str, Any],
+    bundle: Mapping[str, Any],
+    hid: str,
+    verdict: Mapping[str, Any],
+    assessment: Mapping[str, Any],
+    answers: list[FindingAnswer],
+) -> list[FindingAnswer]:
+    """The answers with the one the claim follows first (``led_by``) and the planned set's
+    answer kept beside it with the claim its own verdict allows."""
+    led, hypothesis = assessment.get("led_by"), _hypothesis(plan, hid)
+    main_id = verdict.get("experiment_id")
+    verdicts = {v.get("experiment_id"): v for v in _list(bundle.get("verdicts"))}
+    lead = next((a for a in answers if a.experiment_id == led), None)
+    if lead is None:
+        fork = next(
+            (f for f in _forks(plan, hid) if _dict(f.get("program")).get("experiment_id") == led),
+            {},
+        )
+        lead = FindingAnswer(
+            premise=str(fork.get("change") or ""),
+            columns=moved_columns(_dict(_dict(plan.get("robustness")).get(hid)), fork),
+            experiment_id=led,
+            verdict=str(_dict(verdicts.get(led)).get("verdict")),
+            claim=str(assessment.get("value")),
+            unit=_unit(hypothesis),
+            **_estimate(bundle, led),
+        )
+    main_word = str(verdict.get("verdict"))
+    main = FindingAnswer(
+        premise="the plan as locked",
+        experiment_id=main_id,
+        verdict=main_word,
+        claim=_claim_of(main_word, hypothesis),
+        unit=_unit(hypothesis),
+        **_estimate(bundle, main_id),
+    )
+    rest = [a for a in answers if a.experiment_id not in (led, main_id)]
+    return [lead, main, *rest]
+
+
 def build_findings(
     plan: Mapping[str, Any],
     bundle: Mapping[str, Any],
@@ -1186,6 +1397,8 @@ def build_findings(
         if assessment.get("value") == "invalid" or "not_computed" in _list(assessment.get("codes")):
             open_columns = []
         answers = _answers(plan, bundle, hid, verdict, assessment, open_columns)
+        if assessment.get("led_by"):
+            answers = _with_lead(plan, bundle, hid, verdict, assessment, answers)
         conditional = _dict(assessment.get("conditional"))
         exposure = " or ".join(_list(_dict(hypothesis.get("program")).get("exposure"))) or (
             "the exposure"
@@ -1239,6 +1452,13 @@ def build_findings(
         led = next((a for a in answers if a.experiment_id == lead), None)
         rules_out = bound_of(hypothesis, led)
         settles = settling_step(state, decisive, verdict, claim)
+        kind, identification = claim_kind_of(
+            records, hypothesis, codes, held_open, bool(conditional)
+        )
+        outcome = (_list(_dict(hypothesis.get("program")).get("outcome")) or [""])[0]
+        estimates = (
+            group_estimates(bundle, hid, str(outcome)) if kind in ("describes", "compares") else []
+        )
         others = {str(h.get("id")) for h in _list(plan.get("hypotheses"))} - {hid}
         found.append(
             ResearchFinding(
@@ -1297,6 +1517,9 @@ def build_findings(
                 ),
                 reading=reading,
                 reading_missing=missing,
+                claim_kind=kind,  # type: ignore[arg-type]
+                identification=identification,
+                estimates=estimates,
             )
         )
     return found

@@ -578,12 +578,20 @@ def check_lock(ws: Workspace) -> CheckResult:
         "split_digest",
     ):
         if getattr(expected, field) != stored[field]:
-            return CheckResult(False, f"the lock does not match the plan: {field} differs")
+            return CheckResult(False, _stale(f"{field} differs"))
     if [f.model_dump(mode="json") for f in expected.forecasts] != (stored.get("forecasts") or []):
-        return CheckResult(False, "the lock does not match the plan: forecasts differ")
+        return CheckResult(False, _stale("forecasts differ"))
     if mapping(ws, "lock_renders") != render_hashes(ws):
-        return CheckResult(False, "the lock does not match the plan: a render differs")
+        return CheckResult(False, _stale("a render differs"))
     return CheckResult(True)
+
+
+def _stale(what: str) -> str:
+    return (
+        f"the lock does not match the plan: {what}. The plan changed after the researcher locked "
+        "it, so the lock commits nothing: lock_plan asks them to lock the plan as it stands, or "
+        "reopen_lock asks them to reopen it so the plan can change first"
+    )
 
 
 def locked(ws: Workspace) -> bool:

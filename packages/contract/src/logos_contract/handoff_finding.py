@@ -33,6 +33,7 @@ __all__ = [
     "FindingReply",
     "FindingReview",
     "FindingStep",
+    "FindingEstimate",
     "PracticalSize",
     "ResearchFinding",
     "ShapeLevel",
@@ -323,6 +324,21 @@ class FindingProvenance(ContractModel):
     fields_compared: int | None = None
 
 
+class FindingEstimate(ContractModel):
+    """One quantity a describing question asks for, computed from the confirmation rows: the
+    mean of the outcome in one group with its 95% interval. ``computations`` says how many
+    independent computations stand behind it (``computed once`` until a second path exists)."""
+
+    model_config = _FROZEN
+    label: str
+    statistic: Literal["mean"]
+    value: float
+    ci_low: float | None = None
+    ci_high: float | None = None
+    n: int
+    computations: str = "computed once"
+
+
 class ResearchFinding(ContractModel):
     """The answer to one hypothesis, as code reads it from the bundle, the plan and the records."""
 
@@ -373,6 +389,17 @@ class ResearchFinding(ContractModel):
     reading_missing: str = ""
     #: The researcher's selection of a locked answer, made after the results were open.
     selection: Decision | None = None
+    #: What kind of claim the finding makes, from the question's kind and how an effect is
+    #: identified: ``describes``, ``compares``, ``associates`` or ``effect``. Left out when unset.
+    claim_kind: Literal["describes", "compares", "associates", "effect"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: Why the claim may, or may not, be stated as an effect, in words. Left out when empty.
+    identification: str = Field(default="", exclude_if=lambda value: not value)
+    #: The quantities a describing question asks for; empty for any other question.
+    estimates: list[FindingEstimate] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 # The one wording of a finding's answer. Every reader that states the answer in words (the

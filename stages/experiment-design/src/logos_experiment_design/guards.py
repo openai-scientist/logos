@@ -13,7 +13,7 @@ from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.dag import SET_DAG
 from logos_experiment_design.tools.decision import SET_DECISION_RULE
 from logos_experiment_design.tools.estimands import DEFINE_ESTIMAND
-from logos_experiment_design.tools.lock import LOCK_PLAN, lock_refusal
+from logos_experiment_design.tools.lock import LOCK_PLAN, REOPEN_LOCK, lock_refusal
 from logos_experiment_design.tools.program import SET_PROGRAM
 from logos_experiment_design.tools.protocol import SET_PROTOCOL
 from logos_experiment_design.tools.robustness import SET_ROBUSTNESS
@@ -22,8 +22,13 @@ from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.task import still_open, unmeasured_words
 
 #: Every action that changes the plan or what the plan is judged on.
-PLAN_CHANGING = frozenset({DEFINE_ESTIMAND, LOCK_PLAN, *ACTIONS})
-LOCKED = "the plan is locked; a change now is a deviation for the execution stage"
+PLAN_CHANGING = frozenset({DEFINE_ESTIMAND, LOCK_PLAN, *ACTIONS}) - {REOPEN_LOCK}
+LOCKED = (
+    "the plan is locked, and only the researcher can reopen it: if the plan must change, call "
+    "reopen_lock with the change and why, which asks them; once they reopen it, change the plan "
+    "and call lock_plan, which asks them to lock it again. Left locked, a change is a deviation "
+    "for the execution stage"
+)
 #: Code writes these objects whole from the hypothesis and the choices on record, and writes them
 #: again on every rebuild (after a timing answer, a margin, a family): an object typed whole by
 #: the agent would be lost at the next one, and a whole program could carry a number no code made.
@@ -51,9 +56,12 @@ WORKBENCH_REFUSED = {
 
 
 def locked_guard(action: ActionType, args: dict[str, Any]) -> str | None:
-    """After the lock no action changes the plan. A lock that no longer matches the plan it was
-    made for hands nothing to the next stage, so lock_plan may ask the researcher again."""
+    """After the lock no action changes the plan until the researcher reopens it (reopen_lock).
+    A lock that no longer matches the plan it was made for hands nothing to the next stage, so
+    lock_plan may ask the researcher again."""
     ws = current_workspace()
+    if action.name == REOPEN_LOCK:
+        return None if ws.get("lock") is not None else "the plan is not locked: nothing to reopen"
     if action.name not in PLAN_CHANGING or ws.get("lock") is None:
         return None
     if action.name == LOCK_PLAN and not items.check_lock(ws).ok:

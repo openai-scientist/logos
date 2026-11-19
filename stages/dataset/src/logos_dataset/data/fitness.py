@@ -164,12 +164,16 @@ def fitness(
     if gaps:
         rules.append("exposure_or_outcome_gap")
         reasons.append("no column covers the " + " and ".join(gaps))
-    if split.code == "too_few_rows":
-        rules.append("too_few_rows")
+    if split.code == "too_few_to_show":
+        rules.append("too_few_to_show")
         reasons.append(split.reason)
     if rules:
         return Fitness.not_fit, reasons, rules
 
+    if split.code == "too_few_rows":
+        # a small table is analysed whole: its size is a limit the plan states, not a rejection
+        rules.append("too_few_rows")
+        reasons.append(split.reason)
     if incomplete:
         rules.append("most_rows_incomplete")
         reasons.append(incomplete)

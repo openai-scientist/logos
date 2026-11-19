@@ -372,9 +372,11 @@ def _check(h: HarnessSpec) -> None:
 
 
 def _missing_handoff(
-    h: HarnessSpec, state: HarnessState, absent: Collection[str]
+    h: HarnessSpec, state: HarnessState, absent: Collection[str], ws: Workspace
 ) -> list[tuple[str, str]]:
-    """Each declared hand-off output that was not made, as (schema id, why in plain words)."""
+    """Each declared hand-off output that was not made, as (schema id, why in plain words). The
+    item is checked again on the workspace the hand-off read: a state recorded earlier may be
+    green although the item no longer holds, and then its own reason is the cause."""
     items = {item.key: item for item in h.contract}
     schemas = {h.handoff[0]: h.handoff[1], **{n: s for n, s, _ in h.outputs}}
     missing = []
@@ -383,8 +385,12 @@ def _missing_handoff(
             continue
         label = items[key].plain_label
         status = state.status.get(key)
+        now = items[key].check(ws)
+        named = f"{label[:1].upper()}{label[1:]}"
         if status is not None and status.state in (ItemState.red, ItemState.needs_you):
-            why = f"{label[:1].upper()}{label[1:]} is not met: {status.reason or 'no reason given'}"
+            why = f"{named} is not met: {status.reason or 'no reason given'}"
+        elif not now.ok:
+            why = f"{named} no longer holds: {now.reason or 'no reason given'}"
         else:
             why = f"code made nothing although {label} is met"
         missing.append((schemas[out_name], why))
@@ -591,7 +597,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 else:
                     absent.add(out_name)
             await _publish_findings(ctx, h, state, handoff)
-        missing = _missing_handoff(h, state, absent)
+        missing = _missing_handoff(h, state, absent, ws)
         if h.handoff_items:
             _mark_handoff(ws, h.engine_key, missing)
             journal.save()

@@ -46,11 +46,15 @@ def test_a_population_nobody_confirmed_a_confirmed_one_and_a_gap_give_three_answ
     assert len({tuple(x[2]) for x in (wrong, right, missing)}) == 3
 
 
-def test_not_fit_on_exposure_gap_or_few_rows():
+def test_not_fit_on_exposure_gap_or_nothing_to_show_and_a_small_table_is_a_limit():
     verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK)
     assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], FEW)
-    assert verdict == Fitness.not_fit and rules == ["too_few_rows"] and reasons == ["too few"]
+    assert verdict == Fitness.fit_with_limits and rules == ["too_few_rows"]
+    assert reasons == ["too few"]
+    none = FEW.model_copy(update={"code": "too_few_to_show", "reason": "nothing"})
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], none)
+    assert verdict == Fitness.not_fit and rules == ["too_few_to_show"] and reasons == ["nothing"]
 
 
 def test_an_unconfirmed_statement_keeps_a_limit_and_never_gives_fit():

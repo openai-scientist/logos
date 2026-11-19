@@ -15,15 +15,13 @@ from typing import Any
 from logos_engine import Finish
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.calls import CallSpec, call_blocking
-from logos_recompute.core import CLUSTERED_FAMILIES
-from logos_recompute.core import FAMILIES as RECOMPUTED
 from pydantic import BaseModel
 
 from logos_experiment_design import families, releases
+from logos_experiment_design.families import COMPUTED_ONCE_MEANS, COVERED, second_path_of
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import hypotheses_of, mapping
 
-COVERED, COMPUTED_ONCE = "covered", "computed_once"
 #: Families the menu leaves out: they may fail to converge or need a choice code does not check.
 LEFT_OFF = frozenset({"fisher_exact", "ordinal_regression", "multinomial_regression"})
 
@@ -58,11 +56,6 @@ def event_options(ctx: Any, ws: Workspace) -> dict[str, list[str]]:
             ordered = sorted(levels, key=lambda x: (-x["count"], str(x["label"])))
             found[h["id"]] = [str(x["label"]) for x in ordered]
     return found
-
-
-def second_path_of(family: str) -> str:
-    """``covered`` when the recompute package recomputes the family, else ``computed_once``."""
-    return COVERED if family in RECOMPUTED or family in CLUSTERED_FAMILIES else COMPUTED_ONCE
 
 
 def menu(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -139,7 +132,8 @@ def _task(
     lines = [
         "Pick one family for each hypothesis from its menu. Each family shows what its effect "
         "measure means and whether a second, independent path recomputes it (covered) or not "
-        "(computed_once: the plan says the number was computed once).",
+        f"(computed_once: {COMPUTED_ONCE_MEANS}). Prefer a covered family that answers the "
+        "question.",
         "",
     ]
     for h in hypotheses_of(ws):

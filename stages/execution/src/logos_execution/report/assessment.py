@@ -164,7 +164,7 @@ def assess(
     )
     return {
         key: found[key]
-        for key in ("value", "codes", "reason", "rule_id", "conditional")
+        for key in ("value", "codes", "reason", "rule_id", "conditional", "led_by")
         if found.get(key) is not None
     }
 
@@ -198,7 +198,7 @@ def with_layers(
                 verdict["verdict"],
                 flags=verdict.get("flags") or [],
                 # the fork verdicts are found among ``verdicts`` by their program
-                claim=claim_inputs(plan, verdict, verdicts),
+                claim=claim_inputs(plan, verdict, verdicts, results),
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
@@ -208,14 +208,24 @@ def with_layers(
                 needs_margin=needs_margin(hypothesis),
             )
             entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
+            # the answer the claim follows gives the headline's numbers, never the planned set's
+            # alone when another locked answer leads
+            led = layered["assessment"].get("led_by")
+            word = next((v["verdict"] for v in verdicts if v["experiment_id"] == led), None)
             layered["headline"] = headline(
-                layered,
+                {**layered, "verdict": word} if word else layered,
                 hypothesis,
-                results.get(experiment_id),
+                results.get(led) if word else results.get(experiment_id),
                 evalue,
                 entry.get("timing_agent_order"),
                 ((dry_runs or {}).get(experiment_id) or {}).get("steps"),
             )
+            if word:
+                layered["headline"]["text"] = (
+                    f"The answer whose adjustment follows the orders the records state leads "
+                    f"({led}); the planned set reads {verdict['verdict']}. "
+                    f"{layered['headline']['text']}"
+                )
         found.append(layered)
     return found
 

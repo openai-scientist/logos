@@ -33,7 +33,7 @@ from logos_tables.ops import (
     table_one,
 )
 from logos_tables.recipe import RecipeError
-from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN, Rows, _part_rows
+from logos_tables.relations import TOO_FEW_ROWS, TOO_FEW_VALUES, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
 from logos_tables.tiers import (
     OUTCOME_BEFORE_UNSEAL,
@@ -177,6 +177,7 @@ _RELATIONS_ERRORS = frozenset(
     {
         UNKNOWN_COLUMN,
         TOO_FEW_ROWS,
+        TOO_FEW_VALUES,
         REFUSED_BEFORE_UNSEAL,
         SCRAMBLE_IMPOSSIBLE,
         OUTCOME_JOINT,

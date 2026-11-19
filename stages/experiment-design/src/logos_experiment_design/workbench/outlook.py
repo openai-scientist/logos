@@ -190,10 +190,7 @@ def foresee(ws: Workspace, hid: str) -> dict[str, Any] | None:
     those comparisons move. A family no second computation covers reads as computed once. It
     states the claim and what it rests on; it chooses nothing. None when the plan's design has no
     answer on the exploration rows. Prediction, not a test: no confirmation row is read."""
-    from logos_experiment_design.workbench.families import (  # noqa: PLC0415
-        COMPUTED_ONCE,
-        second_path_of,
-    )
+    from logos_experiment_design.families import COMPUTED_ONCE, second_path_of  # noqa: PLC0415
 
     program = mapping(ws, "programs").get(hid) or {}
     rule = mapping(ws, "decision_rules").get(hid) or {}

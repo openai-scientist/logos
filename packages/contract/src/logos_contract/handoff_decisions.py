@@ -75,6 +75,8 @@ __all__ = [
     "MECHANISM",
     "ORIGIN_PART",
     "QUESTION_COLUMN",
+    "QUESTION_KIND",
+    "QUESTION_KINDS",
     "SENSITIVE",
     "STATUS_RANK",
     "in_force",
@@ -110,6 +112,13 @@ FITNESS = "fitness"
 ORIGIN_PART = "origin_part"
 #: Why a hypothesis is proposed: ``new``, ``replicate`` or ``sharpen``; the subject is its id.
 HYPOTHESIS_AIM = "hypothesis_aim"
+#: What the question of a hypothesis asks (``QUESTION_KINDS``); the subject is its id. Its
+#: ``evidence_refs`` name the passages that state how the exposure was assigned, when an effect
+#: claim rests on that assignment.
+QUESTION_KIND = "question_kind"
+#: The values of a ``question_kind``: describe a quantity, compare groups, an association, an
+#: effect of the exposure.
+QUESTION_KINDS = ("describe", "compare", "associate", "effect")
 #: The predicted direction of a hypothesis (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``); subject its id.
 DIRECTION = "direction"
 #: How the exposure of a hypothesis would change its outcome; the subject is its id.

@@ -3,8 +3,13 @@ a population, the number of rows of that population with every asked cell filled
 correlations among a subset of the columns.
 
 What leaves the operation, and why. A numeric column leaves as 99 quantiles (1% to 99%), a mean
-and a spread, and only when at least ``MIN_QUANTILE_ROWS`` rows hold a value; the smallest and
-the largest value never leave, because one row alone is an extreme. A categorical column leaves as
+and a spread. With at least ``MIN_QUANTILE_ROWS`` filled values the quantiles are those of the
+values. With fewer, 99 quantiles of the values would pin down each value, so the sorted values are
+cut into ``blocks`` of at least ``min_cell`` values each, and the quantiles join the block means
+placed at the middle of their blocks; no number that leaves then rests on fewer than ``min_cell``
+rows, and the mean and the spread leave to three significant digits. A column with fewer than
+two such blocks answers an error. The smallest and the largest value never leave, because one row
+alone is an extreme. A categorical column leaves as
 its level labels with their counts; a level that fewer than ``min_cell`` rows hold has no label and
 joins one merged group. That group always holds at least ``min_cell`` rows: when the rare levels
 hold fewer, the smallest shown level joins them, so the group count cannot be subtracted from the
@@ -38,9 +43,14 @@ Answer = dict[str, Any]
 QUANTILE_LEVELS = [round(i / 100, 2) for i in range(1, 100)]
 UNKNOWN_COLUMN = "a column of the request is not in the table"
 TOO_FEW_ROWS = "the population has fewer than min_cell rows"
+TOO_FEW_VALUES = (
+    "a numeric column holds fewer than twice min_cell filled values in the population, so no "
+    "distribution of it can leave without showing single values"
+)
 DECIMALS = 6
-#: Fewest filled values for which quantiles leave. With fewer, 99 interpolated quantiles to six
-#: decimals pin down the order statistics, the smallest and the largest included.
+#: Fewest filled values for which the quantiles of the values leave. With fewer, 99 interpolated
+#: quantiles to six decimals pin down the order statistics, the smallest and the largest included,
+#: so the quantiles of block means leave instead.
 MIN_QUANTILE_ROWS = 100
 
 
@@ -173,7 +183,21 @@ def _round(value: float) -> float:
     return round(float(value), DECIMALS)
 
 
-def _numeric(values: pd.Series) -> Answer:
+def _block_quantiles(present: np.ndarray, min_cell: int) -> tuple[list[float], int]:
+    """The 99 quantiles of the means of the sorted values cut into blocks of at least
+    ``min_cell`` values (as even as can be), each mean at the share of the rows below its block's
+    middle, and the number of blocks. Every quantile is a mix of two block means, so none rests on
+    fewer than ``min_cell`` rows; below the first middle and above the last the end means hold."""
+    ordered = np.sort(present)
+    n = len(ordered)
+    blocks = n // min_cell
+    edges = np.linspace(0, n, blocks + 1).round().astype(int)
+    means = [float(ordered[a:b].mean()) for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    middles = [(a + b) / 2 / n for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    return [_round(v) for v in np.interp(QUANTILE_LEVELS, middles, means)], blocks
+
+
+def _numeric(values: pd.Series, min_cell: int) -> Answer:
     present = values.dropna().to_numpy(dtype=float)
     out: Answer = {
         "kind": "numeric",
@@ -183,16 +207,19 @@ def _numeric(values: pd.Series) -> Answer:
         "sd": None,
         "integer": bool(len(present) > 0 and np.all(np.mod(present, 1) == 0)),
     }
-    if len(present) >= MIN_QUANTILE_ROWS:
-        points = np.quantile(present, QUANTILE_LEVELS)
-        out["quantiles"] = {
-            "levels": QUANTILE_LEVELS,
-            "values": [_round(v) for v in points],
-        }
-        # three significant digits: an exact mean with the quantiles solves for the order statistics
-        out["mean"] = float(f"{present.mean():.3g}")
-        if len(present) > 1:
-            out["sd"] = _round(present.std(ddof=1))
+    if len(present) < MIN_QUANTILE_ROWS:
+        if len(present) >= 2 * min_cell:
+            points, blocks = _block_quantiles(present, min_cell)
+            out["quantiles"] = {"levels": QUANTILE_LEVELS, "values": points}
+            out["blocks"] = blocks
+            out["mean"] = float(f"{present.mean():.3g}")
+            out["sd"] = float(f"{present.std(ddof=1):.3g}")
+        return out
+    points = np.quantile(present, QUANTILE_LEVELS)
+    out["quantiles"] = {"levels": QUANTILE_LEVELS, "values": [_round(v) for v in points]}
+    # three significant digits: an exact mean with the quantiles solves for the order statistics
+    out["mean"] = float(f"{present.mean():.3g}")
+    out["sd"] = _round(present.std(ddof=1))
     return out
 
 
@@ -341,9 +368,9 @@ def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     for column in a.columns:
         if column.kind == "numeric":
             values = _numbers(rows[column.name], column.missing)
-            if int(values.notna().sum()) < MIN_QUANTILE_ROWS:
-                return {"error": TOO_FEW_ROWS}
-            columns[column.name] = _numeric(values)
+            if int(values.notna().sum()) < min(MIN_QUANTILE_ROWS, 2 * a.min_cell):
+                return {"error": TOO_FEW_VALUES}
+            columns[column.name] = _numeric(values, a.min_cell)
             coded[column.name] = values
         else:
             columns[column.name], coded[column.name] = _categorical(rows[column.name], column, a)

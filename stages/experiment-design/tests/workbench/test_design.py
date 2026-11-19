@@ -136,7 +136,13 @@ def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
 
 
 def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
-    _, ws, _ = _built(tmp_path / "menu")
+    # H3 asks about a nominal outcome (EdLevel), so its menu offers mcnemar, which no second path
+    # covers
+    body = world.set_dict()
+    h3 = body["hypotheses"][2]
+    h3["outcome"] = ["EdLevel"]
+    h3["variables"] = [v if v != "JobSat" else "EdLevel" for v in h3["variables"]]
+    _, ws, _ = _built(tmp_path / "menu", hypothesis_set=body)
     once = [
         o["family"]
         for h in ws.get(state.MENU).values()
@@ -153,7 +159,7 @@ def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
         o["family"] for o in ws.get(state.MENU)[hid] if o["second_path"] == "computed_once"
     )
     pick = {h: ws.get(state.MENU)[h][0]["family"] for h in ws.get(state.MENU)} | {hid: family}
-    _, built, _ = _built(tmp_path / "pick", pick=pick)
+    _, built, _ = _built(tmp_path / "pick", hypothesis_set=body, pick=pick)
     assert built.get("programs")[hid]["family"] == family
     sap = render_sap(assemble(built))
     assert "computed once" in sap and "no claim on it can be assessed as supported" in sap

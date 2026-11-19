@@ -198,7 +198,62 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/4"
+RULE_ID = "assessment/5"
+#: The side of the exposure each stated order puts a column on: one fixed before it belongs in
+#: the adjustment set; one fixed at the same time or after it may carry its effect and does not.
+SIDE_OF_ORDER = {"before": "in", "concurrent": "out", "after": "out"}
+#: How strongly each state of a premise stands; an answer that contradicts a stronger one is
+#: worse grounded.
+_WEIGHT = {CONFIRMED: 0, STANDING: 1}
+
+
+def misfits(
+    covariates: Sequence[str] | frozenset[str],
+    columns: Sequence[str],
+    premises: Mapping[str, str],
+    orders: Mapping[str, str],
+) -> tuple[int, int]:
+    """How far the adjustment set ``covariates`` of one locked answer contradicts the orders the
+    records in force state for ``columns``: the number of confirmed orders it contradicts, then
+    the number of standing ones. A column fixed before the exposure that the set leaves out, or
+    one fixed after it that the set holds, is a contradiction; an open order is none."""
+    found = [0, 0]
+    held = set(covariates)
+    for column in columns:
+        state, order = premises.get(column, OPEN), orders.get(column)
+        if state not in _WEIGHT or order not in SIDE_OF_ORDER:
+            continue
+        if (SIDE_OF_ORDER[order] == "in") != (column in held):
+            found[_WEIGHT[state]] += 1
+    return found[0], found[1]
+
+
+#: Words for each part of the line an interval reaches against a margin.
+_PART_WORDS = {
+    BELOW: "below minus the margin",
+    INSIDE: "inside the margin",
+    ABOVE: "above the margin",
+}
+
+
+def place_words(estimate: Mapping[str, Any] | None, sesoi: float | None) -> str:
+    """Where the 95% interval of ``estimate`` lies against the margin, in words read from the
+    interval itself; empty without an interval."""
+    if (
+        not isinstance(estimate, Mapping)
+        or estimate.get("ci_low") is None
+        or estimate.get("ci_high") is None
+    ):
+        return ""
+    place = margin_place(estimate, sesoi)
+    if not sesoi:
+        if place in ({BELOW}, {ABOVE}):
+            return f"the 95% interval lies wholly {'below' if BELOW in place else 'above'} zero"
+        return "the 95% interval reaches zero"
+    parts = [_PART_WORDS[p] for p in (BELOW, INSIDE, ABOVE) if p in place]
+    if len(parts) == 1:
+        return f"the 95% interval lies wholly {parts[0]}"
+    return f"the 95% interval reaches {' and '.join(parts)}"
 
 
 def judge_claim(
@@ -219,6 +274,10 @@ def judge_claim(
     premise: str = "the plan as locked",
     experiment_id: str | None = None,
     exposure: Sequence[str] = (),
+    main_covariates: Sequence[str] = (),
+    orders: Mapping[str, str] | None = None,
+    estimate: Mapping[str, Any] | None = None,
+    sesoi: float | None = None,
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -239,7 +298,18 @@ def judge_claim(
     step, strongest first, ``failed`` the ``(kind, step, why)`` of each requirement of an earlier
     stage that failed. ``premise`` names the main design in a conditional answer, ``experiment_id``
     its program, ``exposure`` the exposure columns the question names; a comparison may carry its
-    own ``premise`` and ``experiment_id``.
+    own ``premise`` and ``experiment_id``. ``main_covariates`` is the adjustment set of the main
+    program, each comparison's ``covariates`` its own, and ``orders`` the order (``before``,
+    ``concurrent``, ``after``) a confirmed or standing premise states for a column. ``estimate``
+    (its ``ci_low`` and ``ci_high``) and ``sesoi`` place the leading answer's interval against
+    the margin in the reason's words; a comparison may carry its own ``estimate``.
+
+    Before row 4, the lead: every locked answer whose set is given is held against the orders
+    the records state (``misfits``). When a computed comparison contradicts fewer of them than
+    the main program, the main program's answer is not the claim: among the comparisons that fit
+    best, the one closest to the planned set leads (``led_by``), the others that fit as well are
+    its comparisons, and the rows below read its verdict. A number is never the claim while a
+    locked answer on stronger grounds places the effect elsewhere.
 
     The value, read top-down, the first row that holds:
 
@@ -259,9 +329,13 @@ def judge_claim(
        all locked before the unseal, so requiring them to agree adds no test.
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
        ``rivals_open``.
-    6. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
+    6. ``trivial``: ``unsupported:trivial``; the effect lies inside the margin that matters,
+       whatever direction the claim predicts (``needs_margin`` no longer changes the value).
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
-    8. ``trivial`` otherwise or ``inconclusive``: ``inconclusive`` with that word.
+    8. ``inconclusive``: ``inconclusive``.
+
+    The reason places the interval against the margin from the numbers (``place_words``), not
+    from the verdict word's reading, so a word and an interval never say two things.
 
     A requirement of an earlier stage that failed changes the next step (``failed``), not the
     value: it is not a condition of this computation.
@@ -308,6 +382,20 @@ def judge_claim(
         return done("inconclusive", ["not_computed"], f"computed once: {unproven}")
     if differs is not None:
         return done("inconclusive", ["not_computed"], f"the two computations differ: {differs}")
+    led = _lead(verdict, comparisons, premises, orders or {}, main_covariates)
+    led_words = ""
+    if led is not None:
+        lead, comparisons, against = led
+        main_verdict = verdict
+        verdict, estimate = lead["verdict"], lead.get("estimate")
+        premise = lead.get("premise") or premise
+        experiment_id = lead.get("experiment_id")
+        found["led_by"] = experiment_id
+        led_words = (
+            f"the planned set contradicts the order the records state for {_names(against)}, "
+            f"and the locked answer {experiment_id}, whose set follows those orders, leads: it "
+            f"reads {verdict}, where the planned set reads {main_verdict}"
+        )
     value = claim_value(verdict, needs_margin=needs_margin)
     moving = _moves(verdict, comparisons)
     open_ = list(
@@ -339,7 +427,7 @@ def judge_claim(
             ),
         ]
         said = "; ".join(f"{a['premise']}: {a['verdict']} ({a['claim']})" for a in answers)
-        reason = (
+        reason = (f"{led_words}; " if led_words else "") + (
             f"the answers locked before the unseal disagree, and what separates them is when "
             f"{_names(open_)} {verb} recorded, an order no record in force rules either way; the "
             f"answers are, {said}; no single verdict stands above them, and the researcher's "
@@ -387,17 +475,25 @@ def judge_claim(
                 "the design does not tell these rival explanations apart, so the claim does not "
                 f"go beyond an association; open: {'; '.join(open_rivals)}"
             )
-    elif verdict == "trivial" and needs_margin:
+    elif verdict == "trivial":
         codes = ["trivial"]
         parts = [
-            f"the verdict is trivial: {VERDICT_READING['trivial']}; the claim is wrong if the "
-            "effect is smaller than the margin that matters, and the data show that it is"
+            f"the verdict is trivial: {place_words(estimate, sesoi) or VERDICT_READING['trivial']}"
+            "; the effect that matters is smaller than the margin, so the claim of one is not "
+            "supported"
         ]
     else:
         codes = [] if value == "unsupported" else [verdict]
-        parts = [f"the verdict is {verdict}: {VERDICT_READING[verdict]}"]
-    if flipped and FLIPS not in codes:
+        parts = [
+            f"the verdict is {verdict}: {place_words(estimate, sesoi) or VERDICT_READING[verdict]}"
+        ]
+    if (flipped or led_words) and FLIPS not in codes:
         codes.append(FLIPS)
+    if led_words:
+        parts.insert(0, led_words)
+        standing = list(
+            dict.fromkeys([*standing, *(c for c in against if premises.get(c) == STANDING)])
+        )
     held_open = list(
         dict.fromkeys(
             c for m in comparisons for c in m.get("columns") or [] if _premise(premises, c) == OPEN
@@ -443,6 +539,41 @@ def judge_claim(
 #: The flag a disagreement under a standing premise carries: a limit that bears on the claim.
 FLIPS = "adjustment_flips"
 
+
+def _lead(
+    verdict: str,
+    comparisons: Sequence[Mapping[str, Any]],
+    premises: Mapping[str, str],
+    orders: Mapping[str, str],
+    main_covariates: Sequence[str],
+) -> tuple[Mapping[str, Any], list[Mapping[str, Any]], list[str]] | None:
+    """The locked answer that leads instead of the main program, the comparisons that fit the
+    stated orders as well as it does, and the columns whose stated order the main program's set
+    contradicts; None when the main program fits the orders at least as well as every computed
+    comparison whose set is known (``misfits``)."""
+    named = list(dict.fromkeys(c for m in comparisons for c in m.get("columns") or []))
+    fitted = [
+        (misfits(m["covariates"], named, premises, orders), m)
+        for m in comparisons
+        if m["verdict"] != "not_computed" and m.get("covariates") is not None
+    ]
+    main_fit = misfits(main_covariates, named, premises, orders)
+    best = min((f for f, _ in fitted), default=None)
+    if best is None or not best < main_fit:
+        return None
+    defensible = [m for f, m in fitted if f == best]
+    main = set(main_covariates)
+    lead = min(defensible, key=lambda m: len(set(m["covariates"]) ^ main))
+    against = [
+        c
+        for c in named
+        if premises.get(c) in _WEIGHT
+        and orders.get(c) in SIDE_OF_ORDER
+        and (SIDE_OF_ORDER[orders[c]] == "in") != (c in main)
+    ]
+    return lead, [m for m in defensible if m is not lead], against
+
+
 VERDICT_READING = {
     "contradicted": "the effect lies beyond the margin on the other side than predicted",
     "equivalent": "the effect lies inside the margin, so the predicted effect is not there",
@@ -487,15 +618,18 @@ def _step_note(
     )
 
 
-def claim_value(verdict: str, *, needs_margin: bool) -> str:
+def claim_value(verdict: str, *, needs_margin: bool = False) -> str:
     """The value of the claim a computed verdict allows when every validity condition holds and
-    two computations agree: ``supported`` for supported; ``unsupported`` for contradicted and
-    equivalent, and for trivial when the claim is wrong below the margin (``needs_margin``);
-    ``inconclusive`` for trivial otherwise and for inconclusive."""
+    two computations agree: ``supported`` for supported; ``unsupported`` for contradicted,
+    equivalent and trivial, each of which places the effect that matters outside the predicted
+    side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the same value
+    whatever direction the claim predicts: ``needs_margin`` is accepted from older callers and
+    changes nothing."""
+    del needs_margin
     if verdict == "supported":
         return "supported"
-    if verdict in ("contradicted", "equivalent") or (verdict == "trivial" and needs_margin):
+    if verdict in ("contradicted", "equivalent", "trivial"):
         return "unsupported"
-    if verdict in ("trivial", "inconclusive"):
+    if verdict == "inconclusive":
         return "inconclusive"
     raise ValueError(f"a computed program has no verdict {verdict!r}")

@@ -125,6 +125,27 @@ def test_at_the_threshold_the_minimum_cannot_be_solved_from_the_quantiles_and_th
     assert abs(solved.min() - values.min()) > 0.01
 
 
+def test_under_the_threshold_the_quantiles_rest_on_block_means_and_hide_single_values(
+    real_threshold,
+):
+    values = 60 + 8 * np.random.default_rng(5).normal(size=64)
+    values.sort()
+    moved = values.copy()
+    moved[0] -= 1.0  # the smallest value moves, its block keeps its sum and its rows
+    moved[1] += 1.0
+    asked = args([num("x")], min_cell=5)
+    first = relations(pd.DataFrame({"x": values.astype(str)}), asked)["columns"]["x"]
+    second = relations(pd.DataFrame({"x": moved.astype(str)}), asked)["columns"]["x"]
+    assert first["blocks"] == 12 and len(first["quantiles"]["values"]) == 99
+    assert first["quantiles"] == second["quantiles"] and first["mean"] == second["mean"]
+    assert first["quantiles"]["values"][0] == pytest.approx(values[:5].mean(), abs=1e-6)
+    # positive control: the quantiles of the values themselves would show the move
+    levels = first["quantiles"]["levels"]
+    assert np.quantile(values, levels)[0] != np.quantile(moved, levels)[0]
+    few = relations(pd.DataFrame({"x": values[:9].astype(str)}), asked)
+    assert few == {"error": module.TOO_FEW_VALUES}
+
+
 SHA = "ab" * 32
 FRACTIONS = {"exploration": 0.2, "confirmation": 0.6, "reserve": 0.2}
 

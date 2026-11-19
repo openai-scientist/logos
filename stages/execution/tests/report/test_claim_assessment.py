@@ -61,7 +61,7 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/4")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/5")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -76,10 +76,38 @@ def test_a_contradicted_or_equivalent_verdict_is_an_unsupported_claim(verdict):
     assert (found["value"], found["codes"]) == ("unsupported", [])
 
 
-@pytest.mark.parametrize("verdict", ["trivial", "inconclusive"])
-def test_a_trivial_or_inconclusive_verdict_is_an_inconclusive_claim(verdict):
-    found = assess(COMPUTED, verdict)
-    assert (found["value"], found["codes"]) == ("inconclusive", [verdict])
+def test_the_answer_whose_set_follows_a_stated_order_leads_over_the_planned_set():
+    # the planned set leaves soil out; the researcher dated soil before the exposure
+    comparison = {
+        "kind": "unconfirmed_timing_column",
+        "columns": ["soil"],
+        "verdict": "equivalent",
+        "experiment_id": "H1-fork-soil",
+        "covariates": ["soil"],
+    }
+    claim = {
+        "comparisons": [comparison],
+        "premises": {"soil": "confirmed"},
+        "orders": {"soil": "before"},
+        "main_covariates": [],
+        "experiment_id": "H1-main",
+    }
+    found = assess(COMPUTED, "supported", claim=claim)
+    assert (found["value"], found["led_by"]) == ("unsupported", "H1-fork-soil")
+    # positive control: a planned set that already holds soil keeps its own verdict
+    held = assess(COMPUTED, "supported", claim={**claim, "main_covariates": ["soil"]})
+    assert held["value"] == "supported" and "led_by" not in held
+
+
+def test_an_inconclusive_verdict_is_an_inconclusive_claim():
+    found = assess(COMPUTED, "inconclusive")
+    assert (found["value"], found["codes"]) == ("inconclusive", ["inconclusive"])
+
+
+@pytest.mark.parametrize("needs_margin", [True, False])
+def test_a_trivial_verdict_is_unsupported_whatever_direction_the_claim_predicts(needs_margin):
+    found = assess(COMPUTED, "trivial", needs_margin=needs_margin)
+    assert (found["value"], found["codes"]) == ("unsupported", ["trivial"])
 
 
 # -- the run status -----------------------------------------------------------------------------

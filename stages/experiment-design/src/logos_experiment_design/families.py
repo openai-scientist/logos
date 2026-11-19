@@ -13,6 +13,21 @@ from logos_analysis.registry import REGISTRY
 from logos_analysis.registry.contract import CONTRACTS, having
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_recompute.core import CLUSTERED_FAMILIES
+from logos_recompute.core import FAMILIES as RECOMPUTED
+
+COVERED, COMPUTED_ONCE = "covered", "computed_once"
+#: What a confirmatory result of a family no second path covers can say (S5).
+COMPUTED_ONCE_MEANS = (
+    "no second, independent computation exists for this family, so its confirmatory result is "
+    "reported as computed once and can never be called supported or contradicted"
+)
+
+
+def second_path_of(family: str) -> str:
+    """``covered`` when the recompute package recomputes the family, else ``computed_once``."""
+    return COVERED if family in RECOMPUTED or family in CLUSTERED_FAMILIES else COMPUTED_ONCE
+
 
 _F = AnalysisFamily
 # Each set below is the families whose method contract has the fact, plus the families without a
@@ -154,8 +169,9 @@ def fitting(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) -> 
 
 def measures(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) -> dict[str, Any]:
     """Each effect measure a program can estimate for this outcome and exposure, with the families
-    that estimate it: whether the family adjusts for covariates, and the outcome transform it
-    needs (``scale_mean`` makes a rated outcome a score that the families of a score fit)."""
+    that estimate it: whether the family adjusts for covariates, the outcome transform it needs
+    (``scale_mean`` makes a rated outcome a score that the families of a score fit), and whether
+    a second, independent computation covers it (``second_path``)."""
     found: dict[str, list[dict[str, Any]]] = {}
     direct = fitting(outcome, exposure)
     scored: list[str] = []
@@ -167,6 +183,7 @@ def measures(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) ->
                 "family": family,
                 "adjusts_for_covariates": AnalysisFamily(family) in ADJUSTING,
                 "outcome_transform": transform,
+                "second_path": second_path_of(family),
             }
         )
     return dict(sorted(found.items()))

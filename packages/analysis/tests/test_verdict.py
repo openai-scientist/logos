@@ -1,3 +1,6 @@
+import pytest
+
+from logos_analysis.finding import claim_kind_of
 from logos_analysis.verdict import row_index, sign_fact, verdict_at_alpha
 
 TABLE = [
@@ -37,3 +40,21 @@ def test_the_verdict_uses_the_level_of_the_rule_and_reads_inconclusive_when_no_r
     assert verdict_at_alpha(estimate(0.3, 0.01), TABLE, RULE) == "supported"
     assert verdict_at_alpha(estimate(0.3, 0.2), TABLE, RULE) == "inconclusive"
     assert verdict_at_alpha(estimate(0.3, 0.2), [TABLE[0]], RULE) == "inconclusive"
+
+
+@pytest.mark.parametrize(
+    ("rivals", "open_columns", "kind"),
+    [
+        ([], [], "effect"),  # the positive control: nothing stays open
+        ([{"kind": "confounder", "columns": [], "handled": True}], [], "effect"),
+        # a cause that no column measures stays a rival: adjustment does not make an effect
+        ([{"kind": "confounder", "columns": [], "statement": "unmeasured"}], [], "associates"),
+        ([{"kind": "confounder", "columns": ["grade"], "statement": "grade"}], [], "associates"),
+        ([], ["grade"], "associates"),
+    ],
+)
+def test_an_adjusted_answer_is_called_an_effect_only_when_no_rival_stays_open(
+    rivals, open_columns, kind
+):
+    hypothesis = {"id": "H1", "claim_type": "causal", "rivals": rivals}
+    assert claim_kind_of([], hypothesis, [], open_columns, False)[0] == kind

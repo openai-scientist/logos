@@ -83,9 +83,9 @@ def test_a_logistic_main_agrees_and_a_defect_in_the_first_path_differs(tmp_path)
 def test_a_family_the_second_path_does_not_cover_is_unproven_and_named(tmp_path):
     ctx, ws = run_world(tmp_path)
     program = IndexedExperiment.model_validate(ws_program(ws))
-    program = program.model_copy(update={"family": AnalysisFamily.kruskal}).model_dump(mode="json")
+    program = program.model_copy(update={"family": AnalysisFamily.mcnemar}).model_dump(mode="json")
     found = second_path(ctx, ws, program, posted(ctx, "H1-main"))
-    assert found["status"] == UNPROVEN and "kruskal" in found["reason"]
+    assert found["status"] == UNPROVEN and "mcnemar" in found["reason"]
 
 
 def ws_program(ws):

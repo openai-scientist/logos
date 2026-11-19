@@ -11,6 +11,8 @@ No layer writes an earlier one: a flag or a validity condition acts only on the 
 
 from typing import Literal
 
+from pydantic import Field
+
 from logos_contract.base import EXECUTION_RESULTS, ContractModel
 from logos_contract.jobs import NotComputed
 
@@ -111,9 +113,13 @@ class ClaimAssessment(ContractModel):
     value: AssessmentValue
     codes: list[AssessmentCode | Flag] = []
     reason: str
-    rule_id: Literal["assessment/1", "assessment/2", "assessment/3", "assessment/4"] = (
-        "assessment/1"
-    )
+    rule_id: Literal[
+        "assessment/1", "assessment/2", "assessment/3", "assessment/4", "assessment/5"
+    ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.
     conditional: ConditionalAnswer | None = None
+    #: The program whose locked answer the claim follows when it is not the main program: the
+    #: main program's set contradicts an order a record in force states, and this answer follows
+    #: it. Left out when the main program leads.
+    led_by: str | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -831,7 +831,10 @@ UNCONFIRMED_TIMING = UNCONFIRMED_SET
 
 
 def claim_inputs(
-    plan: AnalysisPlan, verdict: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]
+    plan: AnalysisPlan,
+    verdict: Mapping[str, Any],
+    forks: Sequence[Mapping[str, Any]],
+    results: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """What ``logos_analysis.verdict.judge_claim`` reads of the locked plan and the fork verdicts
     for the main verdict ``verdict``: each comparison fork that moves columns of unconfirmed
@@ -839,14 +842,15 @@ def claim_inputs(
     them all, ``column`` for one that moves one) and its change as its premise; the state of each
     column's order (``confirmed`` for a researcher's answer, ``standing`` for the agent's stated
     order, ``open`` otherwise, read from the plan's decision records when it carries them); the
-    main program and the exposure the question names. One reader with the finding
-    (``logos_analysis.finding.claim_inputs``)."""
+    main program and the exposure the question names; with ``results`` (by program), each
+    answer's estimate. One reader with the finding (``logos_analysis.finding.claim_inputs``)."""
     return finding_inputs(
         plan.model_dump(mode="json"),
         verdict["hypothesis_id"],
         verdict["experiment_id"],
         forks,
         plan.decisions,
+        results,
     )
 
 

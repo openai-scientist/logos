@@ -9,7 +9,9 @@ import pytest
 import statsmodels.formula.api as smf
 from logos_contract.artifacts import IndexedExperiment
 from patsy import dmatrix
+from scipy import stats
 
+from logos_analysis.finding import group_estimates
 from logos_analysis.practical import practical_scale
 from logos_analysis.registry import Analysis, estimate
 from logos_analysis.shape import exposure_shape
@@ -84,3 +86,40 @@ def test_a_planted_curve_is_found_by_the_check_and_a_small_fifth_is_a_gap():
     assert exposure_shape(analysis)["straight_line"]["departs"] is True
     small = Analysis(row=analysis.row, frame=analysis.frame.iloc[:20], levels={}, seed=1)
     assert exposure_shape(small)["status"] == "gap"
+
+
+def test_a_describing_finding_gives_each_group_mean_with_its_t_interval():
+    rng = np.random.default_rng(5)
+    groups = {"coast": rng.normal(68.8, 9, 60), "upper": rng.normal(64.5, 9, 45)}
+    table = {
+        "chart_key": "table_one",
+        "data": {
+            "hypotheses": {
+                "H1": {
+                    "groups": [
+                        {
+                            "label": label,
+                            "columns": [
+                                {
+                                    "column": "y",
+                                    "n": len(v),
+                                    "mean": {"abs": abs(float(v.mean())), "negative": False},
+                                    "sd": float(v.std(ddof=1)),
+                                }
+                            ],
+                        }
+                        for label, v in groups.items()
+                    ]
+                }
+            }
+        },
+    }
+    found = group_estimates({"tables_and_figures": [table]}, "H1", "y")
+    for got, (label, values) in zip(found, groups.items(), strict=True):
+        low, high = stats.ttest_1samp(values, 0).confidence_interval(0.95)
+        assert (got.label, got.n, got.computations) == (label, len(values), "computed once")
+        assert got.value == pytest.approx(values.mean(), abs=1e-9)
+        assert (got.ci_low, got.ci_high) == (
+            pytest.approx(low, abs=1e-9),
+            pytest.approx(high, abs=1e-9),
+        )

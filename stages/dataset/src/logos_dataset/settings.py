@@ -56,7 +56,8 @@ class DatasetSettings(BaseModel):
     # (task bench:recovery): main effect power 200/200, planted candidate confirmed 191/200, a
     # false supported claim on 10 of the 200 null tables
     reserve_fraction: float = Field(0.15, ge=0, lt=1)
-    # complete rows below this leave no split: the confirmation part would be a limitation
+    # complete rows below this leave no split: the whole table confirms, with no exploration rows,
+    # a limit the plan states; it rejects no table
     split_min_rows: int = Field(200, ge=1)
     # a split by unit gives every part at least this many units (a few units give standard errors
     # that cannot be trusted); with fewer units the table is not split

@@ -24,6 +24,7 @@ from logos_contract.handoff_decisions import (
     GAP,
     MARGIN,
     MECHANISM,
+    QUESTION_KIND,
     ROLE_PARTS,
     Decision,
     RoleParts,
@@ -132,6 +133,19 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             evidence_refs=cards,
         ),
     ]
+    if kind := h.get("question_kind"):
+        # what the question asks; an effect claim cites the passages its assignment rests on
+        refused.append(
+            note(
+                ws,
+                kind=QUESTION_KIND,
+                subject=hid,
+                value=kind,
+                by=by,
+                reason=str(h.get("kind_reason") or ""),
+                evidence_refs=list(h.get("assignment_refs") or []),
+            )
+        )
     if mechanism := str(h.get("mechanism") or "").strip():
         # the sentence is both what the agent states and its reason for the basis
         refused.append(

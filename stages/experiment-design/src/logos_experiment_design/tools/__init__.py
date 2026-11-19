@@ -24,7 +24,7 @@ from logos_experiment_design.tools.family import (
 from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.implication import TEST_IMPLICATION, implication_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
-from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.lock import REOPEN, lock_tools
 from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
 from logos_experiment_design.tools.own_question import (
     ASK_RESEARCHER,
@@ -49,7 +49,8 @@ from logos_experiment_design.tools.tiers import (
 from logos_experiment_design.tools.timing import CONFIRM_TIMING, timing_tools
 from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
 
-#: The actions the engine declares; define_estimand and lock_plan are pinned in the catalogue.
+#: The actions the engine declares; define_estimand and lock_plan are pinned in the catalogue,
+#: reopen_lock is pinned here.
 ACTIONS = {
     a.name: a
     for a in (
@@ -84,6 +85,7 @@ ACTIONS = {
         ASK_RESEARCHER,
         KEEP_DESIGN,
         TEST_IMPLICATION,
+        REOPEN,
     )
 }
 

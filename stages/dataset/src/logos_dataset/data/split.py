@@ -11,7 +11,9 @@ from logos_contract.handoff import SplitKind
 from logos_tables.split import coarsest_unit
 from pydantic import BaseModel
 
-SplitCode = Literal["too_few_rows", "underpowered", "too_few_units", "no_exploration"]
+SplitCode = Literal[
+    "too_few_to_show", "too_few_rows", "underpowered", "too_few_units", "no_exploration"
+]
 
 
 class SplitDecision(BaseModel):
@@ -99,18 +101,32 @@ def decide_split(
             unit_column=unit if by_unit else None,
         )
 
-    if n_complete < min_rows:
-        # a count under min_cell is not printed, by itself or as what is left of the rows
-        shown = str(n_complete)
-        if 0 < n_complete < min_cell:
-            shown = f"fewer than {min_cell}"
-        elif 0 < n_rows - n_complete < min_cell:
-            shown = f"more than {n_rows - min_cell}"
+    # a count under min_cell is not printed, by itself or as what is left of the rows
+    shown = str(n_complete)
+    if 0 < n_complete < min_cell:
+        shown = f"fewer than {min_cell}"
+    elif 0 < n_rows - n_complete < min_cell:
+        shown = f"more than {n_rows - min_cell}"
+    if n_complete < 2 * min_cell:
         return decision(
             SplitKind.none,
             {"confirmation": 1.0},
-            f"too few complete rows ({shown} of {n_rows}, at least {min_rows} needed): "
-            "a limitation",
+            f"{shown} of {n_rows} rows are complete on the question's columns, fewer than "
+            f"{2 * min_cell}: two groups cannot each hold the {min_cell} rows a count or a "
+            "summary needs before it may leave the data host, so nothing about the question "
+            "can be shown",
+            "too_few_to_show",
+        )
+    if n_complete < min_rows:
+        part = round(n_complete * exploration_fraction)
+        return decision(
+            SplitKind.none,
+            {"confirmation": 1.0},
+            f"{shown} of {n_rows} rows are complete on the question's columns; a split pays from "
+            f"{min_rows} rows, and an exploration part here would hold about {part} rows and "
+            f"take them from the confirmation part, so the whole table confirms and no rows are "
+            "kept for exploration: the method is chosen from the question and the dictionary "
+            "before any outcome is read, a limitation",
             "too_few_rows",
         )
     for_one = "the rows one comparison of two equal groups needs"

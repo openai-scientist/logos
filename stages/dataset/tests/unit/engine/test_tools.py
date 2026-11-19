@@ -183,9 +183,9 @@ def test_the_values_of_a_key_column_are_never_cut(state):
     )
 
 
-def _accept_with_verdict(ctx, ws, min_rows: int | None):
-    if min_rows is not None:
-        put(ws, "limits", {**ws.get("limits"), "split_min_rows": min_rows})
+def _accept_with_verdict(ctx, ws, *, min_cell: int | None = None):
+    if min_cell is not None:
+        put(ws, "limits", {**ws.get("limits"), "min_cell": min_cell})
     mapped(ctx, ws)
     call(
         ctx,
@@ -204,7 +204,7 @@ def _accept_with_verdict(ctx, ws, min_rows: int | None):
 
 def test_a_not_fit_verdict_puts_a_dataset_fitness_signal_in_the_ledger(state):
     ctx, ws = state
-    kind = _accept_with_verdict(ctx, ws, 10**9)
+    kind = _accept_with_verdict(ctx, ws, min_cell=10**9)
     assert kind.value == "not_fit"
     (found,) = open_signals(ws)
     assert found.kind is SignalKind.dataset_fitness and found.stage == "dataset"
