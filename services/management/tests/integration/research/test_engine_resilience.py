@@ -3,12 +3,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-from logos_contract import Phase
+from logos_contract import Phase, TokenUsage
 from sqlalchemy import select, update
 
 from management.research.engines.client import EngineUnavailable
 from management.research.models import (
     BudgetAccount,
+    CostEntry,
     ModelLease,
     ResearchRun,
     RunEvent,
@@ -284,6 +285,28 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
         row = await db.scalar(select(ModelLease).where(ModelLease.role == "stage"))
         assert (row.calls, row.input_tokens, row.output_tokens) == (1, 7, 3)
         assert lease not in row.token_sha256
+
+    # The gateway's counts are charged; an engine report of the same total adds nothing, and
+    # only what goes past the higher count is booked.
+    stage_id = UUID(request.stage_run_id)
+
+    async def booked():
+        async with harness.factory() as db:
+            stage = await db.get(StageRun, stage_id)
+            entries = (
+                await db.scalars(select(CostEntry).where(CostEntry.source_id == stage_id))
+            ).all()
+            return stage.tokens_used, sum(e.input_tokens + e.output_tokens for e in entries)
+
+    assert await booked() == (10, 10)
+    async with harness.factory() as db:
+        engine_run = (await db.get(StageRun, stage_id)).engine_run_id
+    same = {"stage": TokenUsage(input_tokens=7, output_tokens=3)}
+    await fakes["hypothesis"].report_usage(engine_run, same)
+    assert await booked() == (10, 10)
+    more = {"stage": TokenUsage(input_tokens=12, output_tokens=3)}
+    await fakes["hypothesis"].report_usage(engine_run, more)
+    assert await booked() == (15, 15)
 
     assert (await call(token="not-a-lease")).status_code == 401
     assert (await call(role="review")).status_code == 401  # a stage lease is not a review lease

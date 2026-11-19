@@ -84,10 +84,13 @@ async def record_stage_usage(
     *,
     source_seq: int,
     usage: dict[str, tuple[int, int]],
+    tag: str | None = None,
 ) -> None:
     """Record a stage run's usage report: running (input, output) token totals by role.
 
-    A total lower than what is recorded is a correction the ledger does not undo.
+    A total lower than what is recorded is a correction the ledger does not undo, so the engine's
+    reports and the model gateway's counts may both arrive: only what goes past the higher one is
+    booked. ``tag`` names a report that has no event number (a gateway call).
     """
     models = stage_run.config_snapshot.get("models", {})
     before = await _recorded(db, stage_run.id)
@@ -108,7 +111,14 @@ async def record_stage_usage(
     await _write(
         db,
         [
-            _row(run, "stage", stage_run.id, f"stage:{stage_run.id}:{source_seq}:{p.role}", p, when)
+            _row(
+                run,
+                "stage",
+                stage_run.id,
+                f"stage:{stage_run.id}:{tag or source_seq}:{p.role}",
+                p,
+                when,
+            )
             for p in parts
             if p.input_tokens or p.output_tokens
         ],

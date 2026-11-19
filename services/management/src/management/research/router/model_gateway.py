@@ -19,10 +19,11 @@ from management.research.model_gateway import (
     ROLES,
     LeaseRefused,
     admit_call,
-    count_usage,
+    book_call,
     token_hash,
 )
 from management.research.models import ModelLease
+from management.research.orchestrator import engine_action_safely
 
 logger = logging.getLogger("management.model_gateway")
 router = APIRouter(prefix=GATEWAY_PATH, tags=["model gateway"], include_in_schema=False)
@@ -98,8 +99,10 @@ async def chat_completions(role: str, request: Request) -> Response:
         return _error(502, "provider_unreachable", "The model provider could not be reached")
 
     async with app_state.session_factory() as db:
-        await count_usage(db, lease_id, _usage(upstream) if upstream.is_success else None)
+        over = await book_call(db, lease_id, _usage(upstream) if upstream.is_success else None)
         await db.commit()
+    if over is not None:  # past the budget: the engine pauses, as after a cost report
+        await engine_action_safely(app_state, over.id, "pause")
     headers = {k: v for k, v in upstream.headers.items() if k.lower() in KEPT_HEADERS}
     return Response(content=upstream.content, status_code=upstream.status_code, headers=headers)
 

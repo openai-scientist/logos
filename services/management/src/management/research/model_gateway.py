@@ -12,10 +12,11 @@ from datetime import UTC, datetime, timedelta
 
 from logos_contract import Models
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import versions_allowed
+from management.research.cost_ledger import record_stage_usage
 from management.research.model_profiles import role_config
 from management.research.models import (
     FINISHED_RUN_STATUSES,
@@ -23,6 +24,7 @@ from management.research.models import (
     ResearchRun,
     StageRun,
 )
+from management.research.stage_runs import pause_running_stage_over_budget, recompute_run_tokens
 
 GATEWAY_PATH = "/model-gateway"
 ROLES = ("stage", "review", "vision")
@@ -107,11 +109,35 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
     return lease, config
 
 
-async def count_usage(db: AsyncSession, lease_id, usage: dict | None) -> None:
-    lease = await db.get(ModelLease, lease_id, with_for_update=True)
+async def book_call(db: AsyncSession, lease_id, usage: dict | None):
+    """Count one answered call on its lease and book the stage's tokens from the gateway's own
+    counts. Returns the stage to pause when the run went past its budget, else None."""
+    lease = await db.get(ModelLease, lease_id)
     if lease is None:
-        return
+        return None
+    # Lock as the engine callbacks do: the run, then the stage, then the lease.
+    run = await db.get(ResearchRun, lease.research_run_id, with_for_update=True)
+    stage = await db.get(StageRun, lease.stage_run_id, with_for_update=True)
+    lease = await db.get(ModelLease, lease_id, with_for_update=True, populate_existing=True)
     lease.calls += 1
-    if isinstance(usage, dict):
-        lease.input_tokens += int(usage.get("prompt_tokens") or 0)
-        lease.output_tokens += int(usage.get("completion_tokens") or 0)
+    if not isinstance(usage, dict):
+        return None
+    lease.input_tokens += max(int(usage.get("prompt_tokens") or 0), 0)
+    lease.output_tokens += max(int(usage.get("completion_tokens") or 0), 0)
+    await db.flush()
+    rows = await db.execute(
+        select(
+            ModelLease.role, func.sum(ModelLease.input_tokens), func.sum(ModelLease.output_tokens)
+        )
+        .where(ModelLease.stage_run_id == stage.id)
+        .group_by(ModelLease.role)
+    )
+    totals = {role: (int(i or 0), int(o or 0)) for role, i, o in rows.all()}
+    stage.tokens_used = max(stage.tokens_used, sum(i + o for i, o in totals.values()))
+    await recompute_run_tokens(db, run)
+    await record_stage_usage(
+        db, run, stage, source_seq=0, usage=totals, tag=f"gateway:{lease.id}:{lease.calls}"
+    )
+    if stage.status == "RUNNING":
+        return await pause_running_stage_over_budget(db, run)
+    return None
