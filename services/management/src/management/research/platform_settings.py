@@ -12,8 +12,8 @@ from logos_contract.artifacts import SignalKind
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration import store
 from management.core.errors import APIError
-from management.research.models import EngineSettingsRow, PlatformSettingsRow
 
 logger = logging.getLogger(__name__)
 CACHE_KEY = "platform_settings"
@@ -128,7 +128,7 @@ async def load_platform_settings(db: AsyncSession) -> PlatformSettings:
     """The saved settings over the defaults. Read once per session, so once per request."""
     cached = db.info.get(CACHE_KEY)
     if cached is None:
-        row = await db.get(PlatformSettingsRow, 1)
+        row = await store.head(db, "platform", "platform")
         try:
             saved = row.values if row else {}
             # Keys a past release saved and this one dropped do not invalidate the row.
@@ -143,13 +143,23 @@ async def load_platform_settings(db: AsyncSession) -> PlatformSettings:
     return cached
 
 
+async def platform_version(db: AsyncSession) -> int:
+    """The published version in force; 0 while the Platform runs on the defaults."""
+    row = await store.head(db, "platform", "platform")
+    return row.version if row else 0
+
+
 async def save_platform_settings(db: AsyncSession, values: PlatformSettings, user_id) -> None:
-    row = await db.get(PlatformSettingsRow, 1)
-    if row is None:
-        row = PlatformSettingsRow(id=1)
-        db.add(row)
-    row.values = values.model_dump(mode="json")
-    row.updated_by_user_id = user_id
+    """Publish the next version. The admin's save is the whole object, so it builds on the
+    version in force; the admin route takes the Platform lock first."""
+    await store.publish(
+        db,
+        "platform",
+        "platform",
+        values.model_dump(mode="json"),
+        parent_version=await platform_version(db),
+        user_id=user_id,
+    )
     await db.flush()
     db.info[CACHE_KEY] = values
 
@@ -181,8 +191,24 @@ def validate_overrides(schema: dict[str, Any], overrides: dict[str, Any]) -> Non
 
 
 async def engine_overrides(db: AsyncSession, engine_key: str) -> dict[str, Any]:
-    row = await db.get(EngineSettingsRow, engine_key)
+    row = await store.head(db, "engine", engine_key)
     return dict(row.values) if row else {}
+
+
+async def save_engine_overrides(
+    db: AsyncSession, engine_key: str, overrides: dict[str, Any], user_id
+) -> None:
+    """Publish the engine's overrides as its next version; an empty dict resets it."""
+    row = await store.head(db, "engine", engine_key)
+    await store.publish(
+        db,
+        "engine",
+        engine_key,
+        overrides,
+        parent_version=row.version if row else 0,
+        user_id=user_id,
+    )
+    await db.flush()
 
 
 def drop_stale_overrides(

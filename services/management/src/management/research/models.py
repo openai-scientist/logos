@@ -466,39 +466,6 @@ class IntegrationSecret(Base):
     )
 
 
-class EngineSettingsRow(Base):
-    """The admin's overrides of one engine's settings. Defaults live in the engine."""
-
-    __tablename__ = "engine_settings"
-    engine_key: Mapped[str] = mapped_column(String(100), primary_key=True)
-    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    updated_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-    )
-
-
-class PlatformSettingsRow(Base):
-    """The single row of Platform behaviour settings, as the JSON of `PlatformSettings`."""
-
-    __tablename__ = "platform_settings"
-    __table_args__ = (CheckConstraint("id = 1", name="ck_platform_settings_single_row"),)
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    updated_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-    )
-
-
 class CostEntry(Base):
     """Tokens one model role used, as the increase since the last entry of the same source.
 

@@ -18,8 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration import store
 from management.core.errors import APIError
-from management.projects.models import NotificationPreference, ProjectMembership, ProjectSetting
+from management.projects.models import NotificationPreference, ProjectMembership
 
 EventKey = Literal["review", "finished", "comments", "members", "budget", "integrations"]
 
@@ -170,10 +171,8 @@ def _defaults(timezone: str) -> tuple[dict, dict, dict]:
 
 
 async def _sections(db: AsyncSession, project_id: UUID) -> dict:
-    sections = await db.scalar(
-        select(ProjectSetting.sections).where(ProjectSetting.project_id == project_id)
-    )
-    return sections or {}
+    row = await store.head(db, "project", str(project_id))
+    return row.values if row else {}
 
 
 def _timezone(sections: dict) -> str:

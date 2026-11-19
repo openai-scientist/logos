@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.configuration import store
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.roles import platform_role_from_code
@@ -35,15 +36,14 @@ from management.identity.schemas.auth import (
 from management.identity.schemas.users import UserAdminItem, UserCreated
 from management.infra.email_sender import EmailSender
 from management.infra.email_templates import account_invite
-from management.research.models import PlatformSettingsRow
 
 logger = logging.getLogger("management.identity")
 
 
 async def may_sign_up(db: AsyncSession, email: str) -> bool:
     """The address is on one of the domains the admin allows, or the list is empty. Reads the
-    saved row directly: identity does not import the research feature that owns the settings."""
-    row = await db.get(PlatformSettingsRow, 1)
+    published version directly: identity does not import the research feature."""
+    row = await store.head(db, "platform", "platform")
     saved = row.values.get("allowed_signup_domains") if row else None
     allowed = {d.strip().lstrip("@").lower() for d in saved or [] if isinstance(d, str)}
     return not allowed or email.rsplit("@", 1)[-1].lower() in allowed

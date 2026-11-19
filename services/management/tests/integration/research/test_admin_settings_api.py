@@ -1,10 +1,9 @@
-
 import pytest
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
+from management.configuration import store
 from management.identity.bootstrap_admin import bootstrap_admin
-from management.research.models import EngineSettingsRow
 from management.research.platform_settings import PlatformSettings, load_platform_settings
 from tests.fakes.engines import engine_overrides, install_fake_engines
 from tests.helpers.harness import open_harness
@@ -74,7 +73,7 @@ async def test_put_overrides_then_delete_resets(admin):
     reset = await client.delete(ENGINE, headers=headers)
     assert reset.status_code == 200 and reset.json()["data"]["overrides"] == {}
     async with harness.factory() as db:
-        assert await db.get(EngineSettingsRow, "hypothesis") is None
+        assert (await store.head(db, "engine", "hypothesis")).values == {}
 
 
 async def test_platform_settings_round_trip(admin):

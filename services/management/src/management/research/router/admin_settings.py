@@ -9,7 +9,6 @@ from management.core.errors import APIError
 from management.core.responses import ok
 from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
-from management.research.models import EngineSettingsRow
 from management.research.orchestrator import engine_capabilities
 from management.research.platform_settings import (
     PlatformSettings,
@@ -17,6 +16,7 @@ from management.research.platform_settings import (
     effective_engine_settings,
     engine_overrides,
     load_platform_settings,
+    save_engine_overrides,
     save_platform_settings,
     schema_defaults,
     validate_overrides,
@@ -69,11 +69,7 @@ async def put_engine_settings(
 ):
     schema = await _schema(request, engine_key)
     validate_overrides(schema, body.overrides)
-    row = await db.get(EngineSettingsRow, engine_key, with_for_update=True)
-    if row is None:
-        row = EngineSettingsRow(engine_key=engine_key)
-        db.add(row)
-    row.values, row.updated_by_user_id = body.overrides, principal.user.id
+    await save_engine_overrides(db, engine_key, body.overrides, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -95,9 +91,8 @@ async def reset_engine_settings(
     db=Depends(get_db),
 ):
     schema = await _schema(request, engine_key)
-    row = await db.get(EngineSettingsRow, engine_key, with_for_update=True)
-    if row is not None:
-        await db.delete(row)
+    if await engine_overrides(db, engine_key):
+        await save_engine_overrides(db, engine_key, {}, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,

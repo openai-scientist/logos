@@ -13,6 +13,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.models import AuditEvent
+from management.configuration.models import ConfigSnapshot, ConfigVersion
 from management.connections.models import DataConnection, GoogleConnectionGrant
 from management.datasets.models import Dataset, DatasetVersion
 from management.integrations.models import IntegrationDelivery, ProjectIntegration
@@ -23,7 +24,6 @@ from management.projects.models import (
     Project,
     ProjectFile,
     ProjectMembership,
-    ProjectSetting,
     SpendingAlert,
 )
 from management.research.jobs.models import ResearchSeal, RunnerJob
@@ -111,7 +111,10 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(IntegrationDelivery).where(IntegrationDelivery.integration_id.in_(integrations)),
         delete(ProjectIntegration).where(ProjectIntegration.project_id == project_id),
         delete(ProjectFile).where(ProjectFile.project_id == project_id),
-        delete(ProjectSetting).where(ProjectSetting.project_id == project_id),
+        delete(ConfigVersion).where(
+            ConfigVersion.scope_type == "project", ConfigVersion.scope_id == str(project_id)
+        ),
+        delete(ConfigSnapshot).where(ConfigSnapshot.project_id == project_id),
         delete(NotificationPreference).where(NotificationPreference.project_id == project_id),
         delete(SpendingAlert).where(SpendingAlert.project_id == project_id),
         delete(ProjectMembership).where(ProjectMembership.project_id == project_id),

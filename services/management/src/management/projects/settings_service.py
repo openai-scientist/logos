@@ -1,18 +1,19 @@
-"""Reads and saves project settings. Fields missing from the stored row use the defaults."""
+"""Reads and publishes project settings. Fields missing from a version use the defaults.
 
-from datetime import UTC, datetime
+Each save publishes the project's next configuration version; the newest is in force."""
+
 from typing import Any
 from uuid import UUID
 
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.configuration import store
+from management.configuration.models import ConfigVersion
 from management.core.config import Settings
 from management.core.errors import APIError
-from management.projects.models import ProjectSetting
 from management.projects.schemas.settings import (
     SECTIONS,
     Capability,
@@ -75,20 +76,18 @@ def capabilities() -> dict[str, Capability]:
     }
 
 
-async def _row(db: AsyncSession, project_id: UUID) -> ProjectSetting | None:
-    return await db.scalar(
-        select(ProjectSetting)
-        .where(ProjectSetting.project_id == project_id)
-        .execution_options(populate_existing=True)
-    )
+async def _row(db: AsyncSession, project_id: UUID) -> ConfigVersion | None:
+    return await store.head(db, "project", str(project_id))
 
 
-def _snapshot(row: ProjectSetting | None) -> ProjectSettingsData:
-    stored = row.sections if row else {}
+def _snapshot(row: ConfigVersion | None) -> ProjectSettingsData:
+    stored = row.values if row else {}
     return ProjectSettingsData(
         version=row.version if row else 0,
-        updated_at=row.updated_at if row else None,
-        updated_by_user_id=str(row.updated_by_user_id) if row and row.updated_by_user_id else None,
+        updated_at=row.created_at if row else None,
+        updated_by_user_id=(
+            str(row.published_by_user_id) if row and row.published_by_user_id else None
+        ),
         sections={section: _section_values(stored, section) for section in SECTIONS},
         capabilities=capabilities(),
     )
@@ -145,7 +144,7 @@ async def patch_section(
             "Someone else saved these settings. Reload the page to see their changes.",
         )
 
-    stored = row.sections if row else {}
+    stored = row.values if row else {}
     before = _section_values(stored, section)
     try:
         # Objects merge field by field; a list in `values` replaces the stored list.
@@ -159,15 +158,14 @@ async def patch_section(
     if not changed:
         # Saving the same form again keeps the version, so other open tabs stay current.
         return _snapshot(row)
-    now = datetime.now(UTC)
-    if row is None:
-        row = ProjectSetting(project_id=project_id, version=0, sections={}, created_at=now)
-        db.add(row)
-    # Assign a new dict: an in-place change to a JSON column is not saved.
-    row.sections = {**stored, section: after}
-    row.version = current_version + 1
-    row.updated_by_user_id = actor_user_id
-    row.updated_at = now
+    row = await store.publish(
+        db,
+        "project",
+        str(project_id),
+        {**stored, section: after},
+        parent_version=current_version,
+        user_id=actor_user_id,
+    )
     record_audit(
         db,
         actor_user_id=actor_user_id,
@@ -193,7 +191,7 @@ async def patch_section(
 async def effective_section(db: AsyncSession, project_id: UUID, section: str) -> dict[str, Any]:
     """One section as the Platform applies it now: stored values over the defaults."""
     row = await _row(db, project_id)
-    return _section_values(row.sections if row else {}, section)
+    return _section_values(row.values if row else {}, section)
 
 
 def invite_ttl_hours(access: dict[str, Any], settings: Settings) -> int:
