@@ -570,6 +570,15 @@ async def _stage_recovery(db, run, stage) -> Recovery:
                 reason=f"The {stage.stage_key} stage waits for your answer.",
                 action="answer_gate",
             )
+        if not stage.engine_run_id and stage.engine_unreachable_since:
+            # The create was sent and its outcome is not known yet: never shown as started or
+            # failed. The sweep sends it again with the same id until the engine answers.
+            return Recovery(
+                state="healing",
+                reason=f"Confirming with the engine that the {stage.stage_key} stage started. "
+                "It is asked again by itself.",
+                action="wait",
+            )
         attempt = await heals_used(db, stage)
         if not attempt:
             return none

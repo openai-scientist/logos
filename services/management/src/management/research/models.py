@@ -623,3 +623,44 @@ class PendingPurge(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class EngineCommand(Base):
+    """One command the gateway sent to an engine, and what is known of its outcome.
+
+    ``id`` is the command id: for a create it is the stage run id, which the engine dedupes, so
+    sending it again is the query "did you get it". A command is ``sent`` until the engine
+    answers: ``applied`` or ``rejected`` (with the engine's code), or ``unknown`` when the
+    answer was lost. An unknown command is sent again with the same id, never a new one. It is
+    written in its own transaction, so it records what was sent even when the caller rolls back.
+    """
+
+    __tablename__ = "engine_commands"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('create', 'answer', 'pause', 'resume', 'finish', 'cancel', 'delete')",
+            name="ck_engine_commands_kind",
+        ),
+        CheckConstraint(
+            "state IN ('sent', 'applied', 'rejected', 'unknown')",
+            name="ck_engine_commands_state",
+        ),
+        Index("ix_engine_commands_stage", "stage_run_id", "kind"),
+    )
+
+    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    engine_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    stage_run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    engine_run_id: Mapped[str | None] = mapped_column(String(200))
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="sent")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outcome_code: Mapped[str | None] = mapped_column(String(100))
+    first_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

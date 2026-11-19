@@ -172,6 +172,15 @@ LOST_RUN_CHECKS_PER_SWEEP = 50
 
 #: How long a stage may wait for an engine that cannot be reached before it fails.
 ENGINE_UNREACHABLE_LIMIT = timedelta(hours=1)
+#: When the create of a stage whose outcome is unknown is sent again, measured from the first
+#: try: five tries within the hour, always with the same stage run id, which the engine dedupes.
+DISPATCH_RETRY_AFTER = (
+    timedelta(0),
+    timedelta(minutes=2),
+    timedelta(minutes=8),
+    timedelta(minutes=20),
+    timedelta(minutes=40),
+)
 
 #: A running stage with no run event for this long is looked at by the watchdog.
 STALL_AFTER = timedelta(minutes=20)
@@ -479,7 +488,10 @@ async def start_stage(
             "The research case is not settled yet. Accept the first stage to settle it.",
         )
     queued = start_after is None and not await_charter
-    queued = queued and await _engine_is_full(db, stage.engine, pending_row)
+    # A RUNNING row without an engine run id is a create whose reply was lost while the engine
+    # already called back: it holds its slot, so it is sent again, never queued.
+    resent = pending_row is not None and pending_row.status == "RUNNING"
+    queued = queued and not resent and await _engine_is_full(db, stage.engine, pending_row)
     if queued:
         # The engine runs all it may: the row waits PENDING, and the sweep starts it in the order
         # of creation once a slot opens (`start_scheduled_stages`). The sweep starts the stages
@@ -664,11 +676,14 @@ async def start_stage(
         + paths.PLATFORM_ENGINE_RUN_BASE.format(engine_key=stage.engine, stage_run_id=row.id),
     )
     # The engine can call back during create. Its stage must exist in a committed transaction.
+    # The row is committed as "outcome unknown" (`engine_unreachable_since` set) until the engine
+    # answers, so a crash or a lost answer after this commit leaves a row the sweep sends again
+    # with the same stage run id, never a row nobody picks up.
+    row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
     await db.commit()
     try:
         response = await gateway.create_run(app_state, stage.engine, req)
     except EngineUnavailable:
-        row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
         await sync_run_status(
             db, run, stage=row
         )  # `awaiting_review` is over; the sweeps need `running`
@@ -684,6 +699,7 @@ async def start_stage(
             .execution_options(populate_existing=True)
         )
     row.engine_run_id = response.engine_run_id
+    row.engine_unreachable_since = None
     if row.status == "PENDING":
         row.status = "RUNNING"
         row.phase = response.phase
@@ -1821,19 +1837,29 @@ async def answer_stage_gate(
     engine_key, engine_run_id = stage_run.engine_key, stage_run.engine_run_id
     # The engine calls back while it answers; commit first so the callback sees the stage.
     await db.commit()
+    sent_before = await gateway.command_attempts(db, f"answer:{stage_id}:{gate_id}")
     try:
-        await gateway.answer_gate(app_state, engine_key, engine_run_id, gate_id, answer)
+        await gateway.answer_gate(
+            app_state, engine_key, engine_run_id, gate_id, answer, stage_run_id=stage_id
+        )
     except EngineUnavailable:
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
-        await db.delete(await db.get(StageDecision, decision_id))
-        await db.commit()
-        message = "Engine rejected the answer"
-        raise APIError(
-            409 if exc.status_code == 409 else 422,
-            exc.code,
-            f"{message}: {exc.detail}" if exc.detail else message,
-        ) from None
+        if not (
+            sent_before
+            and exc.code == "GATE_NOT_OPEN"
+            and await _gate_closed_on_engine(app_state, engine_key, engine_run_id, gate_id)
+        ):
+            await db.delete(await db.get(StageDecision, decision_id))
+            await db.commit()
+            message = "Engine rejected the answer"
+            raise APIError(
+                409 if exc.status_code == 409 else 422,
+                exc.code,
+                f"{message}: {exc.detail}" if exc.detail else message,
+            ) from None
+        # This answer was sent before and its reply was lost; the engine has closed the gate,
+        # so it applied it. The decision is kept and recorded as applied.
     run = await _relock(db, ResearchRun, run_id)
     stage_run = await _relock(db, StageRun, stage_id)
     decision = await db.get(StageDecision, decision_id, populate_existing=True)
@@ -1853,6 +1879,15 @@ async def answer_stage_gate(
         actor=actor,
     )
     return decision
+
+
+async def _gate_closed_on_engine(app_state, engine_key, engine_run_id, gate_id) -> bool:
+    """Whether the engine no longer waits on this gate. Unknown (unreachable) counts as open."""
+    try:
+        state = await gateway.get_run(app_state, engine_key, engine_run_id)
+    except EngineError:
+        return False
+    return state.open_gate is None or state.open_gate.gate_id != gate_id
 
 
 def _pipeline_config(app_state, run, stage_key):
@@ -3040,7 +3075,7 @@ async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> Non
                 run = await _relock(db, ResearchRun, stage.research_run_id)
                 stage = await _relock(db, StageRun, stage_id)
                 if (
-                    stage.status != "PENDING"
+                    stage.status not in ({"PENDING"} if scheduled else {"PENDING", "RUNNING"})
                     or stage.engine_run_id is not None
                     or run.status != "running"
                 ):
@@ -3048,9 +3083,14 @@ async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> Non
                 if not scheduled:
                     if _waits_for_start(stage.config_snapshot):
                         continue
-                    if datetime.now(UTC) - aware(stage.engine_unreachable_since) > (
-                        ENGINE_UNREACHABLE_LIMIT
+                    waited = datetime.now(UTC) - aware(stage.engine_unreachable_since)
+                    attempts = await gateway.command_attempts(db, str(stage.id))
+                    if waited <= ENGINE_UNREACHABLE_LIMIT and (
+                        attempts >= len(DISPATCH_RETRY_AFTER)
+                        or waited < DISPATCH_RETRY_AFTER[attempts]
                     ):
+                        continue  # not time for the next try yet
+                    if waited > ENGINE_UNREACHABLE_LIMIT:
                         failure = {
                             "code": FAILURE_ENGINE_UNREACHABLE,
                             "message": "The engine could not be reached for too long. "
@@ -3065,8 +3105,8 @@ async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> Non
                 try:
                     await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
                 except (APIError, EngineError) as exc:
-                    if not scheduled:
-                        raise
+                    # A refusal is evidence: the stage fails with the engine's reason. An engine
+                    # that cannot be reached is tried again on the schedule above.
                     await db.rollback()
                     await _scheduled_start_failed(db, app_state, run_id, stage_id, exc)
                 await db.commit()
@@ -3170,7 +3210,8 @@ async def restart_unreached_stages(app_state) -> None:
                 select(StageRun.id)
                 .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
                 .where(
-                    StageRun.status == "PENDING",
+                    # RUNNING: the engine called back, but the reply to the create was lost.
+                    StageRun.status.in_(("PENDING", "RUNNING")),
                     StageRun.engine_run_id.is_(None),
                     StageRun.engine_unreachable_since.is_not(None),
                     ResearchRun.status == "running",

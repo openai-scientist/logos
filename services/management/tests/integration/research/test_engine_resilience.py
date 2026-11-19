@@ -1,11 +1,16 @@
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from management.research.engines.client import EngineUnavailable
 from management.research.models import ResearchRun, RunEvent, StageRun
-from tests.helpers.identity import mutation_headers
-from tests.helpers.projects import PROJECTS
+from management.research.orchestrator import restart_unreached_stages
+from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
+from tests.helpers.harness import open_harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import PROJECTS, create_project
 from tests.helpers.research import (
     MAX_BUDGET,
     RUN_BUDGET,
@@ -111,3 +116,55 @@ async def test_sync_asks_the_engine_without_popper(api):
         run_url(project, run, "/sync"), headers=mutation_headers(session["csrf_token"])
     )
     assert ok.status_code == 200 and ok.json()["data"]["status"] == "running"
+
+
+async def test_a_create_whose_reply_was_lost_is_sent_again_with_the_same_id(tmp_path, monkeypatch):
+    async with open_harness(tmp_path, **engine_overrides()) as harness:
+        fakes = install_fake_engines(harness)
+        engine = harness.app.state.engines.get("hypothesis")
+        original = engine.create_run
+        sent = []
+
+        async def reply_lost_once(req):
+            sent.append(req.stage_run_id)
+            response = await original(req)
+            if len(sent) == 1:
+                raise EngineUnavailable("the engine created the run; its reply was lost")
+            return response
+
+        monkeypatch.setattr(engine, "create_run", reply_lost_once)
+        async with harness.client() as client:
+            session = await login(harness, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(harness, session["user"]["id"])
+            started = await client.post(
+                f"{PROJECTS}/{project['id']}/runs",
+                json={
+                    "problem": "Compare two retrieval methods",
+                    "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+                    "domains": ["ml"],
+                    "interaction_mode": "light",
+                },
+                headers=mutation_headers(session["csrf_token"]),
+            )
+            assert started.status_code == 201, started.text
+            run = started.json()["data"]
+            # Never shown as started or failed while the outcome is unknown.
+            shown = (await client.get(run_url(project, run))).json()["data"]
+            assert shown["recovery"]["state"] == "healing"
+
+            await restart_unreached_stages(harness.app.state)
+            assert len(sent) == 1  # the next try waits its turn
+            async with harness.factory() as db:
+                await db.execute(
+                    update(StageRun).values(
+                        engine_unreachable_since=datetime.now(UTC) - timedelta(minutes=3)
+                    )
+                )
+                await db.commit()
+            await restart_unreached_stages(harness.app.state)
+
+        row = await stage_row(harness, run)
+        assert sent == [str(row.id), str(row.id)]
+        assert row.status == "RUNNING" and row.engine_unreachable_since is None
+        assert list(fakes["hypothesis"].states) == [row.engine_run_id]
