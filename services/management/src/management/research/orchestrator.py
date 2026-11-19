@@ -1818,6 +1818,7 @@ async def answer_stage_gate(
             StageDecision.stage_run_id == stage_run.id, StageDecision.gate_id == gate_id
         )
     )
+    retry = decision is not None
     if decision is not None:
         # The same answer again is a retry; a different one cannot reopen the gate.
         if {
@@ -1872,8 +1873,11 @@ async def answer_stage_gate(
     except EngineUnavailable:
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     except EngineRejected as exc:
-        await db.delete(await db.get(StageDecision, decision_id))
-        await db.commit()
+        # A retry may be refused because the engine applied the first send and moved on to the
+        # next gate; the recorded decision is then the only trace of that answer, so it stays.
+        if not retry:
+            await db.delete(await db.get(StageDecision, decision_id))
+            await db.commit()
         message = "Engine rejected the answer"
         raise APIError(
             409 if exc.status_code == 409 else 422,
