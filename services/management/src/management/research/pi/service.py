@@ -56,13 +56,6 @@ def run_active(run) -> bool:
     )
 
 
-def stage_config(app_state, run, stage_key):
-    return next(
-        (c for c in app_state.settings.pipelines[run.pipeline_key] if c.stage_key == stage_key),
-        None,
-    )
-
-
 def add_note(db, run, kind, text, actor, *, consultation_id=None, stage_key=None):
     note = PiNote(
         research_run_id=run.id,
@@ -189,8 +182,7 @@ async def request_consultation(
         if failed > AUTO_FAILURE_RERUNS:
             end_failed_run(db, run, stage_run, failed)
             return None
-    config = stage_config(app_state, run, stage_run.stage_key) if stage_run else None
-    authority = authority_for(run, kind, config)
+    authority = authority_for(run, kind)
     consultation_id = uuid4()
     models = await load_models(db, app_state.secret_box)
     request = await context.build_request(

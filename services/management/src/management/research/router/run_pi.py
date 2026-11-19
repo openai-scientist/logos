@@ -166,7 +166,7 @@ async def overview(
             obligations=run.obligations or [],
             authority={kind: authority_for(run, kind) for kind in KINDS if kind != "stage_outcome"},
             stage_outcome_authority={
-                config.stage_key: authority_for(run, "stage_outcome", config) for config in pipeline
+                config.stage_key: authority_for(run, "stage_outcome") for config in pipeline
             },
             open_consultations=[consultation_item(row) for row in open_rows],
         )

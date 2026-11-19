@@ -13,18 +13,11 @@ def run_mode(run) -> str:
     return run.interaction_mode or "light"
 
 
-def authority_for(run, kind: str, stage_config=None) -> Authority:
+def authority_for(run, kind: str) -> Authority:
     """`pi`: the PI decides and the Platform applies it. `researcher`: the PI only advises."""
-    mode = run_mode(run)
-    if kind == "close":
-        return "pi"
-    if kind == "failure":
-        return "pi" if mode == "auto" else "researcher"
-    if kind == "charter":
-        return "pi" if mode == "auto" else "researcher"
-    if kind == "stage_outcome":
-        return "pi" if mode == "auto" else "researcher"
-    raise ValueError(f"unknown consultation kind: {kind}")
+    if kind not in KINDS:
+        raise ValueError(f"unknown consultation kind: {kind}")
+    return "pi" if kind == "close" or run_mode(run) == "auto" else "researcher"
 
 
 def engine_mode(run) -> str:

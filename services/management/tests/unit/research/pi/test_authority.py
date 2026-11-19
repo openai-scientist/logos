@@ -2,16 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from management.core.engine_settings import PipelineStage
 from management.research.pi.authority import (
     authority_for,
     escalation_stops,
 )
 
 pytestmark = pytest.mark.unit
-
-STAGE = PipelineStage(stage_key="hypothesis", engine="hypothesis")
-
 
 def run(mode):
     return SimpleNamespace(interaction_mode=mode)
@@ -28,7 +24,7 @@ def run(mode):
 )
 def test_matrix(kind, expected):
     modes = ["auto", "light"]
-    assert [authority_for(run(mode), kind, STAGE) for mode in modes] == expected
+    assert [authority_for(run(mode), kind) for mode in modes] == expected
 
 
 @pytest.mark.parametrize(
