@@ -39,6 +39,7 @@ from management.core.responses import (
 )
 from management.core.sessions import clear_session_cookie
 from management.core.telemetry import emit, set_sink
+from management.datasets.governance_router import router as data_governance_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.identity.default_admin import ensure_default_admin
@@ -119,6 +120,7 @@ v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)

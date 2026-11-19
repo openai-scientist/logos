@@ -27,6 +27,7 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
@@ -318,6 +319,9 @@ async def create_run(
                 "Both files must be uploaded to the Platform: a file that stays on a local "
                 "runner cannot be a validation source.",
             )
+    for version in (dataset_version, validation_version):
+        if version is not None:
+            await ensure_data_use(db, project_id, version.dataset_id)
 
     documentation_files = []
     if body.documentation_file_ids:

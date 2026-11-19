@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.audit.models import AuditEvent
 from management.configuration.models import ConfigSnapshot, ConfigVersion
 from management.connections.models import DataConnection, GoogleConnectionGrant
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import (
+    Dataset,
+    DatasetClassification,
+    DatasetVersion,
+    DataUseGrant,
+)
 from management.integrations.models import IntegrationDelivery, ProjectIntegration
 from management.projects.models import (
     Comment,
@@ -104,6 +109,8 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(ResearchSeal).where(ResearchSeal.research_run_id.in_(runs)),
         delete(ResearchRun).where(ResearchRun.project_id == project_id),
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
+        delete(DataUseGrant).where(DataUseGrant.project_id == project_id),
+        delete(DatasetClassification).where(DatasetClassification.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
         delete(Runner).where(Runner.project_id == project_id),

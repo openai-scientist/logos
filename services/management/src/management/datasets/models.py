@@ -109,3 +109,53 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
+
+
+class DatasetClassification(Base):
+    """One change of a dataset's classification; rows are only added. A raise is in force at
+    once; a lowering only once its `data_release` approval is approved. The newest row in force
+    decides; a dataset with none is `internal`."""
+
+    __tablename__ = "dataset_classifications"
+    __table_args__ = (
+        CheckConstraint(
+            "level IN ('public', 'internal', 'confidential', 'restricted')",
+            name="ck_dataset_classifications_level",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    level: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class DataUseGrant(Base):
+    """Leave to use one dataset of one project for a stated purpose until a date. In force only
+    while its `data_use` approval is approved, it is not revoked and not expired; it never
+    renews itself and never reaches another project."""
+
+    __tablename__ = "data_use_grants"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    dataset_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    approval_request_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    requested_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

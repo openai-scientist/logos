@@ -1,0 +1,64 @@
+from datetime import UTC, datetime, timedelta
+
+from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import PROJECTS, add_member, code
+from tests.helpers.research import ready_project, start_run
+
+
+async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_force(
+    harness: Harness,
+) -> None:
+    async with harness.client() as pm_client, harness.client() as res_client:
+        pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
+        res = await login(harness, res_client, uid="res", email="res@example.com")
+        project, version = await ready_project(pm_client, pm)
+        await add_member(pm_client, pm, project["id"], "res@example.com", "researcher")
+        base = f"{PROJECTS}/{project['id']}"
+        dataset_id = version["dataset_id"]
+        res_headers = mutation_headers(res["csrf_token"])
+        pm_headers = mutation_headers(pm["csrf_token"])
+        classification = f"{base}/datasets/{dataset_id}/classification"
+
+        raised = await res_client.post(
+            classification, json={"level": "confidential"}, headers=res_headers
+        )
+        assert raised.json()["data"]["level"] == "confidential"
+        refused = await start_run(
+            res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
+        )
+        assert code(refused) == (403, "DATA_USE_DENIED")
+
+        later = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+        asked = await res_client.post(
+            f"{base}/data-use-grants",
+            json={"dataset_id": dataset_id, "purpose": "exam study", "expires_at": later},
+            headers=res_headers,
+        )
+        grant = asked.json()["data"]
+        assert grant["state"] == "requested"
+        vote = await pm_client.post(
+            f"{base}/approvals/{grant['approval_request_id']}/votes",
+            json={"outcome": "approve", "subject_digest": grant["digest"], "version": 1},
+            headers=pm_headers,
+        )
+        assert vote.status_code == 200, vote.text
+        started = await start_run(
+            res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
+        )
+        assert started.status_code == 201, started.text
+
+        revoke = await pm_client.post(
+            f"{base}/data-use-grants/{grant['id']}/revoke", headers=pm_headers
+        )
+        assert revoke.json()["data"]["state"] == "revoked"
+        again = await start_run(
+            res_client, res, project["id"], version["id"], dataset_version_id=version["id"]
+        )
+        assert code(again) == (403, "DATA_USE_DENIED")
+
+        lowered = await res_client.post(
+            classification, json={"level": "internal"}, headers=res_headers
+        )
+        assert lowered.json()["data"]["level"] == "confidential"
+        assert lowered.json()["data"]["pending_level"] == "internal"

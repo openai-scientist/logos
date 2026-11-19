@@ -583,6 +583,33 @@
         "title": "ApiResponse[ApprovalItem]",
         "type": "object"
       },
+      "ApiResponse_ClassificationOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ClassificationOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ClassificationOut]",
+        "type": "object"
+      },
       "ApiResponse_CommentItem_": {
         "properties": {
           "data": {
@@ -851,6 +878,33 @@
           "meta"
         ],
         "title": "ApiResponse[GrantItem]",
+        "type": "object"
+      },
+      "ApiResponse_GrantOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GrantOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[GrantOut]",
         "type": "object"
       },
       "ApiResponse_HealthStatus_": {
@@ -2192,6 +2246,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[GrantItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_GrantOut__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/GrantOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[GrantOut]]",
         "type": "object"
       },
       "ApiResponse_list_IntegrationItem__": {
@@ -3968,6 +4053,77 @@
           "answer"
         ],
         "title": "Clarification",
+        "type": "object"
+      },
+      "ClassificationIn": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "pattern": "^(public|internal|confidential|restricted)$",
+            "title": "Level",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "ClassificationIn",
+        "type": "object"
+      },
+      "ClassificationOut": {
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "level": {
+            "description": "The level in force: public, internal, confidential, restricted.",
+            "title": "Level",
+            "type": "string"
+          },
+          "pending_approval_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Approval Request Id"
+          },
+          "pending_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A lowering waiting for its data_release approval.",
+            "title": "Pending Level"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "level",
+          "pending_level",
+          "pending_approval_request_id"
+        ],
+        "title": "ClassificationOut",
         "type": "object"
       },
       "ColumnItem": {
@@ -7620,27 +7776,6 @@
         "title": "GoogleSheetsConfig",
         "type": "object"
       },
-      "GrantIn": {
-        "additionalProperties": false,
-        "properties": {
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "recipient_user_id": {
-            "format": "uuid",
-            "title": "Recipient User Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "recipient_user_id",
-          "expires_at"
-        ],
-        "title": "GrantIn",
-        "type": "object"
-      },
       "GrantItem": {
         "properties": {
           "created_at": {
@@ -7711,6 +7846,75 @@
           "last_download_at"
         ],
         "title": "GrantItem",
+        "type": "object"
+      },
+      "GrantOut": {
+        "properties": {
+          "approval_request_id": {
+            "title": "Approval Request Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "requested_by_user_id": {
+            "title": "Requested By User Id",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "state": {
+            "description": "requested, active, expired, revoked, rejected or withdrawn.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "purpose",
+          "expires_at",
+          "state",
+          "digest",
+          "approval_request_id",
+          "requested_by_user_id",
+          "created_at",
+          "revoked_at"
+        ],
+        "title": "GrantOut",
         "type": "object"
       },
       "HealthStatus": {
@@ -17065,6 +17269,34 @@
         "title": "WithdrawIn",
         "type": "object"
       },
+      "management__datasets__governance_router__GrantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "format": "uuid",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "purpose",
+          "expires_at"
+        ],
+        "title": "GrantIn",
+        "type": "object"
+      },
       "management__notifications__preferences__Capability": {
         "properties": {
           "reason_code": {
@@ -17114,6 +17346,27 @@
           "supported"
         ],
         "title": "Capability",
+        "type": "object"
+      },
+      "management__research__router__releases__GrantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "recipient_user_id": {
+            "format": "uuid",
+            "title": "Recipient User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient_user_id",
+          "expires_at"
+        ],
+        "title": "GrantIn",
         "type": "object"
       }
     }
@@ -24193,6 +24446,154 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/data-use-grants": {
+      "get": {
+        "operationId": "list_grants_api_v1_projects__project_id__data_use_grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_GrantOut__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Grants",
+        "tags": [
+          "data governance"
+        ]
+      },
+      "post": {
+        "description": "The grant is in force only once another member approves its data_use request.",
+        "operationId": "request_grant_api_v1_projects__project_id__data_use_grants_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/management__datasets__governance_router__GrantIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_GrantOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask to use a dataset for a purpose until a date",
+        "tags": [
+          "data governance"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/data-use-grants/{grant_id}/revoke": {
+      "post": {
+        "operationId": "revoke_grant_api_v1_projects__project_id__data_use_grants__grant_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_GrantOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Revoke a grant: no new run may use the dataset under it",
+        "tags": [
+          "data governance"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets": {
       "get": {
         "description": "Each dataset comes with its newest version. Any project member can read, except a Reviewer while `access.reviewers_see_data` is off (403 DATASET_ACCESS_DENIED).",
@@ -24760,6 +25161,121 @@
         "summary": "Rename or describe a dataset",
         "tags": [
           "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/classification": {
+      "get": {
+        "operationId": "get_classification_api_v1_projects__project_id__datasets__dataset_id__classification_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ClassificationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Classification",
+        "tags": [
+          "data governance"
+        ]
+      },
+      "post": {
+        "description": "A raise is in force at once. A lowering opens a data_release approval and is in force only once another member approves it.",
+        "operationId": "set_classification_api_v1_projects__project_id__datasets__dataset_id__classification_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassificationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ClassificationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Raise a dataset's classification at once, or ask to lower it",
+        "tags": [
+          "data governance"
         ]
       }
     },
@@ -27371,7 +27887,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/GrantIn"
+                "$ref": "#/components/schemas/management__research__router__releases__GrantIn"
               }
             }
           },
