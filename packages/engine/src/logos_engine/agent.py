@@ -13,7 +13,7 @@ The loop is a reducer over an append-only log (``host.agent_logs()``): every mod
 call and context decision is a record, and the state (messages, trace, counters) changes only by
 applying records. A rerun folds the log and goes on where the last run stopped: no finished model
 call or tool call runs twice, and an accepted answer is returned without a model call. The same
-log is the agent's transcript and the input of trajectory evals (``logos_eval.trajectory``).
+log is the agent's transcript.
 
 ``run_call`` is the same loop with no tools: one structured answer, checked by code and repaired
 at most ``repairs`` times. A step makes every model call through one of the two, so plain calls
@@ -27,8 +27,10 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import threading
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -60,8 +62,12 @@ DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage 
 LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
+#: The characters of an agent's words a turn event keeps.
+_NOTE_CHARS = 2000
+#: The answer to a reply in words: it stays in the conversation as the agent's note.
 _PLAIN_TEXT = (
-    "Plain-text replies are discarded. Use the tools, or call {tool} with your final answer."
+    "Your note is kept. Act on it with a tool, or call {tool} with your final answer when you "
+    "are done."
 )
 _CUT = (
     "your reply was cut at the output limit (max_tokens), so the arguments are incomplete; "
@@ -364,6 +370,16 @@ def _error_text(result: Any, record: dict[str, Any]) -> Any:
     if isinstance(result, dict) and "error" in result:
         return result["error"]
     return record.get("problems") or result
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _where(exc: Exception) -> str:
+    """The code path of an exception: the file, line and function of each frame, innermost last.
+    It holds no message and no source line, so no cell of the table can be in it."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    return " > ".join(f"{f.filename.rsplit('logos_', 1)[-1]}:{f.lineno} {f.name}" for f in frames)
 
 
 def _exception_failure(exc: Exception) -> tuple[str, str]:
@@ -1054,6 +1070,9 @@ class _Agent[T: BaseModel]:
             send_tools = [self.tools[-1]]
             if self.can_choose:
                 choice = rules.forced_choice(self.finish_name)
+        elif self.by_name and self.can_choose:
+            # the agent may reason in words before it acts; its notes stay in the conversation
+            choice = rules.turn_choice(messages)
         kwargs = dict(self.options)
         allowed = self.limits.max_attempts
         if allowed is not None and _accepts(self.llm.complete, "max_attempts"):
@@ -1221,6 +1240,10 @@ class _Agent[T: BaseModel]:
                 result, ok = {"error": scrub(f"{type(exc).__name__}: {exc}")}, False
                 if not cause:
                     cause, error = _exception_failure(exc)
+                if cause == "tool_exception":
+                    _LOG.error(
+                        "tool %s raised %s at %s", call.name, type(exc).__name__, _where(exc)
+                    )
             if isinstance(result, dict) and "error" in result:
                 ok = False
                 cause = cause or "refused"
@@ -1352,6 +1375,8 @@ class _Agent[T: BaseModel]:
                 "projected_prompt": turn.projected,
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
+                # what the agent wrote in words this turn: its reasoning, for the researcher
+                "note": turn.reply.content.strip()[:_NOTE_CHARS],
                 "result_chars": turn.result_chars,
                 # the wait for the model and the time of this turn's tools, in milliseconds
                 "model_ms": getattr(self, "_model_ms", 0),

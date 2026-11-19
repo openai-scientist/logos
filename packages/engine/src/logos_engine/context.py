@@ -342,7 +342,7 @@ OTHER_OPTION = AskOption(
 )
 # (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
 # Bound by the runner, together with a call that closes the gate once the answer is stored.
-Asker = Callable[[str, list[AskOption], str, str], Awaitable[GateAnswer]]
+Asker = Callable[[str, list[AskOption], str, str, dict[str, Any] | None], Awaitable[GateAnswer]]
 
 
 class RunContext:
@@ -891,10 +891,12 @@ class RunContext:
         counted: bool = True,
         sealed: bool = False,
         header: str = "",
+        data: dict[str, Any] | None = None,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
-        ``header`` is a short topic label the researcher sees above the question.
+        ``header`` is a short topic label the researcher sees above the question; ``data`` is
+        what the gate carries beside the words (``Gate.data``).
 
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
@@ -944,7 +946,7 @@ class RunContext:
                 asked_at = time.monotonic()
                 try:
                     answer = await self._settle_ask(
-                        question, options, recommended, why, fresh, sealed, header
+                        question, options, recommended, why, fresh, sealed, header, data
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
@@ -975,6 +977,7 @@ class RunContext:
         fresh: bool,
         sealed: bool,
         header: str = "",
+        data: dict[str, Any] | None = None,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -996,7 +999,7 @@ class RunContext:
             raise RuntimeError("ask is only available while a run is being driven")
         prompt = f"{question}\n\nWhy you are asked: {why}"
         default = OTHER_OPTION.id if sealed else recommended
-        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header)
+        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header, data)
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(

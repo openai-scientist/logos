@@ -21,14 +21,16 @@ from logos_contract.handoff_dataset import (
     SensitivityRequest,
     Timeline,
 )
+from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.derive import current_derivations
 from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, level_text
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import screen, tables
+from logos_dataset import ledger, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
@@ -49,7 +51,6 @@ from logos_dataset.data.recipe import (
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     CROSS_PREFIX,
-    MARKS,
     PRIMARY,
     anomalies_of,
     complete_columns,
@@ -126,10 +127,26 @@ def _runnable(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k not in ("origin", "evidence")}
 
 
+def reads_outcome(ws: Workspace, entry: dict[str, Any]) -> bool:
+    """Whether the check ``entry`` reads an outcome of the question with another column."""
+    return tables.reads_outcome(ws, tables.call("checks", checks=[{"columns": entry["columns"]}]))
+
+
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
-    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    answer = tables.ask_one(ctx, ws, PRIMARY, "checks", kept_words_only(steps), checks=checks)
-    return {} if tables.is_not_computed(answer) else answer["runs"]
+    """The runs of ``checks``, by id. A check that reads an outcome with another column counts the
+    exploration rows only, and none while no split is drawn."""
+    recipe = kept_words_only((ws.get("cleaning_recipe") or {}).get("steps", []))
+    joint = [c for c in checks if reads_outcome(ws, c)]
+    runs: dict[str, Any] = {}
+    if rest := [c for c in checks if c not in joint]:
+        answer = tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest)
+        if not tables.is_not_computed(answer):
+            runs.update(answer["runs"])
+    if joint and (rows := screen.exploration_rows(ws)) is not None:
+        answer = tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=joint, rows=rows)
+        if not tables.is_not_computed(answer):
+            runs.update(answer["runs"])
+    return runs
 
 
 def _per_answer(ws: Workspace, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -178,7 +195,14 @@ def run_checks(
     for entry in entries:
         prior = (before.get("runs") or {}).get(entry["id"])
         changed = set(entry["columns"]) & set(columns_changed)
-        if prior is not None and old.get(entry["id"]) == entry and not changed:
+        # a run of a check that reads an outcome with another column stands for the rows of the
+        # split of the day, so it is counted again
+        if (
+            prior is not None
+            and old.get(entry["id"]) == entry
+            and not changed
+            and not reads_outcome(ws, entry)
+        ):
             runs[entry["id"]] = prior
         else:
             fresh.append(_runnable(entry))
@@ -341,9 +365,15 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
     """Find the pairs of numeric columns that share a unit and are almost always in one order, and
     store each as an anomaly. Call it after a unit, a type or a role changes."""
     groups: dict[str, list[str]] = {}
+    outcomes = set(declared_outcomes(ws))  # an outcome is not read in order with another column
     for row in dictionary_of(ws):
         unit = str(row.get("unit") or "").strip().lower()
-        if unit and row.get("type") == "numeric" and row.get("role") != "key":
+        if (
+            unit
+            and row.get("type") == "numeric"
+            and row.get("role") != "key"
+            and row["column"] not in outcomes
+        ):
             groups.setdefault(unit, []).append(row["column"])
     limits = limits_of(ws)
     answer = tables.ask_one(
@@ -1007,6 +1037,16 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
+    if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
+        run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
+    table_profile.refresh(
+        ctx,
+        ws,
+        recipe_of(ws),
+        split_inputs(ws),
+        {name: v.get("kind") for name, v in variables.items()},
+        screen.no_value_names(list(variables.values())),
+    )
     return None
 
 
@@ -1017,8 +1057,14 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
     """Decide the split again and screen the cleaned table again; the reason when the table could
     not answer for the split. The findings of the last screening read a table or a question that
     no longer stands, so they are replaced whatever happens to the split. With ``defer`` the
-    screening waits for the next reader (``screen.settle``), so two calls in a row screen once."""
-    refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
+    screening waits for the next reader (``screen.settle``), so two calls in a row screen once.
+
+    The rules between the columns of the question are searched here too, unless the stage computes
+    derived objects in the background: the derived screening searches them first
+    (``mapping.SCREENING``), so the tool that changed the question does not wait for the table."""
+    derivations = current_derivations()
+    if not (defer and derivations is not None and derivations.background):
+        refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
     try:
         return refresh_split(ctx, ws)
     finally:
@@ -1060,19 +1106,12 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
     )
 
 
-def _time_claim(row: dict[str, Any]) -> Claim:
-    """When one column was fixed, as far as its source goes. Code cannot tell whether a passage
-    speaks of time or fits the tier a model chose, so a passage is evidence for the researcher.
-    This stage never confirms a tier: the time order is asked of the researcher only after there
-    are hypotheses, in a later stage, so every tier here is proposed."""
-    axis = row.get("time_axis")
-    if axis not in TIME_TIERS:
-        # no answer yet is code's report; an unknown names who wrote it
-        mark = (row.get("source_marks") or {}).get("time_axis")
-        source = "code" if axis is None else (mark if mark in MARKS else "model")
-        return Claim(source=source, status="unknown")
-    claim = row.get("time_claim") or {"source": "model"}
-    return Claim(value=axis, status="proposed", **claim)
+def time_claim(records: list[Decision], column: str) -> Claim:
+    """When one column was fixed, from the record in force of its tier. Code cannot tell whether a
+    passage speaks of time or fits the tier a model chose, so a passage is evidence for the
+    researcher. A tier stays a proposal until the researcher confirms it; who stands behind it is
+    in the record."""
+    return ledger.time_claim(ledger.in_force(records, COLUMN_TIME, column))
 
 
 def timeline_of(ws: Workspace) -> Timeline | None:
@@ -1080,36 +1119,44 @@ def timeline_of(ws: Workspace) -> Timeline | None:
     rows = dictionary_of(ws)
     if not rows:
         return None
-    return Timeline(tiers=list(TIME_TIERS), columns={r["column"]: _time_claim(r) for r in rows})
+    records = ledger.held(ws)
+    columns = {r["column"]: time_claim(records, r["column"]) for r in rows}
+    return Timeline(tiers=list(TIME_TIERS), columns=columns)
 
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
     """How far each exposure and outcome pair of the question map can carry a claim."""
+    return pair_fitness(pair_facts(ws), limits_of(ws))
+
+
+def pair_facts(ws: Workspace) -> PairFacts:
+    """What the dimensions of a pair read, from the workspace; a column whose order the researcher
+    confirmed is in ``ordered``."""
+    from logos_dataset import confirmations  # it reads this module
+
     counted = ws.get("pair_complete") or {}
-    return pair_fitness(
-        PairFacts(
-            question_map=[
-                {
-                    "kind": r["kind"],
-                    "coverage": r["coverage"],
-                    "coverage_by": r.get("coverage_by"),
-                    "column": r.get("column"),
-                }
-                for r in question_rows(ws)
-            ],
-            variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},
-            complete={(e, o): n for e, o, n in counted.get("pairs", [])},
-            level_counts=counted.get("level_counts", {}),
-            n_rows=counted.get("rows"),
-            confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
-            findings=[Finding.model_validate(f) for f in findings_of(ws)],
-            attributes=ws.get("source_attributes") or {},
-            repeated=ws.get("repeated_units") or [],
-            time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
-            analysis_unit=analysis_unit(ws),
-            skipped_checks=screen.skipped_for_pairs(ws),
-        ),
-        limits_of(ws),
+    return PairFacts(
+        question_map=[
+            {
+                "kind": r["kind"],
+                "coverage": r["coverage"],
+                "coverage_by": r.get("coverage_by"),
+                "column": r.get("column"),
+            }
+            for r in question_rows(ws)
+        ],
+        variables={v["name"]: v for v in cleaned_card(ws).get("variables", [])},
+        complete={(e, o): n for e, o, n in counted.get("pairs", [])},
+        level_counts=counted.get("level_counts", {}),
+        n_rows=counted.get("rows"),
+        confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
+        findings=[Finding.model_validate(f) for f in findings_of(ws)],
+        attributes=ws.get("source_attributes") or {},
+        repeated=ws.get("repeated_units") or [],
+        time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
+        analysis_unit=analysis_unit(ws),
+        skipped_checks=screen.skipped_for_pairs(ws),
+        ordered=confirmations.confirmed_orders(ws),
     )
 
 

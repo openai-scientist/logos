@@ -6,8 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion
-from management.research.models import ResearchRun, RunEvent, StageRun
 from management.notifications.notification_stream import stream_changed
+from management.research.models import ResearchRun, RunEvent, StageRun
 
 RUNS_KEY = "run_event_stream_runs"
 

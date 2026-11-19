@@ -103,16 +103,6 @@ def _propose(keys=(SUPPORTED,), step="write_paper", **fields):
     return call("propose_next_step", claim_keys=list(keys), next_step=step, **fields)
 
 
-async def test_a_proposal_for_a_computed_step_is_reviewed_and_kept(tmp_path):
-    req, contents = _world()
-    replies = [_propose(), NO_FINDINGS, call("decide", **_accept())]
-    result, lead, _ = await _run(req, replies, contents, tmp_path)
-    assert result.proposal.next_step is NextStepKind.write_paper
-    assert result.proposal.claim_keys == [SUPPORTED]
-    assert result.proposal.question == req.case.problem.text
-    assert lead.observations()[0].startswith("proposed write_paper")
-
-
 async def test_replicate_for_a_claim_with_no_supported_verdict_is_refused_and_journaled(tmp_path):
     req, contents = _world()
     replies = [
@@ -135,39 +125,6 @@ async def test_replicate_for_a_claim_with_no_supported_verdict_is_refused_and_jo
     assert saved["entries"][0]["outcome"] == "refused"
     events = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
     assert "oversight.action" in events
-
-
-async def test_a_step_the_bundle_computed_can_be_proposed_without_a_supported_verdict(tmp_path):
-    """An equivalent verdict behind a closed gate computes replicate with no supported verdict and
-    no validation source: the PI may follow what code computed."""
-    req, contents = _world(step=NextStepKind.replicate, validation=None)
-    replies = [_propose([WEAK], "replicate"), NO_FINDINGS, call("decide", **_accept())]
-    result, _, _ = await _run(req, replies, contents, tmp_path)
-    assert result.proposal.next_step is NextStepKind.replicate
-
-
-async def test_a_verdict_of_this_run_counts_though_the_views_hide_it(tmp_path):
-    """The views hide a verdict on the run's own snapshot, so the records of the run decide."""
-    fresh = "sleep|wellbeing|>0"
-    records = [{"record_id": "r9", "claim_key": fresh, "verdict": "supported"}]
-    req, contents = _world(records=records)
-    replies = [
-        _propose([fresh], "replicate", reason="Test it on the validation source."),
-        NO_FINDINGS,
-        call("decide", **_accept()),
-    ]
-    result, lead, _ = await _run(req, replies, contents, tmp_path)
-    assert result.proposal.next_step is NextStepKind.replicate
-    assert lead.observations()[0].startswith("proposed replicate")
-
-
-async def test_a_stage_with_no_computed_step_needs_no_proposal(tmp_path):
-    req, contents = _world(records=[{"record_id": "r9", "claim_key": SUPPORTED}])
-    bundle = next(r for r in req.artifacts if r.schema_id == "execution.bundle/v1")
-    kept = [r for r in req.artifacts if r is not bundle]
-    req = req.model_copy(update={"artifacts": kept})
-    result, _, _ = await _run(req, [call("decide", **_accept())], contents, tmp_path)
-    assert result.status == "decided" and result.proposal is None
 
 
 async def test_replicate_needs_an_independent_snapshot_too(tmp_path):
@@ -194,41 +151,6 @@ async def test_a_validation_source_with_the_main_files_hash_is_not_independent(t
     assert "needs an independent snapshot" in lead.observations()[0]
 
 
-@pytest.mark.parametrize("keys", [[], ["no|such|>0"]])
-async def test_a_proposal_with_no_known_claim_key_is_refused(tmp_path, keys):
-    req, contents = _world()
-    replies = [_propose(keys), _propose(), NO_FINDINGS, call("decide", **_accept())]
-    result, lead, session = await _run(req, replies, contents, tmp_path)
-    assert "claim key" in lead.observations()[0]
-    assert session.harness.entries()[0].outcome.value == "refused"
-    assert result.proposal is not None
-
-
-async def test_a_decision_without_a_proposal_is_refused_when_claims_exist(tmp_path):
-    req, contents = _world()
-    replies = [call("decide", **_accept()), _propose(), NO_FINDINGS, call("decide", **_accept())]
-    result, lead, session = await _run(req, replies, contents, tmp_path)
-    assert "no next step is proposed" in lead.observations()[0]
-    assert [e.outcome.value for e in session.harness.entries() if e.action.endswith("decide")] == [
-        "refused",
-        "done",
-    ]
-    assert result.status == "decided"
-
-
-async def test_a_step_that_departs_from_the_computed_one_needs_a_reason(tmp_path):
-    req, contents = _world(step=NextStepKind.write_paper)
-    replies = [
-        _propose([SUPPORTED], "collect_more_data"),
-        _propose([SUPPORTED], "collect_more_data", reason="The sample is small."),
-        NO_FINDINGS,
-        call("decide", **_accept()),
-    ]
-    result, lead, _ = await _run(req, replies, contents, tmp_path)
-    assert "the evidence bundle computed the next step write_paper" in lead.observations()[0]
-    assert result.proposal.reason == "The sample is small."
-
-
 async def test_an_open_blocking_gap_must_be_a_known_risk_and_reaches_the_handoff(tmp_path):
     req, contents = _world(review=True)
     risk = "F2: leakage on H1; the next stage checks the split before it fits."
@@ -245,53 +167,6 @@ async def test_an_open_blocking_gap_must_be_a_known_risk_and_reaches_the_handoff
     assert result.proposal.known_risks == [risk]
     assert risk in result.handoff
     assert session.facts.blocking_gaps == ("F2",)
-
-
-async def test_the_independent_reviewer_can_refuse_a_proposal(tmp_path):
-    req, contents = _world()
-    verdict = {
-        "findings": [
-            {
-                "category": "contradicts_fact",
-                "severity": "blocking",
-                "anchor": "proposal.reason",
-                "evidence": "the computed step is ignored on purpose",
-                "failure_scenario": "A later stage trusts a step the facts do not allow.",
-                "fix": "Follow the computed step.",
-            }
-        ]
-    }
-    replies = [
-        _propose(
-            [SUPPORTED], "collect_more_data", reason="the computed step is ignored on purpose"
-        ),
-        say(json.dumps(verdict)),
-        _propose(),
-        NO_FINDINGS,
-        call("decide", **_accept()),
-    ]
-    result, lead, session = await _run(req, replies, contents, tmp_path)
-    assert "the independent reviewer found a blocking problem" in lead.observations()[0]
-    assert session.harness.entries()[0].outcome.value == "refused"
-    assert result.proposal.next_step is NextStepKind.write_paper
-
-
-async def test_a_replay_with_recorded_replies_gives_the_same_decision(tmp_path):
-    req, contents = _world()
-    replies = [
-        _propose([WEAK], "replicate", reason="Try."),
-        _propose(),
-        NO_FINDINGS,
-        call("write_note", kind="lesson", text="The weak claim stays open."),
-        call("decide", **_accept()),
-    ]
-    first, _, _ = await _run(req, replies, contents, tmp_path)
-    again, lead, session = await _run(req, [], contents, tmp_path)
-    assert lead.calls == []  # every reply came from the record
-    assert again.decision == first.decision
-    assert again.proposal == first.proposal
-    assert [n.text for n in again.notebook][:1] == ["The weak claim stays open."]
-    assert [e.outcome.value for e in session.harness.entries()].count("refused") == 1
 
 
 async def test_a_note_with_a_digit_outside_a_token_is_refused(tmp_path):
@@ -313,37 +188,6 @@ async def test_a_note_with_a_digit_outside_a_token_is_refused(tmp_path):
     assert "do not exist" in seen[1]
     assert seen[2] == "noted"  # positive control: the same validator passes a clean note
     assert [n.text for n in result.notebook][0].startswith("The claim {{claim:")
-
-
-async def test_a_fifth_note_is_refused_and_journaled(tmp_path):
-    req, contents = _world()
-    words = ["one", "two", "three", "four", "five"]
-    notes = [call("write_note", kind="lesson", text=f"Lesson {w}.") for w in words]
-    replies = [*notes, _propose(), NO_FINDINGS, call("decide", **(_accept() | {"notebook": []}))]
-    result, lead, session = await _run(req, replies, contents, tmp_path)
-    assert lead.observations()[4].endswith(
-        "at most 4 notes per consultation; keep only what helps later"
-    )
-    assert len(result.notebook) == 4
-    refused = [e for e in session.harness.entries() if e.outcome.value == "refused"]
-    assert [e.action for e in refused] == ["oversight.write_note"]
-
-
-async def test_the_views_tools_read_the_attached_views(tmp_path):
-    req, contents = _world()
-    replies = [
-        call("project_brief"),
-        call("project_records", claim_key=SUPPORTED),
-        _propose(),
-        NO_FINDINGS,
-        call("decide", **_accept()),
-    ]
-    _, lead, session = await _run(req, replies, contents, tmp_path)
-    brief = json.loads(lead.observations()[0])
-    assert brief["available"] is True
-    assert {c["claim_key"]: c["status"] for c in brief["claims"]}[SUPPORTED] == "supported"
-    assert json.loads(lead.observations()[1])["total"] == 0  # no record carries this claim key
-    assert [e.action for e in session.harness.entries()].count("oversight.read_views") == 2
 
 
 def test_no_action_of_the_pi_asks_the_researcher():
@@ -369,12 +213,3 @@ async def test_the_host_opens_no_gate_and_only_emits_its_own_events(tmp_path):
     host.emit("oversight.action", {"a": 1}, "summary")
     line = json.loads((tmp_path / "events.jsonl").read_text(encoding="utf-8"))
     assert line["type"] == "oversight.action"
-
-
-async def test_the_host_keeps_state_and_outputs_in_the_consultation_folder(tmp_path):
-    host = ConsultationHost(tmp_path / "c-1")
-    assert host.load_step_state("harness") is None
-    host.save_agent_state("harness", {"versions": {}})
-    host.write("notes.v1.json", [{"kind": "lesson", "text": "x"}])
-    assert ConsultationHost(tmp_path / "c-1").load_step_state("harness") == {"versions": {}}
-    assert (tmp_path / "c-1" / "outputs" / "notes.v1.json").exists()

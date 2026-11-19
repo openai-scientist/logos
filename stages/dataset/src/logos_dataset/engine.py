@@ -25,22 +25,30 @@ the candidates or the data suggestions.
 
 from __future__ import annotations
 
+import dataclasses
 from importlib import metadata
+from typing import Any
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
+from logos_engine.context import RunContext
 from logos_engine.framing import RULE
 from logos_engine.harness import (
     Budgets,
     ContractItem,
     ContractOutcome,
     HarnessSpec,
+    HarnessTool,
+    Workspace,
     agent_fix,
+    bound_workspace,
     to_engine_spec,
 )
+from logos_engine.harness.derive import Derive
 
 from logos_dataset import (
     consequences,
+    dating,
     describe,
     documents,
     gaps,
@@ -56,14 +64,17 @@ from logos_dataset import (
     progress,
     propose,
     story,
+    time_reading,
     variants,
 )
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
-from logos_dataset.prelude import PRELUDE
+from logos_dataset.items import dictionary_call
+from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed, split_concern
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
@@ -111,11 +122,17 @@ withheld too.
   that was refused stays open. A measure the model proposed stays a proposal: the measure stays
   as the profile read it. Every column
   except a key
-  has a time axis, which answers one question: could any exposure have changed this column?
+  has a time axis, which places it beside both ends of the question: could the exposure have
+  changed this column, and could the outcome have?
   before: fixed (an inborn or fixed trait) or earlier than any exposure can act; concurrent: an
-  exposure may have changed it; after: later than, or derived from, an outcome; unknown: you
-  cannot tell, and it stays a gap. A time axis stays a proposal until the researcher confirms it,
-  even with a passage. time_quote attaches the exact passage of the documentation, or the whole
+  exposure may have changed it, and it is recorded before the outcome; after: recorded at the
+  outcome's occasion or later, or derived from it; unknown: you cannot tell, and it stays a gap.
+  A time axis with no passage stays a proposal until the
+  researcher confirms it; one that cites a passage stating when the column is recorded stands
+  when a second, independent reading of that passage allows the same answer. Once the question
+  map names the exposure and the outcome, code dates every column the documentation names from
+  its passages before the hand-off; attach a passage yourself only to correct one.
+  time_quote attaches the exact passage of the documentation, or the whole
   label the file gives the column, naming the column or its label, as evidence for the question
   a later stage puts to the researcher. You do not ask the researcher about the time order of the
   table. A model-written meaning of a key column is
@@ -250,9 +267,10 @@ withheld too.
   and a line of the data card for the researcher; you fill no cell and write no recipe step for it.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
-  whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
-  plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
-  step. Code also
+  whole numbers that code read as an ordered scale from the values alone: it may be a count, or
+  codes of a nominal scale. describe_columns judges what the numbers are from their meaning and
+  restates the anomaly with that reading and its reason. Each carries a plain reason. For a
+  question column it is a limit in the fitness reasons and needs no recipe step. Code also
   reports a possible_pii anomaly for a column that may identify a person; it needs no recipe step.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
@@ -279,9 +297,12 @@ withheld too.
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
-- Provenance: ask the researcher with set_provenance when the data was collected, who made it
-  and whether the people consented; only their reply fills these. You never fill them from the
-  data card or a guess: the data card says Unknown for anything they did not say.
+- Provenance: ask the researcher once with set_provenance, in one question: who collected the
+  data, when, where and how; whether the people consented; the licence and the citation if any;
+  how the exposure and outcome columns were measured and over what period. Every part is
+  optional and nothing waits on the answer; only their reply fills these. You never fill them
+  from the data card or a guess: a part they did not say is recorded as not stated by the
+  researcher and the snapshot states it as a limit.
 - Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
@@ -445,6 +466,71 @@ _OUTCOME_OF = {
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
+
+
+def _describe(ctx: Any, ws: Any) -> None:
+    """The first description of the columns, which the contract item of the dictionary used to ask
+    for by code: one model call per batch, then the draft of the question map. It runs in the
+    background while the researcher is asked what code already knows."""
+    if ws.get(documents.DOCUMENTS) is None or dictionary_call(ws) is None:
+        return  # the documents are the last object the prelude writes: the card is whole then
+    with bound_workspace(ws):
+        _describe_columns(ctx, DescribeArgs())
+
+
+#: The description of the columns: a derived object, so no question waits for the model and no
+#: item or tool that reads the dictionary or the card goes on before it is written.
+DESCRIPTION = Derive(
+    "description", ("table_model", "profile", documents.DOCUMENTS), _describe, slot="model"
+)
+
+#: The items whose check reads nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card): the others wait for it.
+_NOT_SCREENED = frozenset(
+    {
+        "sources",
+        "table_model",
+        "profile_quality",
+        "dictionary",
+        "question_map",
+        "split",
+        "method_notes",
+        "label_groups",
+        "order_encodings",
+        "harmonisation",
+        "gap_search",
+    }
+)
+#: The tools that read and write nothing the screening writes (its findings, anomalies, skipped
+#: checks and gaps of the data card, and the checks, profile, recipe and plan requirements that the
+#: search for rules between columns changes), and the description of the columns, which runs
+#: beside the screening of the prelude. A tool that defers work leaves the next screening to
+#: whoever reads it. Every other tool waits for the screening.
+_NOT_WAITING = frozenset(
+    {
+        "describe_columns",
+        "confirm_key_meaning",
+        "set_source_attributes",
+        "confirm_source_attributes",
+        "set_survey_design",
+        "group_labels",
+        "encode_order",
+        "set_provenance",
+        "read_sample",
+        "propose_join",
+        "harmonise_pair",
+        "propose_variant",
+        "ask_population",
+        "quote_method",
+        "confirm_sensitive",
+        "read_document",
+    }
+)
+_SCREENING = (mapping.SCREENING.name,)
+_DESCRIPTION = (DESCRIPTION.name,)
+#: What waits for the description of the columns: everything that reads the dictionary or the data
+#: card it writes. Only the contract items about the sources and their profile do not.
+_NOT_DESCRIBED = frozenset({"sources", "table_model", "profile_quality"})
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
@@ -459,10 +545,31 @@ CONTRACT = [
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
             draft=_DRAFTS.get(key),
+            needs=(
+                *(() if key in _NOT_DESCRIBED else _DESCRIPTION),
+                *(() if key in _NOT_SCREENED else _SCREENING),
+            ),
         )
         for key, covers, check in _ON_SOURCES
     ),
 ]
+
+
+def _tools() -> list[HarnessTool]:
+    """The tools of the stage; each waits for the description of the columns and, unless it never
+    reads it, for the screening. The description of the columns waits for neither."""
+    return [
+        ht
+        if ht.tool.name == "describe_columns"
+        else dataclasses.replace(
+            ht,
+            needs=(
+                *_DESCRIPTION,
+                *(() if ht.defers or ht.tool.name in _NOT_WAITING else _SCREENING),
+            ),
+        )
+        for ht in dataset_tools()
+    ]
 
 
 def _version() -> str:
@@ -470,6 +577,15 @@ def _version() -> str:
         return metadata.version("logos-dataset")
     except metadata.PackageNotFoundError:
         return "0+unknown"
+
+
+def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
+    """Date the columns from the documentation against the exposure and the outcome, then read
+    the passages the tiers cite independently, so a tier stands only on a passage whose reading
+    allows it; then phrase the consequences."""
+    dating.date(ctx, ws)
+    time_reading.read(ctx, ws)
+    consequences.phrase(ctx, ws)
 
 
 #: The calls of the stage that are one model call: each declares the rules of its answer and the
@@ -493,11 +609,13 @@ def harness_spec() -> HarnessSpec:
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
-        tools=dataset_tools(),
+        prelude=PRELUDE_UNITS,
+        tools=_tools(),
+        derives=[DESCRIPTION, mapping.SCREENING],
+        look_needs=(*_DESCRIPTION, *_SCREENING),
         settle=mapping.settle,
         before_item=mapping.before_item,
-        before_handoff=consequences.phrase,
+        before_handoff=_before_handoff,
         gaps=leads.gaps,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,

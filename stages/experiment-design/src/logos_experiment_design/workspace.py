@@ -2,7 +2,7 @@
 
 Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
 ``limits``, ``prior_unseals``, ``split``, ``validation_sources``, ``plan_requirements``,
-``findings`` and ``sensitivity_requests``. The tools write
+``findings``, ``sensitivity_requests`` and ``decisions`` (the records, ``ledger``). The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
 ``decision_rules``, ``robustness``, ``external_validation``, ``forecasts`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract import Inputs
+from logos_contract import Inputs, PriorUnseal
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_engine.harness import Actor, Workspace
 
@@ -24,7 +24,7 @@ from logos_experiment_design.settings import ExperimentDesignSettings
 #: The workspace object that holds the researcher's reply to the timing question.
 TIMING = "timing"
 
-CLAIM_TYPES = ("causal", "association", "prediction")
+CLAIM_TYPES = ("causal", "association")
 DIRECTIONS = ("> 0", "< 0", "!= 0", "≈ 0")
 LABELS = ("confirmatory", "exploratory")
 #: The fields of the protocol of each claim type; a causal claim emulates a target trial.
@@ -40,13 +40,11 @@ PROTOCOL_FIELDS: dict[str, tuple[str, ...]] = {
         "assumptions",
     ),
     "association": ("population", "variables", "summary"),
-    "prediction": ("population", "predictors", "outcome", "performance"),
 }
 LIMIT_FIELDS = (
     "alpha",
     "min_power",
     "power_reps",
-    "min_permutations",
     "fpr_low",
     "fpr_high",
     "coverage_min",
@@ -62,7 +60,6 @@ LIMIT_FIELDS = (
     "covariate_filled_min",
     "collinearity_vif",
     "max_questions",
-    "margin_tolerance",
     "branch_sparse_rows",
     "branch_row_tolerance",
     "branch_missing_share",
@@ -148,10 +145,13 @@ def dataset_timeline(ws: Workspace) -> Timeline:
 
 def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
-    researcher answered. Nothing else confirms an order, a model's proposed tier least of all."""
-    placed = (ws.get(TIMING) or {}).get("placed") or []
+    researcher answered, a column they placed before an exposure and a column they said the
+    exposure could have changed. Nothing else confirms an order, a model's proposed tier least of
+    all."""
+    timing = ws.get(TIMING) or {}
+    said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
     return _AnsweredTimeline(
-        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in placed)
+        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
     )
 
 
@@ -159,6 +159,28 @@ def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool
     """Whether a confirmed order on the timeline puts ``name`` before every column of
     ``exposure``."""
     return bool(exposure) and all(timeline.precedes(name, first) for first in exposure)
+
+
+def margin_said(ws: Workspace, hid: str) -> str | None:
+    """The margin of ``hid`` as the researcher typed it and what code made of it, when code
+    converted it: "5 percentage points on the share of >50K, which is a log odds ratio of 0.2565
+    at a share of 24.1%". None when the value the test reads is the value typed."""
+    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    said, value = statement.get("stated"), statement.get("sesoi")
+    if not said or not isinstance(value, int | float):
+        return None
+    words = (
+        f"{said['value']:g} {said['unit']} on the share of {said['event']}, which is a log odds "
+        f"ratio of {value:.4g} at a share of {100 * said['share']:.3g}%"
+    )
+    if per := said.get("per_sd"):
+        # the same margin over the spread of the exposure: a reader sees whether any effect
+        # could reach it
+        words += (
+            f"; it is for each unit of {per['column']}, so {per['value']:.3g} {said['unit']} "
+            f"across one standard deviation of {per['column']} ({per['sd']:.3g})"
+        )
+    return words
 
 
 def split_of(ws: Workspace) -> dict[str, Any]:
@@ -187,10 +209,22 @@ def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
     return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
 
 
+def own_earlier_runs(ws: Workspace) -> list[str]:
+    """The researcher's own earlier runs on this file that unsealed results, whatever their
+    claims: the researcher saw those results before this run chose its claims."""
+    return sorted({run_id for p in prior_unseals_of(ws) for run_id in p.run_ids})
+
+
+def prior_unseals_of(ws: Workspace) -> list[PriorUnseal]:
+    return Inputs(prior_unseals=ws.get("prior_unseals") or []).prior_unseals
+
+
 def seen_limits(ws: Workspace, hid: str) -> list[str]:
     """The reasons the result of ``hid`` may already be known, which keep its label exploratory:
-    the researcher said they looked at the data, or an earlier run on this file unsealed the same
-    claim. A claim that is not fresh cannot be a test of what the data do not yet show."""
+    the researcher said they looked at the data, an earlier run on this file unsealed the same
+    claim, or the researcher's earlier runs on this file unsealed other results before this claim
+    was chosen. A claim that is not fresh cannot be a test of what the data do not yet show; one
+    chosen after results on the same rows were seen is chosen with them in view."""
     found: list[str] = []
     prior = prior_knowledge_of(ws)
     if prior["status"] == "recorded":
@@ -204,6 +238,12 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
     ):
         runs = f"{earlier.count} earlier run" + ("" if earlier.count == 1 else "s")
         found.append(f"the claim is not fresh: {runs} on this file already saw its result")
+    elif own := own_earlier_runs(ws):
+        runs = f"{len(own)} earlier run" + ("" if len(own) == 1 else "s")
+        found.append(
+            f"the claim is not fresh: it was chosen after {runs} of the researcher on this file "
+            "unsealed results on the same rows"
+        )
     return found
 
 
@@ -241,6 +281,28 @@ def shown_levels(ws: Workspace, name: str) -> dict[str, Any] | None:
     return None
 
 
+def population_choice(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    """The rows the agent chose for ``hid`` (``{filter, reason}``), or None."""
+    return (ws.get("population_choices") or {}).get(hid)
+
+
+def population_rows(ws: Workspace, hid: str) -> dict[str, int] | None:
+    """The rows a chosen levels filter of ``hid`` keeps and leaves out, counted over the rows the
+    releases read (none of the confirmation part): ``{kept, left_out}``; a cell that is missing or
+    in the merged rare levels is left out. None for a range or when no release lists the levels."""
+    rows = (population_choice(ws, hid) or {}).get("filter") or {}
+    column = shown_levels(ws, rows.get("variable", "")) if rows.get("levels") else None
+    if column is None:
+        return None
+    kept = set(rows["levels"])
+    counts = {str(x["label"]): int(x["count"]) for x in column.get("levels") or []}
+    inside = sum(n for label, n in counts.items() if label in kept)
+    other = sum(n for label, n in counts.items() if label not in kept)
+    other += int((column.get("merged") or {}).get("count") or 0)
+    other += int(column.get("n_missing") or 0)
+    return {"kept": inside, "left_out": other}
+
+
 def word_labels(ws: Workspace, name: str) -> list[str]:
     """The released labels of ``name`` when they are known and not all numbers (the merged
     rare-levels group is not a label here); else an empty list."""
@@ -258,3 +320,43 @@ def short_list(names: list[str], shown: int = 6) -> str:
     """Names for a reason text: the first few, then how many are left."""
     head = ", ".join(names[:shown])
     return head + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
+#: Every object of the workspace holds aggregates and the researcher's words, never a data row, so
+#: an agent reads each as it is stored. ``release_answers`` is the one exception: the answers of the
+#: data host are read by code alone, and the spec hides them. An object with no entry is not
+#: readable, so a new object stays closed until it is named here.
+READABLE = (
+    "answer_findings", "collinearity", "covariate_lock", "model_form", "rehearsals",
+    "sesoi_first_proposals",
+    "compile_status", "comparison", "dags", "decision_rules", "decisions", "default_covariates",
+    "diagnosis", "objections",
+    "estimand_approval", "estimands", "exposure_copies", "external_validation", "families",
+    "findings", "forecasts",
+    "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
+    "not_studied", "plan_requirements", "population_limitations", "population_requirements",
+    "question_population",
+    "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
+    "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
+    "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
+    "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
+    "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",
+    "tried_designs", "workbench",
+    "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
+    "implication_tests",
+)  # fmt: skip
+
+
+def _as_stored(_ws: Workspace, value: Any) -> Any:
+    return value
+
+
+def _open_gaps(ws: Workspace, _value: Any) -> Any:
+    """The gaps that stand now: a gap the agent closed stays recorded, because a rebuild may open
+    it again, and is not shown while it is closed."""
+    from logos_experiment_design.workbench.state import gaps_of  # noqa: PLC0415
+
+    return gaps_of(ws)
+
+
+AGENT_VIEWS = {**dict.fromkeys(READABLE, _as_stored), "workbench_gaps": _open_gaps}

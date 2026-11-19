@@ -1,15 +1,20 @@
 """The two model calls of the search: the prompt of each and the check of its answer.
 
-Every hard rule of a check is stated in the prompt of that call.
+Each call is a declared call (``CallSpec``). Its hard rules are ``HarnessRule`` records: the
+prompt prints each one word for word and the same record checks the answer, so what the model is
+told and what code refuses cannot differ.
 """
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.artifacts.discovery import CandidateColumn, SearchBrief
 from logos_engine import Trace
+from logos_engine.harness import CallSpec, HarnessRule
+from logos_engine.harness.rules import violations
 from logos_engine.structured import obj
 from pydantic import BaseModel, Field
 
@@ -19,10 +24,13 @@ __all__ = [
     "MAX_COLUMNS_SENT",
     "MAX_DESCRIPTION",
     "MAX_QUERY_WORDS",
+    "SCREEN_CALL",
     "SCREEN_SCHEMA",
     "SCREEN_SYSTEM",
+    "ScreenAnswer",
     "ScreenItem",
     "Screened",
+    "brief_call",
     "check_brief",
     "check_screen",
     "trim_sentences",
@@ -34,19 +42,17 @@ MAX_QUERY_WORDS = 8
 FITS = ("strong", "partial", "weak")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
-BRIEF_SYSTEM = f"""\
+BRIEF_SYSTEM = """\
 You prepare a search for public datasets that could answer a research problem. You get the
 problem as the researcher wrote it and, sometimes, a note. Answer with the search brief.
 
-Rules:
-- Name 2 to 6 concepts: the outcome, the exposure, and the main covariates. A concept is one
-  thing the data must measure.
+- Name the outcome, the exposure, and the main covariates as concepts. A concept is one thing the
+  data must measure.
 - When the task lists fixed concepts, use exactly those names: the same set, each name once, no
-  other concept. Then the 2 to 6 count does not apply.
+  other concept.
 - Give each concept a short name, at least one synonym, and the variable names such data usually
   has (variable_hints), when you know them.
-- Write 1 to 5 queries for a dataset search engine. Each query has 1 to {MAX_QUERY_WORDS}
-  words and no operators.
+- Write 1 to 5 queries for a dataset search engine, with no operators.
 - Fill unit, population, geography and years only when the problem states them. Otherwise leave
   them null. Never guess them.
 """
@@ -65,8 +71,6 @@ For every dataset answer once, with the same id:
   column list is never "strong".
 - why: at most 2 sentences on why the dataset fits.
 - limits: at most 2 sentences on what limits its use (population, years, missing concepts).
-Answer every id you were sent, once. Do not add an id. Use only the concept names of the brief
-as keys of concept_columns.
 """
 
 _ITEM = obj(
@@ -106,25 +110,173 @@ def trim_sentences(text: str, limit: int = 2) -> str:
     return " ".join(parts[:limit])
 
 
+def _few_concepts(brief: SearchBrief) -> str | None:
+    if not 2 <= len(brief.concepts) <= 6:
+        return f"give 2 to 6 concepts, not {len(brief.concepts)}"
+    return None
+
+
+def _long_query(brief: SearchBrief) -> str | None:
+    bad = [q for q in brief.queries if not 1 <= len(q.split()) <= MAX_QUERY_WORDS]
+    if bad:
+        return "; ".join(f"query {q!r} must have 1 to {MAX_QUERY_WORDS} words" for q in bad)
+    return None
+
+
+def _not_the_fixed_concepts(concepts: Sequence[str]) -> Callable[[SearchBrief], str | None]:
+    def check(brief: SearchBrief) -> str | None:
+        given = [concept.name for concept in brief.concepts]
+        if sorted(given) != sorted(concepts):
+            return (
+                f"use exactly these concept names, each once: {', '.join(concepts)}; "
+                f"you gave: {', '.join(given)}"
+            )
+        return None
+
+    return check
+
+
+def brief_call(concepts: Sequence[str] | None) -> CallSpec:
+    """The call that writes the search brief. With fixed ``concepts`` the brief must name exactly
+    those, each once, and the 2 to 6 count does not apply."""
+    if concepts is None:
+        count = HarnessRule(
+            "Name 2 to 6 concepts.", _few_concepts, "name the outcome, the exposure and covariates"
+        )
+    else:
+        count = HarnessRule(
+            f"Name exactly these concepts, each once: {', '.join(concepts)}.",
+            _not_the_fixed_concepts(concepts),
+            "use those names and no other",
+        )
+    words = HarnessRule(
+        f"Each query has 1 to {MAX_QUERY_WORDS} words.", _long_query, "shorten the query"
+    )
+    return CallSpec(
+        "discover.brief",
+        (count, words),
+        "the search stops with an error: nothing can be searched without a brief",
+        optional=False,
+    )
+
+
 def check_brief(
     brief: SearchBrief, trace: Trace, *, concepts: Sequence[str] | None = None
 ) -> list[str]:
     """The problems of a brief. With fixed ``concepts`` it must name exactly those, each once."""
-    problems = []
-    if concepts is None:
-        if not 2 <= len(brief.concepts) <= 6:
-            problems.append(f"give 2 to 6 concepts, not {len(brief.concepts)}")
-    else:
-        given = [concept.name for concept in brief.concepts]
-        if sorted(given) != sorted(concepts):
-            problems.append(
-                f"use exactly these concept names, each once: {', '.join(concepts)}; "
-                f"you gave: {', '.join(given)}"
-            )
-    for query in brief.queries:
-        if not 1 <= len(query.split()) <= MAX_QUERY_WORDS:
-            problems.append(f"query {query!r} must have 1 to {MAX_QUERY_WORDS} words")
-    return problems
+    return [problem for _, problem in violations(brief_call(concepts).rules, brief)]
+
+
+# -- the screen -----------------------------------------------------------------------------
+
+_SHAPE, _IDS, _KEYS, _FIT = "shape", "ids", "keys", "fit"
+Problem = tuple[str, str]  # (the kind of rule it breaks, what is wrong)
+
+
+@dataclass(frozen=True)
+class ScreenAnswer:
+    """What the rules of the screen check: the answer as the model gave it, the columns each hit
+    id was sent with and the concept names of the brief."""
+
+    args: dict[str, Any]
+    columns: Mapping[str, Sequence[CandidateColumn]]
+    concepts: Sequence[str]
+
+
+@dataclass
+class _Read:
+    general: list[Problem]
+    errors: dict[str, list[Problem]]
+    items: dict[str, ScreenItem]
+    notes: dict[str, list[str]]
+
+
+def _read(answer: ScreenAnswer) -> _Read:
+    """Read the answer once: the broken items with what is wrong, the valid items and their soft
+    notes. The rules and ``check_screen`` both start here, so they cannot disagree."""
+    raw = answer.args.get("hits")
+    if not isinstance(raw, list):
+        return _Read([(_IDS, "hits must be a list with one entry per dataset id")], {}, {}, {})
+    read = _Read([], {}, {}, {})
+    answered: set[str] = set()
+    for entry in raw:
+        hit_id = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(hit_id, str) or hit_id not in answer.columns:
+            text = f"id {json.dumps(hit_id)} was not sent; answer only the ids sent"
+            read.general.append((_IDS, text))
+            continue
+        if hit_id in answered:
+            read.errors.setdefault(hit_id, []).append((_IDS, "answered more than once"))
+            continue
+        answered.add(hit_id)
+        names = [c.name for c in answer.columns[hit_id]]
+        item, found, soft = _check_item(entry, names, answer.concepts)
+        if found:
+            read.errors.setdefault(hit_id, []).extend(found)
+        elif item is not None:
+            read.items[hit_id] = item
+            if soft:
+                read.notes[hit_id] = soft
+    for hit_id in answer.columns:
+        if hit_id not in answered:
+            read.errors.setdefault(hit_id, []).append((_IDS, "no answer"))
+    for hit_id in read.errors:
+        read.items.pop(hit_id, None)
+        read.notes.pop(hit_id, None)
+    return read
+
+
+def _problems(answer: ScreenAnswer, kind: str) -> str | None:
+    read = _read(answer)
+    found = [text for rule, text in read.general if rule == kind]
+    for hit_id, errors in read.errors.items():
+        found += [f"{hit_id}: {text}" for rule, text in errors if rule == kind]
+    return "; ".join(found) or None
+
+
+def _ids_problem(answer: ScreenAnswer) -> str | None:
+    return _problems(answer, _IDS)
+
+
+def _keys_problem(answer: ScreenAnswer) -> str | None:
+    return _problems(answer, _KEYS)
+
+
+def _fit_problem(answer: ScreenAnswer) -> str | None:
+    return _problems(answer, _FIT)
+
+
+def _shape_problem(answer: ScreenAnswer) -> str | None:
+    return _problems(answer, _SHAPE)
+
+
+SCREEN_RULES = (
+    HarnessRule(
+        "Answer every id you were sent, once. Do not add an id.",
+        _ids_problem,
+        "answer each id sent, exactly once",
+    ),
+    HarnessRule(
+        "Use only the concept names of the brief as keys of concept_columns.",
+        _keys_problem,
+        "use the concept names of the brief",
+    ),
+    HarnessRule(
+        f"fit is one of {', '.join(FITS)}.", _fit_problem, f"give fit as one of {', '.join(FITS)}"
+    ),
+    HarnessRule(
+        "concept_columns is an object, why is a non-empty string and limits is a string.",
+        _shape_problem,
+        "give each field in its form",
+    ),
+)
+#: The call that screens the hits. A screen that gives no answer leaves its hits out and adds a gap.
+SCREEN_CALL = CallSpec(
+    "discover.screen",
+    SCREEN_RULES,
+    "the hits of the screen stay out of the list and one gap says why",
+    optional=False,
+)
 
 
 def check_screen(
@@ -140,66 +292,43 @@ def check_screen(
     "partial"; both go to ``notes``. The other broken items are problems, sent back for repair.
     On the last try the valid items are kept and the others are dropped.
     """
-    raw = args.get("hits")
-    if not isinstance(raw, list):
-        return None, ["hits must be a list with one entry per dataset id"]
-    errors: dict[str, list[str]] = {}
-    general: list[str] = []
-    items: dict[str, ScreenItem] = {}
-    notes: dict[str, list[str]] = {}
-    answered: set[str] = set()
-    for entry in raw:
-        hit_id = entry.get("id") if isinstance(entry, dict) else None
-        if not isinstance(hit_id, str) or hit_id not in columns:
-            general.append(f"id {json.dumps(hit_id)} was not sent; answer only the ids sent")
-            continue
-        if hit_id in answered:
-            errors.setdefault(hit_id, []).append("answered more than once")
-            continue
-        answered.add(hit_id)
-        item, found, soft = _check_item(entry, [c.name for c in columns[hit_id]], concepts)
-        if found:
-            errors.setdefault(hit_id, []).extend(found)
-        elif item is not None:
-            items[hit_id] = item
-            if soft:
-                notes[hit_id] = soft
-    for hit_id in columns:
-        if hit_id not in answered:
-            errors.setdefault(hit_id, []).append("no answer")
-    for hit_id in errors:
-        items.pop(hit_id, None)
-        notes.pop(hit_id, None)
-    problems = general + [f"{hit_id}: {'; '.join(found)}" for hit_id, found in errors.items()]
+    read = _read(ScreenAnswer(args, columns, concepts))
+    problems = [text for _, text in read.general] + [
+        f"{hit_id}: {'; '.join(text for _, text in found)}" for hit_id, found in read.errors.items()
+    ]
     if not problems:
-        return Screened(items=items, notes=notes), []
-    if trace.final and items:
-        dropped = {hit_id: "; ".join(found) for hit_id, found in errors.items()}
-        return Screened(items=items, notes=notes, dropped=dropped), []
+        return Screened(items=read.items, notes=read.notes), []
+    if trace.final and read.items:
+        dropped = {
+            hit_id: "; ".join(text for _, text in found) for hit_id, found in read.errors.items()
+        }
+        return Screened(items=read.items, notes=read.notes, dropped=dropped), []
     return None, problems
 
 
 def _check_item(
     entry: dict[str, Any], names: list[str], concepts: Sequence[str]
-) -> tuple[ScreenItem | None, list[str], list[str]]:
-    problems: list[str] = []
+) -> tuple[ScreenItem | None, list[Problem], list[str]]:
+    problems: list[Problem] = []
     soft: list[str] = []
     given = entry.get("concept_columns")
     if not isinstance(given, dict):
         given = {}
-        problems.append("concept_columns must be an object")
+        problems.append((_SHAPE, "concept_columns must be an object"))
     unknown = [key for key in given if key not in concepts]
     if unknown:
-        problems.append(f"concept_columns has keys that are not concepts: {', '.join(unknown)}")
+        problems.append(
+            (_KEYS, f"concept_columns has keys that are not concepts: {', '.join(unknown)}")
+        )
     fit = entry.get("fit")
     if fit not in FITS:
-        problems.append(f"fit must be one of {', '.join(FITS)}")
+        problems.append((_FIT, f"fit must be one of {', '.join(FITS)}"))
     why = entry.get("why")
     if not isinstance(why, str) or not why.strip():
-        problems.append("why must be a non-empty string")
+        problems.append((_SHAPE, "why must be a non-empty string"))
     limits = entry.get("limits", "")
     if not isinstance(limits, str):
-        problems.append("limits must be a string")
+        problems.append((_SHAPE, "limits must be a string"))
     if problems:
         return None, problems, []
     mapped: dict[str, str | None] = {}

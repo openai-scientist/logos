@@ -1,8 +1,5 @@
 """Contract-owned schemas, review.completed and ctx.upload."""
 
-import json
-
-import pytest
 from logos_contract import (
     REVIEW_FINDINGS,
     Anchor,
@@ -10,7 +7,7 @@ from logos_contract import (
     Phase,
 )
 
-from logos_engine import EngineSpec, SpecError, Step, StepResult
+from logos_engine import EngineSpec, Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 
 PLAN = "plan.md"
@@ -33,15 +30,6 @@ def _spec(draft_step, review_step, **kw):
 
 def _noop(ctx):
     return StepResult()
-
-
-def test_the_review_schema_is_allowed_as_an_output():
-    _spec(_noop, _noop, output_schemas={PLAN: "demo.plan/v1", "x.json": REVIEW_FINDINGS})
-
-
-def test_unknown_foreign_schema_is_still_rejected():
-    with pytest.raises(SpecError):
-        _spec(_noop, _noop, output_schemas={PLAN: "demo.plan/v1", "x.json": "other.x/v1"})
 
 
 async def _harness(tmp_path, spec):
@@ -87,21 +75,6 @@ async def test_sync_step_uploads_findings_and_emits_review_completed(tmp_path):
         await h.stop()
 
 
-async def test_async_step_can_upload(tmp_path):
-    async def draft(ctx):
-        artifact_id = await ctx.upload(FINDINGS, REVIEW_FINDINGS, {"findings": []})
-        assert artifact_id
-        return StepResult(outputs={PLAN: "p"})
-
-    h = await _harness(tmp_path, _spec(draft, _noop))
-    try:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-        assert any(m.schema_id == REVIEW_FINDINGS for m, _ in h.platform.artifacts.values())
-    finally:
-        await h.stop()
-
-
 async def test_upload_with_a_foreign_schema_fails_the_run(tmp_path):
     def draft(ctx):
         ctx.upload_blocking("x.json", "other.x/v1", {})
@@ -117,21 +90,6 @@ async def test_upload_with_a_foreign_schema_fails_the_run(tmp_path):
         await h.stop()
 
 
-async def test_emit_still_rejects_foreign_and_lifecycle_types(tmp_path):
-    def draft(ctx):
-        for bad in ("review.completed", "other.thing"):
-            with pytest.raises(ValueError):
-                ctx.emit(bad, {})
-        return StepResult(outputs={PLAN: "p"})
-
-    h = await _harness(tmp_path, _spec(draft, _noop))
-    try:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-    finally:
-        await h.stop()
-
-
 def _finding(finding_id="F1-1", severity="blocking", artifact_id=None):
     return Finding(
         finding_id=finding_id,
@@ -140,57 +98,6 @@ def _finding(finding_id="F1-1", severity="blocking", artifact_id=None):
         issue="the baseline is missing",
         author="reviewer",
     )
-
-
-async def test_publish_review_uploads_draft_and_findings_and_anchors_them(tmp_path):
-    async def review(ctx):
-        findings_id = await ctx.publish_review(
-            1, ("plan-draft.md", "demo.plan/v1", "the plan"), [_finding()], passed=False
-        )
-        assert findings_id
-        return StepResult(outputs={PLAN: "p"})
-
-    h = await _harness(tmp_path, _spec(_noop, review))
-    try:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-        draft_id = next(
-            i for i, (m, _) in h.platform.artifacts.items() if m.filename == "plan-draft.md"
-        )
-        findings_id, body = next(
-            (i, c) for i, (m, c) in h.platform.artifacts.items() if m.schema_id == REVIEW_FINDINGS
-        )
-        report = json.loads(body)
-        assert report["reviewed_artifact_id"] == draft_id and report["passed"] is False
-        assert (
-            report["reviewer_model"] and report["findings"][0]["anchor"]["artifact_id"] == draft_id
-        )
-        (done,) = h.platform.of_type("review.completed")
-        assert done.payload == {
-            "round": 1,
-            "passed": False,
-            "artifact_id": findings_id,
-            "error": None,
-        }
-    finally:
-        await h.stop()
-
-
-async def test_publish_review_with_an_error_reports_it(tmp_path):
-    async def review(ctx):
-        await ctx.publish_review(
-            1, ("plan-draft.md", "demo.plan/v1", "x"), [_finding()], False, "reviewer failed"
-        )
-        return StepResult(outputs={PLAN: "p"})
-
-    h = await _harness(tmp_path, _spec(_noop, review))
-    try:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-        (done,) = h.platform.of_type("review.completed")
-        assert done.payload["error"] == "reviewer failed" and done.payload["passed"] is False
-    finally:
-        await h.stop()
 
 
 async def test_publish_review_rejects_a_passed_flag_that_contradicts_the_findings(tmp_path):

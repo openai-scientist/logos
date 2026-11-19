@@ -1,0 +1,293 @@
+{
+  "hypotheses": [
+    {
+      "basis": "data",
+      "claim_key": "work_experience|job_satisfaction|>0",
+      "claim_type": "association",
+      "confounders": [
+        {
+          "card_ids": [],
+          "column": "Age",
+          "name": "Age",
+          "source": "dictionary"
+        },
+        {
+          "card_ids": [],
+          "column": "EdLevel",
+          "name": "EdLevel",
+          "source": "dictionary"
+        }
+      ],
+      "constructs": [],
+      "contribution_type": "extension",
+      "covariates": [],
+      "draft_estimand": {
+        "exposure_contrast": "a difference in WorkExp",
+        "outcome": "JobSat",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship.",
+        "summary_measure": "set in the design stage"
+      },
+      "evidence_trail": [
+        {
+          "card_ids": [],
+          "cell": {
+            "exposure": "work_experience",
+            "outcome": "job_satisfaction"
+          }
+        }
+      ],
+      "exploration": {
+        "args_digest": "03741b1c22ab57a866e4f002c15f671e29afdb7f69ad73f7579f3a4514a555e8",
+        "op": "exposure_scan",
+        "pairs_tested": 2,
+        "part": "exploration",
+        "rank": 1,
+        "rows": 14858,
+        "scan_id": "scan-1"
+      },
+      "exposure": [
+        "WorkExp"
+      ],
+      "falsification": "The claim is wrong if the association of WorkExp with JobSat is zero or below zero, or smaller than the smallest effect of interest, which the design stage sets.",
+      "id": "H1",
+      "inquiry": {
+        "contribution_objective": "",
+        "evidence_requirements": [],
+        "rivals": [
+          {
+            "card_ids": [],
+            "columns": [
+              "Age"
+            ],
+            "distinguishable": true,
+            "distinguishing_note": "adjusting for Age tells it apart; on the exploration rows the predicted direction held after adjusting",
+            "kind": "confounder",
+            "scan_id": "scan-2",
+            "statement": "Age may influence both accumulated professional experience and job satisfaction."
+          },
+          {
+            "card_ids": [],
+            "columns": [
+              "EdLevel"
+            ],
+            "distinguishable": true,
+            "distinguishing_note": "adjusting for EdLevel tells it apart; on the exploration rows the predicted direction held after adjusting",
+            "kind": "confounder",
+            "scan_id": "scan-3",
+            "statement": "Education may be associated with career experience and with job opportunities that affect job satisfaction."
+          },
+          {
+            "card_ids": [],
+            "columns": [
+              "WorkExp",
+              "JobSat"
+            ],
+            "distinguishable": false,
+            "distinguishing_note": "no confirmed time order, so the claim stays an association",
+            "kind": "reverse_order",
+            "statement": "Job satisfaction may shape whether workers remain in professional work long enough to accumulate experience."
+          },
+          {
+            "card_ids": [],
+            "columns": [],
+            "distinguishable": false,
+            "distinguishing_note": "cannot be measured: no column holds it; only a sensitivity analysis bounds it",
+            "kind": "confounder",
+            "statement": "A cause of both that no column of the table measures may produce the relation."
+          }
+        ],
+        "stakes": {
+          "confirmation_rows": 12324,
+          "magnitude_error_note": "",
+          "mde": 0.027767850504720866,
+          "mde_scale": "correlation r, Fisher z approximation",
+          "p_no_change": null,
+          "scenarios": [],
+          "sign_error_note": "from the exploration rows: only the smallest detectable effect is given, since an estimate of those rows never sets a prior range"
+        }
+      },
+      "map_label": "supported_prior",
+      "origin": "data",
+      "outcome": [
+        "JobSat"
+      ],
+      "pair_key": "workexp|jobsat",
+      "prediction": "> 0",
+      "primary": true,
+      "prior_art_summary": {
+        "designs": [
+          "other"
+        ],
+        "measures": [
+          "comparison"
+        ],
+        "population_differs": 1,
+        "studies": 1
+      },
+      "prior_effect_range": null,
+      "sesoi_suggestion": {
+        "limitation": "no cited card reports a comparable effect that supports this claim",
+        "value": null
+      },
+      "statement": "Among Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship., greater years of professional work experience (WorkExp) goes with higher job satisfaction (JobSat).",
+      "variables": [
+        "WorkExp",
+        "JobSat"
+      ]
+    },
+    {
+      "basis": "data",
+      "claim_key": "work_setting|job_satisfaction|!=0",
+      "claim_type": "association",
+      "confounders": [
+        {
+          "card_ids": [],
+          "column": "Employment",
+          "name": "Employment",
+          "source": "dictionary"
+        },
+        {
+          "card_ids": [],
+          "column": "OrgSize",
+          "name": "OrgSize",
+          "source": "dictionary"
+        }
+      ],
+      "constructs": [],
+      "contribution_type": "replication",
+      "covariates": [],
+      "draft_estimand": {
+        "exposure_contrast": "a difference in RemoteWork",
+        "outcome": "JobSat",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship.",
+        "summary_measure": "set in the design stage"
+      },
+      "evidence_trail": [
+        {
+          "card_ids": [],
+          "cell": {
+            "exposure": "work_setting",
+            "outcome": "job_satisfaction"
+          }
+        }
+      ],
+      "exploration": {
+        "args_digest": "03741b1c22ab57a866e4f002c15f671e29afdb7f69ad73f7579f3a4514a555e8",
+        "op": "exposure_scan",
+        "pairs_tested": 2,
+        "part": "exploration",
+        "rank": 2,
+        "rows": 14858,
+        "scan_id": "scan-1"
+      },
+      "exposure": [
+        "RemoteWork"
+      ],
+      "falsification": "The claim is wrong if the association of RemoteWork with JobSat is zero, or smaller in size than the smallest effect of interest, which the design stage sets.",
+      "id": "H2",
+      "inquiry": {
+        "contribution_objective": "",
+        "evidence_requirements": [],
+        "rivals": [
+          {
+            "card_ids": [],
+            "columns": [
+              "Employment"
+            ],
+            "distinguishable": true,
+            "distinguishing_note": "adjusting for Employment tells it apart; the check ran on the exploration rows",
+            "kind": "confounder",
+            "scan_id": "scan-4",
+            "statement": "Employment status may influence both work arrangement and job satisfaction."
+          },
+          {
+            "card_ids": [],
+            "columns": [
+              "OrgSize"
+            ],
+            "distinguishable": true,
+            "distinguishing_note": "adjusting for OrgSize tells it apart; the check ran on the exploration rows",
+            "kind": "confounder",
+            "scan_id": "scan-5",
+            "statement": "Organizational size may influence remote-work policies and job satisfaction."
+          },
+          {
+            "card_ids": [],
+            "columns": [
+              "RemoteWork",
+              "JobSat"
+            ],
+            "distinguishable": false,
+            "distinguishing_note": "no confirmed time order, so the claim stays an association",
+            "kind": "reverse_order",
+            "statement": "Job satisfaction may influence whether respondents choose or obtain a remote or flexible work arrangement."
+          },
+          {
+            "card_ids": [],
+            "columns": [],
+            "distinguishable": false,
+            "distinguishing_note": "cannot be measured: no column holds it; only a sensitivity analysis bounds it",
+            "kind": "confounder",
+            "statement": "A cause of both that no column of the table measures may produce the relation."
+          }
+        ],
+        "stakes": {
+          "confirmation_rows": 12324,
+          "magnitude_error_note": "",
+          "mde": 0.027767850504720866,
+          "mde_scale": "correlation r, Fisher z approximation",
+          "p_no_change": null,
+          "scenarios": [],
+          "sign_error_note": "from the exploration rows: only the smallest detectable effect is given, since an estimate of those rows never sets a prior range"
+        }
+      },
+      "map_label": "supported_prior",
+      "origin": "data",
+      "outcome": [
+        "JobSat"
+      ],
+      "pair_key": "remotework|jobsat",
+      "prediction": "!= 0",
+      "primary": false,
+      "prior_art_summary": {
+        "designs": [
+          "cohort",
+          "cross_sectional",
+          "other",
+          "quasi_experimental"
+        ],
+        "measures": [
+          "association",
+          "average effect",
+          "comparison",
+          "comparison in reported job satisfaction",
+          "difference",
+          "effect",
+          "effect (no numeric estimate reported)",
+          "level comparison",
+          "standardized regression coefficient",
+          "statistical prediction (not specified)",
+          "t-statistic"
+        ],
+        "population_differs": 7,
+        "studies": 12
+      },
+      "prior_effect_range": null,
+      "sesoi_suggestion": {
+        "limitation": "no cited card reports a comparable effect that supports this claim",
+        "value": null
+      },
+      "statement": "Among Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship., job satisfaction (JobSat) differs across the levels of work setting / work arrangement (RemoteWork).",
+      "variables": [
+        "RemoteWork",
+        "JobSat"
+      ]
+    }
+  ],
+  "id": "hypothesis-set",
+  "pinned": {
+    "dataset-snapshot": "e8d20bff731ad1137b0dcd61bbc170c3bafa6d8bacfcda0341f1a98b695b9da3",
+    "literature-base": "957371e9f6148576ddbfd47fa6d1f94003f9cfdf5909f212571deac67438163f"
+  },
+  "version": 1
+}

@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answer_text,
     answered_by,
 )
 from .calls import Budgets, CallSpec, call, call_blocking, system_of
@@ -35,8 +36,16 @@ from .loop import (
     work,
 )
 from .permissions import effective_level, floor_note, policy_for
-from .project import PROJECT_TOOL_NAMES, load_views, project_tools
-from .questions import Ask, Question
+from .project import (
+    PROJECT_TOOL_NAMES,
+    earlier_answers_of,
+    keep_answer,
+    load_views,
+    project_tools,
+    same_question,
+    where_answered,
+)
+from .questions import Ask, Question, QuestionRefused, ask_question
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -77,13 +86,16 @@ __all__ = [
     "ItemStatus",
     "Outcome",
     "Question",
+    "QuestionRefused",
     "ReviewOutcome",
     "Reviewer",
     "StoryBuilder",
     "Verification",
     "Workspace",
     "add_signal",
+    "ask_question",
     "agent_fix",
+    "answer_text",
     "answered_by",
     "bound_workspace",
     "bound_tools",
@@ -95,6 +107,10 @@ __all__ = [
     "floor_note",
     "evaluate",
     "load_views",
+    "earlier_answers_of",
+    "keep_answer",
+    "same_question",
+    "where_answered",
     "flatten",
     "frame",
     "no_fix",

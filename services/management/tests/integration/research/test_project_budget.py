@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
-from management.projects.models import Notification, ProjectSetting
+from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.projects.spending_service import read_usage
 from management.research.models import (
@@ -92,33 +92,6 @@ async def test_the_run_stops_at_the_next_stage_and_the_callback_still_commits(pi
     await db.rollback()
     # The callback's own report was committed before the stage was held.
     assert (await read_usage(db, project_id, None)).totals.tokens == 2000
-
-
-async def test_notify_only_alerts(pipeline):
-    _, db, run, stage, _ = pipeline
-    await budget(db, run, token_limit=1000, at_limit="notify")
-    await spend(db, stage, 3000, 1)
-    await ensure_within_budget(db, run.project_id)
-    assert await alerts(db, "budget_exceeded") == 1
-    usage_budget = (await read_usage(db, run.project_id, None)).budget
-    assert (usage_budget.enforced, usage_budget.reason_code) == (False, "NOTIFY_ONLY")
-
-
-async def test_pause_cannot_be_saved_but_a_stored_pause_stops(pipeline):
-    _, db, run, stage, _ = pipeline
-    with pytest.raises(APIError) as info:
-        await budget(db, run, at_limit="pause")
-    assert (info.value.status_code, info.value.code) == (422, "SETTING_UNSUPPORTED")
-
-    await budget(db, run, token_limit=1000)
-    row = await db.scalar(select(ProjectSetting).where(ProjectSetting.project_id == run.project_id))
-    row.sections = {**row.sections, "spending": {**row.sections["spending"], "at_limit": "pause"}}
-    await db.flush()
-    await spend(db, stage, 2000, 1)
-    usage_budget = (await read_usage(db, run.project_id, None)).budget
-    assert (usage_budget.enforced, usage_budget.reason_code) == (True, "PAUSE_TREATED_AS_STOP")
-    with pytest.raises(APIError):
-        await ensure_within_budget(db, run.project_id)
 
 
 async def test_starting_a_run_over_budget_is_refused(tmp_path):

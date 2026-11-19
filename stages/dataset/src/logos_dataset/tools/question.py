@@ -17,7 +17,14 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+    keep_answer,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -31,7 +38,7 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import derived, population, propose, screen, tables
 from logos_dataset.card import listed_levels
-from logos_dataset.case import read_case
+from logos_dataset.case import OUTCOME_TOPIC, earlier_outcome_of, read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -170,7 +177,9 @@ class Requirement(BaseModel):
         default_factory=list,
         description="For a population or an exposure with one column: the labels of that column "
         "this requirement uses, spelled as the data card lists them. A population says who the "
-        "question is about with them.",
+        "question is about with them. A population requirement is for a part of the rows: when "
+        "every row of the table is one of the people the question names, write none, and never "
+        "name an identifier as its column.",
     )
     note: str = ""
 
@@ -287,6 +296,24 @@ def _gap_has_no_column(call: _Map) -> str | None:
     )
 
 
+def _population_names_rows(call: _Map) -> str | None:
+    """A population with a column and no levels is a guess that names no rows. It stands only
+    while code has a question for the researcher that will name them (a column lists a label from
+    the question); with no such column nobody can confirm it, and the plan would state a
+    difference from the question that no filter can mend."""
+    if population.offers(call.ws):
+        return None
+    return call.first(
+        lambda r: (
+            f"{r.label}: no column lists a label that says who the question is about, so "
+            f"{', '.join(r.columns)} names no rows: mark the population a gap with no column, "
+            "or write no population requirement when every row of the table is one of them"
+            if r.kind == "population" and r.columns and not r.levels
+            else None
+        )
+    )
+
+
 def _cover_named(call: _Map) -> str | None:
     return call.first(
         lambda r: (
@@ -331,7 +358,8 @@ def _population_says_who(
     if r.kind == "population" and r.coverage in ("exact", "derived") and not r.levels:
         return (
             f"{r.label}: an exact or derived population says who it is: give the levels of its "
-            "column, or mark it a proxy or a gap"
+            "column, or mark it a proxy or a gap; when every row of the table is one of the "
+            "people the question names, write no population requirement"
         )
     return None
 
@@ -349,6 +377,22 @@ def _outcome_not_population(
 ) -> str | None:
     if r.levels and len(r.columns) == 1 and r.kind == "population" and r.columns[0] in outcomes:
         return f"{r.label}: the outcome {r.columns[0]} cannot say who the question is about"
+    return None
+
+
+def _population_column_names_people(
+    r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
+) -> str | None:
+    """A number or an identifier has no level that says who a row is: as a population it names no
+    rows, and the column is then lost to the adjustment."""
+    if r.kind != "population":
+        return None
+    if bare := [c for c in r.columns if c in listed and not listed[c]]:
+        return (
+            f"{r.label}: {', '.join(bare)} lists no levels, so it cannot say who the question is "
+            "about: name a column whose levels do, mark the population a gap with no column, or "
+            "write no population requirement when every row of the table is one of them"
+        )
     return None
 
 
@@ -427,6 +471,11 @@ MAP_RULES = (
     ),
     ToolRule("A gap has no column.", _gap_has_no_column, "leave the columns out of a gap"),
     ToolRule(
+        "A population without levels needs a column that lists a label from the question.",
+        _population_names_rows,
+        "mark the population a gap, or write none when every row is one of them",
+    ),
+    ToolRule(
         "A requirement that is not a gap names the columns that cover it.",
         _cover_named,
         "name the columns, or mark the requirement a gap",
@@ -460,6 +509,11 @@ MAP_RULES = (
         "The outcome cannot say who the question is about.",
         _over_requirements(_outcome_not_population),
         "define the population by another column",
+    ),
+    ToolRule(
+        "A population column lists levels on the data card.",
+        _over_requirements(_population_column_names_people),
+        "name a column with levels, mark the population a gap, or write none",
     ),
     ToolRule(
         "A column whose levels are named lists levels on the data card.",
@@ -567,7 +621,16 @@ def set_population(ws: Any) -> None:
 
 def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     """Store the answer to who the question is about and put it in the map, with the roles and the
-    split that follow from the map."""
+    split that follow from the map. Before a map exists the answer is only stored: the map takes it
+    when it is stored (``set_population``)."""
+    if not question_rows(ws):
+        put(
+            ws,
+            population.ANSWER,
+            answer,
+            Actor.user if answer["by"] == "researcher" else Actor.code,
+        )
+        return
     given_before = _roles_of_map(
         [(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")]
     )
@@ -794,7 +857,13 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     put(ws, "dictionary", dictionary)
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
+    derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column
     derived.refresh_split_and_findings(ctx, ws, defer=True)
+    objective = str((ws.get("intent") or {}).get("objective") or "").strip()
+    if objective and answered_by() == "researcher":
+        # the project keeps the outcome the researcher approved for their own question, so a
+        # later run on this file proposes it as theirs instead of asking from nothing
+        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, objective)
     answer = accepted(outcome=args.column, concerns=concerns)
     if judged:
         return {**answer, "leakage_flags": flags}
@@ -813,6 +882,16 @@ def _describe_outcome(args: OutcomeArgs) -> str:
     proposed = (ws.get("questions") or {}).get("questions", [])
     asked = next((q["text"] for q in proposed if q["id"] == args.question_id), None)
     parts = [f"For the question: {asked}"] if asked else []
+    if earlier := earlier_outcome_of(ws):
+        said = (
+            f"You approved {earlier['column']} as the outcome of this same question on this "
+            f"file {earlier['where']}"
+        )
+        parts.append(
+            f"{said}; approving keeps your answer."
+            if earlier["column"] == args.column
+            else f"{said}; this proposes {args.column} instead."
+        )
     if meaning := str(row.get("meaning") or "").strip():
         by_model = (row.get("source_marks") or {}).get("meaning") == "model"
         reader = " (the assistant's reading)" if by_model else ""

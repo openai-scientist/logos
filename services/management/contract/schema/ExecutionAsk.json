@@ -71,6 +71,13 @@
     "AnalysisPlan": {
       "additionalProperties": false,
       "properties": {
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/logos_contract__handoff_decisions__Decision"
+          },
+          "title": "Decisions",
+          "type": "array"
+        },
         "design_diagnosis": {
           "additionalProperties": true,
           "title": "Design Diagnosis",
@@ -130,6 +137,14 @@
           "title": "Not Studied",
           "type": "array"
         },
+        "open_gaps": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Open Gaps",
+          "type": "array"
+        },
         "pinned": {
           "additionalProperties": {
             "type": "string"
@@ -169,6 +184,53 @@
         "version"
       ],
       "title": "AnalysisPlan",
+      "type": "object"
+    },
+    "Challenge": {
+      "additionalProperties": false,
+      "description": "A confirmed review finding about one record, attached to it. It is ``open`` until the\ndeciding agent answers: it changed the record (``changed``), or kept it with a reason that\nnames the finding (``kept``).",
+      "properties": {
+        "answer": {
+          "default": "",
+          "title": "Answer",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "issue": {
+          "title": "Issue",
+          "type": "string"
+        },
+        "severity": {
+          "default": "",
+          "title": "Severity",
+          "type": "string"
+        },
+        "stage": {
+          "minLength": 1,
+          "title": "Stage",
+          "type": "string"
+        },
+        "state": {
+          "default": "open",
+          "enum": [
+            "open",
+            "kept",
+            "changed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "stage",
+        "issue"
+      ],
+      "title": "Challenge",
       "type": "object"
     },
     "Claim": {
@@ -260,7 +322,7 @@
     },
     "Confirmation": {
       "additionalProperties": false,
-      "description": "An answer the researcher gave that only confirms a suggestion: what a word read as missing\nmeans in a column, what a key column means, the numbers of ordered labels. It names the file\nit was given on (``sha256`` of the primary source), so a later run on the same file reuses it\nand a run on another file asks again.",
+      "description": "An answer the researcher gave that only confirms a suggestion: what a word read as missing\nmeans in a column, what a key column means, the numbers of ordered labels, whether a column's\nlabels have an order and which. It names the file\nit was given on (``sha256`` of the primary source), so a later run on the same file reuses it\nand a run on another file asks again.",
       "properties": {
         "answer": {
           "additionalProperties": true,
@@ -286,7 +348,8 @@
           "enum": [
             "na_word",
             "key_meaning",
-            "order_coding"
+            "order_coding",
+            "column_order"
           ],
           "title": "Kind",
           "type": "string"
@@ -331,7 +394,7 @@
         },
         "decisions": {
           "items": {
-            "$ref": "#/$defs/Decision"
+            "$ref": "#/$defs/logos_contract__artifacts__dataset__Decision"
           },
           "title": "Decisions",
           "type": "array"
@@ -681,6 +744,13 @@
           "title": "Data Checks",
           "type": "array"
         },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/logos_contract__handoff_decisions__Decision"
+          },
+          "title": "Decisions",
+          "type": "array"
+        },
         "dictionary": {
           "items": {
             "additionalProperties": true,
@@ -696,6 +766,11 @@
           "title": "Findings",
           "type": "array"
         },
+        "fitness_verdict": {
+          "additionalProperties": true,
+          "title": "Fitness Verdict",
+          "type": "object"
+        },
         "id": {
           "title": "Id",
           "type": "string"
@@ -706,6 +781,11 @@
           },
           "title": "Leads",
           "type": "array"
+        },
+        "origin": {
+          "additionalProperties": true,
+          "title": "Origin",
+          "type": "object"
         },
         "pair_fitness": {
           "items": {
@@ -721,12 +801,24 @@
           "title": "Pinned",
           "type": "object"
         },
+        "public_search": {
+          "additionalProperties": true,
+          "title": "Public Search",
+          "type": "object"
+        },
         "question_map": {
           "items": {
             "additionalProperties": true,
             "type": "object"
           },
           "title": "Question Map",
+          "type": "array"
+        },
+        "sensitive_assumed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sensitive Assumed",
           "type": "array"
         },
         "sensitive_columns": {
@@ -770,6 +862,11 @@
           "title": "Table Limits",
           "type": "array"
         },
+        "table_profile": {
+          "additionalProperties": true,
+          "title": "Table Profile",
+          "type": "object"
+        },
         "timeline": {
           "anyOf": [
             {
@@ -792,52 +889,6 @@
         "version"
       ],
       "title": "DatasetSnapshot",
-      "type": "object"
-    },
-    "Decision": {
-      "description": "A question about the data that a researcher (or, in auto mode, the agent) settled.",
-      "properties": {
-        "by": {
-          "enum": [
-            "researcher",
-            "agent"
-          ],
-          "title": "By",
-          "type": "string"
-        },
-        "label": {
-          "title": "Label",
-          "type": "string"
-        },
-        "note": {
-          "default": "",
-          "title": "Note",
-          "type": "string"
-        },
-        "option": {
-          "title": "Option",
-          "type": "string"
-        },
-        "question": {
-          "minLength": 1,
-          "title": "Question",
-          "type": "string"
-        },
-        "variables": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Variables",
-          "type": "array"
-        }
-      },
-      "required": [
-        "question",
-        "option",
-        "label",
-        "by"
-      ],
-      "title": "Decision",
       "type": "object"
     },
     "Fallback": {
@@ -1048,6 +1099,75 @@
         "reason"
       ],
       "title": "Forecast",
+      "type": "object"
+    },
+    "ImplicationTest": {
+      "additionalProperties": false,
+      "description": "One computed test of an implication with one anchor, on the exploration rows: the F test\nof the column added to a least-squares fit on the given columns (``partial_association``).",
+      "properties": {
+        "anchor": {
+          "title": "Anchor",
+          "type": "string"
+        },
+        "df": {
+          "title": "Df",
+          "type": "integer"
+        },
+        "df_resid": {
+          "title": "Df Resid",
+          "type": "integer"
+        },
+        "implied_r2": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Implied R2"
+        },
+        "p_value": {
+          "title": "P Value",
+          "type": "number"
+        },
+        "partial_r2": {
+          "title": "Partial R2",
+          "type": "number"
+        },
+        "power": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Power"
+        },
+        "rows": {
+          "title": "Rows",
+          "type": "integer"
+        },
+        "statistic": {
+          "title": "Statistic",
+          "type": "number"
+        }
+      },
+      "required": [
+        "anchor",
+        "rows",
+        "partial_r2",
+        "statistic",
+        "df",
+        "df_resid",
+        "p_value"
+      ],
+      "title": "ImplicationTest",
       "type": "object"
     },
     "IndexedExperiment": {
@@ -1460,6 +1580,16 @@
           "title": "Split Digest",
           "type": "string"
         },
+        "teach_back": {
+          "default": "",
+          "title": "Teach Back",
+          "type": "string"
+        },
+        "teach_back_by": {
+          "default": "",
+          "title": "Teach Back By",
+          "type": "string"
+        },
         "version": {
           "minimum": 1,
           "title": "Version",
@@ -1563,6 +1693,200 @@
         "claim_ceiling"
       ],
       "title": "PairFitness",
+      "type": "object"
+    },
+    "Refutation": {
+      "additionalProperties": false,
+      "description": "What the exploration rows say of one implication of a record (``IMPLICATIONS``): ``fits``\nis False when the rows do not fit it, True when they do (which confirms nothing), None when\nit could not be tested (no anchor, or the read failed) or the test was not informative (too\nlittle power to see the relation the role implies); ``words`` says which, with the numbers\nand ``assumes``.",
+      "properties": {
+        "assumes": {
+          "default": "",
+          "title": "Assumes",
+          "type": "string"
+        },
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "fits": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fits"
+        },
+        "given": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Given",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "implication": {
+          "minLength": 1,
+          "title": "Implication",
+          "type": "string"
+        },
+        "level": {
+          "title": "Level",
+          "type": "number"
+        },
+        "power": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Power"
+        },
+        "stage": {
+          "minLength": 1,
+          "title": "Stage",
+          "type": "string"
+        },
+        "tests": {
+          "items": {
+            "$ref": "#/$defs/ImplicationTest"
+          },
+          "title": "Tests",
+          "type": "array"
+        },
+        "words": {
+          "default": "",
+          "title": "Words",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "implication",
+        "column",
+        "level",
+        "stage"
+      ],
+      "title": "Refutation",
+      "type": "object"
+    },
+    "RolePart": {
+      "additionalProperties": false,
+      "description": "One part of the role of a third column: the answer, one sentence on why, and where it is\nknown from (an evidence ref such as ``card:c3`` or ``passage:document:p4``); an empty\n``source`` means the part is assumed.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "yes",
+            "no",
+            "cannot_tell"
+          ],
+          "title": "Answer",
+          "type": "string"
+        },
+        "sentence": {
+          "description": "One sentence on why.",
+          "minLength": 1,
+          "title": "Sentence",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "description": "Where it is known from: the evidence ref you read (card:<id>, passage:<kind>:<locator>); empty when you assume it.",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer",
+        "sentence"
+      ],
+      "title": "RolePart",
+      "type": "object"
+    },
+    "RoleParts": {
+      "additionalProperties": false,
+      "description": "The parts a role of a third column is derived from (``role_of``).",
+      "properties": {
+        "exposure_changes_it": {
+          "$ref": "#/$defs/RolePart",
+          "description": "Can the exposure change this column?"
+        },
+        "fixed": {
+          "$ref": "#/$defs/TimePart",
+          "description": "When is this column fixed relative to the exposure: before, at the same time, after, or cannot tell?"
+        },
+        "it_changes_exposure": {
+          "$ref": "#/$defs/RolePart",
+          "description": "Can this column change the exposure?"
+        },
+        "it_changes_outcome": {
+          "$ref": "#/$defs/RolePart",
+          "description": "Can this column change the outcome?"
+        },
+        "outcome_changes_it": {
+          "$ref": "#/$defs/RolePart",
+          "description": "Can the outcome change this column?"
+        }
+      },
+      "required": [
+        "exposure_changes_it",
+        "outcome_changes_it",
+        "it_changes_exposure",
+        "it_changes_outcome",
+        "fixed"
+      ],
+      "title": "RoleParts",
+      "type": "object"
+    },
+    "RoleReading": {
+      "additionalProperties": false,
+      "description": "One reading of the parts of a column: the proposal of the stage's agent, or the\nindependent reading of a second call that never saw the proposal (``challenge``).",
+      "properties": {
+        "by": {
+          "enum": [
+            "proposal",
+            "challenge"
+          ],
+          "title": "By",
+          "type": "string"
+        },
+        "parts": {
+          "$ref": "#/$defs/RoleParts"
+        },
+        "record_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record Id"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "role",
+        "parts"
+      ],
+      "title": "RoleReading",
       "type": "object"
     },
     "RowFilter": {
@@ -1983,6 +2307,119 @@
       "title": "SurveyDesign",
       "type": "object"
     },
+    "TimePart": {
+      "additionalProperties": false,
+      "description": "When the column is fixed relative to the exposure, with the same sentence and source.",
+      "properties": {
+        "answer": {
+          "enum": [
+            "before",
+            "same_time",
+            "after",
+            "cannot_tell"
+          ],
+          "title": "Answer",
+          "type": "string"
+        },
+        "sentence": {
+          "description": "One sentence on why.",
+          "minLength": 1,
+          "title": "Sentence",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "description": "Where it is known from: the evidence ref you read; empty when you assume it.",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answer",
+        "sentence"
+      ],
+      "title": "TimePart",
+      "type": "object"
+    },
+    "TimeReading": {
+      "additionalProperties": false,
+      "description": "An independent reading of the passage an agent's ``column_time`` cites: the tier the\npassage alone gives the column, read by a second model that saw the passage, the column's\nname and the exposure's passage, never the agent's tier or reason. The agent's tier stands on\nthe passage only when the two agree (``agrees``); both stay on the record either way.\n\nA reading may answer two questions apart, each with the sentence it rests on: when the\ncolumn is fixed relative to the exposure (``exposure_answer``, ``sentence``) and whether it\nis recorded before, at the occasion of, after or from the outcome (``outcome_answer``,\n``outcome_sentence``). ``tier`` is then the tier both answers allow, and ``agrees`` says the\nagent's tier is one of those. An answer not asked (the exposure's own, the outcome's own) is\nNone.",
+      "properties": {
+        "agrees": {
+          "title": "Agrees",
+          "type": "boolean"
+        },
+        "exposure_answer": {
+          "anyOf": [
+            {
+              "enum": [
+                "fixed",
+                "before",
+                "after",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure Answer"
+        },
+        "outcome_answer": {
+          "anyOf": [
+            {
+              "enum": [
+                "before",
+                "at",
+                "after",
+                "from",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome Answer"
+        },
+        "outcome_sentence": {
+          "default": "",
+          "title": "Outcome Sentence",
+          "type": "string"
+        },
+        "ref": {
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "sentence": {
+          "default": "",
+          "title": "Sentence",
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "before",
+            "concurrent",
+            "after",
+            "unknown"
+          ],
+          "title": "Tier",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "tier",
+        "agrees"
+      ],
+      "title": "TimeReading",
+      "type": "object"
+    },
     "Timeline": {
       "additionalProperties": false,
       "description": "When each column was fixed: ``tiers`` from earliest to latest, one tier claim per column.",
@@ -2323,6 +2760,184 @@
         "summary"
       ],
       "title": "Variable",
+      "type": "object"
+    },
+    "logos_contract__artifacts__dataset__Decision": {
+      "description": "A question about the data that a researcher (or, in auto mode, the agent) settled.",
+      "properties": {
+        "by": {
+          "enum": [
+            "researcher",
+            "agent"
+          ],
+          "title": "By",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "option": {
+          "title": "Option",
+          "type": "string"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "variables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "question",
+        "option",
+        "label",
+        "by"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "logos_contract__handoff_decisions__Decision": {
+      "additionalProperties": false,
+      "description": "One decision, with who made it, why, on what evidence and how far it stands.",
+      "properties": {
+        "at": {
+          "minLength": 1,
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "enum": [
+            "code",
+            "agent",
+            "researcher"
+          ],
+          "title": "By",
+          "type": "string"
+        },
+        "challenges": {
+          "items": {
+            "$ref": "#/$defs/Challenge"
+          },
+          "title": "Challenges",
+          "type": "array"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "overruled_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overruled By"
+        },
+        "parts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoleParts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "readings": {
+          "items": {
+            "$ref": "#/$defs/RoleReading"
+          },
+          "title": "Readings",
+          "type": "array"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "refutations": {
+          "items": {
+            "$ref": "#/$defs/Refutation"
+          },
+          "title": "Refutations",
+          "type": "array"
+        },
+        "stage": {
+          "minLength": 1,
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "standing",
+            "confirmed",
+            "overruled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "subject": {
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        },
+        "time_reading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "subject",
+        "by",
+        "status",
+        "stage",
+        "at"
+      ],
+      "title": "Decision",
       "type": "object"
     }
   },

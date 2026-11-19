@@ -1,7 +1,7 @@
 """What code does once the Platform has released the results: check each result against its
 receipt, run the external validation, judge, flag, grade, compute the confounding E-value and the
-sensitivity block of each main verdict, and rerun every program for the replicator. No model text
-enters a number here."""
+sensitivity block of each main verdict, rerun every program for the replicator and test each rival
+explanation the plan names (``rivals.py``). No model text enters a number here."""
 
 from __future__ import annotations
 
@@ -10,20 +10,22 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_analysis.finding import computation_state
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
-from logos_contract.artifacts import AnalysisFamily
+from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, names, programs
+from logos_execution import branches, handoff, investigation, names, programs, rivals
 from logos_execution.data.controls import control_problem
-from logos_execution.data.missingness import limitation_of
+from logos_execution.data.missingness import incomplete_rows_notes, limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.report.assessment import second_path_differs, second_path_unproven
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
     assumption_notes,
@@ -40,33 +42,32 @@ from logos_execution.report.grade import (
     identification,
     identification_reason,
     imprecision_reason,
-    inconsistency_reason,
-    lose_not_fresh_point,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
     ADJUSTMENT_FLIPS,
     COMPARISON,
+    SCALES_DISAGREE,
     UNCONFIRMED_TIMING,
     adjustment_comparisons,
     adjustment_flip_note,
+    adjustment_move_note,
     depends_on_adjustment,
     flags,
     fork_verdict,
     judge,
     main_adjustment,
     metric_mismatch,
-    next_step_after_failed_musts,
-    next_step_after_flags,
-    other_sign_forks,
     realised_power,
     same_margin_claim,
+    scale_disagreement,
     sesoi_sensitivity,
+    settle_next_step,
     verdict_moves,
-    withhold_for_timing,
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
+from logos_execution.shape import LINE_POOR, describe_shape, line_is_poor, note_of
 from logos_execution.table_one import describe_exposure_groups
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
@@ -105,6 +106,7 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
                 ws,
                 f"result of {entry.entry_id}",
                 "the released result does not match the receipt of the post, so it was not used",
+                actor=Actor.code,
             )
     put(
         ws,
@@ -209,15 +211,12 @@ def _contrast(analysis: Analysis) -> Contrast | None:
 
 
 def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | None]:
-    """For each hypothesis with a causal claim, or an association claim whose program adjusts for
-    covariates, the contrast of its main program (None when the rows cannot be rebuilt). The
-    E-value and the sensitivity block are stated on this contrast."""
+    """For each hypothesis whose claim is not a prediction, the contrast of its main program (None
+    when the rows cannot be rebuilt). The E-value and the sensitivity block are stated on this
+    contrast."""
     plan, found = plan_of(ws), {}
     for hypothesis in plan.hypotheses:
-        adjusted = hypothesis["claim_type"] == "association" and hypothesis["program"].get(
-            "covariates"
-        )
-        if hypothesis["claim_type"] != "causal" and not adjusted:
+        if hypothesis["claim_type"] == "prediction":
             continue
         slot = programs.slot_of(plan, hypothesis["program"]["experiment_id"])
         found[hypothesis["id"]] = None
@@ -270,14 +269,12 @@ def _timing_fork_disagrees(
     )
     if not found or found["verdict"] == "not_computed":
         return False
-    return not same_margin_claim(
-        found["verdict"], verdict.get("planned_verdict", verdict["verdict"])
-    )
+    return not same_margin_claim(found["verdict"], verdict["verdict"])
 
 
 def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]) -> list[str]:
-    """The note of an unconfirmed timing label that costs no point: its fork agrees with the main
-    program, or the plan holds no fork that computed."""
+    """The note of an unconfirmed timing label that bears on no claim: its fork agrees with the
+    main program, or the plan holds no fork that computed."""
     if _label_unconfirmed(plan, verdict["hypothesis_id"]) and not _timing_fork_disagrees(
         plan, verdict, forks
     ):
@@ -288,25 +285,22 @@ def _assumed(plan: Any, verdict: dict[str, Any], forks: Sequence[dict[str, Any]]
 def _weaknesses(
     plan: Any,
     verdict: dict[str, Any],
-    results: dict[str, Any],
     margin: dict[str, Any] | None,
     sesoi: float | None,
     forks: Sequence[dict[str, Any]],
 ) -> list[str]:
-    """The reasons of the grade points a main program loses beyond its flags: an interval that
-    crosses the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
+    """The limits beyond its flags that bear on a main program's claim: an interval that crosses
+    the margin, a timing label the plan leaves unconfirmed for an adjusted program when the
     timing fork reaches another verdict than the main program (without that, the label is a note,
-    see ``_assumed``), a comparison fork with the other sign, and, for a causal claim, an
-    identification that is fragile. A fork that ``adjustment_flips`` already costs is not counted
-    again."""
+    see ``_assumed``), and, for a causal claim, an identification that is fragile. A comparison
+    fork bears on the claim only through ``adjustment_flips``. A second computation that differs
+    is the computation's own state, not a limit."""
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
         found.append(imprecision_reason(margin, sesoi))
     if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
         found.append(UNCONFIRMED_LABEL_REASON)
-    if ADJUSTMENT_FLIPS not in (verdict.get("flags") or []):
-        found.append(inconsistency_reason(other_sign_forks(plan, hid, results)))
     found.append(
         identification_reason(
             verdict.get("identification"), (hypothesis_of(plan, hid) or {}).get("claim_type", "")
@@ -315,13 +309,22 @@ def _weaknesses(
     return [reason for reason in found if reason]
 
 
-def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = None) -> None:
+def judge_results(
+    ws: Workspace,
+    contrasts: dict[str, Contrast | None] | None = None,
+    dry_runs: dict[str, Any] | None = None,
+) -> None:
     """Verdicts of the main programs, the forks and the validations; flags; grades; E-values.
     ``contrasts`` holds the exposure contrast of each causal hypothesis (``exposure_contrasts``);
-    a hypothesis without one gets an E-value gap."""
+    a hypothesis without one gets an E-value gap. ``dry_runs`` are the dry runs by program: the
+    rows a main program left out for a missing value, when they differ from the complete rows,
+    become a note on its grade."""
+    dry_runs = dry_runs or {}
     plan = plan_of(ws)
     results = handoff.all_results(ws)
     verdicts = judge(plan, results)
+    if any(r.get("amendment") for r in results.values()):
+        locked_plan(plan, verdicts, results, handoff.locked_results(ws))
     gates = {v["hypothesis_id"]: v["gate"] for v in verdicts}
     adjustment = {v["hypothesis_id"]: main_adjustment(v) for v in verdicts}
     forks = [
@@ -377,9 +380,15 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         if note := adjustment_flip_note(plan, hid, results):
             verdict["flags"].append(ADJUSTMENT_FLIPS)
             verdict["adjustment_note"] = note
+        elif note := adjustment_move_note(plan, hid, results):
+            verdict["adjustment_note"] = note
+        rule = (hypothesis_of(plan, hid) or {}).get("decision_rule") or {}
+        if note := scale_disagreement(rule, results.get(verdict["experiment_id"])):
+            verdict["flags"].append(SCALES_DISAGREE)
+            verdict["scale_note"] = note
+        if line_is_poor(ws, hid):
+            verdict["flags"].append(LINE_POOR)
         raised[hid] = verdict["flags"]
-        next_step_after_flags(verdict)
-        next_step_after_failed_musts(verdict, unmet[hid])
     sensitivity = sesoi_sensitivity(plan, results, verdicts)
     for verdict in verdicts:
         if verdict["hypothesis_id"] in sensitivity:
@@ -389,10 +398,17 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
     for verdict in verdicts:
-        # after the sensitivity, which holds the verdict of the planned set against other margins
-        if withhold_for_timing(plan, verdict, forks):
-            next_step_after_flags(verdict)
-            next_step_after_failed_musts(verdict, unmet[verdict["hypothesis_id"]])
+        # one decision over the table's step, the flags, the failed requirements and the premises
+        # the claim turns on: the rule the claim assessment applies (``judge_claim``)
+        result = results.get(verdict["experiment_id"])
+        settle_next_step(
+            plan,
+            verdict,
+            forks,
+            unmet[verdict["hypothesis_id"]],
+            unproven=second_path_unproven(result),
+            differs=second_path_differs(result),
+        )
     # No verdict or flag reads the block; the grade of a causal claim reads its identification.
     for verdict in verdicts:
         result = results.get(verdict["experiment_id"]) or {}
@@ -415,14 +431,12 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
         hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
-        exploratory = (
-            verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
-        )
+        exploratory = verdict["experiment_id"] not in mains
         result = results.get(verdict["experiment_id"]) or {}
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
         weaknesses = (
-            _weaknesses(plan, verdict, results, margin, rule["sesoi"] if margin else None, forks)
+            _weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks)
             if verdict["experiment_id"] in mains
             else []
         )
@@ -433,6 +447,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         )
         grades[verdict["experiment_id"]] = grade(
             verdict["verdict"],
+            computation_state(result),
             verdict.get("flags") or [],
             True,
             exploratory,
@@ -445,12 +460,20 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
                 *assumption_notes(snapshot, hypothesis),
                 *_assumed(plan, verdict, forks),
                 *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
+                *incomplete_rows_notes(dry_runs.get(verdict["experiment_id"])),
+                *([note_of(poor)] if (poor := line_is_poor(ws, verdict["hypothesis_id"])) else []),
             ]
             if verdict["experiment_id"] in mains
             else (),
-            flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
-            if verdict.get("adjustment_note")
-            else None,
+            flag_reasons={
+                flag: verdict[key]
+                for flag, key in (
+                    (ADJUSTMENT_FLIPS, "adjustment_note"),
+                    (SCALES_DISAGREE, "scale_note"),
+                )
+                if verdict.get(key)
+            }
+            or None,
             weaknesses=weaknesses,
         )
         if margin is not None:
@@ -465,6 +488,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             result.get("outcome_sd"),
             hypothesis["claim_type"],
             (contrasts or {}).get(hypothesis["id"]),
+            hypothesis["program"].get("family"),
         )
     put(ws, "verdicts", [*verdicts, *forks, *validations])
     put(ws, "flags", raised)
@@ -472,14 +496,51 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     put(ws, "evalues", evalues)
 
 
+def locked_plan(
+    plan: Any,
+    verdicts: list[dict[str, Any]],
+    results: dict[str, dict[str, Any]],
+    locked: dict[str, dict[str, Any]],
+) -> None:
+    """Mark the verdict of each main program amended before the unseal with its amendment, and
+    add the result of the locked plan as a sensitivity analysis: its estimate and the verdict the
+    same Holm family gives it with the locked results. No flag, grade or next step reads it."""
+    amended = {
+        eid: result["amendment"]
+        for eid, result in results.items()
+        if result.get("amendment") and eid in locked
+    }
+    if not amended:
+        return
+    before = {v["experiment_id"]: v for v in judge(plan, locked)}
+    for verdict in verdicts:
+        amendment = amended.get(verdict["experiment_id"])
+        if amendment is None:
+            continue
+        verdict["amendment"] = {k: v for k, v in amendment.items() if k != "program"}
+        then = before[verdict["experiment_id"]]
+        verdict["locked_plan"] = {
+            "role": "sensitivity",
+            "experiment_id": verdict["experiment_id"],
+            "verdict": then["verdict"],
+            "p_adjusted": then["p_adjusted"],
+            "estimate": locked[verdict["experiment_id"]].get("estimate"),
+        }
+
+
 def rerun(ctx: RunContext, ws: Workspace) -> None:
-    """Compute every program that has a receipt again and compare its hash with the receipt's."""
+    """Compute every program that has a receipt again and compare its hash with the receipt's.
+    Each program starts with a ``PROGRESS`` event that gives its place and the count."""
     plan, reruns = plan_of(ws), {}
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
-    for slot in programs.slots(plan, sensitivity=True):
-        if slot.entry_id not in receipts:
-            continue
+    again = [s for s in programs.slots(plan, sensitivity=True) if s.entry_id in receipts]
+    amendments = investigation.amendments(ws)
+    total = len(again) + len(amendments)
+    for place, slot in enumerate(again, start=1):
+        programs.say_progress(
+            ctx, programs.RERUN, place, total, slot.entry_id, slot.hypothesis_id, slot.kind
+        )
         try:
             reruns[slot.entry_id] = programs.compute(ctx, ws, slot)
         except Exception as error:  # noqa: BLE001 - a program that cannot be computed again
@@ -487,14 +548,29 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
             # other program that fails now has no result now and is not equal.
             if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
                 reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
+    for place, record in enumerate(amendments, start=len(again) + 1):
+        amendment = record["amendment"]
+        program = IndexedExperiment.model_validate(amendment["program"])
+        programs.say_progress(
+            ctx,
+            programs.RERUN,
+            place,
+            total,
+            amendment["entry_id"],
+            program.hypothesis_ids[0],
+            "amendment",
+        )
+        try:
+            reruns[amendment["entry_id"]] = programs.compute_amended(ctx, ws, program, amendment)
+        except Exception:  # noqa: BLE001 - an amended program that cannot be computed again
+            continue
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 
 def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
-    unsealed, with their count and run ids. A first run is left as it is. A claim that earlier runs
-    unsealed loses one grade point (a rerun on the same rows spends no Holm level, so the grade
-    carries the cost). The label changes no verdict, flag or next step."""
+    unsealed, with their count and run ids. A first run is left as it is. The label is a fact the
+    finding states (its exposure); it changes no verdict, flag, grade or next step."""
     prior = ctx.request.inputs
     if not prior.prior_unseals:
         return
@@ -502,7 +578,6 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     unreadable = prior.earlier_runs("")
     verdicts = listing(ws, "verdicts")
-    grades = mapping(ws, "grades")
     for verdict in verdicts:
         if verdict["experiment_id"] not in mains:
             continue
@@ -518,15 +593,7 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
             label["unreadable_run_ids"] = unreadable.run_ids
         if label:
             verdict["not_fresh"] = label
-        if label.get("earlier_runs") and verdict["experiment_id"] in grades:
-            grades[verdict["experiment_id"]] = lose_not_fresh_point(
-                grades[verdict["experiment_id"]]
-            )
-            if verdict.get("certainty_cell"):
-                where = verdict["certainty_cell"].split("/", 1)[1]
-                verdict["certainty_cell"] = f"{grades[verdict['experiment_id']]['grade']}/{where}"
     put(ws, "verdicts", verdicts)
-    put(ws, "grades", grades)
 
 
 def derive(ctx: RunContext, ws: Workspace) -> None:
@@ -538,10 +605,13 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("evalues") is None:  # the last object ``judge_results`` saves
         branches.record_fallbacks(ws, handoff.all_results(ws))
         branches.record_separation_merges(ws, handoff.all_results(ws))
-        judge_results(ws, exposure_contrasts(ctx, ws))
+        describe_shape(ctx, ws)
+        judge_results(ws, exposure_contrasts(ctx, ws), mapping(ws, "dry_runs"))
     label_not_fresh(ctx, ws)
     if ws.get("replicator") is None:
         rerun(ctx, ws)
+    if ws.get(rivals.KEY) is None:
+        rivals.run_rival_tests(ctx, ws)
     screen_exposures(ctx, ws)
     describe_exposure_groups(ctx, ws)
 

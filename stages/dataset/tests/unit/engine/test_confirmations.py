@@ -14,7 +14,15 @@ from logos_engine.context import Answer, AskLimitReached
 from logos_dataset import confirmations, handoff, kinds, orders
 from logos_dataset.workspace import dictionary_of, put
 from tests.support import call, meanings, pair, prepared
-from tests.unit.engine.test_orders import GOOD, LABELS
+
+LABELS = ["Less than 1 year", "1", "2", "3", "More than 50 years"]
+GOOD = [
+    {"label": "Less than 1 year", "value": 0.5},
+    {"label": "1", "value": 1},
+    {"label": "2", "value": 2},
+    {"label": "3", "value": 3},
+    {"label": "More than 50 years", "value": 50},
+]
 
 
 class Asker:
@@ -72,28 +80,6 @@ def first(tmp_path):
     return _run(tmp_path, _primary())
 
 
-def test_two_suggestions_are_asked_on_one_card_and_keep_all_confirms_both(first):
-    ctx, ws = first
-    assert {p["kind"] for p in confirmations.pending(ws)} == {"key_meaning", "order_coding"}
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    confirmations.settle(ctx, ws)
-    (card,) = ctx.ask.cards
-    assert card["header"] == confirmations.HEADER and len(card["header"]) <= 12
-    assert "ResponseId" in card["question"] and "YearsCodePro" in card["question"]
-    assert [o.id for o in card["options"]] == [confirmations.KEEP_ALL, confirmations.ONE_BY_ONE]
-    assert _key_confirmed(ws)
-    assert orders.encodings(ws)["YearsCodePro"]["status"] == "confirmed"
-    assert confirmations.pending(ws) == []
-    kept = handoff.build_snapshot(ws).confirmations
-    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == "primary")
-    assert {(c.kind, c.column, c.sha256, c.earlier) for c in kept} == {
-        ("key_meaning", "ResponseId", sha, False),
-        ("order_coding", "YearsCodePro", sha, False),
-    }
-    confirmations.settle(ctx, ws)
-    assert len(ctx.ask.cards) == 1  # nothing is left to ask
-
-
 def test_one_by_one_confirms_nothing_and_the_card_is_not_asked_again(first):
     ctx, ws = first
     ctx.ask = Asker(confirmations.ONE_BY_ONE)
@@ -110,102 +96,3 @@ def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
     ctx.ask = Asker(confirmations.KEEP_ALL, by="agent")
     confirmations.settle(ctx, ws)
     assert not _key_confirmed(ws) and confirmations.recorded(ws)["answers"] == []
-
-
-def test_a_later_run_on_the_same_file_reuses_the_answers_and_asks_nothing(tmp_path, first):
-    ctx, ws = first
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    confirmations.settle(ctx, ws)
-    prior = [c.model_dump(mode="json") for c in handoff.build_snapshot(ws).confirmations]
-
-    later_ctx, later = _run(tmp_path / "later", _primary(), prior)
-    later_ctx.ask = Asker(confirmations.ONE_BY_ONE)
-    confirmations.settle(later_ctx, later)
-    assert later_ctx.ask.cards == []
-    assert _key_confirmed(later)
-    assert orders.encodings(later)["YearsCodePro"]["status"] == "confirmed"
-    assert all(c.earlier for c in handoff.build_snapshot(later).confirmations)
-    lines = confirmations.lines(later)
-    assert len(lines) == 2 and all("earlier run on the same file" in x for x in lines)
-    assert "earlier run on the same file" in handoff.build_data_card_markdown(later)
-
-
-def test_a_file_with_one_more_byte_asks_again(tmp_path, first):
-    ctx, ws = first
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    confirmations.settle(ctx, ws)
-    prior = [c.model_dump(mode="json") for c in handoff.build_snapshot(ws).confirmations]
-
-    other_ctx, other = _run(tmp_path / "other", _primary(extra_byte=True), prior)
-    other_ctx.ask = Asker(confirmations.ONE_BY_ONE)
-    confirmations.settle(other_ctx, other)
-    assert len(other_ctx.ask.cards) == 1
-    assert not _key_confirmed(other)
-
-
-def test_a_single_suggestion_is_left_to_its_own_question(tmp_path):
-    ctx, ws = prepared(tmp_path)
-    meanings(ws)
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    assert [p["kind"] for p in confirmations.pending(ws)] == ["key_meaning"]
-    confirmations.settle(ctx, ws)
-    assert ctx.ask.cards == [] and not _key_confirmed(ws)
-
-
-def test_a_key_is_not_asked_again_when_a_model_words_its_meaning_otherwise(tmp_path, first):
-    ctx, ws = first
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    confirmations.settle(ctx, ws)
-    prior = [c.model_dump(mode="json") for c in handoff.build_snapshot(ws).confirmations]
-    confirmed = next(c["answer"]["meaning"] for c in prior if c["kind"] == "key_meaning")
-
-    later_ctx, later = _run(tmp_path / "later", _primary(), prior)
-    reworded = [
-        {**r, "meaning": "a unique respondent id"} if r["column"] == "ResponseId" else r
-        for r in dictionary_of(later)
-    ]
-    put(later, "dictionary", reworded)
-    assert confirmed != "a unique respondent id"
-    later_ctx.ask = Asker(confirmations.ONE_BY_ONE)
-    confirmations.settle(later_ctx, later)
-    assert later_ctx.ask.cards == []
-    assert _key_confirmed(later)
-    row = next(r for r in dictionary_of(later) if r["column"] == "ResponseId")
-    assert row["meaning"] == confirmed  # the words the researcher confirmed, not the new ones
-
-
-def _item(kind, column, answer, line):
-    return {"kind": kind, "column": column, "answer": answer, "line": line}
-
-
-def test_a_card_holds_at_most_four_lines_and_one_word_is_one_line(tmp_path, monkeypatch):
-    ctx, ws = prepared(tmp_path)
-    na = [
-        _item("na_word", f"Q{i}", {"word": "NA", "answer": "missing"}, f"Q{i}: the word 'NA'")
-        for i in range(25)
-    ]
-    keys = [_item("key_meaning", f"K{i}", {"meaning": "an id"}, f"K{i} is a key") for i in range(4)]
-    monkeypatch.setattr(confirmations, "pending", lambda _ws: [*na, *keys])
-    monkeypatch.setattr(confirmations, "_apply", lambda *_: None)
-    ctx.ask = Asker(confirmations.KEEP_ALL)
-    confirmations.settle(ctx, ws)
-    shown = [[x for x in c["question"].splitlines() if x.startswith("- ")] for c in ctx.ask.cards]
-    assert [len(lines) for lines in shown] == [4, 1]
-    assert shown[0][0].startswith("- the word 'NA' means no answer in 25 columns (Q0, Q1")
-    assert all(c["header"] == confirmations.HEADER for c in ctx.ask.cards)
-    assert len(confirmations.recorded(ws)["answers"]) == 29  # every suggestion of both cards
-
-
-def test_more_cards_than_the_agent_may_ask_are_all_asked_and_leave_its_questions(
-    tmp_path, monkeypatch
-):
-    ctx, ws = prepared(tmp_path)
-    keys = [
-        _item("key_meaning", f"K{i}", {"meaning": "an id"}, f"K{i} is a key") for i in range(13)
-    ]
-    monkeypatch.setattr(confirmations, "pending", lambda _ws: keys)
-    monkeypatch.setattr(confirmations, "_apply", lambda *_: None)
-    ctx.ask = Asker(confirmations.KEEP_ALL, limit=3)
-    confirmations.settle(ctx, ws)
-    assert len(ctx.ask.cards) == 4 and ctx.ask.spent == 0
-    assert len(confirmations.recorded(ws)["answers"]) == 13

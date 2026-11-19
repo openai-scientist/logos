@@ -36,6 +36,8 @@ from logos_dataset.workspace import (
     sources_of,
 )
 
+#: The name of the derived object of the stage that records the screening (``mapping.SCREENING``).
+DERIVED = "screening"
 #: Every finding of this module has an id that starts so; a new screening replaces them all.
 PREFIX = "screen:"
 #: The workspace object of the checks that could not judge; None until a screening has answered.

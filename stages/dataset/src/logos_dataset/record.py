@@ -277,16 +277,49 @@ def source_lines(card: DataCard) -> list[str]:
     return [*lines, f"- How to cite: {cite}"]
 
 
-def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
-    """When the data was collected, who made it and whether the people consented: the
-    researcher's words, or Unknown for what they did not say."""
+#: What the researcher says of where the data came from, in the order the card prints it.
+_ORIGIN_LABELS = {
+    "created_by": "Created by",
+    "collected_when": "When it was collected",
+    "collected_where": "Where it was collected",
+    "collected_how": "How the rows were collected",
+    "consent": "Consent of the people",
+    "licence": "Licence",
+    "citation": "How to cite it",
+    "measured_how": "How the exposure and outcome columns were measured",
+    "measured_period": "Over what period they were measured",
+}
+FIELDS = tuple(_ORIGIN_LABELS)
+NOT_STATED = "not stated by the researcher"
+
+
+def _stated(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     said = provenance or {}
-    labels = (
-        ("collected_when", "When it was collected"),
-        ("created_by", "Created by"),
-        ("consent", "Consent of the people"),
-    )
-    return [f"- {label}: {said.get(key) or 'Unknown'}" for key, label in labels]
+    return {k: str(said.get(k) or NOT_STATED) for k in FIELDS}
+
+
+def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
+    """Where the data came from: the researcher's words, or "not stated by the researcher" for
+    what they did not say."""
+    return [f"- {_ORIGIN_LABELS[k]}: {text}" for k, text in _stated(provenance).items()]
+
+
+def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The origin of the data as the snapshot states it: each part the researcher said or "not
+    stated by the researcher", and one limit for the parts they left out. The limit is a statement
+    of what a methods section cannot report; it blocks nothing."""
+    parts = _stated(provenance)
+    left = [_ORIGIN_LABELS[k].lower() for k, text in parts.items() if text == NOT_STATED]
+    return {
+        "answered": bool(provenance),
+        "parts": parts,
+        "limits": [
+            "origin of the data: the researcher did not state " + "; ".join(left) + ", so a report "
+            "cannot say them"
+        ]
+        if left
+        else [],
+    }
 
 
 def attribute_words(value: str | None) -> str:

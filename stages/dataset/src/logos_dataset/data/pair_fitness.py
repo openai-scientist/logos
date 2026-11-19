@@ -23,7 +23,7 @@ which no dimension reads."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from logos_contract.handoff_dataset import (
@@ -39,6 +39,7 @@ from logos_contract.handoff_dataset import (
     PairDimension,
     PairFitness,
 )
+from logos_tables.profiling import is_merged
 
 from logos_dataset.data.split import detectable_effect
 from logos_dataset.settings import DatasetSettings
@@ -114,7 +115,8 @@ class PairFacts:
     split is drawn; ``repeated`` lists the columns that repeat a unit. ``skipped_checks`` lists the
     screening checks that could not judge some columns (``check_id``, ``columns``, ``reason``; no
     columns means the whole check, and the check_id ``screening`` with no columns means the whole
-    screening), and is None until the screening has run."""
+    screening), and is None until the screening has run. ``ordered`` holds, per column, the labels
+    lowest first in an order the researcher confirmed: such a column is counted as ordinal."""
 
     question_map: Sequence[Mapping[str, Any]]
     variables: Mapping[str, Mapping[str, Any]]
@@ -128,6 +130,7 @@ class PairFacts:
     time_columns: Sequence[str]
     analysis_unit: str | None
     skipped_checks: Sequence[Mapping[str, Any]] | None
+    ordered: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 def _skip_reaches(check_id: str, columns: set[str], read: set[str]) -> bool:
@@ -191,9 +194,11 @@ def _summary(variable: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _measure(variable: Mapping[str, Any]) -> str:
-    """The measure the dimensions count with. A model may only turn nominal text into ordered
-    levels, and until someone confirms it the levels are counted as the profile read them."""
-    return "nominal" if variable.get("measure_source") == "llm" else variable["measure"]
+    """The measure the dimensions count with. A model's ordered levels of nominal text are a
+    proposal, and until someone confirms it the levels are counted as the profile read them; a
+    model's reading of whole numbers is the measure the later stages read."""
+    proposed = variable.get("measure_source") == "llm" and variable.get("type") == "string"
+    return "nominal" if proposed else variable["measure"]
 
 
 def _two_levels(variable: Mapping[str, Any]) -> bool:
@@ -641,8 +646,37 @@ def _generalisation(outcome: str, facts: PairFacts) -> PairDimension:
     return PairDimension(status="unknown", reason=reason)
 
 
+def _read_ordered(facts: PairFacts) -> PairFacts:
+    """``facts`` with each column of ``ordered`` read as ordinal levels in the order given, with
+    the rows of each level in that order. An order that does not list exactly the levels the card
+    names, or a column that is a number, is left as profiled."""
+    variables, counts = dict(facts.variables), dict(facts.level_counts)
+    for column, labels in facts.ordered.items():
+        variable = variables.get(column)
+        if variable is None or variable["measure"] not in ("nominal", "ordinal"):
+            continue
+        rows = {
+            x["value"]: x.get("count")
+            for x in variable.get("values") or []
+            if not x.get("missing") and not is_merged(x["value"])
+        }
+        if len(set(labels)) != len(labels) or set(labels) != set(rows):
+            continue
+        by_label = {x["value"]: x for x in variable["values"]}
+        variables[column] = {
+            **variable,
+            "measure": "ordinal",
+            "measure_source": "researcher",
+            "values": [by_label[label] for label in labels]
+            + [x for x in variable["values"] if x["value"] not in rows],
+        }
+        counts[column] = [rows[label] for label in labels]
+    return replace(facts, variables=variables, level_counts=counts)
+
+
 def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]:
     """One entry per exposure and outcome pair of the question map."""
+    facts = _read_ordered(facts)
     found = []
     for exposure, outcome in pairs_of(facts.question_map):
         strength, under_floor = _strength(exposure, outcome, facts, limits)

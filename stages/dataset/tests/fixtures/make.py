@@ -1,7 +1,5 @@
 """Fixture builders: small files made in code, never committed."""
 
-import io
-import zipfile
 from pathlib import Path
 
 import pandas as pd
@@ -43,31 +41,6 @@ def so_csv_bytes(n: int = 200) -> bytes:
     return so_frame(n).to_csv(index=False).encode("utf-8")
 
 
-def codebook_csv_bytes() -> bytes:
-    """Covers half of the columns of ``so_frame``."""
-    book = pd.DataFrame(
-        {
-            "qname": ["ResponseId", "JobSat", "YearsCode", "RemoteWork"],
-            "question": [
-                "Respondent number",
-                "How satisfied are you",
-                "Years of coding",
-                "Where do you work",
-            ],
-            "sub": ["", "with your job", "", ""],
-        }
-    )
-    return book.to_csv(index=False).encode("utf-8")
-
-
-def so_zip_bytes() -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("survey/so_survey.csv", so_csv_bytes())
-        archive.writestr("survey/codebook.csv", codebook_csv_bytes())
-    return buffer.getvalue()
-
-
 def write_sav(path: Path) -> Path:
     n = 60
     frame = pd.DataFrame(
@@ -88,13 +61,4 @@ def write_sav(path: Path) -> Path:
         missing_ranges={"sat": [-99]},
         variable_measure={"age": "scale", "sat": "ordinal", "group": "nominal"},
     )
-    return path
-
-
-def write_xlsx(path: Path) -> Path:
-    with pd.ExcelWriter(path) as writer:
-        pd.DataFrame({"note": ["a", "b"]}).to_excel(writer, sheet_name="Notes", index=False)
-        pd.DataFrame({"x": range(1, 31), "y": ["u", "v"] * 15}).to_excel(
-            writer, sheet_name="Data", index=False
-        )
     return path

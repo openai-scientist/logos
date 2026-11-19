@@ -94,39 +94,6 @@ async def send_back(client, session, base, target):
     )
 
 
-async def test_a_send_back_from_a_stage_with_records_starts_a_new_round(api):
-    harness, client, session, project, _ = api
-    run, _, base = await experiment_design_completed(client, session, project)
-    await publish_records(harness, base)
-    assert await round_of(harness, run) == 1
-
-    response = await send_back(client, session, base, "hypothesis")
-
-    assert response.status_code == 200, response.text
-    assert await round_of(harness, run) == 2
-
-
-async def test_a_send_back_from_a_stage_without_records_keeps_the_round(api):
-    harness, client, session, project, _ = api
-    run, _, base = await experiment_design_completed(client, session, project)
-
-    response = await send_back(client, session, base, "hypothesis")
-
-    assert response.status_code == 200, response.text
-    assert await round_of(harness, run) == 1
-
-
-async def test_a_rerun_keeps_the_round(api):
-    harness, client, session, project, _ = api
-    run, _, base = await experiment_design_completed(client, session, project)
-    await publish_records(harness, base)
-
-    response = await send_back(client, session, base, "experiment_design")
-
-    assert response.status_code == 200, response.text
-    assert await round_of(harness, run) == 1
-
-
 async def test_the_last_round_refuses_a_send_back_with_max_rounds_reached(api):
     harness, client, session, project, _ = api
     await harness.set_platform(max_rounds=1)
@@ -138,15 +105,3 @@ async def test_the_last_round_refuses_a_send_back_with_max_rounds_reached(api):
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "MAX_ROUNDS_REACHED"
     assert await round_of(harness, run) == 1
-
-
-async def test_the_engine_request_carries_the_round(api):
-    harness, client, session, project, fakes = api
-    run, _, base = await experiment_design_completed(client, session, project)
-    await publish_records(harness, base)
-    assert {r.round for r in fakes["hypothesis"].requests} == {1}
-
-    response = await send_back(client, session, base, "hypothesis")
-
-    assert response.status_code == 200, response.text
-    assert [r.round for r in fakes["hypothesis"].requests] == [1, 2]

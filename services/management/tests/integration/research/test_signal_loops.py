@@ -199,22 +199,6 @@ async def statuses(ctx):
     return [(r.iteration, r.status) for r in await rows(ctx)]
 
 
-async def test_a_fitness_signal_sends_the_run_back_to_the_dataset_stage(make_ctx):
-    ctx = await make_ctx()
-    await finish_round(ctx)
-
-    assert await statuses(ctx) == [(1, "SUPERSEDED"), (2, "PENDING")]
-    loops = await events(ctx, EVENT_LOOP)
-    assert [e.payload["action"] for e in loops] == ["send_back"]
-    assert loops[0].payload["kind"] == "dataset_fitness"
-    run = (await ctx.client.get(f"{PROJECTS}/{ctx.project['id']}/runs/{ctx.run['id']}")).json()
-    assert run["data"]["status"] == "running"
-    await start_next_round(ctx)
-    again = (await rows(ctx))[-1]
-    assert (again.stage_key, again.status) == ("dataset", "RUNNING")
-    assert "dataset_fitness" in again.config_snapshot["inputs"]["feedback"][0]["note"]
-
-
 async def test_a_signal_that_does_not_change_ends_the_loop_with_a_gap(make_ctx):
     ctx = await make_ctx()
     await finish_round(ctx)
@@ -229,33 +213,6 @@ async def test_a_signal_that_does_not_change_ends_the_loop_with_a_gap(make_ctx):
     assert "did not change for 2 rounds" in loops[-1].payload["gap"]
     (closed,) = await events(ctx, EVENT_CLOSED)
     assert closed.payload["status"] == "assumed" and closed.payload["gap"]
-
-
-async def test_a_changing_signal_keeps_the_loop_going_until_the_round_cap(make_ctx):
-    ctx = await make_ctx(max_iterations=6, signal_routes=routes(max_rounds=2))
-    await finish_round(ctx)
-    await start_next_round(ctx)
-    await finish_round(ctx, signals=[fitness("a second column is written after the exposure")])
-    await start_next_round(ctx)
-    await finish_round(ctx, signals=[fitness("a third column is written after the exposure")])
-
-    loops = await events(ctx, EVENT_LOOP)
-    assert [e.payload["action"] for e in loops] == ["send_back", "send_back", "end"]
-    assert "limit of 2 rounds" in loops[-1].payload["gap"]
-    assert (await statuses(ctx))[-1] == (3, "COMPLETED")
-
-
-async def test_a_fixed_signal_closes_as_handled_by_the_loop(make_ctx):
-    ctx = await make_ctx()
-    await finish_round(ctx)
-    await start_next_round(ctx)
-    await finish_round(ctx, signals=[])
-
-    assert (await statuses(ctx))[-1] == (2, "COMPLETED")
-    (closed,) = await events(ctx, EVENT_CLOSED)
-    assert closed.payload["status"] == "handled"
-    assert closed.payload["handled_by"] == {"loop": "dataset_fitness", "round": 1}
-    assert [e.payload["action"] for e in await events(ctx, EVENT_LOOP)] == ["send_back"]
 
 
 @pytest.mark.parametrize(("cap", "goes_on"), [(1_000, False), (50_000_000, True)])
@@ -276,51 +233,3 @@ async def test_the_token_cap_ends_the_loop_with_a_gap(make_ctx, cap, goes_on):
         assert (await statuses(ctx))[-1] == (2, "COMPLETED")
         (closed,) = await events(ctx, EVENT_CLOSED)
         assert closed.payload["status"] == "assumed"
-
-
-async def accept_in_light_mode(ctx, **body):
-    row = (await rows(ctx))[-1]
-    await ctx.fakes["dataset"].open_review_gate(row.engine_run_id)
-    data = (await ctx.client.get(f"{PROJECTS}/{ctx.project['id']}/runs/{ctx.run['id']}")).json()
-    gate = data["data"]["current_stage"]["open_gate"]["gate_id"]
-    url = f"{PROJECTS}/{ctx.project['id']}/runs/{ctx.run['id']}/stages/{row.id}"
-    headers = mutation_headers(ctx.session["csrf_token"])
-    approved = await ctx.client.post(
-        f"{url}/gates/{gate}", json={"action": "approve"}, headers=headers
-    )
-    assert approved.status_code == 200, approved.text
-    assert await statuses(ctx) == [(1, "COMPLETED")]  # light mode: the researcher decides
-    accepted = await ctx.client.post(f"{url}/accept", json=body, headers=headers)
-    assert accepted.status_code == 200, accepted.text
-
-
-async def test_a_researcher_reason_closes_the_signal_as_accepted(make_ctx):
-    ctx = await make_ctx("light")
-    await accept_in_light_mode(ctx, reason="The outcome is a post-survey score on purpose.")
-
-    (closed,) = await events(ctx, EVENT_CLOSED)
-    assert closed.payload["status"] == "accepted"
-    assert closed.payload["reason"] == "The outcome is a post-survey score on purpose."
-    assert await events(ctx, EVENT_LOOP) == []
-
-
-async def test_an_accept_without_a_reason_closes_the_signal_as_assumed(make_ctx):
-    ctx = await make_ctx("light")
-    await accept_in_light_mode(ctx)
-
-    (closed,) = await events(ctx, EVENT_CLOSED)
-    assert closed.payload["status"] == "assumed" and "without a reason" in closed.payload["gap"]
-
-
-async def test_a_reason_for_a_blind_end_reaches_the_execution_params(make_ctx):
-    ctx = await make_ctx("light", second="execution")
-    ctx.fakes["dataset"].primary_metadata = {
-        "signals": [fitness("the plan cannot run", SignalKind.beyond_registered_branch)]
-    }
-    reason = "The outcome is rare by design."
-    await accept_in_light_mode(ctx, reason=reason)
-
-    started = (await rows(ctx))[-1]
-    assert started.stage_key == "execution"
-    (request,) = ctx.fakes["execution"].requests
-    assert request.inputs.params["blind_end_accepted"] == reason

@@ -4,12 +4,15 @@
 with the target power at the given group sizes (noncentral t, as ``independent_pooled_t`` does
 for the sample size). ``power_two_groups`` gives the power of that test at a raw effect and a
 standard deviation for the given group sizes. ``correlation_mde`` solves the smallest |r| a test of
-zero correlation detects, by the Fisher z approximation. None assesses whether the plan is valid.
+zero correlation detects, by the Fisher z approximation of ``logos_analysis.detectable``, which the
+hypothesis stage uses too. None assesses whether the plan is valid.
 """
 
 import hashlib
 import json
 import math
+
+from logos_analysis.detectable import correlation_mde
 
 from logos_experiment_design.science.models import CalculationRequest, CalculationResult
 
@@ -103,15 +106,12 @@ def _power(request: CalculationRequest, result: CalculationResult) -> None:
 
 
 def _correlation(request: CalculationRequest, result: CalculationResult) -> None:
-    from scipy.stats import norm
-
     n = request.n_total
-    tail = 2 if request.sidedness == "two_sided" else 1
-    z = float(norm.isf(request.alpha / tail) + norm.ppf(request.target_power))
-    if z <= 0:
+    mde = correlation_mde(n, request.alpha, request.target_power, request.sidedness == "two_sided")
+    if mde is None:
         result.reasons.append("target power must exceed alpha")
         return
-    result.mde = math.tanh(z / math.sqrt(n - 3))
+    result.mde = mde
     result.implementation = "fisher-z-approximation"
     result.normalized_inputs = {"n_total": float(n), "alpha": request.alpha}
     result.assumptions = [

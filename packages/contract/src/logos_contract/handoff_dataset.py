@@ -35,6 +35,7 @@ __all__ = [
     "FindingCategory",
     "FindingStatistic",
     "INTERNAL_DIMENSIONS",
+    "LEAKAGE_FLAG",
     "MEASURE_ASSUMED",
     "MIXED_UNIT",
     "NEAR_COPY",
@@ -42,6 +43,7 @@ __all__ = [
     "OUTSIDE_SCOPE",
     "PairDimension",
     "PairFitness",
+    "RARE_EVENT",
     "SCALE_OUTSIDE",
     "SCALE_SHIFT",
     "SensitivityKind",
@@ -65,12 +67,15 @@ DESCRIPTIVE: ClaimCeiling = "descriptive"
 #: The kinds of finding a later stage reads by name, each the ``check_id`` of its ``Finding``.
 FLOOR_CEILING = "floor_ceiling"
 NEAR_COPY = "near_copy"
+RARE_EVENT = "rare_event"
 SCALE_SHIFT = "scale_shift"
 UNIT_BREAK = "unit_break"
 MIXED_UNIT = "mixed_unit"
 OUTSIDE_SCOPE = "outside_scope"
 MEASURE_ASSUMED = "measure_assumed"
 SCALE_OUTSIDE = "scale_outside"
+#: The ``kind`` of a data check that says a column may leak the outcome.
+LEAKAGE_FLAG = "leakage_flag"
 #: The tiers of the timeline the dataset stage publishes, earliest first.
 TIME_TIERS = ("before", "concurrent", "after")
 #: How far each ceiling lets a claim go; a higher rank goes further.
@@ -220,18 +225,21 @@ class PairFitness(_Fact):
         return self
 
 
-ConfirmationKind = Literal["na_word", "key_meaning", "order_coding"]
+ConfirmationKind = Literal["na_word", "key_meaning", "order_coding", "column_order"]
 
 
 class Confirmation(_Fact):
     """An answer the researcher gave that only confirms a suggestion: what a word read as missing
-    means in a column, what a key column means, the numbers of ordered labels. It names the file
+    means in a column, what a key column means, the numbers of ordered labels, whether a column's
+    labels have an order and which. It names the file
     it was given on (``sha256`` of the primary source), so a later run on the same file reuses it
     and a run on another file asks again."""
 
     kind: ConfirmationKind
     column: str = Field(min_length=1)
-    #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}`` or ``{"labels"}``.
+    #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}``, ``{"labels"}`` or, for a
+    #: ``column_order``, ``{"status": "confirmed", "labels": [...]}`` (lowest first) or
+    #: ``{"status": "not_ordered"}``.
     answer: dict[str, Any] = Field(default_factory=dict)
     sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
     at: str = Field(min_length=1)  # the day it was given, ISO 8601

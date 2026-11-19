@@ -31,18 +31,24 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
+from logos_engine.harness import Budgets, HarnessSpec, to_engine_spec
 
 from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
-from logos_experiment_design.items import CONTRACT, OUTCOMES
+from logos_experiment_design.items import CONTRACT, OUTCOMES, workbench_contract
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 from logos_experiment_design.tools.aside import aside_gaps
+from logos_experiment_design.tools.challenges import challenge_fix
 from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.workbench import build
+from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.prelude import prelude_workbench
+from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
+from logos_experiment_design.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -98,7 +104,7 @@ with read_object only the objects the item at hand needs; contract_status tells 
 - Protocols: one per hypothesis with the fields of its claim type. A causal claim states the
   target trial it emulates (eligibility, treatment_strategies, assignment, time_zero, follow_up,
   outcome, causal_contrast, assumptions); an association claim states population, variables,
-  summary; a prediction claim states population, predictors, outcome, performance. A causal claim
+  summary. A causal claim
   has no exposure or covariate measured after the outcome (a confirmed order on the timeline). Write
   time_zero as the point where eligibility is met and assignment is made, before the outcome is
   counted: code only checks that it is present, and the Methodologist reads it against the time
@@ -316,7 +322,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   it keeps the rows at or below the 99th percentile of the exposure. Unlike a comparison fork it
   can raise not_robust, and you do not write it.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
-  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
+  measures planted-effect recovery, the false-positive rate (the share of fresh twins with no
+  effect whose p is below the level), power at the SESOI, bias
   (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
   errors),
   coverage and the golden output. Every hypothesis is diagnosed at alpha divided by the number
@@ -423,16 +430,34 @@ def _version() -> str:
         return "0+unknown"
 
 
+#: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
+#: wait for an answer 415 s); they are not enforced until the run's ``enforce_budgets`` is on.
+BUDGETS = Budgets(stage_s=900, call_s=120, task_s=300)
+
+
+def _gaps(ws) -> list[str]:
+    """The gaps of the stage: the hypotheses set aside, and, in a workbench run, each part of the
+    design that stays open."""
+    found = aside_gaps(ws)
+    if workbench.on(ws):
+        found += [f"{g['kind']} at {g['field']}: {g['text']}" for g in workbench.gaps_of(ws)]
+    return found
+
+
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
         repair_turns=20,
         # the answers of the releases: read by code only, so no agent reads an aggregate directly
         hidden=frozenset({"release_answers"}),
+        agent_views=AGENT_VIEWS,
+        views_only=True,
+        budgets=BUDGETS,
+        activity_types=[build.PROGRESS],
         version=_version(),
-        contract=CONTRACT,
+        contract=workbench_contract(CONTRACT),
         outcomes=OUTCOMES,
-        prelude=PRELUDE,
+        prelude=[*PRELUDE, prelude_workbench],
         tools=design_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -440,6 +465,8 @@ def harness_spec() -> HarnessSpec:
         guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,
+        system_prompt_for=lambda ws: WORKBENCH_PROMPT if workbench.on(ws) else SYSTEM_PROMPT,
+        keep_findings_as_risks=workbench.on,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
@@ -449,8 +476,11 @@ def harness_spec() -> HarnessSpec:
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},
         repair_before_ask=True,
-        gaps=aside_gaps,
-        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        gaps=_gaps,
+        # see review.py: a fix limited to the challenged records; any other blocking finding is
+        # kept as a known risk
+        fix=challenge_fix,
+        handoff_items={names.LOCK_FILE: "lock"},  # the execution stage cannot start without it
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
             (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),

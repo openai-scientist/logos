@@ -19,6 +19,7 @@ vars:
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
   DIR_logos-connectors: packages/connectors
+  DIR_logos-recompute: packages/recompute
 
 includes:
   platform:
@@ -114,10 +115,15 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.dataset_bench --out .cache/bench/dataset {{.CLI_ARGS}}
 
-  bench:agent:
-    desc: "Agentic investigation bench: tasks on the meaning of a column with answers from the public 2025 questionnaire; code arm and token estimate, no model; report in .cache/bench/agent"
+  bench:outcome:
+    desc: "Outcome bench: real runs with a model through the Platform on fresh generated tables with a known answer, scored on the science of the locked plan and of the result; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --count N, --structures 0,3,7, --execution K (the first K go through Execution), --orders none|causes|after|all, --margin-sd X, --origin-known, --code CODE; report in .cache/bench/outcome/report.md"
     cmds:
-      - uv run --package logos-eval python -m logos_eval.agent_investigation --out .cache/bench/agent {{.CLI_ARGS}}
+      - uv run --package logos-eval python -m logos_eval.outcome_bench run --out .cache/bench/outcome {{.CLI_ARGS}}
+
+  bench:review:
+    desc: "Review bench: the hypothesis stage's own screening, with the real models, on SYNERGY's labelled systematic reviews (downloaded into .cache/bench/review); scores recall, precision, work saved and the agreement of repeated screenings; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --reviews N, --pool K, --depth brief|systematic, --repeat R, --seed S, --keys A,B, --out DIR; report in DIR/report.md (default .cache/bench/review/report)"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.review_bench run {{.CLI_ARGS}}
 
   bench:latency:
     desc: "Time and memory of the dataset stage's table computations over a grid of sizes, no model; run it alone, with no test suite at the same time, at most 2 workers; report in .cache/bench/latency/latency.json; prints the groups over their target"
@@ -127,11 +133,6 @@ tasks:
       OMP_NUM_THREADS: "1"
     cmds:
       - uv run --package logos-eval python -m logos_eval.latency --out .cache/bench/latency {{.CLI_ARGS}}
-
-  bench:utility:
-    desc: "Utility bench: do the findings of the dataset stage improve hypotheses, designs and conclusions on cases with a known answer; code arms, no model; fails when a bar of the locked protocol is not met; report in .cache/bench/utility"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.utility_bench --out .cache/bench/utility {{.CLI_ARGS}}
 
   restore:drill:
     desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"

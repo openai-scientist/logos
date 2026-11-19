@@ -10,13 +10,26 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import OTHER_OPTION, RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import answer_findings, releases
+from logos_experiment_design import answer_findings, ledger, releases
 from logos_experiment_design.families import BOUNDS, measure_words, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
-from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
+from logos_experiment_design.tools.common import (
+    ask_researcher,
+    first,
+    refuse,
+    unknown_hypothesis,
+)
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     LABELS,
@@ -347,6 +360,10 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         return "literature: a value the assistant took from the card; code did not compute it"
     if kind == "instrument":
         return "instrument: the scale of the outcome gives it its meaning"
+    if kind == "not_stated" or rule.get("sesoi") is None:
+        return "nobody stated one, so the result says a direction only"
+    if carried := (mapping(ws, "sesoi_statements").get(hid) or {}).get("carried"):
+        return f"researcher: your answer {carried}, used again without asking"
     return "researcher: the value you stated"
 
 
@@ -529,6 +546,7 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
     if revisions := _revisions(ws, hid, sesoi):
         rule["sesoi_revisions"] = revisions
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule})
+    ledger.sync(ws, hid)
     result: dict[str, Any] = {"ok": True, "hypothesis_id": hid}
     if kind == "convention":
         result["sesoi"] = sesoi
@@ -762,18 +780,27 @@ def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answe
     counted against the limit of the step: a wider set asks once per hypothesis. The first value
     proposed is kept to compare with the value the researcher finally states."""
     answer_findings.note_first_margin(ws, hid, sesoi)
-    options = [
-        AskOption(id=ACCEPT, label="I have no value in mind: use the one the agent proposes"),
-        AskOption(id=DECLINE, label="I have a value, but I cannot give it as one number"),
-    ]
-    return ctx.ask(
-        margin_question(ctx, ws, hid),
-        options,
-        DECLINE,
-        "The SESOI decides every verdict of the hypothesis and only you can judge it.",
-        counted=False,
+    ask = Ask(
+        header="Margin",
+        text=margin_question(ctx, ws, hid),
+        options=(
+            AskOption(
+                id=ACCEPT,
+                label="I have no value in mind: use the one the agent proposes",
+                description="The proposed value is kept and the plan says you accepted it.",
+            ),
+            AskOption(
+                id=DECLINE,
+                label="I have a value, but I cannot give it as one number",
+                description="The proposal is not kept; say your value in words and the agent "
+                "proposes it.",
+            ),
+        ),
+        recommended=DECLINE,
+        why="The SESOI decides every verdict of the hypothesis and only you can judge it.",
         sealed=True,
     )
+    return ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
 
 
 def _typed_margin(answer: Answer) -> float | None:
@@ -791,16 +818,15 @@ def _typed_margin(answer: Answer) -> float | None:
 def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str | None:
     """Record what the researcher's answer to the margin question says about the proposal
     ``sesoi``. Returns the reason the proposal is not kept, or None when it is: a yes, or a typed
-    number within ``margin_tolerance`` of it. A typed number beyond the tolerance is recorded as
-    the researcher's statement, with one finding, and the proposal is not kept. Any other answer
-    is a no."""
+    number equal to it. Any other typed number is the researcher's statement, recorded as they
+    typed it, and the proposal is not kept. Any other answer is a no."""
     if answer.option_id == ACCEPT:
         _record_statement(ws, hid, sesoi, answer)
         return None
     typed = _typed_margin(answer)
     if typed is None:
         return f"did not accept {sesoi}"
-    if answer_findings.within(ws, sesoi, typed):
+    if typed == sesoi:
         _record_statement(ws, hid, sesoi, answer)
         return None
     _record_statement(ws, hid, typed, answer)
@@ -842,7 +868,10 @@ def _confirm_convention(ctx: RunContext, ws: Workspace, hid: str, value: float) 
     if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == value:
         return None
     declined = (mapping(ws, "sesoi_declines").get(hid) or {}).get("sesoi") == value
-    answer = None if declined else _ask_margin(ctx, ws, hid, value)
+    try:
+        answer = None if declined else _ask_margin(ctx, ws, hid, value)
+    except QuestionRefused as exc:
+        return f"{hid}: {exc}"
     if answer is not None and answer.by != "researcher":
         return None
     if answer is not None:
@@ -876,7 +905,10 @@ def _confirm_margin(
     plan states that nobody confirmed the value."""
     if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == sesoi:
         return None
-    answer = _ask_margin(ctx, ws, hid, sesoi)
+    try:
+        answer = _ask_margin(ctx, ws, hid, sesoi)
+    except QuestionRefused as exc:
+        return f"{hid}: {exc}"
     if answer.by != "researcher":
         if kind == "instrument":
             return None

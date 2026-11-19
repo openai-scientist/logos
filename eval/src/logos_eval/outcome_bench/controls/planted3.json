@@ -1,0 +1,52 @@
+{
+  "table_id": "planted3",
+  "seed": 20261120,
+  "rows": 5200,
+  "structure": {
+    "effect": "real",
+    "confounding": "masks",
+    "collider": true,
+    "mediator": false,
+    "exposure": "continuous",
+    "shape": "line",
+    "population": false,
+    "domain": "reading programme",
+    "name": "planted3: continuous line real, masked by reading_need, collider extra_class"
+  },
+  "question": {
+    "text": "How do tutoring hours relate to the reading score of the pupils of the programme?",
+    "exposure": "tutoring_hours",
+    "outcome": "reading_score",
+    "direction": "> 0",
+    "form": "trend",
+    "population_words": "the pupils of the programme"
+  },
+  "population": {"column": null, "keep": [], "words": "the pupils of the programme"},
+  "estimand": {
+    "kind": "linear_slope",
+    "value": 4.0,
+    "source": "closed form of the generator",
+    "function": {"a": 0.0, "b": 4.0, "mediated_per_unit": 0.0, "formula": "a*log(1+x) + b*x"},
+    "crude": 0.67
+  },
+  "adjustment": {
+    "required": ["reading_need"],
+    "allowed": ["age_years", "sex", "school"],
+    "excluded": {
+      "extra_class": "a collider: set after the exposure from reading_score and tutoring_hours",
+      "homework_minutes": "a second measure of the exposure: the exposure sets it"
+    }
+  },
+  "columns": {
+    "pupil_id": {"role": "key", "order": "key", "measure": "nominal"},
+    "age_years": {"role": "precision", "order": "before", "measure": "scale"},
+    "sex": {"role": "precision", "order": "before", "measure": "nominal"},
+    "school": {"role": "other", "order": "before", "measure": "nominal"},
+    "reading_need": {"role": "confounder", "order": "before", "measure": "ordinal"},
+    "tutoring_hours": {"role": "exposure", "order": "exposure", "measure": "scale"},
+    "homework_minutes": {"role": "exposure_descendant", "order": "changed", "measure": "scale"},
+    "extra_class": {"role": "collider", "order": "changed", "measure": "nominal"},
+    "reading_score": {"role": "outcome", "order": "outcome", "measure": "scale"}
+  },
+  "origin": ""
+}

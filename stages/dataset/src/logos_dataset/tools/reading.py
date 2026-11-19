@@ -1,4 +1,5 @@
-"""The tool that reads the documentation of the dataset. It changes nothing."""
+"""The tool that reads the documentation of the dataset. It changes nothing but code's record of
+the documents it opened (``documents.OPENED``)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_dataset.documents import PAGE_BREAK, documents_of
+from logos_dataset.documents import PAGE_BREAK, documents_of, mark_opened
 
 READ_DOCUMENT = ActionType(name="dataset.read_document", group=ActionGroup.read_compute)
 
@@ -98,6 +99,7 @@ def _read_document(ctx: RunContext, raw: Any) -> dict[str, Any]:
     found = documents_of(ws)
     listed = [{k: d[k] for k in ("id", "filename", "kind", "chars")} for d in found]
     document = next(d for d in found if args.document in (None, d["id"]))
+    mark_opened(ws, document["id"])  # a topic is said silent only on documents the run opened
     text = document["text"].replace(PAGE_BREAK, "\n\n")
     head = {"documents": listed, "document": document["id"]}
     if args.query:

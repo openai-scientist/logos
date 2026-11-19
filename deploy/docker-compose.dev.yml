@@ -63,11 +63,14 @@ services:
       PIPELINES: >-
         {"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}],
          "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}],
+         "research":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}],
+         "manuscript":[{"stage_key":"writing","engine":"writing"}],
          "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}]}
       # A writing run asked for without an experiment's results takes the sample ones (dev only).
       WRITING_SAMPLE_INPUT: "true"
-      PI_SERVICE: >-
-        {"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}
+      # The PI is off until its value is measured. To turn it on, set PI_SERVICE to
+      # {"base_url":"http://oversight:8003","service_key":"<OVERSIGHT_SERVICE_KEY>","timeout_seconds":30}
+      PI_SERVICE: ${PI_SERVICE:-null}
     depends_on:
       db:
         condition: service_healthy

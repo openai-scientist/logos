@@ -24,9 +24,22 @@ from logos_dataset.card import listed_levels, rare_levels
 from logos_dataset.workspace import limits_of, put, question_columns
 
 ENCODINGS = "order_encodings"
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_BELOW = re.compile(r"\b(?:less than|fewer than|under|below|younger than|up to)\b", re.IGNORECASE)
-_ABOVE = re.compile(r"\b(?:more than|over|above|older than|or more)\b|\+", re.IGNORECASE)
+#: A number of a label, with the thousand or million letter some labels write after it (50K).
+_NUMBER = re.compile(r"(\d+(?:\.\d+)?)([kKmM]\b)?")
+_SCALE = {"k": 1e3, "m": 1e6}
+_BELOW = re.compile(
+    r"\b(?:less than|fewer than|under|below|younger than|up to)\b|<=?|≤", re.IGNORECASE
+)
+_ABOVE = re.compile(r"\b(?:more than|over|above|older than|or more)\b|\+|>=?|≥", re.IGNORECASE)
+
+
+def _readings(label: str) -> list[list[float]]:
+    """The numbers of ``label`` as written, and with each thousand or million letter applied when
+    the label has one: a value may follow either reading."""
+    found = _NUMBER.findall(label)
+    plain = [float(n) for n, _ in found]
+    scaled = [float(n) * _SCALE.get(unit.lower(), 1.0) for n, unit in found]
+    return [plain] if scaled == plain else [plain, scaled]
 
 
 @dataclass
@@ -111,14 +124,19 @@ def _rising(call: Call) -> str | None:
 
 def agrees(label: str, value: float) -> bool:
     """Whether ``value`` agrees with the numbers ``label`` holds."""
-    found = [float(n) for n in _NUMBER.findall(label)]
-    if not found:
+    if not _NUMBER.search(label):
         return True
-    if _BELOW.search(label):
-        return value <= min(found)
-    if _ABOVE.search(label):
-        return value >= max(found)
-    return min(found) <= value <= max(found)
+    below, above = _BELOW.search(label), _ABOVE.search(label)
+    for found in _readings(label):
+        if below:
+            held = value <= min(found)
+        elif above:
+            held = value >= max(found)
+        else:
+            held = min(found) <= value <= max(found)
+        if held:
+            return True
+    return False
 
 
 def bound(label: str) -> str | None:

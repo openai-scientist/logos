@@ -6,9 +6,10 @@ Cochrane rapid-review guidance asks for dual screening when a search yields a fe
 records); in a larger review it decides every fifth record, and every other record of the call
 when kappa is below the target of the settings. When the two disagree a third screener settles it.
 Code computes Cohen's kappa over the pairs and publishes it with the target and the 2x2 counts, so
-the reader sees how far the screeners agreed. A record with no abstract is looked up by DOI in the
-other sources; one still without an abstract is read on its title alone, is never included, and is
-kept as not read in full.
+the reader sees how far the screeners agreed. A brief (``review_depth``) has the first screener
+alone, so it measures no agreement and its published method says so. A record with no abstract is
+looked up by DOI in the other sources; one still without an abstract is read on its title alone,
+is never included, and is kept as not read in full.
 
 Code picks the records a search round screens: at most ``max_screened_per_round``, taken in turn
 from the queries, each in its sources' rank order, so every exposure x outcome pair gets its top
@@ -41,6 +42,7 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
+from logos_hypothesis.names import ENGINE_KEY
 
 from .models import (
     ExclusionReason,
@@ -52,16 +54,28 @@ from .models import (
     Screening,
     ScreeningDecision,
 )
+from .search import beating as _beating
 from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
+#: The activity event of the screening's progress: one each time a batch of records is stored, and
+#: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
+SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
 
-#: The reasons a screener may give. Code alone excludes a retracted record.
-REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
+
+#: The reasons a screener may give. Code alone excludes a retracted record, and code alone gives
+#: ``no_abstract``: to a record read on its title alone whose title fits.
+REASONS = [
+    reason.value
+    for reason in ExclusionReason
+    if reason not in (ExclusionReason.retracted, ExclusionReason.no_abstract)
+]
 
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
-    "(true or false), score (0 to 1, your confidence in your own decision) and reason. When "
+    "(true or false), score (0 to 1, your confidence in your own decision) and reason. Apply "
+    "every criterion as written, the study design included: a design that the inclusion criteria "
+    "do not name does not meet them, and is excluded as wrong_design. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
     "record whose abstract is empty is judged from its title alone: answer include true only when "
@@ -400,7 +414,17 @@ async def _screen(
     blank = [r for r in live if not r.abstract.strip() and r.doi]
     found: dict[str, str] = {}
     if blank:
-        report = await literature(ctx).lookup([r.doi for r in blank])
+
+        def looking_up() -> None:
+            ctx.emit(
+                SCREEN_PROGRESS,
+                {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
+                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
+            )
+
+        looking_up()
+        lookup = literature(ctx).lookup([r.doi for r in blank])
+        report = await _beating(ctx, lookup, looking_up)
         found = _abstracts_by_doi(blank, report.papers)
     if found:
         todo = [
@@ -422,11 +446,17 @@ async def _screen(
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
     share = ctx.settings.search_budget_share
+    single = ctx.settings.review_depth == "brief"
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
+    ws.put("screening_screeners", 1 if single else 2, Actor.code)
     # A small review has every record screened twice; a large one every fifth, picked by position,
-    # so the share is exact and no hash decides it.
-    checked = {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
+    # so the share is exact and no hash decides it. A brief has one screener.
+    checked = (
+        set()
+        if single
+        else {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
+    )
     redone = {r.record_id for r in todo}
     position = {r.record_id: n for n, r in enumerate(todo)}
     kept = [s for s in screened if s.record_id not in redone]
@@ -490,7 +520,7 @@ async def _screen(
             return got
         for d in got:
             decisions[d.record_id] = [d]
-        if stem != "screen-first":
+        if stem != "screen-first" or single:
             return None
         failure = await second_screen(
             [r for r in batch if r.record_id in checked], f"screen-second-{n}"
@@ -541,20 +571,38 @@ async def _screen(
     gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
     failures: list[str] = []
     over_budget = False
+    running = 0
+
+    def progress() -> None:
+        ctx.emit(
+            SCREEN_PROGRESS,
+            {"done": len(added), "total": len(todo), "running": running},
+            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+        )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
-        nonlocal over_budget
+        nonlocal over_budget, running
         async with gate:
             if failures or over_budget:
                 return
             if over_search_budget(ctx, share):
                 over_budget = True
                 return
-            failure = await screen_batch(stem, n, batch)
+            running += 1
+            try:
+                failure = await screen_batch(stem, n, batch)
+            finally:
+                running -= 1
             if failure:
                 failures.append(failure)
                 return
             store(batch)
+            progress()
+
+    def beat() -> None:
+        # one batch is two or three screeners in a row
+        if running:
+            progress()
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))
@@ -562,7 +610,7 @@ async def _screen(
         for n, batch in enumerate(_batches(group, size), start=1)
     ]
     try:
-        await asyncio.gather(*jobs)
+        await _beating(ctx, asyncio.gather(*jobs), beat)
     except BaseException:
         for job in jobs:
             job.cancel()
@@ -588,7 +636,7 @@ async def _screen(
         "third_screener": sum(1 for s in added if len(s.decisions) == 3),
         "kappa": kappa,
         "kappa_target": target,
-        "dual_screened_all": escalated or len(records) <= limit,
+        "dual_screened_all": not single and (escalated or len(records) <= limit),
         "not_screened_beyond_round_cap": sum(
             1 for r in left.values() if r is NotScreenedReason.round_cap
         ),
@@ -671,7 +719,9 @@ def check_screening(ws: Workspace) -> CheckResult:
     read = [s for s in screenings if not s.title_only and s.reason is not ExclusionReason.retracted]
     single = [s.record_id for s in read if len(s.decisions) < 2]
     limit = ws.get("screening_dual_limit") or 0
-    if len(records) <= limit:
+    if ws.get("screening_screeners") == 1:
+        pass  # a brief: one screener decides each record, and the published method says so
+    elif len(records) <= limit:
         if single:
             return CheckResult(
                 False,
@@ -722,9 +772,17 @@ def agreement_restrictions(ws: Workspace) -> list[str]:
     unread = [s.record_id for s in screenings if s.title_only]
     if unread:
         titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+        kept = [
+            s.record_id
+            for s in screenings
+            if s.title_only and s.reason is ExclusionReason.no_abstract
+        ]
         lines.append(
             f"No source gave an abstract for {len(unread)} records, so they were read on their "
-            "title alone, none was included and none counts toward the screened records: "
+            f"title alone and none was included: {len(kept)} of them have a title that fits the "
+            "criteria and are kept as not read in full (reason no_abstract), the other "
+            f"{len(unread) - len(kept)} were excluded on their title for another reason. None "
+            "counts toward the records read with an abstract: "
             + "; ".join(titles.get(i, i) for i in unread)
             + "."
         )

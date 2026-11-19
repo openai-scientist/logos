@@ -42,7 +42,6 @@ class GapType(StrEnum):
     conflicting = "conflicting"
     only_cross_sectional = "only_cross_sectional"
     not_in_this_population = "not_in_this_population"
-    abstract_only = "abstract_only"
     high_risk_of_bias = "high_risk_of_bias"
     #: Set by code: the cell has cards but no effect number, or only a dichotomised one.
     magnitude_shape = "magnitude_shape"
@@ -76,6 +75,9 @@ RISK_OF_BIAS_LABEL = (
 )
 
 Direction = Literal["positive", "negative", "null", "mixed"]
+#: A comparison of groups or conditions, a relation along a measure, or a level with no relation.
+EffectKind = Literal["contrast", "association", "descriptive"]
+OutcomeGood = Literal["up", "down", "neither"]
 Screener = Literal["first", "second", "third", "user"]
 
 
@@ -154,6 +156,17 @@ class Record(_Record):
     #: Whether a source reports the work as retracted; code excludes such a record.
     is_retracted: bool = False
     found_in_round: int = Field(ge=1)
+    #: What the source's own record says about the work, kept so a reference can be written from
+    #: it. A field the source did not give stays empty, and an empty one is left out so a record
+    #: stored before these fields existed reads the same.
+    authors: list[str] = Field(default_factory=list, exclude_if=lambda names: not names)
+    venue: str = Field("", exclude_if=lambda text: not text)
+    volume: str = Field("", exclude_if=lambda text: not text)
+    issue: str = Field("", exclude_if=lambda text: not text)
+    pages: str = Field("", exclude_if=lambda text: not text)
+    #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
+    type: str = Field("", exclude_if=lambda text: not text)
+    url: str = Field("", exclude_if=lambda text: not text)
 
 
 #: What the capture-recapture estimate assumes, printed with every estimate.
@@ -216,6 +229,22 @@ class RoundCoverage(Coverage):
     cells: list[CellCoverage] = Field(default_factory=list)
 
 
+class ReviewMethod(_Record):
+    """How deep the review went: the setting, the screeners per record, the rounds, the sources
+    and, in plain sentences, what it did not do."""
+
+    depth: Literal["brief", "systematic"]
+    #: Screeners who decide a record with an abstract: one in a brief; two in a systematic review
+    #: (on every record or a share of them, as ``screening_dual_limit`` sets).
+    screeners: int = Field(ge=1)
+    rounds_allowed: int = Field(ge=1)
+    rounds_run: int = Field(ge=0)
+    sources_asked: list[str] = Field(default_factory=list)
+    #: Each source that failed for at least one query, with its last error.
+    sources_failed: dict[str, str] = Field(default_factory=dict)
+    not_done: list[str] = Field(default_factory=list)
+
+
 class Prisma(_Record):
     """The PRISMA 2020 flow; ``check_prisma`` proves the counts add up."""
 
@@ -232,11 +261,20 @@ class Prisma(_Record):
     #: screened plus the not screened ones.
     not_screened: int = Field(0, ge=0)
     not_screened_by_reason: dict[NotScreenedReason, int] = Field(default_factory=dict)
+    #: Of the screened records, those that no source gave an abstract for, judged on the title
+    #: alone; left out when zero. Such a record is never included. One whose title fits the
+    #: criteria is excluded with the reason ``no_abstract`` (kept, not read in full), so
+    #: ``excluded_by_reason["no_abstract"]`` is a part of this count, not a second count of it;
+    #: the rest were excluded on their title for another reason.
+    title_only: int = Field(0, ge=0, exclude_if=lambda count: not count)
     #: The coverage of the search after each round; left out when empty, so a flow stored
     #: before the field existed reads the same.
     coverage: list[RoundCoverage] = Field(
         default_factory=list, exclude_if=lambda rounds: not rounds
     )
+    #: How the review was run and what it did not do; set in the published base, left out in the
+    #: workspace.
+    method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)
 
 
 # -- screening ------------------------------------------------------------------------------------
@@ -294,8 +332,43 @@ class Effect(_Record):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    #: What happens to the outcome as the study measured it when the exposure rises or is present.
     direction: Direction
     quote: str  # every number above appears in it
+    #: The study's own words for the exposure and the outcome of this result, from the abstract.
+    #: Empty on an effect stored before the fields existed, and left out then.
+    exposure_text: str = Field("", exclude_if=lambda text: not text)
+    outcome_text: str = Field("", exclude_if=lambda text: not text)
+    kind: EffectKind | None = Field(None, exclude_if=lambda kind: kind is None)
+    #: The column of the exposure concept that measures ``exposure_text``; None when none does.
+    exposure_column: str | None = Field(None, exclude_if=lambda column: column is None)
+    #: Which way of ``outcome_text`` is good for those studied.
+    outcome_good: OutcomeGood | None = Field(None, exclude_if=lambda good: good is None)
+    #: The unit or scale of ``value`` as the abstract words it ("mm Hg", "per standard
+    #: deviation"); None when the abstract states none. Copied from the abstract.
+    unit: str | None = Field(None, exclude_if=lambda text: text is None)
+    #: The group this result is about when it is a part of the study's population ("girls",
+    #: "adults over 60"), copied from the abstract; None when it is the whole study.
+    result_population: str | None = Field(None, exclude_if=lambda text: text is None)
+    #: Whether ``value`` is on the same scale as the table's column of the exposure and the
+    #: column of the outcome, as the agent judged it from the units the task lists; None when
+    #: there is no value or the units give no ground. Nothing is converted or pooled.
+    same_scale_as_table: bool | None = Field(None, exclude_if=lambda flag: flag is None)
+
+
+_OPPOSITE: dict[str, Direction] = {"positive": "negative", "negative": "positive"}
+
+
+def direction_std(effect: Effect) -> Direction | None:
+    """The direction of an effect read on the good side of its outcome, so that fewer deaths and
+    better recovery count the same way: positive means the exposure goes with a better outcome.
+    A descriptive result relates nothing, so it has none. Without a good side the direction stays
+    as the study measured it."""
+    if effect.kind == "descriptive":
+        return None
+    if effect.outcome_good == "down":
+        return _OPPOSITE.get(effect.direction, effect.direction)
+    return effect.direction
 
 
 class Card(_Record):
@@ -341,17 +414,58 @@ class QuoteSupport(_Record):
     gap: str = ""
 
 
+class EffectConcept(_Record):
+    """Whether one effect measures the concepts its card files it under."""
+
+    #: The position of the effect in the card, counted from 1.
+    effect: int = Field(ge=1)
+    verdict: Literal["same", "narrower", "different"]
+    reason: str
+
+
+class ConceptMatch(_Record):
+    """The concept check of one card. A check that did not run says why in ``gap``; its effects
+    stay placed."""
+
+    card_id: str
+    checked: bool
+    effects: list[EffectConcept] = Field(default_factory=list)
+    gap: str = ""
+
+
 # -- evidence map ---------------------------------------------------------------------------------
 
 
+class ColumnPair(_Record):
+    """One exposure column x outcome column of a cell: the unit of a gap. The outcome column is
+    only that of the concept, since an effect names its exposure column alone."""
+
+    exposure_column: str
+    outcome_column: str
+    card_ids: list[str] = Field(default_factory=list)
+    study_count: int = Field(0, ge=0)
+    directions: dict[str, int] = Field(default_factory=dict)
+    gaps: list[GapType] = Field(default_factory=list)
+
+
 class MapCell(_Record):
-    """One exposure x outcome cell, built by code from the cards, appraisals and protocol."""
+    """One exposure x outcome cell, built by code from the cards, appraisals and protocol. A cell
+    is what the search covers; a gap is one of its ``pairs``."""
 
     exposure: str
     outcome: str
     card_ids: list[str] = Field(default_factory=list)
     study_count: int = Field(ge=0)
+    #: The cards by direction on the good side of the outcome; a card with only descriptive results
+    #: is not counted.
     directions: dict[str, int] = Field(default_factory=dict)
+    #: True when more of the cell's effects call a fall of the outcome good than a rise; left out
+    #: when false.
+    falling_is_good: bool = Field(False, exclude_if=lambda falling: not falling)
+    #: True when the good side proposed for the outcome column differs from the one the cell's
+    #: cards call good. The cell is then not flipped; the researcher is told the direction is
+    #: unclear. Left out when false.
+    direction_unclear: bool = Field(False, exclude_if=lambda unclear: not unclear)
     strongest_design: Design | None = None
     #: Cards of the cell by risk-of-bias level, from the rapid appraisal.
     risk_of_bias: dict[str, int] = Field(default_factory=dict)
@@ -366,15 +480,32 @@ class MapCell(_Record):
     #: True when one of those pages was full, so the search saw only part of the literature; None
     #: when no search log was given.
     search_capped: bool | None = None
+    #: Records those pages returned that have no screening (left out by the round cap or the token
+    #: budget); None when the log or the build holds no record ids.
+    unscreened: int | None = None
     gaps: list[GapType] = Field(default_factory=list)
-    #: A floor the cell's evidence cannot rise above, set by code from the strongest design and the
-    #: downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a
+    #: A ceiling the cell's evidence cannot rise above, set by code from the strongest design and
+    #: the downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a
     #: GRADE rating: nothing here is judged from a full text.
     certainty: Literal["high", "moderate", "low", "very_low"] | None = None
     certainty_reasons: list[str] = Field(default_factory=list)
+    #: The column pairs of the cell; left out when the concepts list no columns.
+    pairs: list[ColumnPair] = Field(default_factory=list, exclude_if=lambda pairs: not pairs)
+
+
+#: What the direction counts of the map and its cells mean, printed with every map.
+DIRECTION_BASIS = (
+    "Each count is a number of cards. A card is read on the good side of its outcome: positive "
+    "means the outcome moves to its good side when the exposure rises or is present, negative "
+    "that it moves to its bad side, null no change, mixed that the card's effects disagree. "
+    "Where a fall of the outcome is good (falling_is_good), a fall of the outcome counts "
+    "positive; the direction of the effect as the study measured it is on the card."
+)
 
 
 class EvidenceMap(_Record):
+    #: How to read every ``directions`` count of the cells.
+    direction_basis: str = DIRECTION_BASIS
     cells: list[MapCell]
     #: What ``risk_of_bias`` in the cells is: a quick judgment from the abstract, not a tool.
     risk_of_bias_label: str = RISK_OF_BIAS_LABEL

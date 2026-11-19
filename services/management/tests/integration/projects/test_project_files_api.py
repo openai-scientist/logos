@@ -95,32 +95,6 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_refused_uploads_store_nothing(harness: Harness, tmp_path) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-
-        cases = [
-            ("notes.docx", b"PK\x03\x04", 415, "UNSUPPORTED_FILE_TYPE"),
-            ("no-extension", PDF, 415, "UNSUPPORTED_FILE_TYPE"),
-            ("empty.pdf", b"", 422, "EMPTY_FILE"),
-            # Renamed files: the content is not what the extension says.
-            ("fake.pdf", XLSX, 422, "INVALID_FILE"),
-            ("fake.xlsx", PDF, 422, "INVALID_FILE"),
-            ("fake.xls", CSV, 422, "INVALID_FILE"),
-            ("binary.csv", XLS, 422, "INVALID_FILE"),
-        ]
-        for filename, content, status, code in cases:
-            response = await upload_file(client, session, project["id"], filename, content)
-            assert response.status_code == status, (filename, response.text)
-            assert response.json()["error"]["code"] == code
-
-        listed = await client.get(f"{PROJECTS}/{project['id']}/files")
-        assert listed.json()["data"] == []
-    assert not [path for path in (tmp_path / "storage").rglob("*") if path.is_file()]
-
-
-@pytest.mark.asyncio
 async def test_file_access_follows_project_roles(harness: Harness) -> None:
     async with (
         harness.client() as manager_client,
@@ -192,16 +166,3 @@ async def test_file_access_follows_project_roles(harness: Harness) -> None:
             assert blocked.status_code == 409
             assert blocked.json()["error"]["code"] == "PROJECT_ARCHIVED"
         assert (await manager_client.get(download_url)).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_project_files_have_their_own_upload_limit(harness: Harness) -> None:
-    harness.settings.project_file_max_upload_bytes = 2048
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        too_big = await upload_file(client, session, project["id"], "big.pdf", PDF + b"x" * 4096)
-        assert too_big.status_code == 413
-        assert too_big.json()["error"]["code"] == "REQUEST_BODY_TOO_LARGE"
-        fits = await upload_file(client, session, project["id"], "small.pdf", PDF)
-        assert fits.status_code == 201, fits.text

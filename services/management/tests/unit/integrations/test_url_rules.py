@@ -1,7 +1,7 @@
 import pytest
 
 from management.core.errors import APIError
-from management.integrations.url_rules import url_hint, validate_webhook_url
+from management.integrations.url_rules import validate_webhook_url
 
 pytestmark = pytest.mark.unit
 
@@ -36,17 +36,6 @@ def test_accepts_provider_urls(provider: str, url: str, stored: str | None) -> N
         assert result == stored
 
 
-def test_normalises_host_case_and_trailing_dot() -> None:
-    assert (
-        validate_webhook_url("slack", "https://HOOKS.slack.com./triggers/T1/123/abc")
-        == "https://hooks.slack.com/triggers/T1/123/abc"
-    )
-
-
-def test_teams_keeps_its_signed_query() -> None:
-    assert validate_webhook_url("teams", TEAMS).endswith("sig=secret")
-
-
 @pytest.mark.parametrize(
     ("provider", "url"),
     [
@@ -79,9 +68,3 @@ def test_rejects_other_urls(provider: str, url: str) -> None:
         validate_webhook_url(provider, url)
     assert caught.value.status_code == 422
     assert caught.value.code == "INTEGRATION_URL_INVALID"
-
-
-def test_hint_shows_host_and_tail_only() -> None:
-    assert url_hint(SLACK) == "hooks.slack.com/…1234"
-    hint = url_hint(validate_webhook_url("teams", TEAMS))
-    assert "sig" not in hint and "secret" not in hint

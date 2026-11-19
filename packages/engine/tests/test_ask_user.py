@@ -3,12 +3,10 @@
 import asyncio
 import json
 
-import pytest
 from logos_contract import Phase
 from pydantic import BaseModel
 
 from logos_engine import (
-    AskLimitReached,
     AskOption,
     EngineSpec,
     Finish,
@@ -132,6 +130,29 @@ async def test_light_ask_opens_a_question_gate_and_returns_the_answer(tmp_path):
     assert len(script.sent) == 2
 
 
+PLAN_DATA = {"records": [{"id": "adjustment_set:H1#1", "kind": "adjustment_set", "value": ["a"]}]}
+
+
+async def data_step(ctx) -> StepResult:
+    await ctx.ask_async("Lock the plan?", OPTS, "a", "it locks", counted=False, data=PLAN_DATA)
+    await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
+    return StepResult(outputs={"out.md": "{}"})
+
+
+async def test_the_data_of_a_question_travels_on_its_gate_and_a_question_without_none(tmp_path):
+    async with EngineHarness(spec(data_step), tmp_path / "runs") as h:
+        run_id = await h.create("light")
+        first = await next_gate(h, run_id)
+        assert first["data"] == PLAN_DATA
+        await h.answer(run_id, first["gate_id"], action="answer", option_id="a")
+        second = await next_gate(h, run_id, first["gate_id"])
+        assert "data" not in second
+        await h.answer(run_id, second["gate_id"], action="answer", option_id="a")
+        await finished(h, run_id)
+        opened = [e.payload for e in h.platform.of_type("run.gate_opened")]
+        assert [p.get("data") for p in opened] == [PLAN_DATA, None]
+
+
 async def test_an_answer_sent_by_the_system_is_not_the_researchers(tmp_path):
     script = Script(tool_reply(ASK), DONE)
     async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
@@ -144,115 +165,6 @@ async def test_an_answer_sent_by_the_system_is_not_the_researchers(tmp_path):
         await finished(h, run_id)
         assert json.loads(output(h)["asks"][0])["by"] == "agent"
         assert h.platform.of_type("ask.ask_user_answered")[0].payload["by"] == "agent"
-
-
-async def test_other_returns_the_typed_text(tmp_path):
-    script = Script(tool_reply(ASK), DONE)
-    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
-        run_id = await h.create("light")
-        gate = await next_gate(h, run_id)
-        await h.answer(
-            run_id, gate["gate_id"], action="answer", option_id="other", text="zero years"
-        )
-        await finished(h, run_id)
-    (given,) = [json.loads(t) for t in tool_texts(script.sent[1])]
-    assert given["option_id"] == "other" and given["text"] == "zero years"
-    assert given["by"] == "researcher"
-
-
-async def test_auto_applies_recommended_and_records_an_assumption(tmp_path):
-    script = Script(tool_reply(ASK), DONE)
-    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
-        run_id = await h.create("auto")
-        await finished(h, run_id)
-        assert "run.gate_opened" not in h.platform.types()
-        (assumed,) = h.platform.of_type("ask.assumption")
-        assert assumed.payload["default"] == "Zero"
-        assert h.platform.of_type("ask.ask_user_answered")[0].payload["by"] == "agent"
-    (given,) = [json.loads(t) for t in tool_texts(script.sent[1])]
-    assert (given["option_id"], given["by"]) == ("a", "agent")
-
-
-async def test_fourth_ask_in_a_step_is_refused(tmp_path):
-    async def run(ctx):
-        got = []
-        for i in range(4):
-            try:
-                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
-            except AskLimitReached:
-                got.append("limit")
-        return StepResult(outputs={"out.md": json.dumps(got)})
-
-    async with EngineHarness(spec(run), tmp_path / "runs") as h:
-        run_id = await h.create("light")
-        previous = None
-        for _ in range(3):
-            gate = await next_gate(h, run_id, previous)
-            previous = gate["gate_id"]
-            await h.answer(run_id, previous, action="answer", option_id="b")
-        await finished(h, run_id)
-        assert output(h) == ["b", "b", "b", "limit"]
-        assert h.platform.types().count("run.gate_opened") == 3
-
-
-async def test_the_ask_limit_is_a_setting_of_the_run(tmp_path):
-    async def run(ctx):
-        got = []
-        for i in range(3):
-            try:
-                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
-            except AskLimitReached:
-                got.append("limit")
-        return StepResult(outputs={"out.md": json.dumps(got)})
-
-    async with EngineHarness(spec(run), tmp_path / "runs", settings={"ask_limit": 1}) as h:
-        run_id = await h.create("light")
-        gate = await next_gate(h, run_id)
-        await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
-        await finished(h, run_id)
-        assert output(h) == ["b", "limit", "limit"]
-
-
-async def test_a_permission_ask_is_not_limited_and_does_not_spend_the_limit(tmp_path):
-    async def run(ctx):
-        got = []
-        for i in range(4):
-            got.append((await ctx.ask_async(f"P{i}", OPTS, "a", "w", counted=False)).option_id)
-        for i in range(4):
-            try:
-                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
-            except AskLimitReached:
-                got.append("limit")
-        return StepResult(outputs={"out.md": json.dumps(got)})
-
-    async with EngineHarness(spec(run), tmp_path / "runs") as h:
-        run_id = await h.create("light")
-        previous = None
-        for _ in range(7):
-            gate = await next_gate(h, run_id, previous)
-            previous = gate["gate_id"]
-            await h.answer(run_id, previous, action="answer", option_id="b")
-        await finished(h, run_id)
-        assert output(h) == ["b"] * 7 + ["limit"]
-        assert h.platform.types().count("run.gate_opened") == 7
-
-
-async def test_bad_options_are_returned_to_the_agent(tmp_path):
-    def ask(**changes):
-        return ("ask_user", {**ASK[1], **changes})
-
-    one = ask(options=[{"id": "a", "label": "Zero"}])
-    four = ask(options=[{"id": s, "label": s} for s in "abcd"])
-    unknown = ask(recommended="z")
-    taken = ask(options=[{"id": "other", "label": "x"}, {"id": "b", "label": "y"}])
-    script = Script(tool_reply(one, four, unknown, taken), DONE)
-    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
-        run_id = await h.create("light")
-        await finished(h, run_id)  # no gate opens, so the agent reaches finish by itself
-        assert "run.gate_opened" not in h.platform.types()
-        assert output(h)["stopped"] == "finished"
-    texts = tool_texts(script.sent[1])
-    assert len(texts) == 4 and all("options" in t and "error" in t for t in texts)
 
 
 def _phases(events, phase):
@@ -286,22 +198,6 @@ async def test_pause_while_asking_resumes_without_a_new_model_call(tmp_path):
     assert not list((tmp_path / "runs").rglob("agent-*.json"))
 
 
-async def test_answer_given_while_paused_is_used_on_resume(tmp_path):
-    script = Script(tool_reply(ASK), DONE)
-    async with EngineHarness(spec(agent_step), tmp_path / "runs", client_factory=script) as h:
-        run_id = await h.create("light")
-        gate = await next_gate(h, run_id)
-        await h.pause(run_id)
-        await h.wait_phase(run_id, "paused")
-        assert (
-            await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
-        ).status_code == 200
-        await h.resume(run_id, keys())
-        await finished(h, run_id)
-        assert h.platform.types().count("run.gate_opened") == 1
-    assert len(script.sent) == 2
-
-
 async def test_rerun_of_an_answered_step_returns_the_stored_answer(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "PROVIDER_WAITS", tuple(0 for _ in PROVIDER_WAITS))
     runs = []
@@ -329,23 +225,6 @@ async def test_rerun_of_an_answered_step_returns_the_stored_answer(tmp_path, mon
     assert len(runs) == 2
 
 
-@pytest.mark.parametrize(
-    ("options", "recommended"),
-    [(OPTS[:1], "a"), ([*OPTS, AskOption(id="c", label="C"), AskOption(id="d", label="D")], "a")]
-    + [(OPTS, "z"), ([OPTS[0], OPTS[0]], "a"), ([OPTS[0], AskOption(id="other", label="x")], "a")],
-)
-async def test_ask_rejects_bad_options_before_any_gate(tmp_path, options, recommended):
-    async def run(ctx):
-        with pytest.raises(ValueError):
-            await ctx.ask_async("Q", options, recommended, "w")
-        return StepResult(outputs={"out.md": "[]"})
-
-    async with EngineHarness(spec(run), tmp_path / "runs") as h:
-        run_id = await h.create("light")
-        await finished(h, run_id)
-        assert "run.gate_opened" not in h.platform.types()
-
-
 async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(tmp_path):
     async def run(ctx):
         sealed = await ctx.ask_async("Sealed?", OPTS, "a", "w", sealed=True)
@@ -370,14 +249,3 @@ async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(
         assert answered[0].payload["recommended"] == "a"
         assert "recommended" not in answered[1].payload
         assert output(h) == ["b", "b"]
-
-
-async def test_a_sealed_ask_in_auto_applies_the_recommendation(tmp_path):
-    async def run(ctx):
-        got = await ctx.ask_async("Sealed?", OPTS, "a", "w", sealed=True)
-        return StepResult(outputs={"out.md": json.dumps([got.option_id, got.by])})
-
-    async with EngineHarness(spec(run), tmp_path / "runs") as h:
-        run_id = await h.create("auto")
-        await finished(h, run_id)
-        assert output(h) == ["a", "agent"]

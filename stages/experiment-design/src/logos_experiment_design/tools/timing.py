@@ -23,21 +23,46 @@ without evidence the researcher gets no hint."""
 
 from __future__ import annotations
 
+import json
 from itertools import product
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import AskOption, Tool
+from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
+from logos_contract.handoff_decisions import COLUMN_TIME, in_force
+from logos_engine import AskOption, Finish, Tool
+from logos_engine.agent import run_call_blocking
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+    where_answered,
+)
 from pydantic import BaseModel
 
-from logos_experiment_design import covariates
+from logos_experiment_design import covariates, ledger
+from logos_experiment_design.earlier import (
+    ASKED_TO_CHANGE,
+    OTHER_QUESTION,
+    TIMING,
+    drop_carried,
+    earlier_timing,
+    note_carried,
+    offered,
+    settled_for,
+    settled_orders,
+)
 from logos_experiment_design.timing import (
     BEFORE,
     CHANGED,
     DECISION_KINDS,
     KEY,
+    LEFT_OUT,
     NOT_CONFIRMED,
     REOPEN,
     RESEARCHER,
@@ -56,9 +81,10 @@ from logos_experiment_design.timing import (
     unscreened_columns,
     untested_columns,
 )
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import _variables_of_claim, limitations
 from logos_experiment_design.tools.decision import DECLINE
+from logos_experiment_design.workbench import outlook
 from logos_experiment_design.workspace import (
     dataset_timeline,
     hypotheses_of,
@@ -83,7 +109,10 @@ WORDS = (BEFORE, CHANGED, UNKNOWN)
 #: How many times the question is put again after an answer code cannot read; then every listed
 #: column reads ``unknown``.
 REASKS = 1
-WHY = "Only you know whether the exposure can change this column."
+WHY = (
+    "You know how and when each column was recorded; where a document of this run dates a column, "
+    "its passage is shown beside it."
+)
 IDEA = (
     "A column that the exposure changed is part of its effect, not a confounder. Adjusting for it "
     "hides that effect, and the data cannot tell which columns came first (Hernan and Robins, "
@@ -95,6 +124,10 @@ RISK = (
 )
 #: How many names a line of the page lists before it counts the rest.
 SHOWN = 12
+#: The words read from a researcher's typed reply, by column: ``[word, quote]``.
+TYPED = "timing_typed_reply"
+#: The sentence that asks the order of each exposure and its outcome.
+ORDER_SENTENCE = "Did each exposure come before its outcome?"
 
 
 class TimingArgs(BaseModel):
@@ -139,6 +172,17 @@ def _evidence(ws: Workspace, name: str) -> str:
     a passage the researcher gets no hint. The suggestion confirms nothing; the answer does."""
     timeline = dataset_timeline(ws)
     claim = timeline.columns.get(name) if timeline else None
+    record = in_force(ledger.records(ws), COLUMN_TIME, name)
+    reading = record.time_reading if record is not None else None
+    if reading is not None and reading.sentence:
+        # a document of the run dates the column: its passage and the tier standing on it
+        stands = (
+            f"the tier {record.value} stands on it"
+            if record.status == "standing"
+            else f"an independent reading of it gives {reading.tier}, so the tier "
+            f"{record.value} stays a proposal"
+        )
+        return f' On {name}, a document of this run says: "{reading.sentence}"; {stands}.'
     if claim is None or claim.status != "proposed" or claim.evidence is None:
         return ""
     return (
@@ -158,7 +202,7 @@ def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
     )
 
 
-def _order_row(ws: Workspace, item: Ranked) -> str:
+def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     """The line that asks the order of one exposure and outcome, with what each word means."""
     exposure, outcome = _order_pair(ws, item)
     return (
@@ -166,16 +210,36 @@ def _order_row(ws: Workspace, item: Ranked) -> str:
         f"{', '.join(item.hypotheses)}. {BEFORE}: {exposure} came first; {CHANGED}: {outcome} "
         f"could have changed {exposure}; {UNKNOWN}: you cannot say. If nobody confirms this "
         f"order, the claim stands as an association at most."
-        f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}"
+        f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
     )
 
 
-def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> str:
+def headline_of(ws: Workspace, listed: list[Ranked]) -> str:
+    """The first line of the question over ``listed``: what an earlier answer must have replied to
+    for code to use it again."""
+    orders = {item.column for item in open_orders(ws)}
+    plain = [item for item in listed if item.column not in orders]
+    headline = f"Could {_exposures(ws, plain)} have changed each of these columns?"
+    if len(plain) != len(listed):
+        headline = f"{ORDER_SENTENCE} {headline}" if plain else ORDER_SENTENCE
+    return headline
+
+
+def question_words(
+    ws: Workspace,
+    listed: list[Ranked],
+    refusal: str = "",
+    earlier: dict[str, str] | None = None,
+    used: list[str] | None = None,
+) -> str:
     """The one question over the listed columns, built by code from names only: it holds no
     estimate, p value or relation with an outcome. It is sealed: it states neither the
     dictionary's reading of a column nor the code default, so each answer is the researcher's
     own; the only hint is a proposed tier shown with its passage. ``refusal`` says why the last
-    answer was refused. The decision kind fixes that it is a domain question."""
+    answer was refused. ``earlier`` holds, by column, the words that show the researcher's own
+    earlier answer on the same file (``earlier.offered``). ``used`` lists the earlier answers
+    used for columns this question does not ask. The decision kind fixes that it is a domain
+    question."""
     kind = DECISION_KINDS["timing_label"]
     assert kind.domain, "only a domain decision is put to the researcher"
     rows = variables_of(ws)
@@ -183,20 +247,25 @@ def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> st
     plain = [item for item in listed if item.column not in orders]
     columns = []
     for item in listed:
+        again = (earlier or {}).get(item.column, "")
         if item.column in orders:
-            columns.append(_order_row(ws, item))
+            columns.append(_order_row(ws, item, again))
             continue
         meaning = (rows.get(item.column) or {}).get("meaning")
         columns.append(
             f"- {item.column}{f' ({meaning})' if meaning else ''}: a candidate for adjustment in "
-            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}"
+            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}{again}"
         )
     refused = f"Your last answer was refused: {refusal}.\n" if refusal else ""
-    headline = f"Could {_exposures(ws, plain)} have changed each of these columns?"
+    kept = (
+        "\nYour earlier answers on this file, used for these columns and not asked again (send a "
+        "column with a new word to change it):\n" + "\n".join(used)
+        if used
+        else ""
+    )
+    headline = headline_of(ws, listed)
     intro = "The columns, ranked by their relation with the exposure:\n"
     if len(plain) != len(listed):
-        first = "Did each exposure come before its outcome?"
-        headline = f"{first} {headline}" if plain else first
         intro = (
             "Each exposure and outcome whose order is open comes first, then the columns, ranked "
             "by their relation with the exposure:\n"
@@ -205,7 +274,7 @@ def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> st
         [
             frame(
                 headline,
-                f"{refused}{intro}" + "\n".join(columns),
+                f"{refused}{intro}" + "\n".join(columns) + kept,
                 "Answer from what you know of how and when each column was recorded: send each "
                 f"column with one word, {BEFORE} (measured before the exposure), {CHANGED} (the "
                 f"exposure could have changed it) or {UNKNOWN}. A column you leave out reads "
@@ -214,8 +283,9 @@ def question_words(ws: Workspace, listed: list[Ranked], refusal: str = "") -> st
                 f"code adds a comparison named {TIMING_FORK} and the column that moves only that "
                 "column, and the plan says its timing is not confirmed. A column measured before "
                 "the exposure is adjusted for; one that the exposure could have changed is not. "
-                "Type your own words to give a reason; it is recorded and treated as not knowing "
-                "any of them.",
+                "Type your own words if that is easier: code reads them column by column, "
+                "records each order they state with your words beside it, and leaves a column "
+                "they do not speak of unanswered.",
                 WHY,
             ),
             f"Idea: {IDEA}",
@@ -231,8 +301,13 @@ OPTIONS = [
     AskOption(
         id=ANSWER,
         label=f"I answer column by column: each column with {BEFORE}, {CHANGED} or {UNKNOWN}",
+        description="Each column you name gets your word; a column you leave out reads unknown.",
     ),
-    AskOption(id=DECLINE, label="I don't know any of them"),
+    AskOption(
+        id=DECLINE,
+        label="I don't know any of them",
+        description="Every column reads unknown and the code default stays for each.",
+    ),
 ]
 
 
@@ -250,32 +325,113 @@ def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str
     return {c: words.get(c, UNKNOWN) for c in names}, ""
 
 
+READ_SYSTEM = """You read a researcher's typed reply to a question about when columns of a table \
+were recorded relative to the exposure. For each listed column, say what the reply states of it: \
+before (recorded before the exposure), changed (the exposure could have changed it, or it was \
+recorded after it) or unknown (the reply says nothing of it, or says they do not know). Copy the \
+words of the reply that say it into quote, exactly as typed. Never infer an order the reply does \
+not state."""
+
+
+class _ReadColumn(BaseModel):
+    column: str
+    word: Literal["before", "changed", "unknown"]
+    quote: str = ""
+
+
+class _ReadReply(BaseModel):
+    columns: list[_ReadColumn]
+
+
+def read_typed_reply(ctx: RunContext, names: list[str], text: str) -> dict[str, tuple[str, str]]:
+    """The word a researcher's typed reply states for each of ``names`` and the words of the reply
+    that state it, read by one call of the model. A word stands only when its quote is the
+    researcher's own text; any other column, or a call that fails, stays unanswered."""
+    if not text.strip() or not names:
+        return {}
+    task = json.dumps({"columns": names, "reply": text}, ensure_ascii=False)
+    try:
+        result = run_call_blocking(
+            ctx,
+            "timing-reply",
+            role="review",
+            system=READ_SYSTEM,
+            task=task,
+            finish=Finish(_ReadReply, lambda answer, trace: []),
+            repairs=1,
+        )
+    except Exception:  # noqa: BLE001 - a reply nobody could read leaves every column unanswered
+        return {}
+    found: dict[str, tuple[str, str]] = {}
+    for item in result.output.columns if result.output else []:
+        quote = " ".join(item.quote.split())
+        if (
+            item.column in names
+            and item.word != UNKNOWN
+            and quote
+            and quote.lower() in " ".join(text.split()).lower()
+        ):
+            found[item.column] = (item.word, quote)
+    return found
+
+
 def _ask(
-    ctx: RunContext, ws: Workspace, listed: list[Ranked]
+    ctx: RunContext,
+    ws: Workspace,
+    listed: list[Ranked],
+    carried: dict[str, EarlierAnswer] | None = None,
 ) -> tuple[str, dict[str, str], str, str]:
     """Who answered, the word of every listed column, what the researcher typed, and the reason
     of a refusal that still stands. An answer that code cannot read is refused once with its
-    reason and the question put again; then every column reads ``unknown``."""
+    reason and the question put again; then every column reads ``unknown``. ``carried`` holds the
+    earlier answers used for columns not asked: the question shows them, and a word sent for one
+    of them replaces it (the result then holds that column too)."""
     names = [item.column for item in listed]
+    kept = carried or {}
     refusal = ""
+    orders = {item.column for item in open_orders(ws)}
+    found = earlier_timing(ctx)
+    earlier = {
+        item.column: offered(
+            ctx,
+            answer,
+            ASKED_TO_CHANGE
+            if _about(ws, item, orders) in (answer.question or "")
+            else OTHER_QUESTION,
+        )
+        for item in listed
+        if (answer := found.get(item.column)) is not None
+    }
+    used = [
+        f"- {c}: {a.word}, your answer {where_answered(ctx, a)}" for c, a in sorted(kept.items())
+    ]
     for _ in range(REASKS + 1):
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
         # label is compared afterwards with the agent's mark, the code default for the column
-        answer = ctx.ask(
-            question_words(ws, listed, refusal),
-            OPTIONS,
-            DECLINE,
-            WHY,
-            counted=False,
+        ask = Ask(
+            header="Timing",
+            text=question_words(ws, listed, refusal, earlier, used),
+            options=tuple(OPTIONS),
+            recommended=DECLINE,
+            why=WHY,
             sealed=True,
         )
+        answer = ask_researcher(ctx, "timing", lambda _, ask=ask: ask, ("timing",))
         if answer.by != "researcher":
             return answer.by, {}, "", ""
         if answer.option_id != ANSWER:
-            return "researcher", dict.fromkeys(names, UNKNOWN), answer.text.strip(), ""
-        words, refusal = _read(answer.params, names)
+            # typed words about the orders are read column by column, never collapsed to unknown
+            text = answer.text.strip()
+            read = read_typed_reply(ctx, names, text)
+            if read:
+                ws.put(TYPED, {**(ws.get(TYPED) or {}), **read}, Actor.code)
+            words = {c: read[c][0] if c in read else UNKNOWN for c in names}
+            return "researcher", words, text, ""
+        words, refusal = _read(answer.params, [*names, *kept])
         if not refusal:
+            # a carried column the researcher did not name keeps their earlier answer
+            words = {c: w for c, w in words.items() if c in names or c in answer.params}
             return "researcher", words, "", ""
     return "researcher", dict.fromkeys(names, UNKNOWN), "", refusal
 
@@ -366,7 +522,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
             for n in candidates_of(ws, hid)
             if n not in impact and n not in untested and n not in unscreened
         ]
-        kept = "Left out of the planned set, because the timeline does not place them"
+        kept = LEFT_OUT
         if untested:
             lines.append(
                 _line(
@@ -378,6 +534,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     f"({'; '.join(dict.fromkeys(untested.values()))}), so whether they relate to "
                     "the exposure is not known, and the claim stays an association.",
                 )
+                | {"names": list(untested)}
             )
         if unscreened:
             why = "; ".join(f"{name}: {reason}" for name, reason in unscreened.items())
@@ -390,6 +547,7 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     f"These columns could not be tested ({why}), so whether they relate to the "
                     "exposure is not known.",
                 )
+                | {"names": list(unscreened)}
             )
         if names:
             lines.append(
@@ -401,14 +559,80 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                     "No relation with the exposure was found, so the timing cannot change what "
                     "the plan adjusts for in a way that matters.",
                 )
+                | {"names": list(names)}
             )
     return lines
 
 
-def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if ws.get(KEY) is not None:
+def _about(ws: Workspace, item: Ranked, orders: set[str]) -> str:
+    """The sentence of the question that asks about ``item`` alone: the order of an exposure and
+    its outcome, or whether the exposures of the hypotheses that list the column could have
+    changed it. An answer about a column is an answer to this sentence."""
+    if item.column in orders:
+        return ORDER_SENTENCE
+    return f"Could {_exposures(ws, [item])} have changed each of these columns?"
+
+
+def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, EarlierAnswer]:
+    """The researcher's earlier answers on this file that this run can use, column by column. The
+    records in force come first: an order the researcher stated in this run (a Dataset-stage
+    answer) wins over one of an earlier run, which is then not used. Else an order they settled
+    in an earlier run against the same exposures as this column's hypotheses, whatever question
+    it answered; then a word given earlier in this run to a question that held the same sentence
+    about that column (the same exposures, or the same order). A column with none is asked: a
+    changed exposure or a column never asked is the researcher's to answer."""
+    earlier = earlier_timing(ctx)
+    settled = settled_orders(ctx)
+    orders = {item.column for item in open_orders(ws)}
+    found = {}
+    for item in listed:
+        current = in_force(ledger.records(ws), COLUMN_TIME, item.column)
+        own = current is not None and current.by == "researcher" and carried_from(current) is None
+        exposures = [
+            list((hypothesis_of(ws, hid) or {}).get("exposure") or []) for hid in item.hypotheses
+        ]
+        held = (
+            None if own or item.column in orders else settled_for(settled, item.column, exposures)
+        )
+        answer = held or earlier.get(item.column)
+        if (
+            held is None
+            and answer is not None
+            and answer.record_id in {p.record_id for p in settled}
+        ):
+            answer = None  # an order settled against another exposure is shown, never used
+        if (
+            answer is not None
+            and answer.word in WORDS
+            and (held is not None or _about(ws, item, orders) in (answer.question or ""))
+        ):
+            found[item.column] = answer
+    return found
+
+
+def carry_timing(ctx: RunContext, ws: Workspace) -> bool:
+    """Record the timing from the researcher's earlier answers when they cover every listed
+    column, and ask nothing otherwise; True when it was recorded."""
+    return bool(_record(ctx, None, ws, only_carried=True).get("carried"))
+
+
+def _record(
+    ctx: RunContext,
+    args: TimingArgs | None,
+    ws: Workspace | None = None,
+    *,
+    only_carried: bool = False,
+) -> dict[str, Any]:
+    """Settle the timing question: from the researcher's earlier answers when they answer it whole
+    on this file, else by asking. ``only_carried`` never asks: without such answers it changes
+    nothing."""
+    ws = ws if ws is not None else current_workspace()
+    held = ws.get(KEY)
+    if held is not None and (only_carried or not held.get("carried")):
         return refuse("the timing is recorded already")
+    # a timing taken from earlier answers is asked again when the agent calls: the researcher
+    # wants to change it
+    again = held is not None
     if missing := [h["id"] for h in hypotheses_of(ws) if h["id"] not in mapping(ws, "programs")]:
         return refuse(f"set the program of {', '.join(missing)} first; the question names its set")
     # a family changed after the answer would leave a related column that was never asked
@@ -416,6 +640,8 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
         return refuse("; ".join(problems))
     orders = open_orders(ws)
     if not adjusting_ids(ws) and not orders:
+        if only_carried:
+            return {"ok": True, "carried": False}
         put(
             ws,
             KEY,
@@ -425,10 +651,20 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
         return {"ok": True, "status": NOT_CONFIRMED}
     order_names = {item.column for item in orders}
     ranked = ranked_columns(ws)
+    # a column a rival explanation names is asked too: only the researcher can place it
+    named = {
+        column: hids
+        for column, hids in _rival_columns(ws).items()
+        if column not in {item.column for item in ranked}
+    }
+    ranked += [Ranked(column, 0.0, hids) for column, hids in named.items()]
     budget = limits_of(ws).max_questions
     lines = _under_bar_lines(ws)
+    # an outcome's order with its exposure is asked in a row of its own, never read off a column
+    outcomes = {name for h in ws.get("hypotheses") or [] for name in h.get("outcome") or []}
     answers: dict[str, dict[str, str]] = {}
     placed: list[list[str]] = []
+    after: list[list[str]] = []
     given: dict[str, dict[str, str]] = {}
     removed: dict[str, list[str]] = {}
     added: dict[str, list[str]] = {}
@@ -440,7 +676,7 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     # An order and a column that a verdict can flip on are always listed; the budget bounds the
     # other columns.
     owed = {name for hid in adjusting_ids(ws) for name in unconfirmed_columns(ws, hid)}
-    owed |= order_names
+    owed |= order_names | set(named)
     listed: list[Ranked] = []
     others = 0
     for item in ranked:
@@ -450,17 +686,33 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             others += 1
         listed.append(item)
     asked = [item.column for item in listed]
-    by, words, text, refusal = _ask(ctx, ws, listed) if listed else ("agent", {}, "", "")
+    carried = {} if again else _carried(ctx, ws, listed)
+    # only the columns without an earlier answer of the researcher are put to them
+    rest = [item for item in listed if item.column not in carried]
+    if only_carried and (not carried or rest):
+        return {"ok": True, "carried": False}
+    try:
+        if rest:
+            by, words, text, refusal = _ask(ctx, ws, rest, carried)
+        else:
+            by, words, text, refusal = ("researcher" if carried else "agent"), {}, "", ""
+    except QuestionRefused as exc:
+        return refuse(str(exc))
+    # a carried column the researcher answered again in this question takes the new word
+    carried = {c: a for c, a in carried.items() if c not in words}
+    answered_now = by == "researcher" and bool(rest)
+    whose = {item.column: by for item in listed} | dict.fromkeys(carried, "researcher")
+    words = {c: a.word for c, a in carried.items()} | words
     unread = f"the answer could not be read ({refusal})" if refusal else ""
     not_known = text or unread or "the researcher did not know"
     for item in orders:
-        if by != "researcher":
+        if whose[item.column] != "researcher":
             answers[item.column] = {"by": by, "choice": "no_researcher"}
             why = "No researcher answered the question."
         else:
             by_researcher = True
             word = words[item.column]
-            answers[item.column] = {"by": by, "choice": word}
+            answers[item.column] = {"by": "researcher", "choice": word}
             if word == BEFORE:
                 placed.append(list(_order_pair(ws, item)))
                 continue
@@ -490,7 +742,7 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
                 "on, and this one ranked lower.",
             )
             continue
-        if by != "researcher":
+        if whose[item.column] != "researcher":
             answers[item.column] = {"by": by, "choice": "no_researcher"}
             keep(item, "no_answer", "No researcher answered the question.")
             continue
@@ -502,13 +754,28 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
                 for hid in item.hypotheses
                 for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
             ]
+        if word == CHANGED and item.column not in outcomes:
+            # the researcher's order of the exposure and this column: no adjustment set of the
+            # plan, a comparison design's included, holds a column the exposure could have changed
+            after += [
+                [exposure, item.column]
+                for hid in item.hypotheses
+                for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
+            ]
         if word == UNKNOWN:
-            answers[item.column] = {"by": by, "choice": "unknown", "text": text}
-            keep(item, "unknown", f"The researcher did not say: {not_known}")
+            said = "" if item.column in carried else text
+            answers[item.column] = {"by": "researcher", "choice": "unknown", "text": said}
+            why = "in their earlier answer" if item.column in carried else not_known
+            keep(item, "unknown", f"The researcher did not say: {why}")
+            continue
+        if item.column in named:
+            # the design is built again from the recorded order, which decides the adjustment
+            choice = "agree" if word == BEFORE else ALTERNATIVE
+            answers[item.column] = {"by": "researcher", "choice": choice}
             continue
         inside = {hid: _in_set(ws, hid, item.column) for hid in item.hypotheses}
         agreed = all(held == (word == BEFORE) for held in inside.values())
-        answers[item.column] = {"by": by, "choice": "agree" if agreed else ALTERNATIVE}
+        answers[item.column] = {"by": "researcher", "choice": "agree" if agreed else ALTERNATIVE}
         for hid in item.hypotheses:
             given.setdefault(hid, {})[item.column] = word
             if word == CHANGED:
@@ -529,13 +796,41 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             "asked": asked,
             "answers": answers,
             "placed": placed,
+            "after": after,
             "words": given,
             "removed": removed,
             "added": added,
             "decided_by_code": lines,
+            # the columns whose word is the researcher's earlier answer, not asked in this run
+            **({"carried": sorted(carried)} if carried else {}),
         },
-        Actor.user if by_researcher else Actor.code,
+        # the researcher's record only when they answered in this run; earlier answers used
+        # again are recorded by code, with where each was given
+        Actor.user if answered_now else Actor.code,
     )
+    drop_carried(ws, TIMING)
+    for column, answer in carried.items():
+        note_carried(ctx, ws, TIMING, column, answer)
+    premises = {p.record_id for p in settled_orders(ctx)}
+    for item in ranked:
+        if item.column not in order_names and whose.get(item.column) == "researcher":
+            answer = carried.get(item.column)
+            # an order settled in an earlier run cites it, so it is never settled anew here
+            refs = (
+                [carried_ref(answer.run_id, answer.record_id)]
+                if answer is not None and answer.record_id in premises
+                else []
+            )
+            typed = (ws.get(TYPED) or {}).get(item.column)
+            # a word read from typed words carries them, so the researcher sees what was read
+            reason = (
+                f'read from the researcher\'s typed reply, which says "{typed[1]}"'
+                if typed is not None and item.column not in carried
+                else ""
+            )
+            ledger.researcher_order(
+                ws, item.column, words.get(item.column, ""), reason=reason, refs=refs
+            )
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)
@@ -543,7 +838,93 @@ def _record(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
             exposure, outcome = _variables_of_claim(ws, hid, hypothesis)
             dag = {**dag, "limitations": limitations(ws, hid, dag, exposure, outcome)}
             put(ws, "dags", {**mapping(ws, "dags"), hid: dag})
-    return {"ok": True, "status": RESEARCHER if by_researcher else NOT_CONFIRMED}
+    _rebuild_workbench(ctx, ws)
+    return {
+        "ok": True,
+        "status": RESEARCHER if by_researcher else NOT_CONFIRMED,
+        **({"carried": sorted(carried)} if carried else {}),
+        # what the researcher said of each column and what it changed in the designs, so a later
+        # choice of the agent rests on the answer, not on a guess of it
+        "answers": {c: words[c] for c in asked if whose.get(c) == "researcher" and c in words},
+        **({"added": added} if added else {}),
+        **({"removed": removed} if removed else {}),
+        # what the designs as they now stand are likely to conclude, on the exploration rows
+        **({"outlook": seen} if (seen := outlook.lines(ws)) else {}),
+    }
+
+
+def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) -> dict[str, Any]:
+    """Record the researcher's word for ``columns`` given in answer to the lock question:
+    ``BEFORE`` (recorded before the exposure) or ``CHANGED`` (the exposure could have changed
+    them), for each hypothesis whose design the column concerns, as an answer to the timing
+    question would. A column the exposure could have changed leaves the planned set; then code
+    builds the designs again. Returns what was recorded and what the designs now foresee."""
+    held = dict(ws.get(KEY) or {})
+    words = {hid: dict(found) for hid, found in (held.get("words") or {}).items()}
+    placed, after = list(held.get("placed") or []), list(held.get("after") or [])
+    answers = dict(held.get("answers") or {})
+    recorded: dict[str, list[str]] = {}
+    for h in hypotheses_of(ws):
+        hid, exposures = h["id"], h.get("exposure") or []
+        related = set(unconfirmed_columns(ws, hid)) | set(ledger.standing_orders(ws, hid))
+        for name in columns:
+            if name not in related and not held_in_plan(ws, hid, name):
+                continue
+            words.setdefault(hid, {})[name] = word
+            answers[name] = {"by": "researcher", "choice": word}
+            recorded.setdefault(hid, []).append(name)
+            if word == BEFORE:
+                placed += [[name, e] for e in exposures if [name, e] not in placed]
+            else:
+                after += [[e, name] for e in exposures if [e, name] not in after]
+                if held_in_plan(ws, hid, name):
+                    _drop(ws, hid, [name])
+    for name in dict.fromkeys(n for names in recorded.values() for n in names):
+        ledger.researcher_order(ws, name, word)
+    lines = [
+        line for line in held.get("decided_by_code") or [] if line.get("column") not in columns
+    ]
+    put(
+        ws,
+        KEY,
+        {
+            **held,
+            "status": RESEARCHER,
+            "reason": "",
+            "answers": answers,
+            "placed": placed,
+            "after": after,
+            "words": words,
+            "decided_by_code": lines,
+        },
+        Actor.user,
+    )
+    _rebuild_workbench(ctx, ws)
+    return {
+        "recorded": {hid: {name: word for name in names} for hid, names in recorded.items()},
+        **({"outlook": seen} if (seen := outlook.lines(ws)) else {}),
+    }
+
+
+def _rival_columns(ws: Workspace) -> dict[str, list[str]]:
+    """In a workbench run, the columns of the confounder rivals that only the order with the
+    exposure keeps out of the adjustment; nothing in any other run."""
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workbench import state as workbench
+
+    return build.rival_columns_awaiting_timing(ws) if workbench.on(ws) else {}
+
+
+def _rebuild_workbench(ctx: RunContext, ws: Workspace) -> None:
+    """In a workbench run code builds every design again once the timing is recorded, so the
+    program, its golden output and the first answer adjust for the columns the researcher placed
+    before the exposure."""
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workbench import state as workbench
+
+    if workbench.on(ws):
+        build.rebuild_after_timing(ctx, ws)
+        workbench.drop_gaps(ws, workbench.TIMING_NOT_ASKED)
 
 
 def timing_tools() -> list[HarnessTool]:

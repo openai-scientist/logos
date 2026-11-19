@@ -1,5 +1,6 @@
-"""The first read of the dataset snapshot: a snapshot whose dataset stage decided no split stops the
-run with a plain message, before any model call."""
+"""The first read of the dataset snapshot: a snapshot that states no split is a valid table (a small
+one is explored blind and confirmed on every row), and only a snapshot that cannot be read stops the
+run, with a plain message, before any model call."""
 
 from __future__ import annotations
 
@@ -10,45 +11,32 @@ import pytest
 from logos_engine import StepError
 from logos_engine.harness import Actor
 
-from logos_hypothesis.engine import SNAPSHOT_SCHEMA, SNAPSHOT_WITHOUT_SPLIT, _prelude_snapshot
-
-SPLIT = {"kind": "none", "fractions": {"confirmation": 1.0}, "reason": "too few complete rows"}
+from logos_hypothesis.engine import INVALID_PARAMS, SNAPSHOT_SCHEMA, _prelude_snapshot
 
 
 class _Workspace:
     def __init__(self) -> None:
         self.objects: dict[str, object] = {}
 
+    def get(self, name: str) -> object:
+        return self.objects.get(name)
+
     def put(self, name: str, value: object, actor: Actor) -> None:
         self.objects[name] = value
 
 
-def _ctx(tmp_path, *, split: dict) -> SimpleNamespace:
+def _ctx(tmp_path, *, body: dict | bytes) -> SimpleNamespace:
     path = tmp_path / "snapshot.json"
-    path.write_text(
-        json.dumps({"id": "snap", "version": 1, "fitness": "fit", "split": split}),
-        encoding="utf-8",
-    )
+    path.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode())
     found = SimpleNamespace(path=path)
     return SimpleNamespace(input=lambda schema: found if schema == SNAPSHOT_SCHEMA else None)
 
 
-def test_a_snapshot_with_no_split_ends_the_run_in_plain_words(tmp_path):
+@pytest.mark.parametrize("body", [b"not json at all", json.dumps({"id": "snap"}).encode()])
+def test_a_snapshot_that_cannot_be_read_still_stops_the_run(tmp_path, body):
     ws = _Workspace()
     with pytest.raises(StepError) as raised:
-        _prelude_snapshot(_ctx(tmp_path, split={}), ws)  # type: ignore[arg-type]
-    assert raised.value.code == SNAPSHOT_WITHOUT_SPLIT
-    message = str(raised.value)
-    assert "ended before it decided a split" in message
-    assert "run the dataset stage again" in message and "open items" in message
+        _prelude_snapshot(_ctx(tmp_path, body=body), ws)  # type: ignore[arg-type]
+    assert raised.value.code == INVALID_PARAMS
+    assert "the dataset snapshot is not valid" in str(raised.value)
     assert ws.objects == {}
-
-
-def test_a_snapshot_that_decided_no_split_goes_on(tmp_path):
-    ws = _Workspace()
-    _prelude_snapshot(_ctx(tmp_path, split=SPLIT), ws)  # type: ignore[arg-type]
-    assert ws.objects["snapshot"]["split"]["kind"] == "none"  # type: ignore[index]
-    other = _Workspace()  # positive control: the same snapshot with an empty split does not go on
-    with pytest.raises(StepError):
-        _prelude_snapshot(_ctx(tmp_path, split={}), other)  # type: ignore[arg-type]
-    assert other.objects == {}

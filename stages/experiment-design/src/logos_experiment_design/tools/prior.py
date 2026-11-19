@@ -12,11 +12,19 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from pydantic import BaseModel
 
 from logos_experiment_design.plan import current_diagnosis
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
 from logos_experiment_design.tools.diagnosis import settle_label
 from logos_experiment_design.workspace import mapping, put
@@ -55,29 +63,44 @@ def prior_pending(ws: Workspace) -> str | None:
 
 def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
     put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
-    # a reply that says the researcher looked at the data can take the label of a diagnosed claim
+    # a reply that says the researcher looked at the data can take the label of a diagnosed claim;
+    # a light diagnosis holds no power yet, and the label is settled when the power is measured
     for hid, entry in mapping(ws, "diagnosis").items():
-        if current_diagnosis(ws, hid) is not None:
+        if not entry.get("light") and current_diagnosis(ws, hid) is not None:
             settle_label(ws, hid, entry)
     return {"ok": True, "status": status}
+
+
+def _ask() -> Ask:
+    """The suggestion, to skip, comes first; what the researcher looked at is typed."""
+    return Ask(
+        header="Prior look",
+        text=QUESTION,
+        options=(
+            AskOption(
+                id=DECLINE,
+                label="Skip: the plan will say this was not recorded",
+                description="The plan says your answer was not recorded, not that you saw nothing.",
+            ),
+            AskOption(
+                id=ACCEPT,
+                label="No, I have not looked at the data",
+                description="The plan records that you saw none of these rows before it.",
+            ),
+        ),
+        recommended=DECLINE,
+        why=WHY,
+    )
 
 
 def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get(KEY) is not None:
         return refuse("the prior knowledge is recorded already")
-    options = [
-        AskOption(id=ACCEPT, label="No, I have not looked at the data"),
-        AskOption(id=DECLINE, label="Skip: the plan will say this was not recorded"),
-    ]
-    # The lock waits for this question, so the limit on an agent's own questions never applies.
-    answer = ctx.ask(
-        QUESTION,
-        options,
-        DECLINE,
-        WHY,
-        counted=False,
-    )
+    try:
+        answer = ask_researcher(ctx, KEY, lambda ws: _ask(), (KEY,))
+    except QuestionRefused as exc:
+        return refuse(str(exc))
     if answer.by != "researcher":
         return _store(ws, "not_recorded", "", "no researcher answered the question", Actor.code)
     if answer.option_id == ACCEPT:

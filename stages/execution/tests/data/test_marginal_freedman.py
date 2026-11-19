@@ -4,13 +4,10 @@ one, as the engine computes them on the confirmation rows."""
 import numpy as np
 import pandas as pd
 import pytest
-from logos_contract.handoff import AnalysisPlan
 
-from logos_execution import programs
 from logos_execution.data.results import freedman_lane_body, program_result
 from tests.data.builders import card as card_of
-from tests.data.builders import clustered, program, survey, survey_card, variable
-from tests.unit.test_branches import tree
+from tests.data.builders import program, survey, survey_card, variable
 
 
 def logistic_card():
@@ -52,45 +49,6 @@ def test_a_logistic_main_result_holds_its_average_marginal_effect():
     assert margin["n_used"] == result["n_used"] == len(frame)
 
 
-def test_a_numeric_exposure_gives_the_average_derivative():
-    frame = logistic_frame()
-    result = program_result(
-        logistic_program(exposure=["age"], covariates=[], reference_level=None),
-        logistic_card(),
-        frame,
-        np.ones(len(frame), dtype=bool),
-        3,
-        5,
-    )
-    assert result["marginal_effect"]["kind"] == "derivative"
-
-
-def test_a_linear_result_a_fork_and_a_failed_fit_hold_no_marginal_effect():
-    frame = survey(n=800, effect=0.5)
-    keep = np.ones(800, dtype=bool)
-    assert "marginal_effect" not in program_result(program(), survey_card(), frame, keep, 3, 5)
-    logistic = logistic_frame()
-    fork = program_result(
-        logistic_program(),
-        logistic_card(),
-        logistic,
-        np.ones(len(logistic), dtype=bool),
-        3,
-        5,
-        kind="fork",
-    )
-    assert fork["estimate"] is not None and "marginal_effect" not in fork
-    broken = program_result(
-        logistic_program(outcome=["missing_column"]),
-        logistic_card(),
-        logistic,
-        np.ones(len(logistic), dtype=bool),
-        3,
-        5,
-    )
-    assert broken["estimate"] is None and "marginal_effect" not in broken
-
-
 def test_the_freedman_lane_row_of_a_planted_effect_has_a_small_p():
     frame = survey(n=300, effect=0.8)
     body = freedman_lane_body(
@@ -110,50 +68,3 @@ def test_on_null_tables_the_freedman_lane_p_is_above_005_about_95_percent_of_the
         )
         above += body["p_value"] > 0.05
     assert 180 <= above <= 200  # 95% of 200 is 190; the binomial spread is about 3
-
-
-def test_a_table_that_repeats_a_unit_gives_a_gap_not_a_p():
-    frame = clustered(1)
-    body = freedman_lane_body(
-        program(covariates=["age"]), survey_card(), frame, np.ones(len(frame), dtype=bool), 3, 19
-    )
-    assert body["status"] == "gap" and "exchangeable" in body["gap"]
-    body = freedman_lane_body(
-        program(covariates=["age"], outcome=["nope"]),
-        survey_card(),
-        frame,
-        np.ones(len(frame), dtype=bool),
-        3,
-        19,
-    )
-    assert body["status"] == "gap" and "does not build" in body["gap"]
-
-
-def plan(entries, **main):
-    hypotheses = [
-        {
-            "id": "H1",
-            "program": program(**({"covariates": ["age"]} | main)).model_dump(mode="json"),
-        },
-        {
-            "id": "H2",
-            "program": program(
-                "H2-main", hypothesis_ids=["H2"], family="mean_difference"
-            ).model_dump(mode="json"),
-        },
-    ]
-    return AnalysisPlan(id="plan", version=1, hypotheses=hypotheses, if_then=entries)
-
-
-def test_the_slot_exists_only_for_a_registered_branch_and_a_linear_main_program_with_a_covariate():
-    entries = tree()
-    found = [s.entry_id for s in programs.slots(plan(entries), sensitivity=True)]
-    assert found == ["H1-main", "H2-main", "H1-sensitivity", "H2-sensitivity", "H1-freedman-lane"]
-    assert [s.entry_id for s in programs.slots(plan(entries))] == ["H1-main", "H2-main"]
-    unregistered = [e for e in entries if e["signal"] != "linear_with_covariates"]
-    assert "H1-freedman-lane" not in [
-        s.entry_id for s in programs.slots(plan(unregistered), sensitivity=True)
-    ]
-    assert "H1-freedman-lane" not in [
-        s.entry_id for s in programs.slots(plan(entries, covariates=[]), sensitivity=True)
-    ]

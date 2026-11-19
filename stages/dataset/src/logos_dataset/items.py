@@ -21,6 +21,7 @@ from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe, population, sample
 from logos_dataset.card import listed_levels
+from logos_dataset.case import earlier_outcome_of
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
     CODE_ORIGIN,
@@ -398,8 +399,12 @@ MAP_DRAFT = "map_draft"
 
 
 def _mapped_outcome(ws: Workspace) -> str | None:
-    """The one column the question map names as the outcome, or None."""
+    """The column to propose as the outcome: the one the researcher approved for this same
+    question on this file when the map names it among its outcome columns, else the one column
+    the map names as the outcome, or None."""
     columns = {r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]}
+    if (earlier := (earlier_outcome_of(ws) or {}).get("column")) in columns:
+        return earlier
     return next(iter(columns)) if len(columns) == 1 else None
 
 
@@ -428,9 +433,10 @@ def question_call(ws: Workspace) -> tuple[str, Any] | None:
 
 
 def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
-    """The question to the researcher about who the question is about, once the map is stored and
-    a column lists a label of the question: code makes it, and the answer sets the population
-    row."""
+    """The question to the researcher about who the question is about, when a column lists a label
+    of the question and the stored answer does not stand for it: code makes it. The prelude
+    already asked it before the map; this call is left for the offers that only the map brings, and
+    the answer sets the population row."""
     return ("ask_population", AskPopulationArgs()) if population.pending(ws) else None
 
 

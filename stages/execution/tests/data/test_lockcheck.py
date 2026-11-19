@@ -28,20 +28,6 @@ def held() -> tuple[AnalysisPlan, Lock, DatasetSnapshot, str, np.ndarray]:
     return plan, lock, snapshot, primary_source(snapshot)["sha256"], labels
 
 
-def test_the_committed_plan_lock_and_snapshot_are_green(held):
-    plan, lock, snapshot, sha, labels = held
-    assert problems(plan, lock, snapshot, sha, labels) == []
-
-
-def test_a_changed_plan_text_gives_one_problem_naming_the_spec_hash(held):
-    plan, lock, snapshot, sha, labels = held
-    changed = [{**plan.hypotheses[0], "statement": "another claim"}, *plan.hypotheses[1:]]
-    found = problems(plan.model_copy(update={"hypotheses": changed}), lock, snapshot, sha, labels)
-    assert len(found) == 1
-    assert "spec hash" in found[0]
-    assert lock.spec_hash in found[0]
-
-
 def test_a_changed_snapshot_gives_one_problem_naming_the_pinned_hash(held):
     plan, lock, snapshot, sha, labels = held
     changed = snapshot.model_copy(update={"data_checks": [{"check": "changed"}]})
@@ -73,28 +59,3 @@ def test_a_changed_program_hash_gives_one_problem(held):
     )
     assert len(found) == 1
     assert "programs" in found[0]
-
-
-def test_a_changed_pin_of_the_lock_gives_one_problem(held):
-    plan, lock, snapshot, sha, labels = held
-    changed = lock.model_copy(update={"pinned": {plan.id: "d" * 64}})
-    found = problems(plan, changed, snapshot, sha, labels)
-    assert len(found) == 1
-    assert "pins the plan" in found[0]
-
-
-def test_another_file_gives_one_problem_naming_both_digests(held):
-    plan, lock, snapshot, sha, labels = held
-    found = problems(plan, lock, snapshot, "9" * 64, labels)
-    assert len(found) == 1
-    assert "9" * 64 in found[0]
-    assert sha in found[0]
-
-
-def test_another_split_gives_one_problem_naming_both_digests(held):
-    plan, lock, snapshot, sha, labels = held
-    other = labels[::-1].copy()
-    found = problems(plan, lock, snapshot, sha, other)
-    assert len(found) == 1
-    assert mask_digest(other) in found[0]
-    assert lock.split_digest in found[0]

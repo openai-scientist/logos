@@ -543,12 +543,19 @@ contract, the tools and the system prompt).
 | `screening` | `evidence/screening.py` | a first screener per record, a second one near the threshold and on a sample, Cohen's kappa from code, a fixed set of exclusion reasons |
 | `cards`, `appraisal` | `evidence/cards.py`, `evidence/appraisal.py` | abstract-level evidence cards (quotes and effect numbers checked against the abstract) and an appraisal of each card |
 | `evidence_map` | `evidence/evidence_map.py` | exposure by outcome cells with study counts, gaps and testability, built by code |
-| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column a confirmed order of the timeline places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
+| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column a confirmed order of the timeline places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the selection holds at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the pool or the dictionary offers fewer); the pool is only asked for two (`hypotheses_min` is a suggestion for it, and a pool with fewer pairs is green with the gap `fewer pairs than suggested`); code stores no hypothesis from the exploration scan: its pairs that clear the false discovery rate are candidates the agent may propose by `scan_rank` (origin `data`), and the question that asks for the set lists the ones nobody proposed; `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
-columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
-before it decided one; a split of kind `none` is a decision and goes on) fails the run at the
-first read with `SNAPSHOT_WITHOUT_SPLIT`, before any model call.
+columns of its dictionary. A snapshot with an empty split (the dataset stage stated none, as for a
+small table) is a valid table with no exploration part: the run goes on, scans no row, and records
+the gap `no_exploration_rows` once; only a snapshot that cannot be read fails the run at the first
+read, with `INVALID_PARAMS`. The stage declares `BUDGETS` (1500 s for the stage, 120 s for a call,
+300 s for a task) and enforces them while `enforce_budgets` is on: past the stage limit no task
+starts, the items of the literature review still red are gaps that name the time limit, and the
+run hands over. A contract item may name a call for that moment (`ContractItem.at_time_limit`):
+the loop makes it once, before the red items become gaps. The selection of hypotheses names one, so
+a stage that ends on time with a hypothesis still asks the researcher `hypothesis.select_set` on
+the evidence held, with the scan candidates listed; an away researcher gets the hand-over of code.
 `dataset.brief/v2` and the data card are read for the domains and the
 dataset rule of the question. Outputs: `hypothesis.hypotheses/v2` (primary, `hypotheses.json`),
 `hypothesis.evidence/v1` (`evidence.json`), `hypothesis.literature_base/v1`
@@ -572,7 +579,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
 | `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
+| `robustness` | forks that compute, a negative control, an E-value for each linear, logistic or mean-difference claim (a gap naming the family for any other), a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
 | `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
@@ -641,6 +648,17 @@ validation not computed, with the reason recorded.
    confirmation part, with a permutation p-value, and posts each result to the Platform
    (`CALLBACK_ENVELOPE`, `EnvelopeEntry`). The workspace keeps only the receipt and the result's
    sha256. Nothing is posted when the lock check or the rehearsal fails.
+   Each main result also carries `second_path` (`second_path.py`): `logos_recompute` rebuilds the
+   analysed rows from the raw file the Platform sent and fits the model its own way, and its
+   numbers are compared with the first path's before the post. The status is `equal`, `differs` or
+   `unproven` (a family the package does not cover, a file that was not sent, a program run with
+   merged levels); the envelope holds the compared values and the receipt only the status. A
+   `differs` costs the result a grade point and is a `second_path_gap` of the bundle. An
+   `unproven` is also a gap, and the claim of that result is not confirmed: its assessment is
+   `inconclusive` with the code `not_computed` and the reason `computed once: <why>`, and the
+   student report lists it under "Computed once". A main result with an estimate that carries no
+   second computation at all counts as `unproven`, and the amended result of a main program
+   (`compute_amended`) has its own second computation. The verdict never reads either status.
    When the table repeats a unit (an id column with several rows), the linear and logistic
    regression families cluster their standard errors by that unit (CR1, and for the linear model a
    t reference on the units less one). A result with fewer than 30 units carries a bad
@@ -655,6 +673,40 @@ validation not computed, with the reason recorded.
    regression without a survey design; otherwise the entry records a gap. A tipping point against
    the SESOI, or an imputation that failed, is a limitation that costs a grade point. The
    complete-case estimate stays the program's result.
+
+**The blind investigation.** Before the unseal the Engineer may look at the confirmation rows as a
+blind review does (`investigation.py`, `tools/investigation.py`). `investigate` (engine action
+`execution.investigate`) runs one outcome-blind check of `logos_tables.blind_review` through
+`logos_tables.firewall.blind_call`: `marginals`, `balance`, `positivity`, `sparsity`,
+`missing_by`, `reliability` or `collinearity`, with every outcome of the sealed analysis declared
+(`sealed_outcomes`: each program's outcome with every column a transform computes it from, such
+as the source of a log or the items of a scale, and each negative control's variable), so an
+outcome is read only alone or through its empty cells, and the guard shuffles each of them. When
+the Platform did not send the primary file (a table on the researcher's machine), the check is a
+runner table job on the confirmation rows whose `TableAsk.blind_outcomes` names the same columns,
+so the runner's seal and guard apply. `record_finding` (`execution.record_finding`) names a check of the
+same hypothesis and one condition of the hypothesis (`positivity`, `measurement:<column>`, or an entry the plan
+declares such as `outcome_requirements:1`) or a rung of the if-then tree (`rung:<signal>`); code
+classifies it `within_plan` when the rung is registered (its locked rule already ran on the dry
+runs, and the finding carries what it did) and `limitation` otherwise, which becomes a gap.
+`propose_amendment` (`execution.amend`, pinned: the researcher approves at every preset) turns a
+limitation into an `amendment`: one change of the hypothesis's main program, `drop_covariate`
+(the covariate leaves the adjustment) or `trim_to_overlap` (a population filter keeps the rows
+where a numeric covariate lies inside the range every exposure arm covers on the confirmation
+rows; code reads only the exposure and the covariate). Code computes the amended program with
+the same rows, seed and merges and posts it as a second confirmatory entry, `<id>-amended`, whose
+result carries the amendment; the locked result stays final, and neither enters the workspace,
+which keeps both receipts. A hypothesis is amended once; a computation that fails, or a result with no estimate, is a
+gap, nothing is posted and the locked result stays the primary one. The
+change record, labelled `before_unseal`, goes into the deviation log. After the unseal
+`handoff.all_results` holds the amended result under the main program's id, so verdict, flags,
+grade and records read it; `judging.locked_plan` adds to the verdict its `amendment` and
+`locked_plan`, the locked result with the verdict the same Holm family gives it, reported as a
+sensitivity analysis that no flag or grade reads. The replicator computes both again. The
+workspace object `investigation` holds the checks and findings; `request_unseal` closes it with
+a SHA-256 over them before it asks the Platform. A spent `investigation_max_checks` refuses only
+a new check: findings and amendments for the checks that ran are still taken until the unseal
+closes the report. A closed investigation refuses more work and never holds the run back.
 
 **The Engineer's tools.** `request_unseal` (action `execution.unseal`) opens the results once the
 items `lock`, `rehearsal`, `confirmatory` and `robustness` are green: the Platform refuses an
@@ -764,8 +816,26 @@ same owner already unsealed on the same dataset file carries `not_fresh` (the cl
 count and the run ids), from the `prior_unseals` the Platform sends (see
 [The project record](#the-project-record)).
 
+**The final claim.** After the interpretation, the item `claim_acceptance` has code ask the
+researcher, once for each main hypothesis, to accept its final claim (`accept_claim`, action
+`execution.accept_claim`, pinned at every preset). The question shows the claim, the verdict and
+the assessment, and the researcher approves with one sentence of their own words that says what
+the result shows and what it does not (the teach-back, stored beside the claim; the engine hands
+the tool the words of the one who approved, `logos_engine.harness.answer_text`). Code never
+writes or grades the sentence, and an approval that no researcher gave, or that has no sentence,
+accepts nothing. The bundle holds `claim_acceptances` (`hypothesis_id`, `accepted`, `teach_back`,
+`by`, `at`) and the result package carries, for each hypothesis, `assessment`, `second_path` and
+`claim_acceptance`. A researcher who is away leaves the gap `ready_to_accept_claim`; the verdicts
+and the assessments stand as code computed them. Every locked program (main, fork,
+validation) has one verdict row with its run status in the bundle: a program with no verdict is a
+row `not_computed` with the code `not_posted` and the reason the workspace holds
+(`report/assessment.py:unposted_rows`). Every interval of `results.md` and the student report
+carries its level (`report/render.py:interval_text`), and a verdict whose alpha or adjusted p
+differs from the level of the intervals says which it read (`verdict_level_note`).
+
 **Contract items**: `lock`, `rehearsal`, `dry_run`, `confirmatory`, `robustness`, `unseal`,
-`verdicts`, `replication`, `exploration`, `packaging`, `replicator`. An item the Engineer cannot
+`verdicts`, `replication`, `exploration`, `packaging`, `replicator`, `interpretation`,
+`claim_acceptance`. An item the Engineer cannot
 repair (a failed lock check or rehearsal) ends the run on its best output with the gap recorded.
 
 **Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
@@ -782,7 +852,8 @@ is 1, `contradicted`, `trivial` and `equivalent` are 0, and `inconclusive`, `not
 hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
-`explore_*` limits (`explore_max_failed_share` among them).
+`explore_*` limits (`explore_max_failed_share` among them), `investigation_max_checks` and
+`table_job_timeout_seconds`.
 
 ## The runner (`services/runner`)
 
@@ -817,6 +888,14 @@ against R reference values (`packages/analysis/tests/fixtures/*_reference.json`)
 from the request, a column name, a level label that at least `min_cell` rows hold, a digest, a word
 of the table operations or the fixed error form, so free text cannot carry a cell out. A result that
 breaks a rule is not sent; the job fails technically.
+While a lock's results are sealed (`TableAsk.blind_outcomes`), a call on rows other than the
+exploration part answers only when its op is outcome-blind (`OUTCOME_BLIND` in
+`logos_tables/ops.py`) and declares every sealed outcome; any other answers `not_outcome_blind`,
+and the runner's firewall refuses a result in which such a call answered anything else. The blind
+guard (`logos_tables.firewall.reads_outcome_jointly`) computes each answer again with every sealed
+outcome's present values shuffled among its rows and withholds one that changes
+(`outcome_read_jointly`): an answer that keeps an outcome's distribution and empty cells and no
+relation with another column cannot change.
 
 **Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
 cluster column, strata columns). The profiler only flags possible weight, cluster and strata

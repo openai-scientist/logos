@@ -29,14 +29,17 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.openalex.org/works"
 MAX_PER_REQUEST = 50
+#: The most DOIs one lookup request asks; the filter allows 100, and 50 keeps the URL short.
+LOOKUP_BATCH = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted,biblio"
 )
 
 
 class OpenAlexProvider:
     name = "openalex"
+    LOOKUP_BATCH = LOOKUP_BATCH
 
     def __init__(
         self,
@@ -122,43 +125,19 @@ class OpenAlexProvider:
         work = await self._get(f"{BASE_URL}/doi:{quote(doi, safe='')}", {"select": _SELECT})
         return self._parse_results({"results": [work]}) if isinstance(work, dict) else []
 
-    async def lookup_id(self, work_id: str) -> list[Paper]:
-        """The work with this OpenAlex id (``W123``): one paper, or none when there is no record."""
-        work = await self._get(f"{BASE_URL}/{work_id}", {"select": _SELECT})
-        return self._parse_results({"results": [work]}) if isinstance(work, dict) else []
-
-    async def references(
-        self, ref: str, *, limit: int, published_before: date | None = None
-    ) -> list[Paper]:
-        """The works ``ref`` cites. ``ref`` is an OpenAlex id (``W123``) or ``doi:<doi>``."""
-        work = await self._get(f"{BASE_URL}/{ref}", {"select": "id,referenced_works"})
-        cited = work.get("referenced_works") if isinstance(work, dict) else None
-        ids = [_short_id(w) for w in cited or [] if isinstance(w, str)][:limit]
-        if not ids:
+    async def lookup_many(self, dois: list[str]) -> list[Paper]:
+        """The works with these DOIs in one request: the DOI filter takes up to 100 values joined
+        by ``|``. A DOI that holds ``|`` or ``,`` would split the filter and is not asked; one
+        OpenAlex has no record of has no paper."""
+        values = [d for d in dois if "|" not in d and "," not in d][:LOOKUP_BATCH]
+        if not values:
             return []
-        return await self._list(f"openalex:{'|'.join(ids)}", limit, published_before)
-
-    async def citations(
-        self, ref: str, *, limit: int, published_before: date | None = None
-    ) -> list[Paper]:
-        """The first page of the works that cite ``ref`` (an OpenAlex id or ``doi:<doi>``)."""
-        if not ref.startswith("W"):  # the cites filter needs the OpenAlex id
-            work = await self._get(f"{BASE_URL}/{ref}", {"select": "id"})
-            ref = _short_id(str(work.get("id") or "")) if isinstance(work, dict) else ""
-            if not ref:
-                return []
-        return await self._list(f"cites:{ref}", limit, published_before)
-
-    async def _list(self, flt: str, limit: int, before: date | None) -> list[Paper]:
-        if before is not None:
-            flt += f",to_publication_date:{before.isoformat()}"
-        params = {"filter": flt, "per_page": str(min(limit, MAX_PER_REQUEST)), "select": _SELECT}
+        params = {
+            "filter": "doi:" + "|".join(f"https://doi.org/{d}" for d in values),
+            "per_page": str(len(values)),
+            "select": _SELECT,
+        }
         return self._parse_results(await self._get(BASE_URL, params))
-
-
-def _short_id(openalex_id: str) -> str:
-    """``https://openalex.org/W123`` -> ``W123``."""
-    return openalex_id.rstrip("/").rsplit("/", 1)[-1]
 
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
@@ -175,12 +154,15 @@ def parse_work(item: dict[str, Any]) -> Paper:
     title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip()
     authors = tuple(
         Author(
-            name=str((a.get("author") or {}).get("display_name") or "Unknown"),
+            name=str((a.get("author") or {}).get("display_name")).strip(),
             affiliation=str(((a.get("institutions") or [{}])[0] or {}).get("display_name") or ""),
         )
         for a in item.get("authorships") or []
-        if isinstance(a, dict)
+        if isinstance(a, dict) and str((a.get("author") or {}).get("display_name") or "").strip()
     )
+    biblio = item.get("biblio") or {}
+    first_page, last_page = (str(biblio.get(k) or "").strip() for k in ("first_page", "last_page"))
+    pages = f"{first_page}-{last_page}" if first_page and last_page else first_page
     source_info = (item.get("primary_location") or {}).get("source") or {}
     venue = str(source_info.get("display_name") or "").strip()
     if venue and re.match(r"^[a-z]{2,}\.[A-Z]{2}$", venue):
@@ -209,6 +191,10 @@ def parse_work(item: dict[str, Any]) -> Paper:
         venue=venue,
         citation_count=int(item.get("cited_by_count") or 0),
         is_retracted=item.get("is_retracted") is True,
+        volume=str(biblio.get("volume") or "").strip(),
+        issue=str(biblio.get("issue") or "").strip(),
+        pages=pages,
+        pub_type=str(item.get("type") or "").strip(),
         doi=doi,
         arxiv_id=arxiv_id,
         url=url,

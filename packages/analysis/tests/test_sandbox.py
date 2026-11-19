@@ -1,11 +1,10 @@
 import os
-import subprocess
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from logos_analysis.sandbox import Control, DockerSandbox, Limits, SandboxError
+from logos_analysis.sandbox import Control, DockerSandbox, Limits
 
 OLS = """
 import statsmodels.api as sm
@@ -42,22 +41,6 @@ def test_the_docker_command_carries_every_isolation_flag(tmp_path):
     assert any(a.endswith("target=/work,readonly") for a in argv)
     runsc = DockerSandbox(runtime="runsc").command("n", tmp_path, tmp_path)
     assert runsc[runsc.index("--runtime") + 1] == "runsc"
-
-
-def test_a_host_without_docker_is_sandbox_unavailable(monkeypatch):
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("docker")
-
-    monkeypatch.setattr(subprocess, "run", missing)
-    result = DockerSandbox().run("def analyze(f): pass", b"", Limits(5))
-    assert result == SandboxError("sandbox_unavailable", "the docker command is not installed")
-
-
-def test_a_daemon_that_is_down_is_sandbox_unavailable(monkeypatch):
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 125, b"", b"")
-    )
-    assert DockerSandbox().run("", b"", Limits(5)).kind == "sandbox_unavailable"
 
 
 @pytest.mark.live

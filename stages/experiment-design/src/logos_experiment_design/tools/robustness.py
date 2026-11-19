@@ -189,6 +189,23 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
     forks = entry.get("forks") or []
     if not forks:
         found.append(f"{hid}: robustness.forks needs at least one fork")
+    found += fork_problems(ws, hid, forks)
+    found += control_problems(ws, hid, entry.get("negative_control") or {})
+    if hypothesis["claim_type"] == "causal" and not entry.get("sensitivity"):
+        found.append(f"{hid}: a causal claim needs a sensitivity analysis (confounding_evalue)")
+    missing = entry.get("missing_data") or {}
+    if (
+        missing.get("strategy") != "complete_case"
+        or not str(missing.get("mechanism_note") or "").strip()
+    ):
+        found.append(f"{hid}: robustness.missing_data needs a complete_case note")
+    return found + _uncited_missing(ws, hid, missing)
+
+
+def fork_problems(ws: Workspace, hid: str, forks: list[dict[str, Any]]) -> list[str]:
+    """What is wrong with the forks of ``hid`` (each ``{name, program}``): their names, a fork
+    that changes nothing, a program the registry refuses and a fork that widens the population."""
+    found: list[str] = []
     names = [f["name"] for f in forks]
     if len(set(names)) != len(names):
         found.append(f"{hid}: robustness fork names must be distinct")
@@ -209,7 +226,13 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
         found += [f"fork {fork['name']}: {p}" for p in programs.problems(ws, hid, fork["program"])]
         if main is not None:
             found += _widened(hid, fork["name"], main, fork["program"])
-    control = entry.get("negative_control") or {}
+    return found
+
+
+def control_problems(ws: Workspace, hid: str, control: dict[str, Any]) -> list[str]:
+    """What is wrong with the negative control of ``hid``: a column that cannot be one, or no
+    reason for it, or for having none."""
+    found: list[str] = []
     outcomes = {o for h in hypotheses_of(ws) for o in h["outcome"]}
     if "variable" in control:
         variable = control["variable"]
@@ -221,15 +244,7 @@ def entry_problems(ws: Workspace, hid: str, entry: dict[str, Any] | None) -> lis
             found.append(f"{hid}: the negative control needs a reason")
     elif not str(control.get("none_reason") or "").strip():
         found.append(f"{hid}: name a negative control or give a none_reason")
-    if hypothesis["claim_type"] == "causal" and not entry.get("sensitivity"):
-        found.append(f"{hid}: a causal claim needs a sensitivity analysis (confounding_evalue)")
-    missing = entry.get("missing_data") or {}
-    if (
-        missing.get("strategy") != "complete_case"
-        or not str(missing.get("mechanism_note") or "").strip()
-    ):
-        found.append(f"{hid}: robustness.missing_data needs a complete_case note")
-    return found + _uncited_missing(ws, hid, missing)
+    return found
 
 
 def _uncited_missing(ws: Workspace, hid: str, missing: dict[str, Any]) -> list[str]:

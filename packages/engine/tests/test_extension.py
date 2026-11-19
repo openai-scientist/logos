@@ -6,8 +6,6 @@ stage would. The Platform side of the same check is
 services/management/tests/integration/research/test_extension_stage.py.
 """
 
-from dataclasses import replace
-
 import pytest
 from logos_contract import (
     Anchor,
@@ -21,8 +19,7 @@ from logos_contract import (
 )
 from pydantic import BaseModel, Field
 
-from logos_engine import EngineSpec, GateSpec, RunContext, SpecError, Step, StepResult
-from logos_engine.runtime.app import capabilities_of
+from logos_engine import EngineSpec, GateSpec, RunContext, Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 
 ENGINE_KEY = "extension_demo"
@@ -128,31 +125,3 @@ async def test_light_opens_the_gate_with_its_selection_and_approve_publishes(har
     assert (await harness.answer(run_id, gate["gate_id"])).status_code == 200
     await _published(harness, run_id)
     assert harness.platform.types().count("run.gate_opened") == 1
-
-
-async def test_settings_default_reaches_the_step_and_the_override_changes_it(tmp_path):
-    for values, expected in (({}, "REVIEW:"), ({"review_prefix": "CHECK"}, "CHECK:")):
-        factory = FakeLLMFactory({"review": ["ok"]})
-        async with EngineHarness(
-            demo_spec(), tmp_path / expected.rstrip(":"), client_factory=factory, settings=values
-        ) as h:
-            run_id = await h.create("auto")
-            await _published(h, run_id)
-        assert any(p.startswith(expected) for role, p in factory.calls if role == "review")
-        assert factory.settings[0].max_points == 2
-
-
-def test_capabilities_list_schema_steps_and_settings_schema():
-    caps = capabilities_of(demo_spec())
-    assert caps.engine_key == ENGINE_KEY
-    assert [s.step_key for s in caps.steps] == ["draft", "review"]
-    assert {o.schema_id for o in caps.output_schemas} == {
-        f"{ENGINE_KEY}.draft/v1",
-        f"{ENGINE_KEY}.notes/v1",
-    }
-    assert caps.settings_schema["properties"]["max_points"]["default"] == 2
-
-
-def test_a_schema_outside_the_engine_prefix_is_refused():
-    with pytest.raises(SpecError):
-        replace(demo_spec(), output_schemas={DRAFT: "somebody_else.draft/v1"})

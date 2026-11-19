@@ -18,12 +18,18 @@ from logos_engine.harness import Workspace, short_text
 from logos_hypothesis import gaps
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
+from logos_hypothesis.snapshot_view import leaking
 
 #: Dictionary roles of a column that could be an exposure. A key, an outcome and any other role
 #: (a filter, free text) never is.
 EXPOSURE_ROLES = ("exposure", "covariate")
 #: The reason of a cell that the researcher left out when they chose gaps.
 NOT_CHOSEN = "the researcher did not choose this gap"
+#: The reason of such a cell when the run chose the gaps and nobody confirmed the choice.
+NOBODY_CHOSE = (
+    "the run chose other gaps while nobody answered the question of which gaps to work on; "
+    "type a request to add this one"
+)
 #: Most targets one refusal names, so the agent reads a short list.
 SHOWN = 12
 #: Most characters of the targets that share one reason in the question.
@@ -46,15 +52,6 @@ class Target:
 
 def _norm(text: str) -> str:
     return " ".join(text.lower().replace("×", " x ").split())
-
-
-def leaking(snapshot: dict[str, Any]) -> set[str]:
-    return {
-        column
-        for check in snapshot.get("data_checks") or []
-        if check.get("kind") == "leakage_flag"
-        for column in check.get("columns") or []
-    }
 
 
 def universe(ws: Workspace, selected_ids: Collection[str]) -> list[Target]:
@@ -133,11 +130,12 @@ def resolve(
                     target.name, {"target": target.name, "reason": str(entry.get("reason") or "")}
                 )
     kept = gaps.chosen_cells(ws)
+    # the choice of gaps accounts for each cell it leaves out, in the words of who made it
+    reason = NOT_CHOSEN if (ws.get(gaps.SELECTED) or {}).get("confirmed") else NOBODY_CHOSE
     for target in targets:
-        # the researcher's choice of gaps accounts for each cell it leaves out
         unchosen = target.pair is not None and not target.proposed
         if kept is not None and unchosen and target.pair not in kept:
-            resolved.setdefault(target.name, {"target": target.name, "reason": NOT_CHOSEN})
+            resolved.setdefault(target.name, {"target": target.name, "reason": reason})
     return list(resolved.values()), unknown
 
 

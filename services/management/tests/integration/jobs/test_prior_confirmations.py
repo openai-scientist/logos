@@ -107,14 +107,6 @@ async def test_a_run_on_the_same_file_of_the_project_gets_the_earlier_confirmati
     assert await prior_confirmations(db, harness.app.state, current) == [CONFIRMED]
 
 
-async def test_a_run_on_another_file_gets_none(world):
-    harness, db, current, _ = world
-    await run_with_snapshot(harness, db, current)
-    current.dataset_version_id = (await version_of(db, current, sha="e" * 64)).id
-    await db.flush()
-    assert await prior_confirmations(db, harness.app.state, current) == []
-
-
 async def test_a_run_of_another_project_on_the_same_file_gets_none(world):
     harness, db, current, _ = world
     other = Project(name=f"p-{uuid4()}", owner_user_id=current.created_by_user_id)

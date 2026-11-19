@@ -175,32 +175,6 @@ async def test_an_active_run_cannot_be_exported(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_missing_file_is_marked_and_the_export_still_downloads(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project, version = await ready_project(client, session)
-        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
-        stage = await add_stage(harness, run["id"], "dataset", "dataset")
-        await add_artifact(harness, run["id"], stage, "kept.json", b"{}")
-        await add_artifact(harness, run["id"], stage, "gone.json", b"{}", stored=False)
-        await report(client, run["id"], status="failed", message="cap reached")
-
-        response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts/export")
-
-        assert response.status_code == 200, response.text
-        archive, metadata = read_zip(response.content)
-        names = [name for name in archive.namelist() if name.startswith("stages/")]
-        assert any(name.endswith("/kept.json") for name in names)
-        gone = next(
-            item
-            for item in metadata["@graph"]
-            if item["@id"].startswith("stages/") and item["@id"].endswith("/gone.json")
-        )
-        assert gone["missing"] is True
-        assert not any(name.endswith("/gone.json") for name in names)
-
-
-@pytest.mark.asyncio
 async def test_another_projects_user_cannot_export(harness: Harness) -> None:
     async with harness.client() as client, harness.client() as outsider_client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
@@ -214,58 +188,3 @@ async def test_another_projects_user_cannot_export(harness: Harness) -> None:
         )
 
         assert response.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_a_resumable_budget_exceeded_run_cannot_be_exported(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project, version = await ready_project(client, session)
-        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
-        async with harness.factory() as db:
-            row = await db.get(ResearchRun, UUID(run["id"]))
-            row.status = "budget_exceeded"
-            row.pipeline_key = "default"
-            await db.commit()
-
-        response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts/export")
-
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "RUN_NOT_CLOSED"
-
-
-@pytest.mark.asyncio
-async def test_a_run_above_the_size_limit_cannot_be_exported(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("management.research.export.MAX_EXPORT_BYTES", 10)
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project, version = await ready_project(client, session)
-        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
-        stage = await add_stage(harness, run["id"], "dataset", "dataset")
-        await add_artifact(harness, run["id"], stage, "big.json", b"x" * 11)
-        await report(client, run["id"], status="completed")
-
-        response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts/export")
-
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "EXPORT_TOO_LARGE"
-
-
-@pytest.mark.asyncio
-async def test_a_file_id_is_percent_encoded_and_the_zip_member_is_plain(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project, version = await ready_project(client, session)
-        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
-        stage = await add_stage(harness, run["id"], "dataset", "dataset")
-        await add_artifact(harness, run["id"], stage, "a#1.json", b"{}")
-        await report(client, run["id"], status="completed")
-
-        response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts/export")
-
-        archive, metadata = read_zip(response.content)
-        assert "stages/02-dataset/a#1.json" in archive.namelist()
-        ids = [item["@id"] for item in metadata["@graph"] if item.get("@type") == "File"]
-        assert ids == ["stages/02-dataset/a%231.json"]

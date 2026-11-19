@@ -11,8 +11,11 @@ license = { text = "MIT" }
 dependencies = [
     "httpx>=0.27",
     "pydantic>=2.6,<3",
+    "scipy>=1.18.1",
+    "logos-analysis",
     "logos-contract",
     "logos-engine[typesafe]",
+    "logos-tables",
 ]
 
 [project.optional-dependencies]
@@ -52,5 +55,7 @@ markers = [
 ]
 
 [tool.uv.sources]
+logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-engine = { workspace = true }
+logos-tables = { workspace = true }

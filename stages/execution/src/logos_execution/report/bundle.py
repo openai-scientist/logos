@@ -9,6 +9,7 @@ from typing import Any
 from logos_analysis.registry.contract import version_of
 from logos_contract.handoff import (
     AnalysisPlan,
+    ClaimAcceptance,
     DatasetSnapshot,
     EvidenceBundle,
     LaneCandidate,
@@ -31,7 +32,8 @@ def _next_step(primary: Mapping[str, Any] | None) -> tuple[NextStepKind | None, 
 
 #: The type of a deviation that code recorded, by the start of its ``what``. A deviation that the
 #: agent reported has the type ``reported``: code cannot classify its words.
-_DEVIATION_TYPES = (("result of ", "result_not_used"), ("rerun of ", "technical_rerun"))
+RESULT_NOT_USED = "result_not_used"
+_DEVIATION_TYPES = (("result of ", RESULT_NOT_USED), ("rerun of ", "technical_rerun"))
 _DEVIATION_EFFECT = {
     "result_not_used": "the released result was left out, so the program is judged not computed",
     "technical_rerun": "the program was computed again from the locked plan; the rerun's result "
@@ -56,6 +58,17 @@ def _plan_wording(plan: AnalysisPlan) -> dict[str, tuple[str, str]]:
     return found
 
 
+def deviation_type(what: str) -> str:
+    """The type of a deviation by the start of its ``what``; ``reported`` for any other."""
+    return next((t for start, t in _DEVIATION_TYPES if what.startswith(start)), "reported")
+
+
+def names_id(what: str, plan_id: str) -> bool:
+    """Whether the ``what`` of a deviation names ``plan_id`` as a whole id, not as a part of a
+    longer one."""
+    return re.search(rf"(?<![\w-]){re.escape(plan_id)}(?![\w-])", what) is not None
+
+
 def _describe_deviation(
     entry: Mapping[str, Any],
     wording: Mapping[str, tuple[str, str]],
@@ -70,8 +83,8 @@ def _describe_deviation(
     if not what:
         described.setdefault("type", str(entry.get("kind") or "reported"))
         return described
-    kind = next((t for start, t in _DEVIATION_TYPES if what.startswith(start)), "reported")
-    named = [i for i in wording if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", what)]
+    kind = deviation_type(what)
+    named = [i for i in wording if names_id(what, i)]
     touched = sorted({wording[i][0] for i in named})
     described["type"] = kind
     described["original"] = (
@@ -140,6 +153,87 @@ def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
             }
         )
     return found
+
+
+def _control_gaps(
+    plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """One gap for each negative control the plan names that has no estimate: the control was not
+    derived (no result), or its program was not computed. The grade does not read it: a result
+    without a control is graded as one the plan never gave a control."""
+    found = []
+    for hypothesis in plan.hypotheses:
+        hid = hypothesis["id"]
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if not named:
+            continue
+        control = next(
+            (
+                r
+                for r in results.values()
+                if r.get("kind") == "negative_control" and r["hypothesis_id"] == hid
+            ),
+            None,
+        )
+        if control is None:
+            why = "the control program was not derived or not run"
+        elif control.get("estimate") is None:
+            why = str(control.get("not_computed") or "the control program gave no estimate")
+        else:
+            continue
+        found.append(
+            {
+                "kind": "negative_control_gap",
+                "hypothesis_id": hid,
+                "experiment_id": f"{hid}-negative-control",
+                "variable": named,
+                "reason": why,
+            }
+        )
+    return found
+
+
+#: The reason of a main result that carries no second computation at all (an amended result, a
+#: result stored before the second computation existed).
+SECOND_PATH_NOT_RUN = "the second computation did not run for this result"
+
+
+def _second_path_gaps(results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One gap for each main result whose second computation did not agree or did not run,
+    including a result with an estimate that carries no second computation."""
+    found = []
+    for r in results.values():
+        if r.get("kind") != "main":
+            continue
+        second = r.get("second_path") or {}
+        status = second.get("status")
+        if status is None and r.get("estimate") is not None:
+            status, second = "unproven", {"reason": SECOND_PATH_NOT_RUN}
+        if status in ("differs", "unproven"):
+            found.append(
+                {
+                    "kind": "second_path_gap",
+                    "hypothesis_id": r["hypothesis_id"],
+                    "experiment_id": r["experiment_id"],
+                    "status": status,
+                    "reason": second.get("reason"),
+                }
+            )
+    return found
+
+
+def _plan_gaps(plan: AnalysisPlan) -> list[dict[str, Any]]:
+    """Each gap the plan was locked with (a part of the design that was not made, a risk the
+    independent reviewer raised and nobody settled), so the result carries what the plan lacked."""
+    return [
+        {
+            "kind": "plan_gap",
+            "gap_kind": g["kind"],
+            "field": g["field"],
+            "text": g["text"],
+        }
+        for g in getattr(plan, "open_gaps", None) or []
+    ]
 
 
 def _robustness(
@@ -254,6 +348,7 @@ def build_bundle(
     candidates: Sequence[LaneCandidate],
     post_hoc: Sequence[Mapping[str, Any]] = (),
     screen: Mapping[str, Any] | None = None,
+    claim_acceptances: Sequence[Mapping[str, Any]] = (),
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -298,7 +393,12 @@ def build_bundle(
             if (found := (dry_runs.get(eid) or {}).get("missingness"))
         ]
         + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
-        robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+        robustness=[
+            *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+            *_control_gaps(plan, results),
+            *_second_path_gaps(results),
+            *_plan_gaps(plan),
+        ],
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],
         candidates=list(candidates),
@@ -307,4 +407,5 @@ def build_bundle(
         replicator_report=dict(replicator),
         envelope_log=[dict(entry) for entry in envelope_log],
         next_step=next_step,
+        claim_acceptances=[ClaimAcceptance(**a) for a in claim_acceptances],
     )

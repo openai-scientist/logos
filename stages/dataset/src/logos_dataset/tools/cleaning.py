@@ -31,7 +31,7 @@ from logos_tables.quality import names_small, suppress_together
 from logos_tables.recipe import DROP_DUPLICATES, KEEP_WORD, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import derived, documents
+from logos_dataset import derived, documents, screen, tables
 from logos_dataset.data.recipe import (
     CUT_BY,
     QUESTION_REASON,
@@ -280,6 +280,18 @@ def _id_free(call: _Check) -> str | None:
     return None
 
 
+def _split_for_outcome(call: _Check) -> str | None:
+    """A check that reads an outcome with another column answers from the exploration rows, which
+    the split names."""
+    probe = tables.call("checks", checks=[{"columns": call.args.columns}])
+    if tables.reads_outcome(call.ws, probe) and screen.exploration_rows(call.ws) is None:
+        return (
+            "the check reads the outcome with another column, which only the exploration rows may "
+            "answer, and no split is drawn yet"
+        )
+    return None
+
+
 def _built(entry: CheckArgs, check_id: str) -> DataCheck:
     return DataCheck(
         id=check_id,
@@ -355,6 +367,12 @@ CHECK_RULES = (
         "The check is a valid check of its kind.",
         _valid,
         "state the params the kind needs",
+    ),
+    ToolRule(
+        "A check that reads the outcome with another column needs the split: it counts the "
+        "exploration rows only, never the rows that confirm.",
+        _split_for_outcome,
+        "wait until the split is drawn, or check the outcome alone",
     ),
 )
 

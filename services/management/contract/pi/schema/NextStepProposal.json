@@ -6,7 +6,8 @@
         "explore_signal",
         "replicate",
         "write_paper",
-        "revise_plan"
+        "revise_plan",
+        "confirm_order"
       ],
       "title": "NextStepKind",
       "type": "string"

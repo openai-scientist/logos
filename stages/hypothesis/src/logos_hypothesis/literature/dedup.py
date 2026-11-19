@@ -50,6 +50,10 @@ def _merge(primary: Paper, other: Paper) -> Paper:
         published=primary.published or other.published,
         authors=primary.authors or other.authors,
         is_retracted=primary.is_retracted or other.is_retracted,
+        volume=primary.volume or other.volume,
+        issue=primary.issue or other.issue,
+        pages=primary.pages or other.pages,
+        pub_type=primary.pub_type or other.pub_type,
         source_records=tuple(records),
     )
 

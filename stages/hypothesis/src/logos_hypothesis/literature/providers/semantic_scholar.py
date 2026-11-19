@@ -23,7 +23,10 @@ logger = logging.getLogger(__name__)
 
 PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper"
 BASE_URL = f"{PAPER_URL}/search"
-FIELDS = "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate"
+FIELDS = (
+    "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate,"
+    "journal,publicationTypes"
+)
 MAX_PER_REQUEST = 100
 
 
@@ -102,35 +105,16 @@ class SemanticScholarProvider:
         body = await self._get(f"{PAPER_URL}/DOI:{quote(doi, safe='')}", {"fields": FIELDS})
         return self._parse_items([body]) if isinstance(body, dict) else []
 
-    async def lookup_id(self, paper_id: str) -> list[Paper]:
-        """The paper with this Semantic Scholar id: one paper, or none when there is no record."""
-        body = await self._get(f"{PAPER_URL}/{paper_id}", {"fields": FIELDS})
-        return self._parse_items([body]) if isinstance(body, dict) else []
-
-    async def references(self, ref: str, *, limit: int) -> list[Paper]:
-        """The papers ``ref`` cites. ``ref`` is a Semantic Scholar id or ``DOI:<doi>``."""
-        return await self._linked(ref, "references", "citedPaper", limit)
-
-    async def citations(self, ref: str, *, limit: int) -> list[Paper]:
-        """The first page of the papers that cite ``ref``."""
-        return await self._linked(ref, "citations", "citingPaper", limit)
-
-    async def _linked(self, ref: str, edge: str, key: str, limit: int) -> list[Paper]:
-        params = {"fields": FIELDS, "limit": str(min(limit, MAX_PER_REQUEST))}
-        body = await self._get(f"{PAPER_URL}/{ref}/{edge}", params)
-        rows = body.get("data", []) if isinstance(body, dict) else []
-        return self._parse_items(
-            [r.get(key) for r in rows if isinstance(r, dict) and isinstance(r.get(key), dict)]
-        )
-
 
 def parse_paper(item: dict[str, Any]) -> Paper:
     external = item.get("externalIds") or {}
     authors = tuple(
-        Author(name=str(a.get("name") or "Unknown"))
+        Author(name=str(a.get("name")).strip())
         for a in item.get("authors") or []
-        if isinstance(a, dict)
+        if isinstance(a, dict) and str(a.get("name") or "").strip()
     )
+    journal = item.get("journal") or {}
+    types = [str(t) for t in item.get("publicationTypes") or [] if t]
     source_id = str(item.get("paperId") or "")
     url = str(item.get("url") or "").strip()
     record = SourceRecord(provider="semantic_scholar", source_id=source_id, url=url)
@@ -143,6 +127,9 @@ def parse_paper(item: dict[str, Any]) -> Paper:
         abstract=str(item.get("abstract") or "").strip(),
         venue=str(item.get("venue") or "").strip(),
         citation_count=int(item.get("citationCount") or 0),
+        volume=str(journal.get("volume") or "").strip(),
+        pages=str(journal.get("pages") or "").strip(),
+        pub_type=types[0] if types else "",
         doi=normalise_doi(str(external.get("DOI") or "")),
         arxiv_id=str(external.get("ArXiv") or "").strip(),
         url=url,

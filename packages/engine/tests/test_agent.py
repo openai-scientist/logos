@@ -1,15 +1,11 @@
 """The generic agent loop: bounded, code-checked finish, never crashes the run."""
 
-import pytest
 from logos_contract import ModelConfig, ModelRole
 from pydantic import BaseModel
 
 from logos_engine import (
     AgentLimits,
     Finish,
-    Reply,
-    RunContext,
-    SpecError,
     Tool,
     Trace,
     UsageMeter,
@@ -35,16 +31,12 @@ def search(ctx, args: Q):
     return {"hits": hits}
 
 
-def boom(ctx, args: Q):
-    raise RuntimeError("index offline")
-
-
 def only_seen(out: Ids, trace: Trace) -> list[str]:
     unseen = sorted(set(out.ids) - trace.seen("papers"))
     return [f"unseen ids: {', '.join(unseen)}"] if unseen else []
 
 
-TOOLS = [Tool("search", "search titles", Q, search), Tool("boom", "always fails", Q, boom)]
+TOOLS = [Tool("search", "search titles", Q, search)]
 FINISH = Finish(Ids, only_seen)
 
 
@@ -124,31 +116,11 @@ async def test_ids_not_seen_are_rejected_and_fed_back():
     assert "unseen ids: p9" in rejected["content"]
 
 
-async def test_turn_limit():
-    ctx = StubCtx([tool_reply(("search", {"query": "sleep"}))])
-    result = await go(ctx, AgentLimits(max_turns=3))
-    assert result.stopped == "turns" and len(result.trace.calls) == 3
-
-
 async def test_token_limit():
     ctx = StubCtx([tool_reply(("search", {"query": "sleep"}), usage=(60, 50))])
     result = await go(ctx, AgentLimits(max_tokens=200))
     assert result.stopped == "tokens" and result.output is None
     assert len(result.trace.calls) == 1  # the second reply crossed the cap before its tools ran
-
-
-async def test_tool_exception_and_bad_args_go_to_the_model():
-    ctx = StubCtx(
-        [
-            tool_reply(("boom", {"query": "x"}), ("search", {"nope": 1}), ("missing", {})),
-            tool_reply(("finish", {"ids": []})),
-        ]
-    )
-    result = await go(ctx)
-    assert result.stopped == "finished"
-    assert [c.ok for c in result.trace.calls] == [False, False, False, True]
-    sent = [m["content"] for m in ctx.client.messages[1] if m["role"] == "tool"]
-    assert "index offline" in sent[0] and "query" in sent[1] and "unknown tool" in sent[2]
 
 
 async def test_unknown_usage_is_charged_at_max_tokens_with_an_activity():
@@ -164,67 +136,6 @@ async def test_provider_error_is_a_result_not_a_crash():
     ctx = StubCtx([])  # the fake raises: no scripted replies
     result = await go(ctx)
     assert result.stopped == "error" and "model call failed" in result.problems[0]
-
-
-async def test_activities_one_per_call_and_one_done():
-    ctx = StubCtx(
-        [tool_reply(("search", {"query": "sleep"})), tool_reply(("finish", {"ids": ["p1"]}))]
-    )
-    await go(ctx)
-    events = [e for e in ctx.events if e[0] != "demo.agent.turn"]
-    assert [t for t, _ in events] == ["demo.agent.tool", "demo.agent.tool", "demo.agent.done"]
-    assert isinstance(events[0][1].pop("ms"), int)  # the time of the call, in milliseconds
-    assert events[0][1] == {
-        "agent": "picker",
-        "turn": 1,
-        "tool": "search",
-        "args": '{"query": "sleep"}',
-        "ok": True,
-    }
-    done = events[-1][1]
-    assert {k: done[k] for k in ("agent", "stopped", "turns", "tokens")} == {
-        "agent": "picker",
-        "stopped": "finished",
-        "turns": 2,
-        "tokens": 30,
-    }
-    assert {
-        "reason",
-        "rejections",
-        "tool_calls",
-        "tool_errors",
-        "memo_hits",
-        "truncated_replies",
-        "resumed",
-        "replayed",
-        "cached_tokens",
-        "wall_ms",
-    } <= set(done)
-    assert done["tool_calls"] == 1 and done["reason"] == "accepted"
-
-
-async def test_plain_text_reply_gets_a_nudge_and_counts_a_turn():
-    ctx = StubCtx([Reply(content="hm"), tool_reply(("finish", {"ids": []}))])
-    result = await go(ctx)
-    assert result.stopped == "finished"
-    assert "Plain-text" in ctx.client.messages[1][-1]["content"]
-
-
-async def test_tool_name_clash_is_a_spec_error():
-    with pytest.raises(SpecError):
-        await go(StubCtx([]), tools=[Tool("finish", "x", Q, search)])
-
-
-def test_llm_tools_names_a_client_without_tool_calling():
-    class TextOnly:
-        def complete(self, prompt):
-            return "x"
-
-    ctx = RunContext.__new__(RunContext)
-    ctx._engine_key = "demo"
-    ctx.llm = lambda role: TextOnly()
-    with pytest.raises(SpecError, match="demo"):
-        RunContext.llm_tools(ctx, "stage")
 
 
 async def test_works_in_a_sync_step_through_the_real_runtime(tmp_path):

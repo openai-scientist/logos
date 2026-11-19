@@ -5,6 +5,7 @@ import itertools
 import json
 import pickle
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,6 @@ from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
 from logos_tables import ops
-from logos_tables.profiling import is_merged
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
 from logos_tables.split import make_split
@@ -304,19 +304,6 @@ def one_check(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
     return call(ctx, ws, "propose_check", checks=[fields])
 
 
-def held_values(ws: Workspace, column: str) -> list[str]:
-    """The values the data card lists for ``column``, without missing codes or merged levels."""
-    found = next(v for v in ws.get("data_card")["variables"] if v["name"] == column)
-    return [
-        x["value"] for x in found["values"] if not x.get("missing") and not is_merged(x["value"])
-    ]
-
-
-def one_no_rule(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:
-    """``record_no_rule`` with a single entry."""
-    return call(ctx, ws, "record_no_rule", entries=[fields])
-
-
 def with_codebook(ws) -> None:
     """The run read a codebook, so a rule may carry the mark codebook."""
     stated(ws, "a passage of the codebook")
@@ -429,3 +416,24 @@ def _map(ctx, ws) -> None:
     put(ws, "outcome", {"column": "JobSat", "question_id": None, "concerns": []})
     derived.refresh_split(ctx, ws)
     screen.settle(ctx, ws)
+
+
+def per_batch(fake: Callable[..., None]) -> Callable[..., None]:
+    """A stand-in for ``describe.describe_batches`` that gives each batch to ``fake(ctx, client,
+    card, names, notes, log)``, ``describe_parallel`` of them at a time in threads, as the model
+    calls of the real one wait side by side."""
+
+    def run(ctx, client, card, batches, notes, logs) -> None:
+        def one(position: int) -> None:
+            ctx.checkpoint()
+            fake(ctx, client, card, batches[position], notes, logs[position])
+
+        width = min(ctx.settings.describe_parallel, len(batches))
+        if width > 1:
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                list(pool.map(one, range(len(batches))))
+        else:
+            for position in range(len(batches)):
+                one(position)
+
+    return run

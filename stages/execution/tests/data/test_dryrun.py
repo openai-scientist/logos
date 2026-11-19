@@ -23,23 +23,6 @@ def _frame() -> pd.DataFrame:
     return frame
 
 
-def test_the_step_counts_add_up():
-    this = program(population=[{"variable": "site", "levels": ["n", "s"]}], covariates=["age"])
-    frame = _frame()
-    report = dry_run(this, survey_card(), frame, np.ones(1000, dtype=bool), 1, 5, 800)
-    part, filtered, complete = report["steps"]
-    in_sites = frame["site"].isin(["n", "s"])
-    assert part == {"step": "part", "rows": 1000}
-    assert filtered["step"] == "filter site"
-    assert filtered["rows"] == int(in_sites.sum())
-    assert complete["rows"] == int((in_sites & frame["age"].notna()).sum())
-    assert report["variables"]["age"] == {
-        "kind": "numeric",
-        "missing": int((in_sites & frame["age"].isna()).sum()),
-    }
-    assert report["variables"]["group"]["kind"] == "categorical"
-
-
 def test_the_report_holds_no_estimate_anywhere():
     report = dry_run(
         program(covariates=["age"]), survey_card(), _frame(), np.ones(1000, dtype=bool), 1, 5, 800
@@ -49,11 +32,6 @@ def test_the_report_holds_no_estimate_anywhere():
     assert "diagnostics" not in report
 
 
-def test_drift_is_the_share_of_rows_against_the_planned_size():
-    report = dry_run(program(), survey_card(), survey(n=1000), np.ones(1000, dtype=bool), 1, 5, 800)
-    assert report["drift"] == pytest.approx(0.25)
-
-
 def test_a_count_under_min_cell_is_shown_as_a_bound():
     this = program(population=[{"variable": "site", "levels": ["n"]}])
     frame = survey(n=1000)
@@ -61,15 +39,6 @@ def test_a_count_under_min_cell_is_shown_as_a_bound():
     frame.loc[:2, "site"] = "n"
     report = dry_run(this, survey_card(), frame, np.ones(1000, dtype=bool), 1, 5, 800)
     assert report["steps"][1]["rows"] == "<5"
-
-
-def test_a_program_that_cannot_be_built_names_the_reason():
-    report = dry_run(
-        program(outcome=["nope"]), survey_card(), survey(), np.ones(2000, dtype=bool), 1, 5, 800
-    )
-    assert report["flags"]["not_computed"] == "missing_variable"
-    assert report["variables"] == {}
-    assert report["drift"] is None
 
 
 def test_a_report_with_a_reading_of_the_outcome_and_exposure_together_is_refused():

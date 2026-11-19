@@ -20,6 +20,8 @@ from logos_contract.artifacts.evidence import (
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, LaneCandidate, Lock
 from logos_contract.jobs import Diagnostic, DiagnosticResult
 
+from logos_execution.report.grade import GRADE_RULE
+
 # The bundle verdict as the wire verdict.
 WIRE_VERDICT = {
     "supported": "supported",
@@ -33,13 +35,24 @@ _WIRE_CHECKS = frozenset(typing.get_args(Diagnostic))
 _KINDS_RECORDED = ("main", "fork", "validation")
 _FRESH_TIERS = (ConfirmationTier.reserve, ConfirmationTier.replicated)
 _CANDIDATE_REASON = {
-    ConfirmationTier.replicated: "confirmed on the reserve rows, then replicated on the "
+    ConfirmationTier.replicated: "held again on the reserve rows, then replicated on the "
     "validation source",
-    ConfirmationTier.reserve: "confirmed on the reserve rows",
+    ConfirmationTier.reserve: "held again on the reserve rows",
     ConfirmationTier.unsealed_untouched: "checked only on rows already unsealed; not confirmed",
     ConfirmationTier.unsealed_touched: "checked only on rows already unsealed and related "
     "variables were released before; not confirmed",
 }
+
+
+def _order_reason(card: Mapping[str, Any]) -> str:
+    """What a screen candidate's reason adds when no confirmed claim orders its exposure before
+    the outcome: the association may run from the outcome to the column."""
+    if card.get("kind") != "screen" or card.get("order") == "confirmed":
+        return ""
+    return (
+        f"; the order is not confirmed, so {card.get('outcome')} may have acted on "
+        f"{card.get('exposure')}"
+    )
 
 
 _UNCONFIRMED_REASON = {
@@ -235,6 +248,8 @@ def evidence_records(
     primary file, and then the confirmatory and reserve records have no rows;
     ``validation_sha256`` maps a hypothesis id to the sha256 of its validation source, and a
     hypothesis without one has no validation rows.
+    A verdict may also carry the run status of its program (``execution_status``) and, for a
+    main program, the assessment of its claim (``assessment``); its record copies both.
 
     ``unconfirmed`` are the candidates tested on the reserve rows that earned no tier. They get a
     record like a tiered candidate: skipping a failed test would count it as a factor of 1, and
@@ -244,8 +259,8 @@ def evidence_records(
     by_hypothesis = {h["id"]: h for h in plan.hypotheses}
     primary = plan.family_structure.get("primary")
     common = {
-        "rule_id": "verdict/3",
-        "grade_rule": "grade/3",
+        "rule_id": "verdict/5",
+        "grade_rule": GRADE_RULE,
         "seal_id": lock.id,
         "spec_sha256": lock.spec_hash,
         "snapshot_sha256": snapshot_sha256,
@@ -275,7 +290,12 @@ def evidence_records(
         kind = "main" if main else result.get("kind")
         if kind not in _KINDS_RECORDED:
             continue
-        program = programs.get(experiment_id) or hypothesis["program"]
+        # a main program amended before the unseal claims the population of its amendment
+        program = (
+            (result.get("amendment") or {}).get("program")
+            or programs.get(experiment_id)
+            or hypothesis["program"]
+        )
         rule = hypothesis["decision_rule"]
         diagnostics, dropped = _diagnostics(result)
         deviations = list(dropped)
@@ -316,6 +336,12 @@ def evidence_records(
                 deviations=deviations,
                 grade=grade["grade"],
                 grade_reasons=list(grade["reasons"]),
+                execution_status=verdict.get("execution_status"),
+                assessment=verdict.get("assessment") if kind == "main" else None,
+                second_path=(result.get("second_path") or {}).get("status") if main else None,
+                second_path_reason=(result.get("second_path") or {}).get("reason")
+                if main
+                else None,
                 **_estimate_fields(result.get("estimate")),
                 **common,
             )
@@ -360,7 +386,8 @@ def evidence_records(
                     _CANDIDATE_REASON[tier]
                     if tier is not None
                     else _UNCONFIRMED_REASON[estimate is not None]
-                ),
+                )
+                + _order_reason(details["card"]),
                 confirmatory=False,
                 grade=grade["grade"],
                 grade_reasons=list(grade["reasons"]),

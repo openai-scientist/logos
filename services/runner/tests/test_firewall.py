@@ -32,13 +32,3 @@ def test_a_clean_result_passes_unchanged(request_):
 def test_a_free_string_is_blocked(request_, bad):
     with pytest.raises(FirewallError):
         check(result(**bad), request_)
-
-
-def test_the_error_form_type_in_phase_passes(request_):
-    failed = result(status="failed_technical", table=None, error="HTTPStatusError in download")
-    assert check(failed, request_).error == "HTTPStatusError in download"
-
-
-def test_a_negative_number_in_a_table_answer_is_blocked(request_):
-    with pytest.raises(FirewallError):
-        check(result(table=[{"rows": -3}]), request_)

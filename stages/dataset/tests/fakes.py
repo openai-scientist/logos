@@ -42,10 +42,6 @@ class Call:
         framed = self.user.split("Variables:\n", 1)[1].strip()
         return json.loads(framed.split("\n", 1)[1].rsplit("\n", 1)[0])  # between the marks
 
-    @property
-    def names(self) -> list[str]:
-        return [v["name"] for v in self.variables]
-
 
 Handler = Callable[[Call], "dict[str, Any] | Exception"]
 
@@ -147,25 +143,18 @@ class ScriptedLLM:
             usage=Usage(10, 5),
         )
 
-    def of(self, kind: str) -> list[Call]:
-        return [c for c in self.calls if c.kind == kind]
-
-    def prompts(self) -> str:
-        """Everything any call was sent."""
-        return "\n".join(m["content"] for c in self.calls for m in c.messages)
-
 
 class Host(StandaloneHost):
-    """What a step needs of its context to make a call; ``logs`` keeps the call logs (replay)."""
+    """What a step needs of its context to make a call."""
 
-    def __init__(self, llm: Any, settings: Any = None, logs: Any = None):
+    def __init__(self, llm: Any, settings: Any = None):
         budget = TokenBudget(10**9, name="stage")
         super().__init__(
             llm,
             budget=budget,
             usage=UsageMeter(budget=budget),
             engine_key="dataset",
-            logs=logs or MemoryLogStore(),
+            logs=MemoryLogStore(),
         )
         self.settings = settings or DatasetSettings()
         self.run_id = "run-1"  # the code of a framed text is fixed for a run, so a replay matches
@@ -174,5 +163,5 @@ class Host(StandaloneHost):
         return self.llm_tools(role)
 
 
-def host(llm: Any, settings: Any = None, logs: Any = None) -> Host:
-    return Host(llm, settings, logs)
+def host(llm: Any, settings: Any = None) -> Host:
+    return Host(llm, settings)

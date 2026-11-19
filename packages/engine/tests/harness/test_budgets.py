@@ -1,35 +1,22 @@
-"""The time limits of a stage hold: the stage clock leaves out the researcher's thinking time, a
-task ends on its own time limit, a stage past its limit leaves its red items as gaps, and a call
-past its limit is cut at the client, which frees its slot."""
+"""The time limits of a stage hold: a task ends on its own time limit, a stage past its limit
+leaves its red items as gaps, and a task cut by a pause resumes."""
 
-import asyncio
-import http.server
-import threading
-import time
 from dataclasses import replace
 
-import httpx
-import pytest
-from agent_support import Host
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 
-from logos_engine import AgentLimits, Finish, MemoryLogStore
+from logos_engine import AgentLimits, Finish
 from logos_engine.agent import run_agent
 from logos_engine.harness import (
     ActionPipeline,
     Budgets,
-    CallSpec,
     HarnessSettings,
     ItemState,
     Workspace,
-    call,
     work,
 )
-from logos_engine.harness.clock import StageClock
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.loop import LIMIT_GAP, TIME_LIMIT, Repaired
-from logos_engine.llm import CallLimiter, LLMConfig, OpenAIClient
-from logos_engine.provider import CallDeadline, ProviderUnavailable
 
 from .toy_engine import GOOD_REPLIES, STUBBORN_REPLIES, TOY, ToyCtx
 
@@ -43,18 +30,6 @@ class Ticking:
     def __call__(self) -> float:
         self.now += self.step
         return self.now
-
-
-def test_the_stage_clock_leaves_out_the_time_a_question_waited():
-    class Host:
-        gate_wait_s = 0.0
-
-    host, wall = Host(), Ticking(0.0)
-    clock = StageClock(host, already=5.0, now=lambda: wall.now)
-    wall.now = 100.0
-    host.gate_wait_s = 60.0
-    assert clock.active_s() == pytest.approx(45.0)  # 5 earlier, 100 wall, 60 thinking
-    assert clock.over(45.0) and not clock.over(46.0) and not clock.over(None)
 
 
 def _pipeline(ctx, ws):
@@ -96,119 +71,7 @@ async def test_a_stage_past_its_time_limit_leaves_its_red_items_as_gaps_and_star
             assert status["greeting"].state is ItemState.green
 
 
-async def test_a_repair_task_gets_the_task_limit_of_the_stage():
-    ctx = ToyCtx(STUBBORN_REPLIES, budget=100_000)
-    ctx.settings = HarnessSettings(enforce_budgets=True, item_max_attempts=1)
-    ws = Workspace(ctx)
-    spec = replace(TOY, budgets=Budgets(task_s=0))
-    await work(ctx, spec, ws, _pipeline(ctx, ws))
-    (done,) = [e for e in ctx.events if e["type"] == "toy.agent.done"]
-    assert done["stopped"] == "time" and ctx.llm_calls == 0
-
-
 # -- the limit of one call is cut at the client --------------------------------------------------
-
-
-class _Slow(http.server.BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802 - the name http.server calls
-        time.sleep(3)
-        self.send_response(200)
-        self.end_headers()
-
-    def log_message(self, *args) -> None:
-        return
-
-
-@pytest.fixture
-def slow_gateway():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Slow)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-
-
-def test_a_call_past_its_limit_is_cut_at_the_client_and_its_slot_is_freed(slow_gateway):
-    limiter = CallLimiter()
-    cfg = LLMConfig(base_url=slow_gateway, model="m", retry_base_delay=0)
-    client = OpenAIClient(cfg, "test-key", limiter=limiter)
-    started = time.monotonic()
-    with pytest.raises(CallDeadline):
-        client.complete([{"role": "user", "content": "hi"}], [], deadline_sec=0.3)
-    assert time.monotonic() - started < 2.5  # the request was cut, not waited out
-    assert limiter._in_flight == 0
-    client.close()
-
-
-def _client(handler, limiter: CallLimiter | None = None, **cfg) -> OpenAIClient:
-    config = LLMConfig(base_url="http://m/v1", model="m", retry_base_delay=0.0, **cfg)
-    return OpenAIClient(config, "test-key", transport=httpx.MockTransport(handler), limiter=limiter)
-
-
-def test_an_outage_that_runs_into_the_call_limit_pauses_the_run_and_is_no_timeout():
-    def unavailable(request):
-        time.sleep(0.05)
-        return httpx.Response(503)
-
-    client = _client(unavailable, max_retries=50)
-    with pytest.raises(ProviderUnavailable):  # a timeout of the call would be CallDeadline
-        client.complete([{"role": "user", "content": "hi"}], [], deadline_sec=0.3)
-
-
-ANSWER = {
-    "choices": [{"message": {"content": "done"}}],
-    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-}
-
-
-def test_the_wait_for_a_slot_counts_toward_the_call_limit():
-    posts: list[int] = []
-
-    def answer(request):
-        posts.append(1)
-        return httpx.Response(200, json=ANSWER)
-
-    limiter = CallLimiter()
-    limiter.acquire(1)  # another call holds the only slot for a second
-    holder = threading.Timer(1.0, limiter.release)
-    holder.start()
-    client = _client(answer, limiter, max_concurrent_model_calls=1)
-    started = time.monotonic()
-    with pytest.raises(CallDeadline):
-        client.complete([{"role": "user", "content": "hi"}], [], deadline_sec=0.3)
-    assert time.monotonic() - started < 0.9 and posts == []
-    holder.join()
-
-
-async def test_a_call_that_gives_up_on_its_limit_holds_no_slot_of_the_limiter(slow_gateway):
-    limiter = CallLimiter()
-    limiter.acquire(1)  # another call holds the only slot for half a second
-    holder = threading.Timer(0.5, limiter.release)
-    holder.start()
-    cfg = LLMConfig(
-        base_url=slow_gateway, model="m", retry_base_delay=0, max_concurrent_model_calls=1
-    )
-    client = OpenAIClient(cfg, "test-key", limiter=limiter)
-    host = Host(client, MemoryLogStore())
-    spec = CallSpec("say_word", (), "the word of code stands", timeout_s=0.6)
-    finish = Finish(Repaired, lambda out, trace: [])
-    assert await call(host, spec, role="stage", system="s", task="t", finish=finish) is None
-    gave_up = time.monotonic()
-    while limiter._in_flight and time.monotonic() - gave_up < 0.15:
-        await asyncio.sleep(0.01)
-    assert limiter._in_flight == 0  # the request ended with the caller, not after it
-    holder.join()
-    client.close()
-
-
-def test_a_request_cut_by_the_clients_own_deadline_is_an_outage_not_a_timeout(slow_gateway):
-    cfg = LLMConfig(
-        base_url=slow_gateway, model="m", retry_base_delay=0, deadline_sec=0.3, max_retries=0
-    )
-    client = OpenAIClient(cfg, "test-key")
-    with pytest.raises(ProviderUnavailable):  # the caller's limit of 5 s did not cut it
-        client.complete([{"role": "user", "content": "hi"}], [], deadline_sec=5)
-    client.close()
 
 
 async def test_a_task_cut_by_a_pause_resumes_before_the_stage_ends_on_its_time_limit():

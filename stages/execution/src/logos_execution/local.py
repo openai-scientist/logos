@@ -18,7 +18,6 @@ from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace
 
-from logos_execution import branches
 from logos_execution import workspace as w
 from logos_execution.data.tables import cleaning_recipe
 
@@ -152,6 +151,9 @@ def run_program_job(
     """The result of ``program`` on the confirmation rows, in the form of ``program_result``
     without its run time. A job the Node does not compute is a result with ``not_computed`` set,
     no estimate and no rows."""
+    # Branch decisions read the workspace, which uses this module for Local Node cards.
+    from logos_execution import branches  # noqa: PLC0415
+
     request = _ask(
         ctx,
         ws,

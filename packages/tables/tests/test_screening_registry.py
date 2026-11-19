@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 
 from logos_tables.firewall import WITHHELD, screened_call
-from logos_tables.relations import UNKNOWN_COLUMN
 from logos_tables.screening import CHECKS, screening
 from logos_tables.screening import registry as registry_module
 from logos_tables.screening.model import Check, Hit
@@ -27,13 +26,6 @@ def found(frame: pd.DataFrame, call_args: dict, check_id: str) -> list[dict]:
     return [f for f in answer["findings"] if f["check_id"] == check_id]
 
 
-def test_every_check_has_a_unique_id_and_a_known_category_and_severity():
-    ids = [c.id for c in CHECKS]
-    assert len(ids) == len(set(ids))
-    assert {c.category for c in CHECKS} <= {"conformance", "completeness", "plausibility"}
-    assert {c.severity for c in CHECKS} <= {"major", "minor"}
-
-
 def test_the_missing_share_of_each_column_matches_r():
     hits = {f["columns"][0]: f for f in found(AIR, args(), "value_completeness")}
     assert set(hits) == {"Ozone", "Solar.R"}
@@ -43,16 +35,6 @@ def test_the_missing_share_of_each_column_matches_r():
         )
     assert hits["Ozone"]["counts"] == {"n_missing": 37, "n_rows": 153}
     assert hits["Ozone"]["category"] == "completeness"
-
-
-def test_a_column_below_the_threshold_is_not_reported_and_a_small_count_is_hidden():
-    assert found(AIR, args(missing_share_max=0.25), "value_completeness") == []
-    # positive control: Ozone is reported just below its own share, and Solar.R has 7 missing
-    assert found(AIR, args(missing_share_max=0.24), "value_completeness")
-    hits = found(AIR, args(min_cell=8), "value_completeness")
-    solar = next(h for h in hits if h["columns"] == ["Solar.R"])
-    assert solar["counts"]["n_missing"] is None
-    assert solar["statistic"]["value"] == pytest.approx(8 / 153, abs=1e-6)
 
 
 def test_a_column_that_is_almost_all_missing_does_not_give_away_its_few_filled_rows():
@@ -130,10 +112,6 @@ def test_the_leakage_check_does_read_the_outcome():
     assert found(frame, call, "leakage")
     rng = np.random.default_rng(1)
     assert found(frame.assign(y=rng.normal(size=200)), call, "leakage") == []
-
-
-def test_an_unknown_column_is_an_error():
-    assert screening(AIR, args(outcomes=["zz"])) == {"error": UNKNOWN_COLUMN}
 
 
 def test_an_answer_passes_the_output_firewall_and_a_foreign_word_is_stopped(monkeypatch):

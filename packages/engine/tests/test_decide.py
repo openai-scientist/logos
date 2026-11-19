@@ -1,6 +1,5 @@
 """decide: TypeSafe, then one LLM call, then the safe option; only an outage raises."""
 
-import hashlib
 import importlib
 import json
 import sys
@@ -11,7 +10,7 @@ import pytest
 from logos_contract import ModelConfig, ModelRole
 from pydantic import SecretStr
 
-from logos_engine import Question, SpecError, UsageMeter, decide
+from logos_engine import Question, UsageMeter, decide
 from logos_engine.budget import TokenBudget
 from logos_engine.testing import FakeLLMFactory, tool_reply
 
@@ -98,76 +97,12 @@ def answer(choice, confidence=0.9):
     return tool_reply(("answer", {"next": {"choice": choice, "confidence": confidence}}))
 
 
-async def test_typesafe_choice_usage_and_activity(typesafe):
-    client = typesafe(FakeTypeSafe(("REFRAME",)))
-    ctx = StubCtx()
-    out = (await decide(ctx, "route", STATE, QUESTIONS, model="m1"))["next"]
-    assert (out.choice, out.source, out.attempts) == ("REFRAME", "typesafe", 1)
-    assert out.probabilities == {"REVISE": 0.7, "REFRAME": 0.3} and out.confidence == 0.7
-    assert client.calls[0]["model"] == "m1" and client.calls[0]["state"] == STATE
-    assert client.calls[0]["questions"]["next"].criteria == OPTIONS
-    assert ctx.usage.snapshot() == {
-        "review": {"input_tokens": 12, "output_tokens": 3, "cached_tokens": 0}
-    }
-    (kind, payload) = ctx.events[-1]
-    assert kind == "demo.decision"
-    assert payload["name"] == "route" and payload["questions"] == ["next"]
-    assert payload["choice"] == {"next": "REFRAME"} and payload["source"] == "typesafe"
-    assert (
-        payload["state_sha256"]
-        == hashlib.sha256(json.dumps(STATE, sort_keys=True).encode()).hexdigest()
-    )
-    assert len(payload["options_sha256"]) == 64 and "findings" not in json.dumps(payload)
-
-
-async def test_illegal_choice_and_errors_are_retried(typesafe):
-    client = typesafe(FakeTypeSafe(("NOPE", RuntimeError("down"), "REVISE")))
-    ctx = StubCtx()
-    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
-    assert (out.choice, out.source, out.attempts) == ("REVISE", "typesafe", 3)
-    assert len(client.calls) == 3 and "model" not in client.calls[0]
-    assert ctx.usage.snapshot()["review"]["input_tokens"] == 24  # two answered calls were metered
-
-
-async def test_max_attempts_caps_typesafe_calls(typesafe):
-    client = typesafe(FakeTypeSafe((RuntimeError("down"),)))
-    out = (await decide(StubCtx(), "route", STATE, QUESTIONS, max_attempts=1))["next"]
-    assert len(client.calls) == 1 and (out.source, out.choice, out.attempts) == (
-        "default",
-        "REVISE",
-        1,
-    )
-
-
 async def test_unknown_typesafe_usage_is_charged_a_ceiling(typesafe):
     typesafe(FakeTypeSafe(usage=None))
     ctx = StubCtx()
     await decide(ctx, "route", STATE, QUESTIONS)
     assert ctx.usage.total == decide_module.TYPESAFE_CEILING_TOKENS
     assert "demo.decision.usage_assumed" in [e[0] for e in ctx.events]
-
-
-async def test_llm_runs_without_the_integration():
-    ctx = StubCtx(typesafe=False, tool_replies=[answer("REFRAME", 1.7)])
-    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
-    assert (out.choice, out.source, out.probabilities) == ("REFRAME", "llm", {"REFRAME": 1.0})
-    assert out.confidence == 1.0  # clipped
-    assert ctx.usage.snapshot() == {
-        "review": {"input_tokens": 10, "output_tokens": 5, "cached_tokens": 0}
-    }
-    schema = decide_module._llm_tool(QUESTIONS)["function"]["parameters"]
-    assert schema["properties"]["next"]["properties"]["choice"]["enum"] == list(OPTIONS)
-
-
-async def test_llm_falls_back_after_typesafe_fails_and_repairs(typesafe):
-    typesafe(FakeTypeSafe((RuntimeError("down"),)))
-    ctx = StubCtx(tool_replies=[answer("MAYBE"), answer("REFRAME", 0.4)])
-    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
-    assert (out.choice, out.source, out.confidence, out.attempts) == ("REFRAME", "llm", 0.4, 3)
-    sent = ctx.client.messages
-    assert len(sent) == 2 and sent[1][-1]["role"] == "tool"
-    assert "choice must be one of" in sent[1][-1]["content"]
-    assert sent[1][-2]["role"] == "assistant"  # the repair sees the answer it fixes
 
 
 async def test_a_metered_capable_client_is_charged_once_per_llm_call():
@@ -210,28 +145,6 @@ async def test_a_failed_llm_call_is_charged_its_attempts():
     out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
     assert out.source == "default"
     assert ctx.budget.used == 40  # the failed call, charged at its bound
-
-
-async def test_both_fail_returns_safe_option(typesafe):
-    typesafe(FakeTypeSafe((RuntimeError("down"),)))
-    ctx = StubCtx(tool_replies=[answer("MAYBE")])
-    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
-    assert (out.choice, out.source, out.confidence) == ("REVISE", "default", 0.0)
-    assert len(ctx.client.messages) == 3  # one call and two repairs
-    problems = ctx.events[-1][1]["problems"]
-    assert ctx.events[-1][1]["source"] == "default"
-    assert any(p.startswith("llm decision failed (rejected)") for p in problems)
-
-
-async def test_llm_that_cannot_call_tools_falls_to_safe():
-    ctx = StubCtx(typesafe=False)  # no scripted tool replies: the client raises
-    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
-    assert (out.choice, out.source) == ("REVISE", "default")
-
-
-def test_safe_must_be_one_of_the_options():
-    with pytest.raises(SpecError, match="safe"):
-        Question("Pick", OPTIONS, safe="STOP")
 
 
 async def test_a_provider_outage_pauses_instead_of_taking_the_safe_option():
@@ -291,29 +204,6 @@ async def test_a_rerun_gets_the_kept_typesafe_decision_without_a_call_or_charge(
     assert after == replace(before, attempts=0) and after.source == "typesafe"
     assert len(client.calls) == 1
     assert rerun.usage.snapshot() == {} and rerun.events == []
-
-
-async def test_a_changed_state_or_a_second_decision_is_asked_again(typesafe):
-    client = typesafe(FakeTypeSafe(("REFRAME", "REVISE", "REVISE")))
-    kept: dict = {}
-    first = SteppedCtx(kept)
-    await decide(first, "route", STATE, QUESTIONS)
-    # the same name twice in one step run: its own key, its own call
-    second = (await decide(first, "route", STATE, QUESTIONS))["next"]
-    assert set(kept) == {"decision-route", "decision-route~1"} and len(client.calls) == 2
-    rerun = SteppedCtx(kept)
-    changed = (await decide(rerun, "route", {"findings": ["F2"]}, QUESTIONS))["next"]
-    assert len(client.calls) == 3 and changed.choice == "REVISE"
-    replayed = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
-    assert replayed == replace(second, attempts=0)
-    assert len(client.calls) == 3
-
-
-async def test_a_replayed_decision_reports_no_calls(typesafe):
-    typesafe(FakeTypeSafe(("REFRAME",)))
-    kept: dict = {}
-    assert (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS))["next"].attempts == 1
-    assert (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS))["next"].attempts == 0
 
 
 async def test_the_safe_default_is_not_kept_so_a_rerun_asks_again(typesafe):

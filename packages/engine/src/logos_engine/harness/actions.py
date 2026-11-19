@@ -3,7 +3,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -35,6 +35,7 @@ NOT_APPROVED = "the researcher did not approve"
 
 
 _answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+_answer_text: ContextVar[str] = ContextVar("answer_text", default="")
 
 
 # True while the pipeline asks about an action: its own entry records that question.
@@ -50,6 +51,13 @@ def answered_by() -> str:
     approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
     when a default stands in. A tool that records a statement as the researcher's reads this."""
     return _answered_by.get()
+
+
+def answer_text() -> str:
+    """The words the researcher typed with the answer that let the running action go on; empty
+    when they typed none or no researcher answered. A tool that stores the researcher's own
+    sentence (a teach-back) reads this, never the agent's text."""
+    return _answer_text.get()
 
 
 class Outcome(StrEnum):
@@ -215,6 +223,7 @@ class ActionPipeline:
         content_limit: int = CONTENT_LIMIT,
         policy_chosen: bool = False,
         reword: Reword | None = None,
+        internal_names: Collection[str] = (),
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``policy_chosen`` says the researcher set the permissions of this run: only then does a
@@ -226,7 +235,8 @@ class ActionPipeline:
         runs after it: words it returns refuse the action without asking, and this refusal does
         not count as the researcher's. ``note_limit``
         cuts the notes of the agent and ``content_limit`` the call in words that a question
-        shows."""
+        shows. ``internal_names`` are the names of the code (tools, items, actions): a note that
+        names one with an underscore stays in the log only."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -242,6 +252,7 @@ class ActionPipeline:
         self._send_back = send_back
         self._note_limit = note_limit
         self._content_limit = content_limit
+        self._internal = frozenset(name for name in internal_names if "_" in name)
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
         self._issued = journal.state.inbox_issued if journal else 0
@@ -281,6 +292,8 @@ class ActionPipeline:
         later: bool = False,
         on_queued: Callable[[InboxItem], None] | None = None,
         answer: Answer | None = None,
+        options: Sequence[AskOption] | None = None,
+        data: dict[str, Any] | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
@@ -291,7 +304,11 @@ class ActionPipeline:
         ``later`` queues the question of a ``must_ask`` call as if the researcher were away, so
         the agent goes on; ``on_queued`` gets the inbox item of a queued question. ``answer`` is
         the researcher's answer to such a question, given later: the call is not asked again and
-        runs only when the answer approves it."""
+        runs only when the answer approves it. ``options`` replace approve and reject in the
+        question put now; they hold ``approve``, and another pick refuses the call with its label
+        as the researcher's words when they typed none. ``data`` is what that question carries
+        as data beside its words: the gate holds it as ``Gate.data``, and an event
+        ``<engine>.question_data`` sends it just before the question."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
         proposal = text or describe(action, args)
@@ -342,24 +359,36 @@ class ActionPipeline:
             try:
                 header = self._header(action)
                 question = self._question(action, args, text, asking=True, notes=notes)
-                options = FRAMED_OPTIONS if header else _OPTIONS
+                shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
                 if header and self._reword is not None:
-                    worded, options = await self._reword(question, options, header)
+                    worded, shown = await self._reword(question, shown, header)
                     if worded != question:
                         self._reworded[action.name] = question
                     question = worded
+                if data:
+                    self._ctx.emit(
+                        f"{self._ctx.engine_key}.question_data",
+                        {"action": action.name, "data": data},
+                        f"Data of the question about {action.name}",
+                        check=False,
+                    )
                 answer = await self._ctx.ask_async(
                     question,
-                    options,
+                    shown,
                     APPROVE,
                     self._why_asked(action),
                     counted=False,
                     **({"header": header} if header else {}),
+                    **({"data": data} if data else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE:
-                return self._not_approved(action, level, args, actor, proposal, answer)
+                if options and not answer.text.strip():
+                    # a pick of the call's own options speaks in its label
+                    label = next((o.label for o in shown if o.id == answer.option_id), "")
+                    answer = answer.model_copy(update={"text": label})
+                return self._not_approved(action, level, args, actor, proposal, answer, shown)
             return await self._run(
                 action, level, args, actor, run, blocks, text, proposal, note, answer
             )
@@ -373,6 +402,7 @@ class ActionPipeline:
         actor: Actor,
         proposal: str,
         answer: Answer,
+        shown: Sequence[AskOption] = _OPTIONS,
     ) -> Outcome:
         typed = answer.text.strip()
         reason = (
@@ -390,7 +420,7 @@ class ActionPipeline:
             reason,
             typed,
             proposal=proposal,
-            options=_OPTIONS,
+            options=shown,
             chosen=answer.option_id,
             answered_by=answer.by,
         )
@@ -418,6 +448,8 @@ class ActionPipeline:
         by = answer.by if answer is not None else ("researcher" if actor is Actor.user else "agent")
         mark = self._ws.put_mark()
         token = _answered_by.set(by)
+        typed = answer.text.strip() if answer is not None and by == "researcher" else ""
+        said = _answer_text.set(typed)
         try:
             await run()
         except ToolRefused as refused:
@@ -435,6 +467,7 @@ class ActionPipeline:
             )
         finally:
             _answered_by.reset(token)
+            _answer_text.reset(said)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(
@@ -600,7 +633,7 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason, self._note_limit):
+        if note := plain_note(reason, self._note_limit, self._internal):
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
@@ -622,13 +655,14 @@ class ActionPipeline:
         for the researcher. The tools tried stay in the journal. Such an item is ``must_ask`` at
         every preset: the run never settles it alone."""
         question = f"{label[:1].upper()}{label[1:]} is not finished."
+        internal = self._internal | {item_key} if "_" in item_key else self._internal
         if plain_gap:
             question += f" What is missing: {plain_gap}"
-        if shown := plain_note(note, self._note_limit):
+        if shown := plain_note(note, self._note_limit, internal):
             question += f" What the agent reported: {shown}"
         elif plain_gap:
             pass
-        elif shown := plain_note(missing, self._note_limit):
+        elif shown := plain_note(missing, self._note_limit, internal):
             question += f" What is missing: {shown}"
         else:
             question += (

@@ -117,6 +117,228 @@
       "title": "Decisions",
       "type": "object"
     },
+    "EarlierResult": {
+      "description": "One claim an earlier run of the same owner tested on the same data, with what its unsealed\nresult found, for the stage that chooses what to study next. Only a run whose envelope was\nunsealed is told, and only a run of the viewing run's owner: other owners' runs stay counts\nin ``prior_unseals``. The numbers are the earlier run's computed result, copied; the\nverdict fields are None when no report of that run holds a result.",
+      "properties": {
+        "assessment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessment"
+        },
+        "assessment_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assessment Codes",
+          "type": "array"
+        },
+        "assessment_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessment Reason"
+        },
+        "ci_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci High"
+        },
+        "ci_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Low"
+        },
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "claim_scope": {
+          "default": "",
+          "title": "Claim Scope",
+          "type": "string"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimate"
+        },
+        "exposure": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Exposure",
+          "type": "array"
+        },
+        "headline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headline"
+        },
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
+        "next_step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Step"
+        },
+        "next_step_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Step Note"
+        },
+        "outcome": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outcome",
+          "type": "array"
+        },
+        "population": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Population",
+          "type": "array"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "same_rows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Same Rows"
+        },
+        "statement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement"
+        },
+        "unsealed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unsealed At"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "run_id",
+        "hypothesis_id",
+        "claim_key"
+      ],
+      "title": "EarlierResult",
+      "type": "object"
+    },
     "Finding": {
       "properties": {
         "anchor": {
@@ -371,6 +593,13 @@
         }
       ],
       "default": null
+    },
+    "earlier_results": {
+      "items": {
+        "$ref": "#/$defs/EarlierResult"
+      },
+      "title": "Earlier Results",
+      "type": "array"
     },
     "feedback": {
       "items": {

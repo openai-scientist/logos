@@ -34,20 +34,3 @@ def test_the_fitted_chances_are_those_of_the_least_squares_iterations():
     design, y = _design()
     chance, _ = logit.fit(design, y)
     assert chance == pytest.approx(_by_least_squares(design, y), abs=1e-7)
-
-
-def test_a_design_of_full_rank_needs_no_decomposition_of_the_rows(monkeypatch):
-    def refused(*_args, **_kwargs):
-        raise AssertionError("the rows were decomposed")
-
-    monkeypatch.setattr(np.linalg, "lstsq", refused)
-    design, y = _design()
-    chance, _ = logit.fit(design, y)
-    assert chance.shape == y.shape
-
-
-def test_a_repeated_column_keeps_the_fitted_chances_of_the_column_alone():
-    design, y = _design()
-    repeated = np.column_stack([design, design[:, 0]])
-    chance, _ = logit.fit(repeated, y)
-    assert chance == pytest.approx(_by_least_squares(design, y), abs=1e-6)

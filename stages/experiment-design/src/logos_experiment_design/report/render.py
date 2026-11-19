@@ -7,6 +7,7 @@ from logos_contract.handoff import AnalysisPlan
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.science.diagnosis import AT_SESOI
 from logos_experiment_design.timing import ceiling_words, timing_words
 
 NOT_DIAGNOSED = "not diagnosed"
@@ -220,6 +221,20 @@ def _interpretation_lines(item: dict[str, Any]) -> list[str]:
 
 def _decision_lines(item: dict[str, Any]) -> list[str]:
     rule = item.get("decision_rule") or {}
+    if item.get("workbench") and not rule:
+        return [
+            "- No decision rule: no smallest effect that matters was set before the lock, so the "
+            "result is shown as an estimate with its interval and cannot be read against a "
+            "practical threshold."
+        ]
+    if rule.get("sesoi") is None:
+        return [
+            f"- Alpha: {fmt(rule.get('alpha'))}",
+            "- SESOI: none. No smallest effect that matters was set before the lock, so the "
+            "result is judged on its direction and cannot be read against a practical threshold.",
+            f"- Direction: {fmt(rule.get('direction'))}",
+            f"- Metric: {fmt(rule.get('metric'))}",
+        ]
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
@@ -265,6 +280,62 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
             for r in rule.get("sesoi_revisions") or []
         ),
     ]
+
+
+def _workbench_lines(item: dict[str, Any]) -> list[str]:
+    """What a workbench design says about the second path of its family and its first answer,
+    which was computed on the exploration rows and is no test."""
+    if not item.get("workbench"):
+        return []
+    lines = []
+    if item.get("second_path") == "computed_once":
+        lines.append(
+            "- Second path: none for this family. Its result is computed once, so no claim on "
+            "it can be assessed as supported."
+        )
+    elif item.get("second_path") == "covered":
+        lines.append("- Second path: an independent recomputation covers this family.")
+    answer = item.get("first_answer")
+    if answer and "estimate" in answer:
+        lines.append(
+            f"- First answer (exploration rows only, not a test): {fmt(answer['metric'])} "
+            f"{fmt(answer['estimate'])}, interval {fmt(answer['ci_low'])} to "
+            f"{fmt(answer['ci_high'])}, {fmt(answer['n_used'])} rows used of "
+            f"{fmt(answer['n_rows'])}. It is exploration: the confirmation rows were not read."
+        )
+    elif answer:
+        lines.append(f"- First answer: none ({fmt(answer.get('reason'))}).")
+    for entry in item.get("tried_designs") or []:
+        if "estimate" not in entry:
+            continue
+        what = (
+            f"adjusting only for {', '.join(entry['covariates'])}"
+            if entry["covariates"]
+            else "with no adjustment"
+        )
+        lines.append(
+            "- Tried beside the plan (exploration rows only, not a test): the same design "
+            f"{what} gives {fmt(entry['estimate'])}, interval {fmt(entry['ci_low'])} to "
+            f"{fmt(entry['ci_high'])}."
+        )
+    return lines
+
+
+def _gap_lines(plan: AnalysisPlan) -> list[str]:
+    """The parts of a design that are open when it is locked, and the risks the reviewer raised."""
+    reviewer = [g for g in plan.open_gaps if g["kind"] == "review_finding_open"]
+    undone = [g for g in plan.open_gaps if g["kind"] != "review_finding_open"]
+    lines: list[str] = []
+    if undone:
+        lines += ["## Chưa làm trước lock", "", *[f"- {g['text']}" for g in undone], ""]
+    if reviewer:
+        lines += [
+            "## Rủi ro reviewer nêu",
+            "",
+            *[f"- {g['field']}: {g['text']}" for g in reviewer],
+            "",
+        ]
+    return lines
 
 
 def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
@@ -325,9 +396,38 @@ def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
     return list((_diagnosis(plan, hid) or {}).get("label_limits") or [])
 
 
+def false_positive_words(null: dict[str, Any]) -> str:
+    """How the false-positive rate of a diagnosis was measured, over how many simulated tables,
+    with its Monte Carlo error. An entry stored before the rate came from the null replicates
+    says it counted permutations of one twin."""
+    rate, error = fmt(null.get("false_positive_rate")), fmt(null.get("mcse"))
+    if "replicates" not in null:
+        return f"False-positive rate: {rate} over {fmt(null.get('permutations'))} permutations"
+    if null.get("measured_on") == AT_SESOI:
+        return (
+            f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
+            f"{fmt(null.get('replicates'))} simulated tables with the effect at the SESOI whose "
+            "interval lies inside the SESOI band"
+        )
+    return (
+        f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
+        f"{fmt(null.get('replicates'))} simulated tables with no effect (fresh twins whose outcome "
+        "is independent of every other column) on which the test is significant at the level"
+    )
+
+
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     if not diagnosis:
         return [NOT_DIAGNOSED]
+    if diagnosis.get("light"):
+        twin = diagnosis.get("twin") or {}
+        return [
+            f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
+            f"seed {fmt(twin.get('seed'))}",
+            f"- Golden output sha256: {fmt((diagnosis.get('golden') or {}).get('sha256'))}",
+            "- Light diagnosis: the twin and the golden output only. Power, false positives, "
+            "coverage and bias were not measured before the lock.",
+        ]
     twin = diagnosis.get("twin") or {}
     fidelity = twin.get("fidelity") or {}
     planted = diagnosis.get("planted") or {}
@@ -347,8 +447,7 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         f"(Monte Carlo error {fmt(planted.get('mcse_bias'))}), "
         f"coverage {fmt(planted.get('coverage'))}, "
         f"{fmt(planted.get('reps'))} repetitions",
-        f"- Permutation false-positive rate: {fmt(null.get('false_positive_rate'))} "
-        f"over {fmt(null.get('permutations'))} permutations",
+        f"- {false_positive_words(null)}",
         f"- Power at the SESOI {fmt(diagnosis.get('sesoi'))}: {fmt(power.get('value'))} "
         f"(Monte Carlo error {fmt(power.get('mcse'))}, {fmt(power.get('reps'))} repetitions, "
         f"{fmt(power.get('n'))} rows)",
@@ -378,7 +477,11 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
             f"agrees with the twin: {fmt(split.get('agrees'))}. {fmt(split.get('reason'))}"
         )
     if diagnosis.get("stopped_by_time_cap"):
-        lines.append("- The diagnosis stopped at its time cap.")
+        lines.append(
+            "- The diagnosis stopped at its time cap: the repetitions and simulated tables above "
+            "are fewer than the stage asks for, so the power and the false-positive rate carry a "
+            "larger Monte Carlo error than planned."
+        )
     return lines
 
 
@@ -540,6 +643,7 @@ def render_sap(plan: AnalysisPlan) -> str:
             f"- Role: {fmt(item.get('role'))}",
             f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
             *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            *_workbench_lines(item),
             *[
                 f"- Tail choice: {name} stays on its raw scale: {reason}."
                 for name, reason in sorted((item.get("tail_choices") or {}).items())
@@ -597,12 +701,17 @@ def render_sap(plan: AnalysisPlan) -> str:
                 "Execution runs the analysis both ways and reports both."
                 for r in item.get("sensitivity_requests") or []
             ],
+            # what the result speaks for, stated by code from the program
+            *([f"- Speaks for: {item['speaks_for']['words']}"] if item.get("speaks_for") else []),
             *[
                 f"- Limitation: the question map sets the population ({r['requirement']}) through "
                 f"{r['column']}, "
                 + (
                     "but the researcher has not approved it, so no filter applies it."
                     if r.get("why") == "unconfirmed"
+                    else "and no level of it was chosen, so the result speaks for every row of "
+                    "the table."
+                    if r.get("why") == "not_filtered"
                     else "a column with no levels, so no filter applies it."
                 )
                 for r in item.get("population_limitations") or []
@@ -650,6 +759,7 @@ def render_sap(plan: AnalysisPlan) -> str:
         "",
         *_figure_lines(plan),
         "",
+        *_gap_lines(plan),
         "## Deviations",
         "",
         "A change after the lock is a deviation recorded by the execution stage. "
@@ -742,7 +852,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
         null = diagnosis.get("null") or {}
         out.append(
             f"- {item['id']}: power at the SESOI {fmt(power.get('value'))}, "
-            f"permutation false-positive rate {fmt(null.get('false_positive_rate'))}, "
+            f"false-positive rate {fmt(null.get('false_positive_rate'))} "
+            f"(Monte Carlo error {fmt(null.get('mcse'))}), "
             f"golden output hash {fmt((diagnosis.get('golden') or {}).get('sha256'))}"
         )
     return _finish(out)

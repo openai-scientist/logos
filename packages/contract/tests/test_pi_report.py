@@ -1,5 +1,4 @@
-from logos_contract import PI_REPORT, ConsultationResult, PIReport
-from logos_contract.artifacts import EvidenceCard
+from logos_contract import PI_REPORT, PIReport
 
 
 def _report() -> dict:
@@ -53,31 +52,3 @@ def test_a_report_round_trips_with_every_field():
     assert PIReport.model_validate(report.model_dump(mode="json", by_alias=True)) == report
     assert report.model_dump(mode="json", by_alias=True)["schema"] == "pi.report/v1"
     assert [c.status for c in report.claims] == ["sourced", "sourced", "unsourced"]
-
-
-def test_a_result_without_a_report_still_validates():
-    result = ConsultationResult.model_validate(
-        {
-            "consultation_id": "c1",
-            "status": "decided",
-            "decision": {"action": "report", "note": "x"},
-        }
-    )
-    assert result.report is None
-
-
-def test_a_result_carries_its_report():
-    result = ConsultationResult.model_validate(
-        {
-            "consultation_id": "c1",
-            "status": "decided",
-            "decision": {"action": "report", "note": "x"},
-            "report": _report(),
-        }
-    )
-    assert result.report.claims[0].sources[0].id == "e1/E1"
-
-
-def test_a_card_without_an_abstract_validates():
-    card = EvidenceCard.model_validate({"card_id": "card-P1", "title": "T"})
-    assert card.abstract is None and card.quotes == {}

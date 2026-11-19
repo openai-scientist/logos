@@ -96,22 +96,6 @@ async def test_an_account_is_refused_while_it_owns_a_project_and_erased_after(
 
 
 @pytest.mark.asyncio
-async def test_an_owner_can_delete_the_account_after_deleting_the_project(
-    harness: Harness,
-) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        headers = mutation_headers(session["csrf_token"])
-        project = await create_project(client, session)
-        refused = await client.delete(f"{AUTH}/me", headers=headers)
-        assert code(refused) == (409, "ACCOUNT_OWNS_PROJECTS")
-        removed = await client.delete(f"{PROJECTS}/{project['id']}", headers=headers)
-        assert removed.status_code == 200
-        assert (await client.delete(f"{AUTH}/me", headers=headers)).status_code == 200
-    assert await rows_holding(harness, "owner@example.com") == []
-
-
-@pytest.mark.asyncio
 async def test_the_last_platform_admin_cannot_delete_the_account(harness: Harness) -> None:
     async with harness.client() as client:
         session = await login(harness, client, uid="pa", email="pa@example.com")

@@ -14,7 +14,8 @@ Turn = list[tuple[str, dict[str, Any]]]
 #: Contract item -> each repair task of that item -> the calls of each turn of that task.
 Script = Mapping[str, Sequence[Sequence[Turn]]]
 
-_ITEM = re.compile(r"Repair contract item (\w+)\.")
+#: The item of a task: the repair words, or the line a task the item states itself carries.
+_ITEM = re.compile(r"^(?:Repair contract item|Task of contract item) (\w+)\.", re.MULTILINE)
 _OUTCOME = "Items of the outcome:\n"
 _ASKED = ('"queued"', '"refused"')
 GIVE_UP = "the researcher has to decide this"
@@ -27,7 +28,7 @@ def _must_be_decided(answer: str) -> bool:
 def task_items(task: str) -> list[str]:
     """The red items a repair task gives its agent, in the task's order: the one item it names,
     or each red item of its outcome that is part of the task."""
-    if found := _ITEM.match(task):
+    if found := _ITEM.search(task):
         return [found.group(1)]
     if _OUTCOME not in task:
         return []
@@ -68,7 +69,7 @@ class RepairScript:
             same = position < len(plan) and plan[position][0] == item
             plan[position : position + 1 if same else position] = [give_up]
             return give_up[1]
-        if position >= len(plan) and not _ITEM.match(task) and last["role"] == "tool":
+        if position >= len(plan) and not _ITEM.search(task) and last["role"] == "tool":
             plan += self._more(last["content"])
         if position >= len(plan):
             plan.append(("", [("finish", {"note": "done"})]))

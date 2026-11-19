@@ -8,21 +8,23 @@ researcher's recorded reply (``tools.timing``) settles the order."""
 
 from __future__ import annotations
 
-from itertools import product
+from itertools import combinations, product
 from typing import Any, NamedTuple
 
+from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, covariates, programs
+from logos_experiment_design import adjustment, covariates, ledger, programs
+from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
+from logos_experiment_design.earlier import carried_of
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
     dataset_timeline,
     hypotheses_of,
     hypothesis_of,
-    limits_of,
     mapping,
     timeline_of,
     variables_of,
@@ -103,11 +105,16 @@ DECISION_KINDS: dict[str, DecisionKind] = {
 TIMING_FORK = "timing_"
 #: The kinds of stored line on a column that no answer settled.
 KEPT_KINDS = ("over_limit", "no_answer", "unknown")
+#: The kinds of stored line on columns code left out without asking, and the words of the decision.
+LEFT_OUT_KINDS = ("untested", "not_tested", "under_bar")
+LEFT_OUT = "Left out of the planned set, because the timeline does not place them"
 #: The fork that adds every unconfirmed impact column at once, and the kind execution reads it by.
 UNCONFIRMED_FORK = f"{TIMING_FORK}unconfirmed_set"
 UNCONFIRMED_KIND = "unconfirmed_timing"
 #: The kind of the fork that moves one column whose timing is not confirmed; it names the column.
 COLUMN_KIND = "unconfirmed_timing_column"
+#: The kind of a fork that adds some of those columns, named in its ``columns``.
+SUBSET_KIND = "unconfirmed_timing_subset"
 #: What the researcher does to reopen a decision code kept; the answer is a typed reply to the lock
 #: question.
 REOPEN = (
@@ -141,12 +148,13 @@ def candidates_of(ws: Workspace, hid: str) -> list[str]:
 
 
 def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
-    """The candidates of ``hid`` that the screen found related to its exposure, with the p value.
-    Only these can change what the plan adjusts for in a way that matters; the relation with the
-    outcome plays no part."""
+    """The open columns of ``hid``: the candidates whose order with the exposure is a premise of
+    the claim by an agent's judgment of their role (``ledger.bears_on_both``: the parts tie the
+    column to both ends, or the role is contested or cannot tell), each with the p value of its
+    relation with the exposure, which ranks the question and is shown as evidence (1.0 when no
+    screen tested it). A p value picks no column."""
     seen = p_values(ws, hid)
-    alpha = limits_of(ws).covariate_alpha
-    return {n: seen[n] for n in candidates_of(ws, hid) if n in seen and seen[n] < alpha}
+    return {n: seen.get(n, 1.0) for n in candidates_of(ws, hid) if ledger.bears_on_both(ws, hid, n)}
 
 
 def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
@@ -170,7 +178,7 @@ def unplaced_problems(ws: Workspace) -> list[str]:
     """A hypothesis whose exposure is related to a column the timeline does not place must use a
     family that adjusts, even when no covariate makes its family adjust. When no family that
     adjusts fits its variables the program passes, and the plan says it is not adjusted."""
-    adjusting ={f.value for f in ADJUSTING}
+    adjusting = {f.value for f in ADJUSTING}
     found = []
     for h in hypotheses_of(ws):
         program = mapping(ws, "programs").get(h["id"])
@@ -380,6 +388,13 @@ def ceiling_words(ceiling: str) -> str:
 
 
 def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The comparison forks of ``hid`` for its columns of open order: each moved alone
+    (``single_forks``), all added (``unconfirmed_fork``) and the other placements
+    (``subset_forks``)."""
+    return [*single_forks(ws, hid), *unconfirmed_fork(ws, hid), *subset_forks(ws, hid)]
+
+
+def single_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     """The comparison forks of ``hid`` for the columns it keeps at the code default without the
     researcher's confirmation: the planned set with that one column moved. A set equal to the
     main program's or to another comparison is left out."""
@@ -390,11 +405,16 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     main = list(program.get("covariates") or [])
     seen = [main, *(f["program"].covariates for f in adjustment.comparison_forks(ws, hid))]
     found: list[dict[str, Any]] = []
+    taken: list[list[str]] = []
     for name in columns:
         moved = [c for c in main if c != name] if name in main else [*main, name]
-        if any(sorted(moved) == sorted(other) for other in seen):
+        # a column taken out is kept even when another comparison has the same set (the planned
+        # set with only that column, against no adjustment): execution finds it by its kind
+        others = [main, *taken] if name in main else seen
+        if any(sorted(moved) == sorted(other) for other in others):
             continue
         seen.append(moved)
+        taken.append(moved)
         change = (
             f"Comparison added by code: {name} taken out of the planned set."
             if name in main
@@ -417,7 +437,81 @@ def timing_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "column": name,
             }
         )
-    return [*found, *unconfirmed_fork(ws, hid)]
+    return found
+
+
+#: Up to this many columns of open order, every set of them has its locked comparison (at most
+#: eight programs with the main one); above it, the set the agent's proposals expect, each set
+#: one column away from it, all of them and the plan with no adjustment, and the finding names
+#: the reply sets that select no locked answer.
+EVERY_SUBSET_UP_TO = 3
+
+
+def _expected_before(ws: Workspace, hid: str, columns: list[str]) -> list[str]:
+    """The columns the agent's proposals expect before the exposure: its role of each for the
+    pair, else its tier (``logos_analysis.finding.agent_expectation``)."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    held = ledger.records(ws)
+    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
+    return [c for c in columns if agent_expectation(held, exposure, outcome, c)[0] == BEFORE]
+
+
+def subset_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The comparison forks that place the open columns of ``hid`` (``unsettled``, in the planned
+    set or out of it) other than the main program, one column alone and all of them added do, so
+    that each set of replies about their order selects a locked answer: every placement up to
+    ``EVERY_SUBSET_UP_TO`` columns; above it the placement the agent's proposals expect and each
+    placement one column away from it. The singles and the full set are ``timing_forks`` and
+    ``unconfirmed_fork``; the plan with no adjustment is a comparison of ``adjustment``."""
+    program = mapping(ws, "programs").get(hid)
+    opened = unsettled(ws, hid)
+    if (
+        program is None
+        or len(opened) < 2
+        or program.get("family") not in {f.value for f in ADJUSTING}
+    ):
+        return []
+    main = list(program.get("covariates") or [])
+    fixed = [c for c in main if c not in opened]
+    if len(opened) <= EVERY_SUBSET_UP_TO:
+        sizes = range(len(opened) + 1)
+        placements = [list(s) for size in sizes for s in combinations(opened, size)]
+    else:
+        expected = _expected_before(ws, hid, opened)
+        placements = [expected]
+        for moved in opened:
+            away = [c for c in expected if c != moved]
+            placements.append(away if moved in expected else [*expected, moved])
+    others = [*single_forks(ws, hid), *unconfirmed_fork(ws, hid)]
+    taken = [sorted(main), *(sorted(f["program"].covariates) for f in others)]
+    found = []
+    for before in placements:
+        covs = [*fixed, *(c for c in opened if c in before)]
+        if sorted(covs) in taken:
+            continue
+        taken.append(sorted(covs))
+        moved = sorted(set(covs) ^ set(main))
+        name = f"{TIMING_FORK}set_{'_'.join(moved)}"
+        row = {
+            **program,
+            "experiment_id": f"{hid}-fork-{name}",
+            "plan_section": f"Hypothesis {hid} robustness",
+            "role": "exploratory",
+            "covariates": covs,
+        }
+        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        placed = ", ".join(c for c in opened if c in before) or "no column of open order"
+        found.append(
+            {
+                "name": name,
+                "change": f"Comparison added by code: {placed} adjusted for, the other columns "
+                "of open order left out.",
+                "program": IndexedExperiment.model_validate(fork),
+                adjustment.COMPARISON: SUBSET_KIND,
+                "columns": moved,
+            }
+        )
+    return found
 
 
 def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -447,6 +541,23 @@ def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "program": IndexedExperiment.model_validate(fork),
             adjustment.COMPARISON: UNCONFIRMED_KIND,
         }
+    ]
+
+
+def code_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """Every fork code adds to ``hid``, each set computed once: the wide comparison is left out
+    when the fork of the unconfirmed columns adjusts for the same set, which execution finds by
+    its kind."""
+    timed = timing_forks(ws, hid)
+    same = [sorted(f["program"].covariates) for f in timed if f["name"] == UNCONFIRMED_FORK]
+    return [
+        *(
+            f
+            for f in adjustment.code_forks(ws, hid)
+            if f["name"] != adjustment.WIDE_ADJUSTMENT
+            or sorted(f["program"].covariates) not in same
+        ),
+        *timed,
     ]
 
 
@@ -513,10 +624,19 @@ def _kept_words(ws: Workspace, hid: str, name: str, forks: set[str]) -> str:
 def _read_line(
     ws: Workspace, hid: str, line: dict[str, Any], forks: set[str]
 ) -> dict[str, str] | None:
-    """A stored line as the plan of ``hid`` stands now; None when no column it describes is left."""
-    row = {key: value for key, value in line.items() if key != "hypotheses"}
+    """A stored line as the plan of ``hid`` stands now; None when no column it describes is left.
+    A column code left out and the plan adjusts for now (the researcher placed it, or the agent
+    chose it) is no longer left out, so the line stops naming it."""
+    row = {key: value for key, value in line.items() if key not in ("hypotheses", "names")}
     if line["kind"] in KEPT_KINDS:
         return {**row, "decision": _kept_words(ws, hid, line["column"], forks)}
+    if line["kind"] in LEFT_OUT_KINDS and line.get("names"):
+        out = [name for name in line["names"] if not held_in_plan(ws, hid, name)]
+        if not out:
+            return None
+        if len(out) < len(line["names"]):
+            listed = ", ".join(out)
+            return {**row, "column": listed, "decision": f"{LEFT_OUT}: {listed}."}
     return row
 
 
@@ -545,13 +665,64 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     kept = decided_by_code(ws, hid)
     columns = unconfirmed_columns(ws, hid)
     ceiling = claim_ceiling(ws, hid)
+    # the columns whose word is the researcher's earlier answer, used again without asking, with
+    # where it was given: kept apart from an answer given in this run
+    hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
+    mine = {
+        *(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}),
+        *(
+            order_key(e, o)
+            for e, o in product(hypothesis.get("exposure") or [], hypothesis.get("outcome") or [])
+        ),
+    }
+    carried = {
+        column: entry["where"]
+        for column, entry in carried_of(ws, TIMING_TOPIC).items()
+        if column in mine
+    }
     return {
         "timing_confirmed": confirmed,
         "timing_source": source,
+        **({"timing_carried": carried} if carried else {}),
+        # the researcher's word for each column they placed against the exposure, so the next
+        # stage reads their answer and not only the dictionary; left out when they gave none
+        **({"timing_answers": said} if (said := _researcher_words(ws, hid)) else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
+        # the columns the plan adjusts for on the agent's own reason for their order, with the
+        # reason: the researcher did not confirm that order
+        **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
         **({"code_decided": kept} if kept else {}),
         **({"claim_ceiling": ceiling} if ceiling else {}),
     }
+
+
+def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns of the planned set whose order with the exposure is the agent's reason alone,
+    from the order in force of each (``ledger.standing_orders``)."""
+    timeline = timeline_of(ws)
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return {
+        c: why
+        for c, why in ledger.standing_orders(ws, hid).items()
+        if held_in_plan(ws, hid, c)
+        and not any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure)
+    }
+
+
+def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
+    """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
+    have changed, with the word of the order in force, which is theirs; a column they could not
+    place is left out."""
+    held = ws.get(KEY) or {}
+    hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
+    exposure = set(hypothesis.get("exposure") or [])
+    ends = exposure | set(hypothesis.get("outcome") or [])
+    # the columns they answered for this exposure, a rival's column too
+    asked = [c for c, e in held.get("placed") or [] if e in exposure and c not in ends]
+    asked += [c for e, c in held.get("after") or [] if e in exposure and c not in ends]
+    asked += list((held.get("words") or {}).get(hid) or {})
+    found = {c: word for c in asked if (word := ledger.researcher_tier(ws, c)) is not None}
+    return dict(sorted(found.items()))
 
 
 def timing_words(confirmed: bool, source: str) -> str:

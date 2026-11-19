@@ -1,6 +1,6 @@
-"""Gate G3: a run on a dataset that stays on the researcher's machine goes all the way to the
-evidence records with a fake Local Node, and its records equal the upload run's on the same table
-but for the counts the Node rounds down to 10."""
+"""A run on the researcher's machine reaches the evidence records with a fake Local Node.
+The released estimates match the upload run, with counts rounded down to 10 and the missing
+independent computation recorded in the claim assessment."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from logos_engine.testing import EngineHarness
 
 from logos_execution import names
 from logos_execution.engine import build_spec
-from tests.flow.test_engine import POLICY, ScriptedModel, uploaded
+from tests.flow.test_engine import ScriptedModel, drive, uploaded
 from tests.support import world
 from tests.support.node import STORAGE_LOCAL, FakeNode
 
@@ -49,40 +49,26 @@ async def run(tmp_path: Path, made: world.World, *, local: bool):
     await h.start()
     h.platform.job_handler = lambda request: node.run_job_blocking(request)
     async with h:
-        run = await h.create("light", inputs=inputs(h, made, local=local), permission_policy=POLICY)
-        state = await drive_run(h, run)
-        assert state["phase"] == "published", state["failure"]["message"]
+        state = await drive(h, made, inputs=inputs(h, made, local=local))
+        assert state["phase"] == "published", state
         files = uploaded(h)
         records = EvidenceRecords.model_validate(json.loads(files["records.json"][1]))
         envelope = dict(h.platform.envelope)
     return state, node, records, envelope
 
 
-async def drive_run(h: EngineHarness, run: Any) -> dict[str, Any]:
-    import asyncio
-
-    for _ in range(900):
-        state = await h.state(run)
-        if state["phase"] in ("published", "failed", "cancelled"):
-            break
-        if state["phase"] == "awaiting_researcher":
-            gate = state["open_gate"]
-            reply = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-            assert reply.status_code == 200, reply.text
-        await asyncio.sleep(0.02)
-    else:
-        raise AssertionError("the run did not end")
-    if state["phase"] == "published":
-        await h.wait_delivered(run)
-    return state
-
-
 def comparable(record) -> dict[str, Any]:
-    """A record with the fields that hold the run's own identity or the Node's rounded count
-    left out."""
+    """Compare the shared evidence fields; check rounded counts and assessment below."""
     body = record.model_dump(mode="json")
-    # the grade moves only by the one gap this fake run has (the missing-data sensitivity)
-    for key in ("record_id", "n", "grade", "grade_reasons"):
+    for key in (
+        "record_id",
+        "n",
+        "grade",
+        "grade_reasons",
+        "second_path",
+        "second_path_reason",
+        "assessment",
+    ):
         body.pop(key, None)
     return body
 
@@ -98,7 +84,7 @@ async def test_a_local_run_reaches_the_evidence_records_and_equals_the_upload_ru
     # an analysis that needs the rows is posted as a named gap, never as a failure
     gap = envelope["H1-sensitivity"].result["sensitivity"]["gap"]
     assert gap == "Not computed on the Local Node: sensitivity"
-    upload_state, _, upload_records, upload_envelope = await run(tmp_path, made, local=False)
+    upload_state, _, upload_records, _ = await run(tmp_path, made, local=False)
     assert upload_state["phase"] == "published", upload_state
     local = {r.analysis_id: r for r in records.records}
     cloud = {r.analysis_id: r for r in upload_records.records}
@@ -106,7 +92,20 @@ async def test_a_local_run_reaches_the_evidence_records_and_equals_the_upload_ru
     for analysis_id in sorted(PROGRAMS):
         assert comparable(local[analysis_id]) == comparable(cloud[analysis_id]), analysis_id
         assert local[analysis_id].n == cloud[analysis_id].n // 10 * 10, analysis_id
-        lost = [
-            r for r in local[analysis_id].grade_reasons if r not in cloud[analysis_id].grade_reasons
-        ]
-        assert all("Not computed on the Local Node: sensitivity" in r for r in lost), lost
+        main = analysis_id.endswith("-main")
+        if main:
+            assert cloud[analysis_id].second_path == "equal", analysis_id
+            assert local[analysis_id].second_path == "unproven", analysis_id
+            assert local[analysis_id].second_path_reason == (
+                "Not computed on the Local Node: independent recomputation"
+            )
+            assert local[analysis_id].assessment is not None
+            assert local[analysis_id].assessment.value == "inconclusive", analysis_id
+            assert "not_computed" in local[analysis_id].assessment.codes, analysis_id
+        else:
+            assert local[analysis_id].assessment == cloud[analysis_id].assessment, analysis_id
+        added = set(local[analysis_id].grade_reasons) - set(cloud[analysis_id].grade_reasons)
+        if main:
+            assert "computed once: the second, independent computation did not run" in added
+            added.remove("computed once: the second, independent computation did not run")
+        assert added <= {"missing-data sensitivity: Not computed on the Local Node: sensitivity"}

@@ -1,30 +1,20 @@
-"""The hypothesis model client: an async adapter over the shared ``logos_engine.OpenAIClient``.
+"""The hypothesis model client: an adapter over the shared ``logos_engine.OpenAIClient``.
 
 The shared client owns the wire format (it also parses a provider that streams anyway), the
-retries, the usage policy (it charges the run's meter) and the error types. This adapter adds what
-the stage needs: the system prompt, JSON mode, thinking-tag stripping and the ``ChatMessage``
-shape. A provider outage (``ProviderUnavailable``)
-is not turned into an ``LLMError``: it propagates, and the runner pauses the run.
+retries and the error types. This adapter adds what the stage needs: JSON mode through a system
+hint for a model without ``response_format``, and thinking-tag stripping of a text reply. A
+provider error, an outage (``ProviderUnavailable``) too, propagates, and the runner pauses the run.
 """
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 import httpx
-from logos_engine import (
-    LLMConfig,
-    OpenAIClient,
-    ProviderMalformed,
-    ProviderRejected,
-    Reply,
-    UsageMeter,
-)
+from logos_engine import LLMConfig, OpenAIClient, Reply, UsageMeter
 
-from logos_hypothesis.llm.models import ChatMessage, LLMConfigError, LLMResponse, LLMResponseError
+from logos_hypothesis.llm.models import LLMConfigError
 from logos_hypothesis.llm.parsing import strip_thinking_tags
 
 # Providers that reject ``response_format``; JSON is requested through a system hint instead.
@@ -84,47 +74,6 @@ class OpenAICompatibleLLM:
     def close(self) -> None:
         self._client.close()
 
-    async def chat(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        system: str | None = None,
-        json_mode: bool = False,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-    ) -> LLMResponse:
-        wire = [{"role": m.role, "content": m.content} for m in messages]
-        if system:
-            wire.insert(0, {"role": "system", "content": system})
-        response_format = None
-        if json_mode:
-            if self.model.lower().startswith(_NO_RESPONSE_FORMAT_PREFIXES):
-                if wire and wire[0]["role"] == "system":
-                    wire[0]["content"] = _JSON_HINT + "\n\n" + wire[0]["content"]
-                else:
-                    wire.insert(0, {"role": "system", "content": _JSON_HINT})
-            else:
-                response_format = {"type": "json_object"}
-        try:
-            reply = await asyncio.to_thread(
-                self._client.complete,
-                wire,
-                [],
-                tool_choice=None,
-                response_format=response_format,
-                max_tokens=max_tokens,
-                temperature=temperature,
-            )
-        except (ProviderRejected, ProviderMalformed) as exc:
-            raise LLMResponseError(f"{self.model}: {exc}") from exc
-        text = strip_thinking_tags(reply.content) if self.strip_thinking else reply.content
-        return LLMResponse(
-            text=text,
-            model=self.model,
-            finish_reason=reply.finish_reason,
-            truncated=reply.finish_reason == "length",
-        )
-
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -137,8 +86,8 @@ class OpenAICompatibleLLM:
     ) -> Reply:
         """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges every
         attempt itself, of a reply and of a failure (the client charges none). Provider errors
-        propagate. With no tools it serves a text call as :meth:`chat` does: the same JSON hint
-        for a model without ``response_format``, and thinking tags stripped from the reply."""
+        propagate. With no tools it serves a text call: the JSON hint for a model without
+        ``response_format``, and thinking tags stripped from the reply."""
         wire = [dict(m) for m in messages]
         if response_format and self.model.lower().startswith(_NO_RESPONSE_FORMAT_PREFIXES):
             if wire and wire[0]["role"] == "system":

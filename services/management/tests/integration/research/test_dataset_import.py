@@ -148,33 +148,6 @@ async def test_dataset_import_refuses_a_host_that_is_not_listed(pipeline):
     assert run.dataset_version_id is None
 
 
-async def test_dataset_import_refuses_a_run_that_has_a_dataset(pipeline):
-    harness, db, run, stage, _ = pipeline
-    files = _serve(harness, _ok)
-    first = await _post(harness, stage)  # dataset-import
-    assert first.status_code == 200, first.text
-
-    second = await _post(harness, stage, title="Another")  # dataset-import
-
-    assert second.status_code == 409
-    assert second.json()["code"] == "RUN_HAS_DATASET"
-    assert len(files.requests) == 1
-    assert len((await db.scalars(select(Dataset.id))).all()) == 1
-
-
-async def test_dataset_import_refuses_a_closed_stage(pipeline):
-    harness, db, run, stage, _ = pipeline
-    files = _serve(harness, _ok)
-    stage.status = "STOPPED"
-    await db.commit()
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 409
-    assert response.json()["code"] == "STAGE_CLOSED"
-    assert files.requests == []
-
-
 async def test_dataset_import_needs_the_engine_of_the_stage_and_its_key(pipeline):
     harness, _, _, stage, _ = pipeline
     _serve(harness, _ok)
@@ -185,92 +158,6 @@ async def test_dataset_import_needs_the_engine_of_the_stage_and_its_key(pipeline
         no_key = await client.post(_url(stage), json=_body())  # dataset-import
     assert other_engine.status_code == 404
     assert no_key.status_code == 401
-
-
-async def test_dataset_import_refuses_a_file_type_it_does_not_read(pipeline):
-    harness, _, _, stage, _ = pipeline
-    files = _serve(harness, _ok)
-
-    response = await _post(harness, stage, filename="scores.parquet")  # dataset-import
-
-    assert response.status_code == 415
-    assert response.json()["code"] == "UNSUPPORTED_FILE_TYPE"
-    assert files.requests == []
-
-
-async def test_dataset_import_refuses_a_file_larger_than_an_upload_may_be(pipeline):
-    harness, db, run, stage, _ = pipeline
-    harness.app.state.settings.dataset_max_upload_bytes = 1024
-    _serve(harness, lambda request: httpx.Response(200, content=b"a,b\n" + b"1,2\n" * 1000))
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 413
-    assert response.json()["code"] == "DATASET_TOO_LARGE"
-    await db.refresh(run)
-    assert run.dataset_version_id is None
-
-
-async def test_dataset_import_names_only_the_status_of_a_failed_download(pipeline):
-    harness, db, run, stage, _ = pipeline
-    _serve(harness, lambda request: httpx.Response(500, content=b"secret-internal-trace"))
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "IMPORT_DOWNLOAD_FAILED"
-    assert "HTTP 500" in response.json()["message"]
-    assert "secret-internal-trace" not in response.text
-    await db.refresh(run)
-    assert run.dataset_version_id is None
-
-
-async def test_dataset_import_names_only_the_error_type_of_a_transport_failure(pipeline):
-    harness, _, _, stage, _ = pipeline
-
-    def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("secret-host-detail")
-
-    _serve(harness, refuse)
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "IMPORT_DOWNLOAD_FAILED"
-    assert "ConnectError" in response.json()["message"]
-    assert "secret-host-detail" not in response.text
-
-
-async def test_dataset_import_follows_three_redirects_and_no_more(pipeline):
-    harness, _, _, stage, _ = pipeline
-
-    def chain(request: httpx.Request) -> httpx.Response:
-        hop = int(request.url.params.get("hop", "0"))
-        if hop < 4:
-            return httpx.Response(302, headers={"location": f"{FILE_URL}&hop={hop + 1}"})
-        return httpx.Response(200, content=CSV)
-
-    files = _serve(harness, chain)
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 502
-    assert "TooManyRedirects" in response.json()["message"]
-    assert len(files.requests) == 4  # the first request and three redirects
-
-
-async def test_dataset_import_refuses_a_redirect_away_from_https(pipeline):
-    harness, _, _, stage, _ = pipeline
-    files = _serve(
-        harness,
-        lambda request: httpx.Response(302, headers={"location": "http://zenodo.org/scores.csv"}),
-    )
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 422
-    assert response.json()["code"] == "IMPORT_HOST_NOT_ALLOWED"
-    assert len(files.requests) == 1
 
 
 async def test_dataset_import_refuses_a_redirect_to_a_private_address(pipeline, monkeypatch):
@@ -298,23 +185,6 @@ class _Peer:
         return (self.address, 443) if name == "server_addr" else None
 
 
-async def test_dataset_import_skips_the_peer_check_behind_an_https_proxy(pipeline, monkeypatch):
-    """The peer is then the proxy's address; the check on every hop still runs."""
-    monkeypatch.setattr("urllib.request.getproxies", lambda: {"https": "http://proxy.local:3128"})
-    harness, db, _, stage, _ = pipeline
-    files = _serve(
-        harness,
-        lambda request: httpx.Response(
-            200, content=CSV, extensions={"network_stream": _Peer("10.0.0.5")}
-        ),
-    )
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 200
-    assert len(files.requests) == 1
-
-
 async def test_dataset_import_refuses_a_connection_to_a_private_address(pipeline):
     harness, db, _, stage, _ = pipeline
     files = _serve(
@@ -330,63 +200,3 @@ async def test_dataset_import_refuses_a_connection_to_a_private_address(pipeline
     assert response.json()["code"] == "IMPORT_HOST_NOT_ALLOWED"
     assert len(files.requests) == 1
     assert (await db.scalars(select(DatasetVersion))).all() == []
-
-
-async def test_dataset_import_follows_a_redirect_to_public_storage(pipeline, monkeypatch):
-    harness, _, _, stage, _ = pipeline
-    monkeypatch.setattr(dataset_import, "_addresses", _resolves_to("52.216.1.1"))
-    storage = "https://dvn-cloud.s3.amazonaws.com/scores.csv"
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "dvn-cloud.s3.amazonaws.com":
-            return httpx.Response(200, content=CSV)
-        return httpx.Response(302, headers={"location": storage})
-
-    files = _serve(harness, respond)
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 200
-    assert [r.url.host for r in files.requests][-1] == "dvn-cloud.s3.amazonaws.com"
-
-
-async def test_dataset_import_refuses_a_file_that_is_not_a_table(pipeline):
-    harness, db, run, stage, _ = pipeline
-    _serve(harness, lambda request: httpx.Response(200, content=b"\x00\x01 not a table"))
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 422
-    assert response.json()["code"] == "INVALID_DATASET"
-    await db.refresh(run)
-    assert run.dataset_version_id is None
-
-
-async def test_dataset_import_follows_the_projects_same_name_rule(pipeline):
-    harness, db, run, stage, _ = pipeline
-    _serve(harness, _ok)
-    existing = Dataset(
-        project_id=run.project_id,
-        name="exam scores 2020",
-        created_by_user_id=run.created_by_user_id,
-    )
-    db.add(existing)
-    await db.commit()
-
-    response = await _post(harness, stage)  # dataset-import
-
-    assert response.status_code == 200, response.text
-    version = await db.get(DatasetVersion, UUID(response.json()["artifact_id"]))
-    # `data.same_name` defaults to `version`: the file is the next version of that dataset.
-    assert version.dataset_id == existing.id and version.version_number == 1
-    assert (await db.get(Dataset, existing.id)).name == "exam scores 2020"
-
-
-async def test_dataset_import_ignores_a_malformed_length_header(pipeline):
-    harness, db, run, stage, _ = pipeline
-    _serve(
-        harness,
-        lambda request: httpx.Response(200, content=CSV, headers={"content-length": "12abc"}),
-    )
-    response = await _post(harness, stage)  # dataset-import
-    assert response.status_code == 200

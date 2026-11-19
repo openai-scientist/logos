@@ -9,9 +9,11 @@ from typing import Any
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 
-from logos_execution.report.claims import held_claim, held_claim_of
+from logos_execution.data.missingness import SHIFTED_WHO
+from logos_execution.data.screen import order_words
+from logos_execution.report.claims import held_claim
 from logos_execution.report.dominance import dominance_text
-from logos_execution.report.flags import plain_of, words_of
+from logos_execution.report.flags import words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
 from logos_execution.report.judge import (
     P_FLOOR,
@@ -19,14 +21,16 @@ from logos_execution.report.judge import (
     bad_diagnostics,
     same_margin_claim,
 )
+from logos_execution.report.rivals import finding, name_of
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
-    ConfirmationTier.replicated.value: "replicated: confirmed on the reserve rows and again on "
-    "the validation source. Chance is unlikely to explain it; confounding is not tested by "
-    "this tier.",
-    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. "
-    "Chance is unlikely to explain it; confounding is not tested by this tier.",
+    ConfirmationTier.replicated.value: "replicated: the association held again on the reserve "
+    "rows and on the validation source. Chance is unlikely to explain it; this tier tests "
+    "neither confounding nor which column came first.",
+    ConfirmationTier.reserve.value: "reserve: the association held again on rows held back from "
+    "the start. Chance is unlikely to explain it; this tier tests neither confounding nor which "
+    "column came first.",
     ConfirmationTier.unsealed_untouched.value: "unsealed, untouched: checked only on rows that "
     "were already unsealed, with no earlier release about it. This tier is weaker than a "
     "reserve or replicated candidate.",
@@ -34,47 +38,29 @@ _TIER_WORDS = {
     "already unsealed, after earlier releases about its variables. This tier is weaker than a "
     "reserve or replicated candidate.",
 }
-_NEXT_STEP_WORDS = {
-    "collect_more_data": "collect more data",
-    "explore_signal": "explore the signal",
-    "replicate": "replicate the result on new data",
-    "write_paper": "write the paper",
-    "revise_plan": "revise the plan",
-}
-#: The step a flag or a failed requirement changed, as the note of the verdict writes it:
-#: the step of the table, the step now, and the reason.
-_STEP_CHANGE = re.compile(r"gives (\w+); .*? changes it to (\w+): (.+)$")
-#: How strongly the data back a candidate of the exploration, strongest first: the tiers that
-#: share the words, and the words that follow "Held" or "checked" in a sentence.
-_TIER_GROUPS = (
-    ((ConfirmationTier.replicated,), "held on a second data file as well"),
-    ((ConfirmationTier.reserve,), "held on rows kept back from the start"),
-    (
-        (ConfirmationTier.unsealed_untouched, ConfirmationTier.unsealed_touched),
-        "checked only on rows already opened, so weaker",
-    ),
-)
 #: Hex digits of a digest the replicator table shows; the bundle keeps the whole digest.
 _HASH_DIGITS = 12
 #: The level of every confidence interval of the registry, as the headers print it.
 _LEVEL = f"{CI_LEVEL:.0%}"
-#: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
-_PLAIN_VERDICT = {
-    "supported": "The data support this.",
-    "contradicted": "The data point the opposite way.",
-    "trivial": "The estimate differs from zero, but the whole interval lies inside the margin, so "
-    "the difference is too small to matter.",
-    "equivalent": "The estimate lies within the margin the plan set; this is an association not "
-    "adjusted for unmeasured causes, not proof of no effect.",
-    "inconclusive": "The data cannot say either way.",
-    "not_computed": "The analysis gave no number, so this stays open.",
-}
-CONVENTION_NOTE = (
-    " The margin is a generic convention for a small effect, not a value from the field."
-)
-ASSOCIATION_NOTE = (
-    "These are associations in existing data. They do not show that one thing causes the other."
-)
+#: The level of the second interval an estimate carries (``ci90_low``, ``ci90_high``).
+_LEVEL_90 = 0.90
+
+
+def verdict_level_note(verdict: dict[str, Any]) -> str | None:
+    """The level a verdict was decided at, when it is not the level of the intervals: the plan's
+    alpha differs from one minus the interval level, or the family adjustment moved the p value the
+    verdict reads. None when the verdict reads the plain p at the level of the intervals."""
+    alpha, p, adjusted = verdict.get("alpha"), verdict.get("p"), verdict.get("p_adjusted")
+    if alpha is None or p is None or adjusted is None:
+        return None
+    same_level = abs(alpha - (1 - CI_LEVEL)) < 1e-9
+    if same_level and abs(adjusted - p) < 1e-12:
+        return None
+    return (
+        f"The verdict is decided at alpha {fmt(alpha)} on the p value adjusted for the family "
+        f"({fmt_p(adjusted)}; the p value before the adjustment is {fmt_p(p)}); the {_LEVEL} "
+        "intervals are not adjusted."
+    )
 
 
 def fmt(value: Any) -> str:
@@ -134,7 +120,7 @@ _ESTIMATE_HEADER = [
     "Program",
     "Estimate",
     f"{_LEVEL} interval",
-    "Equivalence interval (1 - 2 alpha)",
+    f"{_LEVEL_90:.0%} equivalence interval (1 - 2 alpha)",
     "p",
     "Adjusted p",
     "n",
@@ -156,15 +142,42 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
     ]
 
 
+_CHANGE_WORDS = {
+    "drop_covariate": "the covariate {column} was taken out of the adjustment",
+    "trim_to_overlap": "the rows were kept where {column} lies inside the range of every "
+    "exposure arm",
+}
+
+
+def _amendment_lines(verdict: dict[str, Any]) -> list[str]:
+    """The sentence that says the main program was amended before the unseal and how the locked
+    plan reads as a sensitivity analysis; none for a program run as locked."""
+    amendment, locked = verdict.get("amendment"), verdict.get("locked_plan")
+    if not amendment or not locked:
+        return []
+    change = _CHANGE_WORDS[amendment["change"]].format(column=amendment["column"])
+    return [
+        "",
+        f"Amended before the unseal (finding {amendment['finding']}, approved by the "
+        f"researcher): {change}. The first row follows the amended plan; the locked plan's "
+        f"result is a sensitivity analysis, and its verdict is {locked['verdict']}.",
+    ]
+
+
 def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     """The power the plan diagnosed beside the power of the standard error the run got, both at
     the SESOI; none when the verdict has no realised power."""
     found = verdict.get("realised_power")
     if not found:
         return []
+    planned = (
+        f"the plan diagnosed {found['planned']:.3g}"
+        if found.get("planned") is not None
+        else "the plan diagnosed no power"
+    )
     return [
         "",
-        f"Power at the SESOI {found['sesoi']:.3g}: the plan diagnosed {found['planned']:.3g}; "
+        f"Power at the SESOI {found['sesoi']:.3g}: {planned}; "
         f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
     ]
 
@@ -209,7 +222,11 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
         "- Benchmark: the coefficient if an unmeasured confounder were as strong with the exposure "
         "and with the outcome as each measured covariate:"
     )
-    lines += ["", *_table(["Covariate", "Coefficient", "95% interval", "Against zero"], rows), ""]
+    lines += [
+        "",
+        *_table(["Covariate", "Coefficient", f"{_LEVEL} interval", "Against zero"], rows),
+        "",
+    ]
     if found.get("largest"):
         lines.append(f"  The measured covariate that moves it most is {found['largest']}.")
     return lines
@@ -277,6 +294,20 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _layer_lines(verdict: dict[str, Any]) -> list[str]:
+    """The run status of the main program and the assessment of its claim, when code computed
+    them: the verdict reads the estimate alone, the assessment reads the verdict with the
+    validity conditions, the flags and the freshness of the rows."""
+    lines = []
+    if status := verdict.get("execution_status"):
+        code = f":{status['code']}" if status.get("code") else ""
+        lines.append(f"- Run status: {status['state']}{code}")
+    if found := verdict.get("assessment"):
+        codes = f" ({', '.join(found['codes'])})" if found.get("codes") else ""
+        lines.append(f"- Claim assessment: {found['value']}{codes}. {found['reason']}")
+    return lines
+
+
 def _hypothesis_lines(
     verdict: dict[str, Any],
     result: dict[str, Any],
@@ -295,14 +326,19 @@ def _hypothesis_lines(
         f"claim type: {fmt(claim or None)}" + (f" (stated as {stated})" if claim != stated else ""),
         f"- Verdict: {verdict['verdict']}",
         f"- Statement: {verdict['statement']}",
+        *([f"- Verdict level: {note}"] if (note := verdict_level_note(verdict)) else []),
         f"- Gate: {verdict['gate']}. {verdict['reason']}",
-        f"- Grade: {grade['grade']} (points: {fmt(grade['points'])})",
+        f"- Grade: {grade['grade']} (computation: {fmt(grade.get('computation'))}; "
+        f"limits that bear on the claim: {len(grade['reasons'])})",
+        *_layer_lines(verdict),
         "",
     ]
-    lines += _table(
-        _ESTIMATE_HEADER,
-        [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
-    )
+    rows = [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])]
+    if locked := verdict.get("locked_plan"):
+        label = f"{locked['experiment_id']} (locked plan, sensitivity)"
+        rows.append(_estimate_row(label, locked.get("estimate"), locked.get("p_adjusted")))
+    lines += _table(_ESTIMATE_HEADER, rows)
+    lines += _amendment_lines(verdict)
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
     lines += _realised_power_lines(verdict)
@@ -329,10 +365,10 @@ def _hypothesis_lines(
     ]
     if allowed:
         lines.append(
-            f"- reported, no point lost: {fmt(allowed)} (the interval uses robust standard "
+            f"- reported, bears on no claim: {fmt(allowed)} (the interval uses robust standard "
             "errors, which allow for unequal variance)"
         )
-    lines += ["", "Points lost:"]
+    lines += ["", "Limits that bear on the claim:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
@@ -401,8 +437,13 @@ def _range_tried(e: dict[str, Any]) -> str:
         f"outcome were tried, and across them the estimate stayed between {fmt(min(values))} and "
         f"{fmt(max(values))}, a spread of {fmt(moved / e['sesoi'])} of the margin "
         f"{fmt(e['sesoi'])}. "
-        "Only the imputed outcome is shifted, so this check moves a slope little unless "
-        "missingness is linked to the exposure; it does not rule out other mechanisms"
+        + (
+            f"The shift moves {SHIFTED_WHO}, so it moves the contrast itself; it does not rule "
+            "out a larger shift or other mechanisms"
+            if e.get("shift") == "by_exposure"
+            else "Only the imputed outcome is shifted, so this check moves a slope little unless "
+            "missingness is linked to the exposure; it does not rule out other mechanisms"
+        )
     )
 
 
@@ -454,16 +495,17 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     if e.get("status") != "done":
         return [f"- Missing-data sensitivity for {hid}: not available, gap: {fmt(e.get('gap'))}."]
     case = e["complete_case"]
+    who = SHIFTED_WHO if e.get("shift") == "by_exposure" else "the imputed outcome"
     lines = [
         f"- Missing-data sensitivity for {hid}: the share of incomplete rows is {share}. The "
         f"complete-case estimate {fmt(case['estimate'])} stays the result. Below, "
-        f"{fmt(e['imputations'])} tables completed under missing at random, with the imputed "
-        "outcome shifted by the given number of standard deviations of the outcome "
+        f"{fmt(e['imputations'])} tables completed under missing at random, with {who} "
+        "shifted by the given number of standard deviations of the outcome "
         f"({fmt(e['outcome_sd'])}), pooled with Rubin's rules:",
         "",
     ]
     lines += _table(
-        ["Shift (sd)", "Estimate", "CI low", "CI high", "p"],
+        ["Shift (sd)", "Estimate", f"CI low ({_LEVEL})", f"CI high ({_LEVEL})", "p"],
         [
             [
                 row["delta_sd"],
@@ -517,6 +559,10 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"- Negative control for {e['hypothesis_id']}: p value {fmt_p(e['p'])}; "
                 f"{'associated with the exposure' if e['associated'] else 'not associated'}."
             )
+    for e in (e for e in entries if e.get("kind") == "plan_gap"):
+        lines.append(
+            f"- The plan was locked with a gap ({e['gap_kind']}, {e['field']}): {e['text']}"
+        )
     for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
         scale = (
             f"the contrast is {fmt(e['d'])} standard deviations of the outcome"
@@ -566,6 +612,12 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"gap: {fmt(e.get('gap'))}."
             )
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
+        if e.get("analysis") == "rival":
+            lines.append(
+                f"- Post hoc (not part of the plan): {e['hypothesis_id']}, rival "
+                f"{name_of(e['rival'])}: {finding(e)}"
+            )
+            continue
         if e.get("analysis") == "dominance" and (text := _dominance_line(e)):
             lines.append(f"- Post hoc (not part of the plan): {e['experiment_id']}. {text}")
             if e.get("proposal"):
@@ -671,14 +723,22 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
             + "."
         )
+    if later := found.get("outcome_side"):
+        lines.append(
+            "Not tested, and never used to adjust a candidate, because the dictionary or the "
+            "timeline places them at or after the outcome, so each may be a consequence of it: "
+            + ", ".join(later)
+            + "."
+        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:
         result = c.get("result") or "no candidate card: the settings left no room"
+        caution = order_words(c["exposure"], c["outcome"], c.get("order"))
         lines.append(
             f"- {c.get('card') or 'no card'}: {c['exposure']} and {c['outcome']} "
             f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt_p(c.get('q_value'))}, "
-            f"n {fmt(c.get('n'))}): {result}."
+            f"n {fmt(c.get('n'))}): {result}." + (f" {caution}" if caution else "")
         )
         if weak := c.get("attenuated"):
             lines.append(
@@ -782,194 +842,6 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
 def _validations(bundle: EvidenceBundle) -> list[dict[str, Any]]:
     """The robustness entries of the external validation, one per validated hypothesis."""
     return [e for e in bundle.robustness or [] if e.get("kind") == "validation"]
-
-
-def _plain_claim(key: str) -> str:
-    """A claim key in words: ``a|b|>0`` reads ``a and b (higher with higher)``."""
-    parts = key.split("|")
-    if len(parts) < 2:
-        return key
-    way = {">0": " (higher with higher)", "<0": " (higher with lower)"}
-    return f"{parts[0]} and {parts[1]}{way.get(parts[2] if len(parts) > 2 else '', '')}"
-
-
-def _tier_groups(bundle: EvidenceBundle) -> list[tuple[str, list[str]]]:
-    """The candidates of the exploration by how strongly the data back them, strongest first, as
-    words and plain names; a group with no candidate is left out."""
-    groups = []
-    for tiers, words in _TIER_GROUPS:
-        names = [
-            _plain_claim(c.claim_key) for c in bundle.candidates if c.confirmation_tier in tiers
-        ]
-        if names:
-            groups.append((words, names))
-    return groups
-
-
-def _margin_note(word: str, item: dict[str, Any]) -> str:
-    """Said beside a verdict that rests on the margin when code, not the field, set the margin."""
-    kind = (item.get("decision_rule") or {}).get("sesoi_source_kind")
-    return CONVENTION_NOTE if kind == "convention" and word in ("equivalent", "trivial") else ""
-
-
-_REPEATED_UNIT = re.compile(r"(\S+) \(\d+ units(?: in \d+ rows)?\)")
-
-
-def _limit_words(note: str, bundle: EvidenceBundle) -> str:
-    """A limit of the data as the results print it. The note on rows that repeat a unit describes
-    the raw file. When the main results used no clustering although a regression ran with robust
-    standard errors, the analysed rows hold each unit once, and the note says so instead."""
-    columns = _REPEATED_UNIT.findall(note) if note.startswith("rows repeat one unit:") else []
-    results = bundle.confirmatory_results
-    once = (
-        columns
-        and not any(r.get("permutation_units") for r in results)
-        and any(r.get("se_method") == "hc3" for r in results)
-    )
-    if not once:
-        return note
-    each = columns[0] if len(columns) == 1 else f"one of {', '.join(columns)}"
-    return (
-        f"after the cleaning recipe each {each} has one row, so standard errors do not need "
-        "clustering"
-    )
-
-
-def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
-    """The answer in plain words, before any table: each hypothesis as the researcher wrote it,
-    what the data say about it and what to read with care, then the limits they all share."""
-    items = {h["id"]: h for h in plan.hypotheses}
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    lines = ["## What this study found", ""]
-    for verdict in bundle.verdicts:
-        if verdict["experiment_id"] not in mains:
-            continue
-        item = items.get(verdict["hypothesis_id"]) or {}
-        word = verdict["verdict"]
-        lines.append(
-            f"- **{verdict['hypothesis_id']}.** {item.get('statement')} "
-            f"**{_PLAIN_VERDICT.get(word, word)}**" + _margin_note(word, item)
-        )
-        if word in _MAY_WRITE:
-            may, may_not = _MAY_WRITE[word]
-            lines.append(f"  You may write: {may}. You may not write: {may_not}.")
-        cautions = [plain_of(flag) for flag in verdict.get("flags") or []]
-        if cautions:
-            lines.append(f"  Read with care: {'; '.join(cautions)}.")
-    lines.append("")
-    if any(held_claim_of(plan, item) == "association" for item in items.values()):
-        lines += [ASSOCIATION_NOTE, ""]
-    if groups := _tier_groups(bundle):
-        lines.append(
-            "Seen while exploring, outside the plan, and worth a new study. Each pair below goes "
-            "together in the data; none of them shows that one causes the other."
-        )
-        lines += [f"- {words.capitalize()}: {', '.join(names)}." for words, names in groups]
-        lines.append("")
-    musts = {
-        (must["kind"], must["source"], must["reason"]): None
-        for grade in bundle.grade.values()
-        for must in grade.get("failed_musts") or []
-    }
-    limits = {
-        _limit_words(note, bundle): None
-        for grade in bundle.grade.values()
-        for note in grade.get("notes") or []
-    }
-    if limits:
-        lines.append(
-            "Limits of the data, for every result below (they cost no point of the grade):"
-        )
-        lines += [f"- {note}" for note in limits]
-        lines.append("")
-    if musts:
-        lines.append("Requirements of earlier stages not met:")
-        lines += [f"- {kind} ({source}): {reason}" for kind, source, reason in musts]
-        lines.append("")
-    return lines
-
-
-def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
-    """One row per hypothesis, the candidates and the replicator, before the details."""
-    items = {h["id"]: h for h in plan.hypotheses}
-    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    validated = {e["hypothesis_id"]: e["verdict"] for e in _validations(bundle)}
-    rows = []
-    for verdict in bundle.verdicts:
-        if verdict["experiment_id"] not in mains:
-            continue
-        hid = verdict["hypothesis_id"]
-        again = validated.get(hid)
-        estimate = (results.get(verdict["experiment_id"]) or {}).get("estimate")
-        rows.append(
-            [
-                hid,
-                (items.get(hid) or {}).get("role"),
-                verdict["verdict"],
-                "no estimate" if estimate is None else estimate["value"],
-                ""
-                if estimate is None
-                else f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]",
-                bundle.grade[hid]["grade"],
-                verdict.get("flags") or [],
-                "none"
-                if again is None
-                else f"{again} "
-                f"({'agrees' if same_margin_claim(again, verdict['verdict']) else 'differs'})",
-            ]
-        )
-    lines = ["## Summary", ""]
-    lines += _table(
-        [
-            "Hypothesis",
-            "Role",
-            "Verdict",
-            "Estimate",
-            f"{_LEVEL} interval",
-            "Grade",
-            "Flags",
-            "External validation",
-        ],
-        rows,
-    )
-    groups = _tier_groups(bundle)
-    lines += [
-        "",
-        "- Candidates from the exploration: "
-        + (
-            "; ".join(f"{len(names)} {words}: {', '.join(names)}" for words, names in groups)
-            if groups
-            else "none"
-        )
-        + ".",
-        "- Replicator: "
-        + (
-            "the replicator did not run."
-            if _replicator_absent(bundle)
-            else "every result reproduced exactly."
-            if bundle.replicator_report.get("all_equal")
-            else "at least one result did not reproduce exactly."
-        ),
-        f"- Next step: {_next_step_words(bundle)}",
-        "",
-    ]
-    return lines
-
-
-def _next_step_words(bundle: EvidenceBundle) -> str:
-    if bundle.next_step is None:
-        return "none; the primary hypothesis names no next step and the deviations list the reason."
-    words = _NEXT_STEP_WORDS.get(bundle.next_step.value, bundle.next_step.value)
-    advice = words[0].upper() + words[1:] + "."
-    primary = next((v for v in bundle.verdicts if v.get("gate") == "primary"), {})
-    note = primary.get("next_step_note")
-    if not note:
-        return f"{advice} The locked interpretation table gives this step for the primary result."
-    if changed := _STEP_CHANGE.search(note):
-        usual = _NEXT_STEP_WORDS.get(changed[1], changed[1])
-        return f"{advice} The table alone would say to {usual}, but {changed[3]}."
-    return f"{advice} {note[0].upper() + note[1:]}."
 
 
 def _replicator_absent(bundle: EvidenceBundle) -> bool:
@@ -1165,139 +1037,6 @@ def _road_lines(
     return [*lines, ""]
 
 
-_VERDICT_MEANING = {
-    "supported": "the estimate has the predicted sign and the adjusted p value is below the chosen "
-    "level, and the interval does not lie wholly inside the margin. The interval may still hold "
-    "differences smaller than the margin, so this does not say the effect is large",
-    "contradicted": "the estimate has the opposite sign to the prediction and the adjusted p "
-    "value is below the chosen level",
-    "trivial": "the adjusted p value is below the chosen level, but the whole interval lies "
-    "inside the margin, so the difference is too small to matter",
-    "equivalent": "the equivalence interval lies inside the margin, so any difference is too "
-    "small to matter. This is evidence of no difference that matters, not a failed test",
-    "inconclusive": "the data cannot say either way, and none of the other verdicts holds",
-    "not_computed": "the analysis gave no number, so the question stays open",
-}
-#: What the researcher may and may not write about a hypothesis, by its verdict.
-_MAY_WRITE = {
-    "supported": (
-        "the estimate has the predicted sign and the adjusted p value is below the chosen level",
-        "that the effect is large, or that one thing causes the other",
-    ),
-    "contradicted": (
-        "the data point the opposite way to the prediction",
-        "that the hypothesis is supported",
-    ),
-    "trivial": (
-        "the estimate differs from zero by an amount too small to matter by the plan's margin",
-        "that the effect matters, or that there is no difference",
-    ),
-    "equivalent": (
-        "the estimate lies within the margin the plan set",
-        "that there is no effect, or that nothing causes the difference",
-    ),
-    "inconclusive": (
-        "the data cannot say either way",
-        "that there is no effect, or that the hypothesis is supported",
-    ),
-    "not_computed": (
-        "the analysis gave no number",
-        "any result for this hypothesis",
-    ),
-}
-
-
-def _example(bundle: EvidenceBundle, plan: AnalysisPlan) -> tuple[str, dict[str, Any], Any] | None:
-    """The first main hypothesis with an estimate: its id, the estimate and its margin."""
-    items = {h["id"]: h for h in plan.hypotheses}
-    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
-    for verdict in bundle.verdicts:
-        item = items.get(verdict["hypothesis_id"])
-        if item is None or verdict["experiment_id"] != item["program"]["experiment_id"]:
-            continue
-        estimate = (results.get(verdict["experiment_id"]) or {}).get("estimate")
-        if estimate is not None:
-            return verdict["hypothesis_id"], estimate, item["decision_rule"].get("sesoi")
-    return None
-
-
-def _read_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
-    """Plain definitions of the verdict words this report uses, of the interval and of the margin,
-    with a number of this report as the example."""
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    words: list[str] = []
-    for verdict in bundle.verdicts:
-        word = verdict["verdict"]
-        if verdict["experiment_id"] in mains and word in _VERDICT_MEANING and word not in words:
-            words.append(word)
-    interval = (
-        f"The {_LEVEL} interval is the range of values that fit the data. A wide interval "
-        "means the estimate is uncertain."
-    )
-    margin = (
-        "The margin is the smallest difference worth acting on. The plan fixed it before any "
-        "result was seen."
-    )
-    if (example := _example(bundle, plan)) is not None:
-        hid, estimate, sesoi = example
-        interval += (
-            f" For {hid} the estimate is {fmt(estimate['value'])} and the interval runs from "
-            f"{fmt(estimate['ci_low'])} to {fmt(estimate['ci_high'])}."
-        )
-        if sesoi is not None:
-            margin += (
-                f" For {hid} it is {fmt(sesoi)}, so a difference smaller than {fmt(sesoi)} in "
-                "either direction is too small to matter."
-            )
-    lines = ["## How to read these results", "", f"- Interval. {interval}", f"- Margin. {margin}"]
-    lines += [f"- {word.capitalize()}: {_VERDICT_MEANING[word]}." for word in words]
-    return [*lines, ""]
-
-
-def _next_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
-    """What the researcher can do with this report, from the facts of the run: a lead that held
-    beyond the rows that suggested it becomes a hypothesis to write and lock before a new test, a
-    result that depends on the adjustment set becomes a question, and an equivalent verdict is
-    explained. Nothing here states a cause."""
-    items = {h["id"]: h for h in plan.hypotheses}
-    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
-    lines = ["## What you can do next", ""]
-    equivalent: list[str] = []
-    for tiers, words in _TIER_GROUPS[:2]:
-        for candidate in bundle.candidates:
-            if candidate.confirmation_tier in tiers:
-                lines.append(
-                    f"- Write a new hypothesis about {_plain_claim(candidate.claim_key)} and "
-                    f"lock it before you test it on new data. It {words}, but it came from "
-                    "exploring, so it is a lead and not a result."
-                )
-    for verdict in bundle.verdicts:
-        if verdict["experiment_id"] not in mains:
-            continue
-        hid, flags = verdict["hypothesis_id"], verdict.get("flags") or []
-        program = (items.get(hid) or {}).get("program") or {}
-        if "adjustment_dependent" in flags:
-            lines.append(
-                f"- {hid}: the answer changes with the variables adjusted for "
-                f"({', '.join(program.get('covariates') or []) or 'none'} in the plan). Before "
-                "you trust it, decide which of these variables were measured before "
-                f"{', '.join(program.get('exposure') or [])} and which could lie on the path "
-                f"between it and {', '.join(program.get('outcome') or [])}. Adjusting for a "
-                "variable on that path can hide or create a difference."
-            )
-        if verdict["verdict"] == "equivalent":
-            equivalent.append(hid)
-    if equivalent:
-        lines.append(
-            f"- {', '.join(equivalent)}: the data show no difference that matters. This is "
-            "evidence of no difference that matters, not a failure, and it tells you where more "
-            "effort may not pay."
-        )
-    if len(lines) == 2:
-        lines.append("- Nothing in this report calls for a new hypothesis or a new question.")
-    return [*lines, ""]
-
-
 #: Why a forecast is not scored, by the verdict it met.
 _NOT_SCORED = {
     "inconclusive": "the data cannot say either way",
@@ -1389,23 +1128,136 @@ def _not_studied_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
+_MARK = re.compile(r"\{\{([A-Za-z0-9_.:-]+)\}\}")
+_INTERPRETATION_NOTE = (
+    "A model wrote this reading after the results were opened. Every number in it is a computed "
+    "fact or a figure of a cited study, put in by code from its mark; every reference is a record "
+    "of the run. It decides nothing: no verdict, grade, claim assessment or next step reads it."
+)
+
+
+def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
+    """``text`` with each mark replaced by its value and unit; a mark with no value stays."""
+
+    def value(match: re.Match[str]) -> str:
+        fact = facts.get(match.group(1))
+        if fact is None:
+            return match.group(0)
+        unit = str(fact.get("unit") or "")
+        return f"{fmt(fact.get('value'))}{f' {unit}' if unit else ''}"
+
+    return _MARK.sub(value, text)
+
+
+def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> list[str]:
+    """The model's reading of one main result, apart from the computed numbers above it."""
+    reading = next(
+        (r for r in (interpretation or {}).get("readings") or [] if r.get("hypothesis_id") == hid),
+        None,
+    )
+    if reading is None:
+        return []
+    facts = {f["key"]: f for f in (interpretation or {}).get("facts") or []}
+
+    def say(text: str) -> str:
+        return _resolved(text, facts)
+
+    def refs(entry: dict[str, Any]) -> str:
+        return f" [{', '.join(entry.get('refs') or [])}]" if entry.get("refs") else ""
+
+    out = [f"### How a model reads {hid}", "", f"_{_INTERPRETATION_NOTE}_", ""]
+    if reading.get("rests_on"):
+        out += ["**What the answer rests on**", ""]
+        for a in reading["rests_on"]:
+            made_by = str(a["made_by"]).replace("_", " ")
+            out.append(f"- {say(a['assumption'])} (assumed by: {made_by}){refs(a)}")
+            out += [
+                f"  - If {say(x['case'])}: {say(x['reading'])}{refs(x)}" for x in a["alternatives"]
+            ]
+            out.append(f"  - What would settle it: {say(a['settles'])}")
+        out.append("")
+    if reading.get("explanations"):
+        out += ["**Live explanations, strongest first**", ""]
+        for i, e in enumerate(reading["explanations"], 1):
+            kind = e["kind"].replace("_", " ")
+            out.append(f"{i}. {kind}: {say(e['statement'])}{refs(e)}")
+            if e.get("support"):
+                out.append(f"   - For: {say(e['support'])}")
+            if e.get("against"):
+                out.append(f"   - Against: {say(e['against'])}")
+            out.append(f"   - Test: {say(e['test'])}")
+        out.append("")
+    if reading.get("ruled_out"):
+        out += ["Ruled out by the records: "]
+        out += [
+            f"- {r['kind'].replace('_', ' ')}: {say(r['why'])}{refs(r)}"
+            for r in reading["ruled_out"]
+        ]
+        out.append("")
+    for part, title in (("size", "How big it is"), ("against_known", "Against what was known")):
+        if reading.get(part):
+            out += [f"**{title}**: {say(reading[part]['text'])}{refs(reading[part])}", ""]
+    if change := reading.get("would_change"):
+        out += [
+            f"**What would change the conclusion**: {say(change['text'])}{refs(change)}",
+            "",
+            f"**Next study**: {say(change['next_study'])}",
+            "",
+        ]
+    if reading.get("left_out"):
+        out += [
+            "Left out by the model: "
+            + "; ".join(
+                f"{part.replace('_', ' ')} ({why})" for part, why in reading["left_out"].items()
+            ),
+            "",
+        ]
+    for dropped in reading.get("not_published") or []:
+        out += [
+            f"Not published: {dropped['part']}, because it failed code's checks: "
+            f"{dropped['reason']}",
+            "",
+        ]
+    return out
+
+
+def _premortem_lines(interpretation: dict[str, Any] | None) -> list[str]:
+    """The researcher's reasons at the lock for an opposite result, set against the results by
+    the model, and what of the reading code did not publish."""
+    if not interpretation:
+        return []
+    out: list[str] = []
+    if marks := interpretation.get("premortem"):
+        out += ["## Reasons for an opposite result, named at the lock", ""]
+        out += [f"_{_INTERPRETATION_NOTE}_", ""]
+        out += [
+            f"- {m['item_id']}: {m['text']}: {m['status'].replace('_', ' ')}"
+            + (f" [{', '.join(m['refs'])}]" if m.get("refs") else "")
+            for m in marks
+        ]
+        out.append("")
+    if not interpretation.get("readings") and interpretation.get("findings"):
+        out += ["## Interpretation", "", "No reading is published: "]
+        out += [f"- {f}" for f in interpretation["findings"]]
+        out.append("")
+    return out
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
     split: dict[str, Any] | None = None,
     lock: Lock | None = None,
 ) -> str:
-    """The report: one section per hypothesis, then robustness, deviations, the tried ledger and
-    candidates, the replicator report, the scored model forecasts of the ``lock`` and the next
-    step."""
+    """The record of the run: how it was done, one section per hypothesis, then robustness,
+    deviations, the tried ledger and candidates, the replicator report and the scored model
+    forecasts of the ``lock``. The answer to each question is the bundle's finding, which the
+    research package renders; this file words no summary of its own."""
     plan_items = {h["id"]: h for h in plan.hypotheses}
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     main_ids = {h["program"]["experiment_id"] for h in plan.hypotheses}
     out = ["# Results", "", f"Evidence bundle {bundle.id}, version {bundle.version}.", ""]
-    out += _found_lines(bundle, plan)
     out += _road_lines(bundle, plan, split)
-    out += _read_lines(bundle, plan)
-    out += _summary_lines(bundle, plan)
     out += _method_lines(bundle)
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in main_ids:
@@ -1422,6 +1274,8 @@ def results_md(
                 bundle,
             ),
         )
+        out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
+    out += _premortem_lines(bundle.interpretation)
     out += _robustness_lines(bundle)
     out += ["## Deviations", ""]
     out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or ["None recorded."]
@@ -1430,6 +1284,4 @@ def results_md(
     out += _replicator_lines(bundle)
     out += _forecast_lines(bundle, plan, lock)
     out += _not_studied_lines(plan)
-    out += ["## Next step", "", f"Next step: {_next_step_words(bundle)}", ""]
-    out += _next_lines(bundle, plan)
     return "\n".join(out).rstrip("\n") + "\n"

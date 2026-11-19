@@ -16,13 +16,6 @@ import pandas as pd
 PRIMARY_ROWS = 600
 VALIDATION_ROWS = 400
 SETTINGS = ["Remote", "Hybrid", "In-person"]
-FAULTY = {
-    "work_exp_above_years_code": len(range(7, PRIMARY_ROWS + 1, 7)),
-    "pay_under_1000": len(range(50, PRIMARY_ROWS + 1, 50)),
-    "pay_over_1000000": len(range(100, PRIMARY_ROWS + 1, 100)),
-}
-
-
 def primary_frame() -> pd.DataFrame:
     rows = []
     for i in range(1, PRIMARY_ROWS + 1):

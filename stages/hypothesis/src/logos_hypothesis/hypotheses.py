@@ -3,21 +3,22 @@ checked by code against the map, the cards and the dataset, checked for prior ar
 a set. Where a hypothesis sits on the evidence map is a label code computes, never a reason to
 drop it.
 
-Code sets every id, key and number. A model supplies the statement, the draft estimand, the
-falsification and the confounders; the guards below refuse what the cards or the dictionary do
-not back."""
+Code sets every id, key and number, and writes the falsification from the prediction. A model
+supplies the statement, the draft estimand and the confounders; the guards below refuse what the
+cards or the dictionary do not back."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.artifacts.evidence import claim_key
-from logos_contract.artifacts.hypothesis import Construct, Falsify, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel
+from logos_contract.artifacts.evidence import claim_key, pair_key
+from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
+from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
 from logos_contract.handoff_dataset import Timeline
+from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
@@ -26,7 +27,17 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import column_logic, coverage, exposure_listing, gaps, time_order
+from logos_hypothesis import (
+    column_logic,
+    coverage,
+    earlier,
+    exposure_listing,
+    gaps,
+    ledger,
+    snapshot_view,
+    time_order,
+)
+from logos_hypothesis.evidence import brief, rivals, stakes
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -37,15 +48,18 @@ from logos_hypothesis.evidence.claim_support import (
     supported_effects,
 )
 from logos_hypothesis.evidence.evidence_map import (
+    cell_for_columns,
     cell_sentence,
     contribution_type,
+    not_read,
+    prediction_is_shared,
     prior_effect_range,
 )
 from logos_hypothesis.evidence.models import GapType, MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
+from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
-from logos_hypothesis.settings import HypothesisSettings
 
 PROPOSE = ActionType(name="hypothesis.propose", group=ActionGroup.object_drafting)
 CHECK_PRIOR_ART = ActionType(name="hypothesis.check_prior_art", group=ActionGroup.read_compute)
@@ -53,8 +67,16 @@ DICTIONARY_COLUMNS = ActionType(
     name="hypothesis.dictionary_columns", group=ActionGroup.read_compute
 )
 SELECT_SET = "hypothesis.select_set"
+SELECT_SET_TOOL = "select_set"
 #: The origin of the claim the student stated before the review. No step drops it.
 STUDENT = "student"
+#: The origin of a hypothesis code wrote from a scan of the exploration rows.
+DATA = "data"
+#: The log of every read of the exploration rows, one entry per scan.
+EXPLORATION_SCANS = "exploration_scans"
+
+#: The origins of the hypotheses code writes and keeps: a check they fail is a known gap.
+_WRITTEN_BY_CODE = (STUDENT, DATA)
 
 MIN_SET = 2
 #: The labels that come from the cards of the cell; the others come from the search.
@@ -82,9 +104,24 @@ Rules, all checked by code:
 
 
 class Confounder(BaseModel):
-    name: str
+    name: str = Field(description="A short name of the third variable, a few words.")
     #: The cards that report this confounder for the cell.
     card_ids: list[str] = Field(default_factory=list)
+    column: str | None = Field(
+        default=None,
+        description="A column of the dataset dictionary outside the claim whose role is covariate "
+        "or other, that measures this confounder, when no card of the cell reports it.",
+    )
+    parts: RoleParts | None = Field(
+        default=None,
+        description="What it is to the pair, in its parts, each with one sentence and the ref it "
+        "is known from or none when you assume it: can the exposure change it, can the outcome "
+        "change it, can it change the exposure, can it change the outcome, and when is it fixed "
+        "relative to the exposure. Code derives the role from the parts (a common cause changes "
+        "both and is changed by neither; a mediator is changed by the exposure and changes the "
+        "outcome; a collider is changed by both). cannot_tell is a valid answer. A role without "
+        "its parts is refused.",
+    )
 
 
 class Estimand(BaseModel):
@@ -100,13 +137,15 @@ class ProposeArgs(BaseModel):
         "direction. No analysis steps, data audits or split plans; the estimand and the "
         "falsification hold those."
     )
-    claim_type: Literal["association", "causal", "prediction"]
-    basis: HypothesisBasis = Field(
+    claim_type: Literal["association", "causal"]
+    # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
+    # so a tool call cannot claim it any other way
+    basis: Literal[HypothesisBasis.gap, HypothesisBasis.question, HypothesisBasis.theory] = Field(
         default=HypothesisBasis.gap,
-        description="gap: the cell is a gap the researcher chose. question: an exposure or "
-        "outcome column is one the question or the researcher named. theory: a mechanism and a "
-        "falsification text that names the exposure and outcome columns. Only gap must sit on a "
-        "chosen gap.",
+        description="gap: the cell is a gap the researcher chose, and the hypothesis cites at "
+        "least one card of that cell. question: an exposure or "
+        "outcome column is one the question or the researcher named. theory: a mechanism. Only "
+        "gap must sit on a chosen gap.",
     )
     mechanism: str = Field(
         default="",
@@ -127,9 +166,25 @@ class ProposeArgs(BaseModel):
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
-    falsify: Falsify
-    confounders: list[Confounder] = Field(default_factory=list)
+    direction_reason: str = Field(
+        default="",
+        description="Why the prediction points this way, in one sentence: the cards, the "
+        "mechanism or what the question states.",
+    )
+    confounders: list[Confounder] = Field(
+        default_factory=list,
+        description="Each third variable you can argue for the pair from the cards or a column, "
+        "each with its parts. None is required; name only one whose parts you can state.",
+    )
     constructs: list[Construct] = Field(default_factory=list)
+    scan_rank: int | None = Field(
+        default=None,
+        ge=1,
+        description="The rank of a candidate of the object exploration_scans, when this "
+        "hypothesis tests that pair: its exposure and outcome columns are exactly the pair of "
+        "that rank. Code then gives it basis data and origin data, with a trace to the scan; "
+        "leave it out for any other hypothesis.",
+    )
 
 
 class PriorArtArgs(BaseModel):
@@ -182,21 +237,33 @@ def _cell(ws: Workspace, exposure: str, outcome: str) -> MapCell | None:
 
 
 #: The bases whose hypothesis may name a pair that is not a cell of the map.
-_OFF_MAP = (HypothesisBasis.question.value, HypothesisBasis.theory.value)
+_OFF_MAP = (
+    HypothesisBasis.question.value,
+    HypothesisBasis.theory.value,
+    HypothesisBasis.data.value,
+)
 _OFF_MAP_HINT = "; a hypothesis off the map needs basis question or theory"
 
 
 def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
-    a cell whose studies disagree, or a cell whose studies agree. A label only."""
+    a cell whose studies disagree or do not share the prediction, or a cell whose studies share it.
+    A label only."""
     cell = _cell(ws, h["exposure"], h["outcome"])
     if cell is None:
         return MapLabel.unmapped
+    cell = cell_for_columns(cell, h.get("variables"))
     if not cell.study_count:
         return MapLabel.no_prior
-    if GapType.conflicting in cell.gaps:
+    if GapType.conflicting in cell.gaps or not prediction_is_shared(cell, h.get("prediction")):
         return MapLabel.contested
     return MapLabel.supported_prior
+
+
+def falling_is_good(ws: Workspace, h: dict[str, Any]) -> bool:
+    """Whether the cell of the hypothesis calls a fall of its outcome good; False off the map."""
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    return cell is not None and cell.falling_is_good
 
 
 def _names(text: str, column: str) -> bool:
@@ -213,12 +280,51 @@ def question_columns(ws: Workspace) -> dict[str, set[str]]:
     return found
 
 
-def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
-    """Why the basis of a hypothesis does not hold. question: an exposure column the question
-    names as an exposure, an outcome column it names as an outcome, or a column the researcher
-    typed about the selection. theory: a mechanism, and a falsification text that names an
-    exposure column and an outcome column of the hypothesis."""
+def trace_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """Why the exploration trace of a hypothesis does not hold. Basis data, origin data and a trace
+    come together, and the trace names an answered scan of the log, the digest of that read, and a
+    pair of that scan, on the hypothesis's own columns, that cleared the false discovery rate."""
+    trace = h.get("exploration")
+    is_data = h.get("basis") == HypothesisBasis.data.value
+    if not is_data and trace is None and h.get("origin") != DATA:
+        return []
+    if not is_data or trace is None or h.get("origin") != DATA:
+        return [f"{h['id']}: basis data, origin data and an exploration trace come together"]
+    scan = next(
+        (
+            s
+            for s in ws.get(EXPLORATION_SCANS) or []
+            if s["scan_id"] == trace["scan_id"] and s["status"] == "answered"
+        ),
+        None,
+    )
+    if scan is None:
+        return [f"{h['id']}: its exploration trace names no answered scan of the log"]
+    test = next((t for t in scan["tests"] if t["rank"] == trace["rank"]), None)
+    keys = ("op", "args_digest", "part", "rows", "pairs_tested")
     variables = h["variables"]
+    if (
+        any(trace[k] != scan[k] for k in keys)
+        or test is None
+        or variables["exposure"] != [test["exposure"]]
+        or variables["outcome"] != [test["outcome"]]
+        or test["q_value"] > scan["level"]
+    ):
+        return [f"{h['id']}: its exploration trace does not match the scan it names"]
+    return []
+
+
+def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """Why the basis of a hypothesis does not hold. gap: at least one card of its cell, unless the
+    researcher added it. question: an exposure column the question names as an exposure, an outcome
+    column it names as an outcome, or a column the researcher typed about the selection. theory: a
+    mechanism."""
+    variables = h["variables"]
+    if h.get("basis") == HypothesisBasis.gap and not h["card_ids"] and h.get("origin") != "user":
+        return [
+            "basis gap rests on at least one card of its cell; cite one, or use basis theory or "
+            "question when the cell holds no card"
+        ]
     if h.get("basis") == HypothesisBasis.question:
         named = question_columns(ws)
         words = ws.researcher_words(SELECT_SET)
@@ -234,31 +340,21 @@ def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
                 f"names the exposures {sorted(named['exposure'])} and the outcomes "
                 f"{sorted(named['outcome'])}"
             ]
-    if h.get("basis") == HypothesisBasis.theory:
-        problems = []
-        if not str(h.get("mechanism") or "").strip():
-            problems.append(
-                "basis theory needs a mechanism: one sentence on how the exposure would change "
-                "the outcome"
-            )
-        text = h["falsify"]["text"]
-        sides = ("exposure", "outcome")
-        if missing := [s for s in sides if not any(_names(text, c) for c in variables[s])]:
-            problems.append(
-                "basis theory needs a falsification text that names the "
-                f"{' and the '.join(missing)} column, so it says which result would refute it"
-            )
-        return problems
+    if h.get("basis") == HypothesisBasis.theory and not str(h.get("mechanism") or "").strip():
+        return [
+            "basis theory needs a mechanism: one sentence on how the exposure would change the "
+            "outcome"
+        ]
     return []
 
 
-def _dictionary(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The dictionary rows by column name, in dictionary order."""
-    return {str(row["column"]): row for row in snapshot.get("dictionary") or [] if "column" in row}
-
-
-def _pair(h: dict[str, Any]) -> tuple[str, str]:
-    return h["exposure"], h["outcome"]
+def _pair(h: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The columns of a claim, which every floor counts (its concepts when it names none): a
+    concept groups several columns, and two columns of one concept are two claims."""
+    return (
+        tuple(sorted(h["variables"]["exposure"])) or (h["exposure"],),
+        tuple(sorted(h["variables"]["outcome"])) or (h["outcome"],),
+    )
 
 
 def student_ids(ws: Workspace) -> list[str]:
@@ -272,14 +368,19 @@ def with_student(ws: Workspace, ids: list[str]) -> list[str]:
     return [*(i for i in student_ids(ws) if i not in ids), *ids]
 
 
+def _distinct_key(h: dict[str, Any]) -> str:
+    """What makes two hypotheses one claim: their columns. A hypothesis stored before the columns
+    had a key has only its claim key."""
+    return h.get("pair_key") or h["claim_key"]
+
+
 def with_pairs(
     ws: Workspace, ids: list[str], dropped: list[dict[str, Any]]
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, str]]]:
-    """``ids`` completed by code so that no floor of the selection is a dead end: for each outcome
-    of the question that no id reads, the first proposed hypothesis that reads it; then, while
-    the selection holds fewer distinct pairs than its floor, the next proposed hypothesis on a new
-    pair. Above the floor the agent may still leave a pair out with a reason. When the researcher
-    refused a selection with words, those words rule and ``ids`` stand as given. Returns the ids,
+    """``ids`` completed by code for each outcome the researcher approved that no id reads: the
+    first proposed hypothesis that reads it. Code adds no hypothesis to reach a count: the agent
+    leaves a pair out with a reason and the researcher approves. When the researcher refused a
+    selection with words, those words rule and ``ids`` stand as given. Returns the ids,
     the ``dropped`` entries of hypotheses still left out, and the agent's reasons for each
     hypothesis code added: advice the researcher reads, not a drop."""
     if ws.researcher_words(SELECT_SET):
@@ -292,14 +393,6 @@ def with_pairs(
         reader = next((h["id"] for h in found if any(_reads(h, c) for c in need["columns"])), None)
         if reader is not None and reader not in chosen and reader not in added:
             added.append(reader)
-    held = {_pair(by_id[i]) for i in [*chosen, *added]}
-    floor = _selection_floor(ws)
-    for h in found:
-        if len(held) >= floor:
-            break
-        if _pair(h) not in held:
-            held.add(_pair(h))
-            added.append(h["id"])
     reasons = {str(d.get("id")): str(d.get("reason") or "") for d in dropped}
     left = [d for d in dropped if str(d.get("id")) not in added]
     advice = [{"id": i, "reason": reasons[i]} for i in added if reasons.get(i)]
@@ -307,13 +400,16 @@ def with_pairs(
 
 
 def known_gaps(ws: Workspace) -> None:
-    """Write on each claim of the student the checks it fails. Such a claim is kept; the failed
-    checks stay on its record, in the question and in the gaps of the stage."""
+    """Write on each claim of the student and each hypothesis from the exploration rows the checks
+    it fails. Such a hypothesis is kept; the failed checks stay on its record, in the question and
+    in the gaps of the stage."""
     found = _hypotheses(ws)
-    if not any(h.get("origin") == STUDENT for h in found):
+    if not any(h.get("origin") in _WRITTEN_BY_CODE for h in found):
         return
     updated = [
-        {**h, "known_gaps": hypothesis_problems(h, ws)} if h.get("origin") == STUDENT else h
+        {**h, "known_gaps": hypothesis_problems(h, ws)}
+        if h.get("origin") in _WRITTEN_BY_CODE
+        else h
         for h in found
     ]
     if updated != found:
@@ -321,61 +417,31 @@ def known_gaps(ws: Workspace) -> None:
 
 
 def _offered_pairs(ws: Workspace) -> int:
-    """How many exposure-outcome pairs of the map the dataset can test (all of them without a
-    dataset), among the gaps the researcher chose when they chose some."""
+    """How many pairs of columns a proposal can add, among the gaps the researcher chose when they
+    chose some: every column pair of a testable cell that the guards would not refuse. A cell
+    whose concepts list no column (a run without a dataset) offers one."""
     cells = (ws.get("evidence_map") or {}).get("cells") or []
     chosen = gaps.chosen_cells(ws)
-    return sum(
-        1
-        for c in cells
-        if c.get("testable") is not False
-        and (chosen is None or (c["exposure"], c["outcome"]) in chosen)
-    )
-
-
-def _wanted_pairs(ws: Workspace) -> int:
-    """``hypotheses_min``. It falls to the smallest set when the researcher refused a selection
-    with words: the researcher's words rule, and the breadth they gave up is a recorded gap."""
-    limits = ws.get("limits") or {}
-    asked = limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
-    return MIN_SET if ws.researcher_words(SELECT_SET) else asked
+    raw, snapshot = ws.get("protocol"), ws.get("snapshot")
+    protocol = Protocol.model_validate(raw) if raw else None
+    columns = {c.key: c.columns for c in (*protocol.exposures, *protocol.outcomes)} if raw else {}
+    offered = 0
+    for c in cells:
+        if c.get("testable") is False or (
+            chosen is not None and (c["exposure"], c["outcome"]) not in chosen
+        ):
+            continue
+        pairs = [
+            (e, o) for e in columns.get(c["exposure"], []) for o in columns.get(c["outcome"], [])
+        ]
+        offered += sum(not _pair_refusals(p, snapshot) for p in pairs) if pairs else 1
+    return offered
 
 
 def _min_set(ws: Workspace) -> int:
     """The least number of hypotheses: ``MIN_SET``, capped by the pairs the chosen cells offer
     (one claim per pair), and never below one."""
     return max(1, min(MIN_SET, _offered_pairs(ws)))
-
-
-def _pool_floor(ws: Workspace) -> int:
-    """The least number of distinct pairs the pool holds: ``hypotheses_min``, capped by the pairs
-    the dictionary offers."""
-    return min(_wanted_pairs(ws), _offered_pairs(ws))
-
-
-def _selection_floor(ws: Workspace) -> int:
-    """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
-    pairs of the pool."""
-    return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
-
-
-def breadth_gaps(ws: Workspace) -> list[str]:
-    """A selection that holds fewer pairs than ``hypotheses_min`` because the researcher refused
-    a selection with words is a gap that quotes them."""
-    words = ws.researcher_words(SELECT_SET)
-    selected = ws.get("selected_set")
-    if not words or selected is None:
-        return []
-    asked = (ws.get("limits") or {}).get("hypotheses_min", HypothesisSettings().hypotheses_min)
-    by_id = {h["id"]: h for h in _hypotheses(ws)}
-    held = len({_pair(by_id[i]) for i in selected["ids"] if i in by_id})
-    floor = min(asked, _offered_pairs(ws))
-    if held >= floor:
-        return []
-    return [
-        f"the selection holds {held} exposure-outcome pairs, fewer than the {floor} that "
-        f'hypotheses_min asks, because the researcher wrote: "{words[-1]}"'
-    ]
 
 
 def outcome_gaps(ws: Workspace) -> list[str]:
@@ -411,10 +477,14 @@ def student_gaps(ws: Workspace) -> list[str]:
     selected = ws.get("selected_set")
     if selected is None:
         return []
+    words = {
+        STUDENT: "the claim you stated is kept although it fails this check",
+        DATA: "the hypothesis from the exploration rows is kept although it fails this check",
+    }
     return [
-        f"{h['id']}: the claim you stated is kept although it fails this check: {problem}"
+        f"{h['id']}: {words[h['origin']]}: {problem}"
         for h in _hypotheses(ws)
-        if h.get("origin") == STUDENT and h["id"] in selected["ids"]
+        if h.get("origin") in words and h["id"] in selected["ids"]
         for problem in hypothesis_problems(h, ws)
     ]
 
@@ -424,7 +494,7 @@ def handover_selection(ws: Workspace) -> dict[str, Any] | None:
     hypotheses when none is stored or none exists), the claims of the student first and always
     in, completed like a selection (``with_pairs``), one hypothesis per claim key. The primary
     is the student's claim, else the stored primary when it is in the set, else the first.
-    ``None`` when there is no hypothesis."""
+    ``None`` when there is no hypothesis a selection may hold."""
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     if not by_id:
         return None
@@ -434,15 +504,18 @@ def handover_selection(ws: Workspace) -> dict[str, Any] | None:
     keys: set[str] = set()
     wanted, _, _ = with_pairs(ws, with_student(ws, wanted), [])
     for i in wanted:
-        if by_id[i]["claim_key"] not in keys:
-            keys.add(by_id[i]["claim_key"])
+        if _distinct_key(by_id[i]) not in keys:
+            keys.add(_distinct_key(by_id[i]))
             ids.append(i)
     held = student_ids(ws)
     if held:
         primary = held[0]
     else:
         primary = stored.get("primary") if stored.get("primary") in ids else ids[0]
-    return {**stored, "ids": ids, "primary": primary}
+    # every target without a hypothesis is named with its reason, as a valid selection names it
+    entries = _with_not_proposed(ws, list(stored.get("not_studied") or []), ids)
+    left_out, _ = coverage.resolve(ws, entries, ids)
+    return {**stored, "ids": ids, "primary": primary, "not_studied": left_out}
 
 
 def handover_gaps(ws: Workspace) -> list[str]:
@@ -453,9 +526,7 @@ def handover_gaps(ws: Workspace) -> list[str]:
 
 
 def selection_gaps(ws: Workspace) -> list[str]:
-    return (
-        handover_gaps(ws) + breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
-    )
+    return handover_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
 
 
 def _after_outcome(
@@ -468,6 +539,106 @@ def _after_outcome(
             f"these columns are measured after the outcome, so they cannot be covariates: {after}"
         ]
     return []
+
+
+def _column_refusals(variables: dict[str, list[str]], snapshot: dict[str, Any]) -> list[str]:
+    """Why the columns of a claim cannot stand, from the dictionary, the timeline and the near
+    copies of the snapshot."""
+    dictionary = snapshot_view.dictionary(snapshot)
+    problems = column_logic.refusals(variables, dictionary, Timeline.of_snapshot(snapshot))
+    problems += column_logic.table_refusals(variables, dictionary)
+    copies = snapshot_view.near_copies(snapshot, variables["outcome"])
+    if near := [f"{c} and {copies[c]}" for c in variables["exposure"] if c in copies]:
+        problems.append(
+            "these exposure and outcome columns move almost together, so one may be derived "
+            f"from the other and the table cannot test the claim: {near}"
+        )
+    return problems
+
+
+def _pair_refusals(pair: tuple[str, str], snapshot: dict[str, Any] | None) -> list[str]:
+    """Why code would refuse one pair of columns; nothing without a dataset."""
+    if snapshot is None:
+        return []
+    variables = {"exposure": [pair[0]], "outcome": [pair[1]], "covariates": []}
+    return _column_refusals(variables, snapshot)
+
+
+def _confounder_problems(
+    confounder: dict[str, Any],
+    h: dict[str, Any],
+    cell: MapCell | None,
+    cards: set[str],
+    dictionary: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Why a confounder does not stand: it cites cards of the cell of its hypothesis (any stored
+    card off the map), or it names a column of the dictionary that ``rivals.adjustable`` accepts."""
+    name, cited, column = confounder["name"], confounder["card_ids"], confounder.get("column")
+    if missing := [i for i in cited if i not in cards]:
+        return [f"confounder {name!r} must cite existing cards; not found: {missing}"]
+    if cell is not None and (outside := [i for i in cited if i not in cell.card_ids]):
+        return [
+            f"confounder {name!r} cites cards not in the cell {cell.exposure} x {cell.outcome}: "
+            f"{outside}"
+        ]
+    if column and not rivals.adjustable(column, h, dictionary):
+        return [
+            f"confounder {name!r} names {column!r}, which is not a covariate of this claim: name a "
+            "column of the dictionary outside the claim whose role is covariate or other"
+        ]
+    if not cited and not column:
+        return [
+            f"confounder {name!r} must cite existing cards of its cell or name a column of the "
+            "dictionary outside the claim whose role is covariate or other"
+        ]
+    return []
+
+
+def parts_problems(
+    ws: Workspace, confounders: list[Confounder], pair: Sequence[str] = ()
+) -> list[str]:
+    """Why the role of a third column the agent names is not argued in its parts: a column whose
+    role comes without its parts, or a part known from a source the stage never read or from a
+    passage that speaks of neither the column nor the ``pair``. What the parts say is the
+    agent's: this checks the shape of the argument, never its content. A confounder only cards
+    name, with no column, needs no parts."""
+    problems = []
+    for c in confounders:
+        if c.parts is None and c.column is None:
+            continue
+        if c.parts is None:
+            missing = ", ".join(missing_parts(None))
+            problems.append(
+                f"confounder {c.name!r} gives its role as a bare word: state its parts ({missing})"
+            )
+            continue
+        problems += [
+            f"confounder {c.name!r}: {why}"
+            for why in ledger.source_problems(ws, c.parts, [c.column or "", *pair])
+        ]
+    return problems
+
+
+def _outside_concept(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """A column of the claim that its concept does not list, when the concept lists columns: the
+    claim is filed under a concept whose cards and cell speak of other columns."""
+    raw = ws.get("protocol")
+    if not raw:
+        return []
+    protocol = Protocol.model_validate(raw)
+    concepts = {c.key: c for c in (*protocol.exposures, *protocol.outcomes)}
+    problems: list[str] = []
+    for side in ("exposure", "outcome"):
+        concept = concepts.get(h[side])
+        if concept is None or not concept.columns:
+            continue
+        if outside := [c for c in h["variables"][side] if c not in concept.columns]:
+            problems.append(
+                f"the {side} columns {outside} are not columns of the concept {concept.key} "
+                f"({sorted(concept.columns)}); use its columns, or the concept that lists them, "
+                "or amend the protocol so the concept lists them"
+            )
+    return problems
 
 
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
@@ -487,22 +658,15 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     elif missing := [i for i in h["card_ids"] if i not in cards]:
         problems.append(f"these cards are not stored: {missing}")
     snapshot = ws.get("snapshot")
+    dictionary = snapshot_view.dictionary(snapshot) if snapshot is not None else {}
     if snapshot is not None:
-        dictionary = _dictionary(snapshot)
         variables = h["variables"]
         named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
         if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
-        timeline = Timeline.of_snapshot(snapshot)
-        problems += _after_outcome(h, dictionary, timeline)
-        problems += column_logic.refusals(variables, dictionary, timeline)
-        problems += column_logic.table_refusals(variables, dictionary)
-        copies = exposure_listing.near_copies(snapshot, variables["outcome"])
-        if near := [f"{c} and {copies[c]}" for c in variables["exposure"] if c in copies]:
-            problems.append(
-                "these exposure and outcome columns move almost together, so one may be derived "
-                f"from the other and the table cannot test the claim: {near}"
-            )
+        problems += _after_outcome(h, dictionary, Timeline.of_snapshot(snapshot))
+        problems += _column_refusals(variables, snapshot)
+        problems += _outside_concept(h, ws)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
         # a question or theory hypothesis is tested on its own columns, checked above
@@ -510,54 +674,62 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             problems.append(
                 f"the cell {cell.exposure} x {cell.outcome} is not testable with the dataset"
             )
-    if not h["confounders"]:
-        problems.append(
-            "a causal claim holds only as an effect under stated assumptions: name at least one "
-            "confounder, a cause of both exposure and outcome that the claim assumes away or "
-            "adjusts for"
-            if h["claim_type"] == "causal"
-            else "name at least one confounder"
-        )
     for confounder in h["confounders"]:
-        missing = [i for i in confounder["card_ids"] if i not in cards]
-        if not confounder["card_ids"] or missing:
-            problems.append(
-                f"confounder {confounder['name']!r} must cite existing cards"
-                + (f"; not found: {missing}" if missing else "")
-            )
-    falsify = h["falsify"]
-    if not falsify["text"].strip():
-        problems.append("the falsification text is empty")
-    if not falsify["unit"].strip():
-        problems.append("the falsification unit is empty")
-    if len(falsify["zone"]) != 2:
-        problems.append("the falsification zone must have two values")
+        problems += _confounder_problems(confounder, h, cell, cards, dictionary)
     empty = [k for k, v in h["draft_estimand"].items() if not str(v).strip()]
     if empty:
         problems.append(f"the draft estimand has empty fields: {empty}")
     return problems + basis_problems(h, ws)
 
 
-def check_hypotheses(ws: Workspace) -> CheckResult:
-    """At least two hypotheses, on as many distinct exposure-outcome pairs as the floor asks,
-    each backed, with distinct claims."""
+def unanswered_gaps(ws: Workspace) -> list[str]:
+    """The chosen gaps that no hypothesis sits on, as "exposure x outcome" (columns, or the keys
+    of a cell that lists none). A column pair code would refuse on any hypothesis is not one: no
+    proposal can fill it."""
     found = _hypotheses(ws)
-    if len(found) < (least := _min_set(ws)):
-        return CheckResult(False, f"{len(found)} hypotheses; propose at least {least}")
+    snapshot = ws.get("snapshot")
+    missing: list[str] = []
+    for cell in (ws.get(gaps.SELECTED) or {}).get("cells") or []:
+        if "exposure_column" in cell:
+            exposure, outcome = cell["exposure_column"], cell["outcome_column"]
+            if _pair_refusals((exposure, outcome), snapshot):
+                continue
+            held = any(
+                exposure in h["variables"]["exposure"] and outcome in h["variables"]["outcome"]
+                for h in found
+            )
+        else:
+            exposure, outcome = cell["exposure"], cell["outcome"]
+            held = any((h["exposure"], h["outcome"]) == (exposure, outcome) for h in found)
+        if not held:
+            missing.append(f"{exposure} x {outcome}")
+    return missing
+
+
+def check_hypotheses(ws: Workspace) -> CheckResult:
+    """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
+    distinct claims, and one on each chosen gap: a gap chosen and then left without a hypothesis
+    is a part of the question dropped in silence. How many distinct pairs they cover beyond the
+    chosen gaps is the agent's to propose and the researcher's to approve."""
+    found = _hypotheses(ws)
     problems: list[str] = []
-    pairs = {_pair(h) for h in found}
-    if len(pairs) < (floor := _pool_floor(ws)):
+    if missing := unanswered_gaps(ws):
         problems.append(
-            f"{len(pairs)} distinct exposure-outcome pairs; propose hypotheses on at least "
-            f"{floor} (hypotheses_min {_wanted_pairs(ws)}, {_offered_pairs(ws)} pairs the "
-            "dictionary can test), or call cannot_repair when the question names one exposure"
+            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each "
+            "(basis gap with a card of its cell, or basis question or theory when it holds none); "
+            "when none can stand, call cannot_repair and say why, and the researcher sees it"
         )
-    keys = [h["claim_key"] for h in found]
+    if len(found) < (least := _min_set(ws)):
+        return CheckResult(
+            False, "; ".join([f"{len(found)} hypotheses; propose at least {least}", *problems])
+        )
+    keys = [_distinct_key(h) for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
-        problems.append(f"claim keys are not distinct: {repeated}")
+        problems.append(f"claims on the same columns are not distinct: {repeated}")
     for h in found:
-        if h.get("origin") == STUDENT:
-            continue  # the student keeps the claim; its failed checks are known gaps
+        problems += trace_problems(h, ws)
+        if h.get("origin") in _WRITTEN_BY_CODE:
+            continue  # code wrote it and keeps it; its failed checks are known gaps
         problems += [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
     if not problems:
         return CheckResult(True)
@@ -566,38 +738,115 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     return CheckResult(False, shown)
 
 
-#: The claims whose column risks were already sent back once, as ``claim_key:kind``. It is kept in
+#: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
+
+
+def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The stored hypotheses as a model reads them, each with its rivals once code wrote them. The
+    risks are written for the researcher and can quote what the dataset stage counted; a model
+    hears of one only when it is sent back."""
+    records = (ws.get(rivals.RIVALS) if ws is not None else None) or {}
+    return [
+        {
+            **{k: v for k, v in h.items() if k != "risks"},
+            **({"rivals": records[h["id"]]["rivals"]} if h.get("id") in records else {}),
+        }
+        for h in hypotheses
+    ]
+
+
+def stakes_of(ws: Workspace, h: dict[str, Any], family: int) -> Stakes:
+    """The stakes of ``h`` in a set of ``family`` hypotheses, from the confirmation rows the
+    dataset stage published and the claim's cell of the evidence map."""
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    cell = cell_for_columns(cell, h.get("variables")) if cell is not None else None
+    return stakes.stakes(h, cell, stakes.confirmation_rows(ws.get("snapshot")), family)
+
+
+#: What a proposal reads of an effect; the quote stays on the card.
+_EFFECT_FIELDS = (
+    "exposure_text",
+    "outcome_text",
+    "exposure_column",
+    "kind",
+    "direction",
+    "measure",
+    "value",
+)
+
+
+def selected_gaps_view(ws: Workspace, chosen: dict[str, Any]) -> dict[str, Any]:
+    """The chosen gaps as a model reads them: for each cell the columns of its two concepts and the
+    effects its cards report for the pair, so a proposal does not page through every card."""
+    protocol = ws.get("protocol") or {}
+    concepts = [*(protocol.get("exposures") or []), *(protocol.get("outcomes") or [])]
+    columns = {c["key"]: c.get("columns") or [] for c in concepts}
+    of_cell = {
+        (c["exposure"], c["outcome"]): set(c.get("card_ids") or [])
+        for c in (ws.get("evidence_map") or {}).get("cells") or []
+    }
+
+    def card_of(card: dict[str, Any], keys: tuple[str, str]) -> dict[str, Any]:
+        effects = [e for e in card.get("effects") or [] if (e["exposure"], e["outcome"]) == keys]
+        shown = [{k: e[k] for k in _EFFECT_FIELDS if k in e} for e in effects]
+        return {"card_id": card["card_id"], "effects": shown}
+
+    def cell_of(cell: dict[str, Any]) -> dict[str, Any]:
+        keys = (cell["exposure"], cell["outcome"])
+        members = of_cell.get(keys, set())
+        return {
+            **cell,
+            "exposure_columns": columns.get(keys[0], []),
+            "outcome_columns": columns.get(keys[1], []),
+            "cards": [card_of(c, keys) for c in ws.get("cards") or [] if c["card_id"] in members],
+        }
+
+    return {**chosen, "cells": [cell_of(c) for c in chosen.get("cells") or []]}
 
 
 def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | None:
     """Write the column risks of a hypothesis on it. The first time an agent proposes a claim with
     a risk the proposal is sent back with the reason; the same claim again is kept with the risk
-    shown to the researcher. A hypothesis the researcher adds is never sent back."""
+    shown to the researcher. A claim above the ceiling of its pair proposed again is kept too: a
+    selection may hold it, and the next stages hold its claim at the ceiling the dataset stage
+    wrote, a description or an association. A hypothesis the researcher adds is never sent
+    back."""
     snapshot = ws.get("snapshot")
     if snapshot is None:
         stored["risks"] = []
         return None
-    found = column_logic.risks(
-        stored["variables"], _dictionary(snapshot), coverage.leaking(snapshot)
-    ) + time_order.ceiling_risks(
-        stored["variables"], stored["claim_type"], snapshot.get("pair_fitness") or []
+    variables, claim_type = stored["variables"], stored["claim_type"]
+    of_columns = column_logic.risks(
+        variables, snapshot_view.dictionary(snapshot), snapshot_view.leaking(snapshot)
     )
+    found = of_columns + time_order.table_risks(variables, claim_type, snapshot)
     stored["risks"] = [text for _, text in found]
+    told = of_columns + time_order.table_risks(variables, claim_type, snapshot, for_model=True)
     sent: list[str] = ws.get(RISKS_SENT_BACK) or []
-    fresh = [(kind, text) for kind, text in found if f"{stored['claim_key']}:{kind}" not in sent]
-    if user or not fresh:
+    fresh = [
+        (kind, text)
+        for kind, text in told
+        if kind not in time_order.SHOWN_ONLY and f"{_distinct_key(stored)}:{kind}" not in sent
+    ]
+    if user:
+        return None
+    if not fresh:
         return None
     ws.put(
         RISKS_SENT_BACK,
-        [*sent, *(f"{stored['claim_key']}:{kind}" for kind, _ in fresh)],
+        [*sent, *(f"{_distinct_key(stored)}:{kind}" for kind, _ in fresh)],
         Actor.code,
+    )
+    again = (
+        "propose the same claim again to keep it with its claim held at what the pair can carry"
+        if any(kind == time_order.CEILING for kind, _ in fresh)
+        else "propose the same claim again to keep it with this risk shown to the researcher"
     )
     return (
         "; ".join(text for _, text in fresh)
-        + ". Propose a different exposure or outcome, or propose the same claim again to keep it "
-        "with this risk shown to the researcher"
+        + f". Propose a different exposure or outcome, or {again}"
     )
 
 
@@ -612,13 +861,23 @@ def _draft(
     reason there are none (a string), or None when no check ran."""
     if ws.get("evidence_map") is None:
         return {"error": "the evidence map is not built; call build_map first"}
+    trace: dict[str, Any] | None = None
+    if args.scan_rank is not None:
+        # a proposal on a candidate of the scan: its columns are checked against the log
+        from logos_hypothesis.exploration import candidate_trace
+
+        found = candidate_trace(ws, args.scan_rank, args.variables.exposure, args.variables.outcome)
+        if isinstance(found, str):
+            return {"error": found}
+        trace = found
+    basis = HypothesisBasis.data if trace is not None else args.basis
     cell = _cell(ws, args.exposure, args.outcome)
-    if cell is None and args.basis not in _OFF_MAP:
+    if cell is None and basis not in _OFF_MAP:
         return {
             "error": f"the evidence map has no cell {args.exposure} x {args.outcome}{_OFF_MAP_HINT}"
         }
     user = actor is Actor.user
-    gap = args.basis == HypothesisBasis.gap
+    gap = basis == HypothesisBasis.gap
     if not user and gap and (refusal := gaps.outside_refusal(ws, args.exposure, args.outcome)):
         return {"error": refusal}
     found = _hypotheses(ws)
@@ -626,17 +885,39 @@ def _draft(
     effects = cited_effects(cards, list(args.card_ids), args.exposure, args.outcome)
     support = support_summary(effects, args.prediction, verdicts)
     # a pair off the map was never searched as a cell, so no search shows that it is a gap
-    label = contribution_type(cell) if cell is not None else ContributionType.search_limited
+    label = (
+        contribution_type(cell_for_columns(cell, args.variables.model_dump(mode="json")))
+        if cell is not None
+        else ContributionType.search_limited
+    )
     if all_refuted(support) and label in _FROM_CARDS:
         # Every cited effect is answered no, so the cards do not back this claim: the cell's
         # label would describe other claims of the same concept.
         label = ContributionType.search_limited
+    prior_range = prior_effect_range(
+        cards,
+        list(args.card_ids),
+        args.exposure,
+        args.outcome,
+        supported_effects(support),
+        list(args.variables.exposure),
+    )
+    # In a brief, the size the field reports for the pair stands when the cited cards give none:
+    # its cards join the evidence trail, so the design reads the cards the margin comes from.
+    sized = None
+    if prior_range is None:
+        sized = prior_range = brief.size_range(
+            ws, args.exposure, args.outcome, list(args.variables.exposure) or None
+        )
+    sesoi = sesoi_suggestion(prior_range)
     stored: dict[str, Any] = {
         "id": f"H{len(found) + 1}",
-        "origin": "user" if user else "literature",
+        "origin": "user"
+        if user
+        else (DATA if trace is not None else ("literature" if args.card_ids else "model")),
         "statement": args.statement,
         "claim_type": args.claim_type,
-        "basis": args.basis.value,
+        "basis": basis.value,
         **({"mechanism": mechanism} if (mechanism := args.mechanism.strip()) else {}),
         "exposure": args.exposure,
         "outcome": args.outcome,
@@ -644,34 +925,65 @@ def _draft(
         "variables": args.variables.model_dump(mode="json"),
         "draft_estimand": args.draft_estimand.model_dump(mode="json"),
         "prediction": args.prediction,
-        "falsify": args.falsify.model_dump(mode="json"),
-        "confounders": [c.model_dump(mode="json") for c in args.confounders],
+        "direction_reason": args.direction_reason.strip(),
+        "falsify": falsification(
+            args.prediction,
+            args.variables.exposure or [args.exposure],
+            args.variables.outcome or [args.outcome],
+            sesoi,
+            causal=args.claim_type == "causal",
+        ),
+        "confounders": [
+            {
+                **c.model_dump(mode="json", exclude_none=True),
+                "source": "cards" if c.card_ids else "dictionary",
+            }
+            for c in args.confounders
+        ],
         "constructs": [c.model_dump(mode="json") for c in args.constructs],
         "contribution_type": (ContributionType.user_defined if user else label).value,
         "claim_key": claim_key([args.exposure], [args.outcome], args.prediction),
-        "prior_effect_range": prior_effect_range(
-            cards,
-            list(args.card_ids),
-            args.exposure,
-            args.outcome,
-            supported_effects(support),
+        "pair_key": pair_key(
+            args.variables.exposure or [args.exposure], args.variables.outcome or [args.outcome]
         ),
+        "prior_effect_range": prior_range,
+        "sesoi_suggestion": sesoi,
         "evidence_support": support,
         "evidence_trail": [
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},
                 "card_ids": list(args.card_ids),
-            }
+            },
+            *(
+                [
+                    {
+                        "cell": {"exposure": args.exposure, "outcome": args.outcome},
+                        "card_ids": sized["card_ids"],
+                    }
+                ]
+                if sized
+                else []
+            ),
         ],
         "prior_art": None,
+        **({"exploration": trace} if trace is not None else {}),
     }
     if problems := hypothesis_problems(stored, ws):
         return {"error": "; ".join(problems)}
+    pair = [*stored["variables"]["exposure"], *stored["variables"]["outcome"]]
+    if not user and (problems := parts_problems(ws, args.confounders, pair)):
+        return {"error": "; ".join(problems)}
     if refusal := _column_risks(ws, stored, user):
         return {"error": refusal}
-    same = next((h["id"] for h in found if h["claim_key"] == stored["claim_key"]), None)
-    if same:
-        return {"error": f"{same} already makes the claim {stored['claim_key']}; propose another"}
+    same = next((h for h in found if _distinct_key(h) == stored["pair_key"]), None)
+    if same is not None:
+        if user or same.get("origin") in ("user", STUDENT):
+            return {
+                "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
+                "propose another"
+            }
+        # the agent proposes again on the same columns: a revision of its own claim, same id
+        stored["id"] = same["id"]
     return stored
 
 
@@ -687,8 +999,25 @@ def record_hypothesis(
     stored = _draft(ws, args, actor, verdicts)
     if "error" in stored:
         return stored
-    ws.put("hypotheses", [*_hypotheses(ws), stored], actor)
-    return {"id": stored["id"], "claim_key": stored["claim_key"]}
+    found = _hypotheses(ws)
+    revised = any(_is_revised(h, stored) for h in found)
+    if revised:
+        ws.put("hypotheses", [stored if _is_revised(h, stored) else h for h in found], actor)
+    else:
+        ws.put("hypotheses", [*found, stored], actor)
+    refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
+    return {
+        "id": stored["id"],
+        "claim_key": stored["claim_key"],
+        **({"revised": True} if revised else {}),
+        # a premise that may not overrule the one in force is not recorded; the hypothesis stands
+        **({"premises_not_recorded": refused} if refused else {}),
+    }
+
+
+def _is_revised(h: dict[str, Any], stored: dict[str, Any]) -> bool:
+    """Whether ``stored`` is the agent's revision of ``h``: the same id on the same columns."""
+    return h["id"] == stored["id"] and _distinct_key(h) == stored["pair_key"]
 
 
 async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
@@ -834,15 +1163,9 @@ def _set_problems(
         problems.append(f"these hypotheses do not exist: {unknown}")
     if len(set(ids)) != len(ids):
         problems.append("an id is selected twice")
-    keys = [by_id[i]["claim_key"] for i in dict.fromkeys(ids) if i in by_id]
+    keys = [_distinct_key(by_id[i]) for i in dict.fromkeys(ids) if i in by_id]
     if len(set(keys)) != len(keys):
         problems.append("the selected hypotheses must make distinct claims")
-    pairs = {_pair(by_id[i]) for i in ids if i in by_id}
-    if len(pairs) < (floor := _selection_floor(ws)):
-        problems.append(
-            f"the selection holds {len(pairs)} distinct exposure-outcome pairs; select "
-            f"hypotheses on at least {floor} (every pair proposed, unless the researcher drops one)"
-        )
     if primary not in ids:
         problems.append(f"the primary hypothesis {primary!r} must be one of the selected ones")
     return problems + coverage.problems(ws, not_studied, ids)
@@ -894,22 +1217,40 @@ def _prior_art_label(h: dict[str, Any]) -> str:
 BASIS_WORDS = {
     HypothesisBasis.question: "named in the question",
     HypothesisBasis.theory: "a stated theory",
+    HypothesisBasis.data: "the exploration rows of the table",
 }
 MAP_WORDS = {
-    MapLabel.supported_prior: "prior studies agree",
-    MapLabel.contested: "prior studies disagree",
+    MapLabel.supported_prior: "at least half of the prior studies with a direction point the way "
+    "it expects",
+    MapLabel.contested: "the prior studies conflict, or fewer than half point the way it expects",
     MapLabel.no_prior: "no prior study",
     MapLabel.unmapped: "off the map",
 }
+
+
+def map_words(ws: Workspace, h: dict[str, Any]) -> str:
+    """The map label of ``h`` in plain words; an empty cell whose literature the search did not
+    read says so, since it shows no absence of prior studies."""
+    label = map_label(ws, h)
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    if (
+        label is MapLabel.no_prior
+        and cell is not None
+        and (why := not_read(cell_for_columns(cell, h.get("variables"))))
+    ):
+        return f"none placed, and the search cannot show none exists: {why}"
+    return MAP_WORDS[label]
+
 
 #: What the selection says of the covariates: the design stage's code chooses them, whatever this
 #: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
 COVARIATES_WORDS = "covariates chosen by code at design"
 
 
-def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
-    """One selected hypothesis from its stored fields, by code. The only model words are the first
-    sentence of its statement, when that sentence is short."""
+def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int = 1) -> str:
+    """One selected hypothesis from its stored fields, by code, with its rivals and its stakes in
+    a set of ``family`` hypotheses. The only model words are the first sentence of its statement,
+    when that sentence is short."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
@@ -923,15 +1264,37 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
                 f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
                 "Approving keeps it with these gaps."
             )
+    if h.get("origin") == DATA:
+        trace = h["exploration"]
+        line += (
+            f" From exploration data: a scan of all {trace['rows']} rows set aside for "
+            "exploration, complete or not, "
+            f"tested {trace['pairs_tested']} column pairs and placed this one at rank "
+            f"{trace['rank']}. It was chosen from the data, so only rows the scan did not read can "
+            "confirm it."
+        )
+        if problems := hypothesis_problems(h, current_workspace()):
+            line += (
+                f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
+                "Approving keeps it with these gaps."
+            )
     if support := h.get("evidence_support"):
         line += f" Evidence: {sentence(support)}."
     if basis := BASIS_WORDS.get(h.get("basis")):
         line += f" Basis: {basis}."
-    line += f" Map: {MAP_WORDS[map_label(current_workspace(), h)]}."
+    line += f" Map: {map_words(current_workspace(), h)}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
         line += f" Cell: {cell_sentence(cell)}."
+        if cell.direction_unclear:
+            line += (
+                " Direction unclear: the good side proposed for the outcome column differs from "
+                "the one the studies call good, so the studies are not flipped to it."
+            )
     for risk in h.get("risks") or []:
         line += f" Risk: {risk}."
+    ws = current_workspace()
+    line += rivals.line((ws.get(rivals.RIVALS) or {}).get(h["id"]))
+    line += stakes.line(stakes_of(ws, h, family))
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
 
@@ -987,14 +1350,21 @@ def _outcome_is_testable(ws: Workspace, column: str) -> bool:
 
 
 def unread_outcomes(ws: Workspace, ids: list[str]) -> list[dict[str, Any]]:
-    """Each outcome requirement with a testable target that no selected hypothesis reads. Words the
-    researcher typed about the selection rule over them, so then none."""
+    """Each outcome requirement with a testable target that no selected hypothesis reads, and each
+    outcome the researcher approved whether or not a cell tests it. Words the researcher typed
+    about the selection rule over them, so then none."""
     if ws.researcher_words(SELECT_SET):
         return []
     chosen = [h for h in _hypotheses(ws) if h["id"] in ids]
     found = []
     for need in outcome_needs(ws):
-        testable = [c for c in need["columns"] if _outcome_is_testable(ws, c)]
+        # an outcome the researcher approved is named even when no concept lists it: a concept is
+        # the agent's map of the question, and it cannot make the researcher's outcome disappear
+        testable = (
+            need["columns"]
+            if need["approved"]
+            else [c for c in need["columns"] if _outcome_is_testable(ws, c)]
+        )
         if testable and not any(_reads(h, c) for h in chosen for c in testable):
             found.append({**need, "columns": testable})
     return found
@@ -1018,9 +1388,12 @@ def describe_selection(args: SelectArgs) -> str:
     """The selection in plain words for the researcher who approves it: each selected hypothesis
     from its stored fields (exposure, outcome, expected direction, claim kind, covariates, prior
     art label) with at most one short model sentence, then each one left out with the agent's
-    reason, then the targets the review did not study and the columns code lists as candidates or
-    leaves out. A selection that reads none of the outcome
-    the researcher approved says so first. Long text is cut so the question stays short."""
+    reason, what the researcher's earlier runs on this file found for each selected claim and the
+    earlier answers code used, then the targets the review did not study and the columns code
+    lists as candidates or leaves out. A selection that reads none of the outcome the researcher
+    approved says so first. Long text is cut so the question stays short."""
+    from logos_hypothesis import exploration  # the scan reads this module, so it loads late
+
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     reasons = {d.id: d.reason for d in args.dropped}
@@ -1033,7 +1406,7 @@ def describe_selection(args: SelectArgs) -> str:
         f"would leave it out because: {_clip(a['reason'], 100)}"
         for a in advice
     ]
-    entries = [n.model_dump() for n in args.not_studied]
+    entries = _with_not_proposed(ws, [n.model_dump() for n in args.not_studied], ids)
     mismatch = unread_outcomes(ws, ids)
     one = len(outcome_needs(ws)) == 1
     note = (
@@ -1044,16 +1417,19 @@ def describe_selection(args: SelectArgs) -> str:
         if mismatch
         else []
     )
+    seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
+    carried = earlier.carried_lines(ws)
     text = ""
     for limit in (140, 80, 0):
         chosen = [
-            _chosen_line(by_id[i], i == args.primary, limit)
+            _chosen_line(by_id[i], i == args.primary, limit, len(ids))
             if i in by_id
             else f"- {i}: not a proposed hypothesis"
             for i in ids
         ]
         studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
         listed = exposure_listing.question_lines(listing_of(ws, ids), limit * 2)
+        scanned = exploration.question_lines(ws, ids)
         shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [
@@ -1072,9 +1448,12 @@ def describe_selection(args: SelectArgs) -> str:
                     *note,
                     *chosen,
                     *kept,
+                    *seen,
+                    *carried,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
                     *([studied_head, *studied] if studied_rows else []),
                     *listed,
+                    *scanned,
                 ]
             )
             if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
@@ -1117,8 +1496,59 @@ def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
     return "; ".join(parts) + ". A hypothesis on another outcome may stay beside it"
 
 
+#: The reason a target has no hypothesis when code made the selection.
+_NOT_PROPOSED = "no hypothesis was proposed on it, and the set holds every pair that was"
+
+
+def _with_not_proposed(
+    ws: Workspace, entries: list[dict[str, Any]], ids: list[str]
+) -> list[dict[str, Any]]:
+    """``entries`` and one more for every testable target with no hypothesis and no entry: code
+    accounts for the targets, and an agent's entry only adds its reason."""
+    resolved, _ = coverage.resolve(ws, entries, ids)
+    done = {r["target"] for r in resolved}
+    targets = [t.name for t in coverage.universe(ws, ids) if not t.proposed and t.name not in done]
+    return [*entries, {"target": targets, "reason": _NOT_PROPOSED}] if targets else entries
+
+
+def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
+    """The selection code makes itself when the agent has no choice left: the pool is valid and
+    holds no more hypotheses than the least a selection holds, so every one stays. The
+    researcher still approves it. ``None`` while the pool is short, after a selection, or once
+    the researcher has written about the selection."""
+    found = _hypotheses(ws)
+    if (
+        not found
+        or ws.get("selected_set") is not None
+        or ws.researcher_words(SELECT_SET)
+        or not check_hypotheses(ws).ok
+        or len(found) > _min_set(ws)
+    ):
+        return None
+    ids = [h["id"] for h in found]
+    not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], ids)]
+    primary = (student_ids(ws) or ids)[0]
+    return SELECT_SET_TOOL, SelectArgs(ids=ids, primary=primary, not_studied=not_studied)
+
+
+def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
+    """The selection put to the researcher when the stage ends on its time limit: every
+    hypothesis held, completed like the hand-over (``handover_selection``), asked once on the
+    evidence held. ``None`` with no hypothesis, after a selection, or once the researcher has
+    written about it."""
+    if ws.get("selected_set") is not None or ws.researcher_words(SELECT_SET):
+        return None
+    held = handover_selection(ws)
+    if held is None:
+        return None
+    not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], held["ids"])]
+    return SELECT_SET_TOOL, SelectArgs(
+        ids=held["ids"], primary=held["primary"], not_studied=not_studied
+    )
+
+
 def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``dropped`` without the claim of the student: no step drops it."""
+    """``dropped`` without the claim of the student, since no step drops it."""
     held = student_ids(ws)
     return [d for d in dropped if d.get("id") not in held]
 
@@ -1137,7 +1567,8 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         _kept_dropped(ws, list(args.get("dropped") or [])),
     )
     primary = str(args.get("primary") or "")
-    problems = _set_problems(ws, ids, primary, dropped, list(args.get("not_studied") or []))
+    entries = _with_not_proposed(ws, list(args.get("not_studied") or []), ids)
+    problems = _set_problems(ws, ids, primary, dropped, entries)
     if problems:
         return "; ".join(problems)
     return _outcome_refusal(current_workspace(), ids)
@@ -1153,7 +1584,7 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
         with_student(ws, list(args.ids)),
         _kept_dropped(ws, [d.model_dump() for d in args.dropped]),
     )
-    entries = [n.model_dump() for n in args.not_studied]
+    entries = _with_not_proposed(ws, [n.model_dump() for n in args.not_studied], ids)
     if problems := _set_problems(ws, ids, args.primary, dropped, entries):
         return {"error": "; ".join(problems)}
     left_out, _ = coverage.resolve(ws, entries, ids)
@@ -1191,11 +1622,7 @@ def _dictionary_columns(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     snapshot = current_workspace().get("snapshot")
     if snapshot is None:
         return {"error": "the run has no dataset, so there is no dictionary"}
-    timeline = Timeline.of_snapshot(snapshot)
-    rows = [
-        {k: v for k, v in time_order.column_fields(row, timeline).items() if v is not None}
-        for row in _dictionary(snapshot).values()
-    ]
+    rows = snapshot_view.dictionary_rows(snapshot)
     return {"columns": rows, "count": len(rows)}
 
 
@@ -1204,18 +1631,21 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "propose_hypothesis",
         "Propose a hypothesis with a basis: gap (a chosen gap cell), question (an exposure or "
         "outcome column the question names; it may sit outside the chosen gaps) or theory (a "
-        "mechanism and a falsification text that names its exposure and outcome columns; it "
+        "mechanism; it "
         "may sit outside the chosen gaps or off the map). Code labels where it sits on the map "
-        "and never drops it for that. Code sets the id, the claim key, "
-        "the contribution type and the prior effect range. A cell groups several columns, so cite "
+        "and never drops it for that. Code sets the id, the claim key, the falsification, the "
+        "contribution type, the smallest effect of interest and the prior effect range. A cell "
+        "groups several columns, so cite "
         "only cards whose effect is about your own exposure and outcome columns: code counts the "
         "cited effects by direction against your prediction and checks each quote against your "
         "claim. The contribution type is search_limited when every cited quote contradicts the "
         "claim, and the prior effect range holds only quotes that support it. It is refused when "
-        "the cell, the cards, the dataset columns, the confounders or the falsification do not "
-        "hold. Name no "
+        "the cell, the cards, the dataset columns or the confounders do not hold. A claim per "
+        "pair of columns: proposing again on the columns of your own hypothesis revises it under "
+        "the same id (after a review finding or evidence against it); the researcher's own "
+        "hypothesis is never replaced. Name no "
         "covariates: code chooses them in the design stage and ignores any named here; a column "
-        "measured after the outcome is refused as a covariate.",
+        "that a confirmed tier puts after the outcome is refused as a covariate.",
         ProposeArgs,
         _propose,
         mutates=True,
@@ -1230,15 +1660,16 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         mutates=True,
     )
     select = Tool(
-        "select_set",
+        SELECT_SET_TOOL,
         "Select the hypotheses to hand to experiment design and name the primary one. The claim "
         "the student stated (origin student) is always selected by code and counts as one "
-        "hypothesis; it is never dropped. The selection holds at least hypotheses_min distinct "
-        "exposure-outcome pairs, or every pair proposed when there are fewer. Every proposed "
-        "hypothesis you do not select goes in "
-        "dropped with a short reason. Every testable target with no hypothesis goes in "
-        "not_studied with a short reason: a protocol cell ('exposure label x outcome label') or "
-        "a dataset column that is in no concept; one entry may list many targets. Code also lists "
+        "hypothesis; it is never dropped. How many hypotheses to keep is yours to propose and "
+        "the researcher's to approve; code adds none to reach a count. Every proposed "
+        "hypothesis you do not select goes in dropped with a short reason. Code lists every "
+        "testable target with no hypothesis as not studied; use not_studied only to give your "
+        "reason for one: a protocol cell ('exposure "
+        "label x outcome label') or a dataset column that is in no concept; one entry may list "
+        "many targets. Code also lists "
         "every dictionary column that could be an exposure as named, not tested or left out with "
         "a reason, shows the list to the researcher and publishes it; you cannot remove a column "
         "from it, and you may propose a hypothesis on a listed column.",
@@ -1248,11 +1679,10 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     )
     columns = Tool(
         "dictionary_columns",
-        "Every column of the dataset dictionary in one answer, without paging: column, type, "
-        "time (the time axis the dictionary gives, or on a snapshot with a timeline the tier "
-        "and whether it is confirmed, proposed or unknown) and role. "
-        "Call it first when the run has a dataset, before you choose exposures and outcomes. It "
-        "shows no data row.",
+        "Every column of the dataset dictionary in one answer: column, type, role, meaning, "
+        "time_tier and time_status (confirmed, proposed or unknown; only a confirmed tier orders "
+        "columns). Call it first when the run has a dataset, before you choose exposures and "
+        "outcomes. It shows no data row.",
         _NoArgs,
         _dictionary_columns,
     )

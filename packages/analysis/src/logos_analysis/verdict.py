@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_analysis.equivalence import tost_p
+from logos_analysis.equivalence import outside_p, tost_p
 
 #: Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 #: row of a result without an estimate.
@@ -44,20 +44,33 @@ def tost_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float 
     return tost_p(estimate["value"], se, sesoi, estimate.get("df"))
 
 
+def outside_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the test that the effect lies outside the margin of the rule, from the
+    standard error of the estimate; None when the rule has no margin or the result has no
+    standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    if sesoi is None or se is None:
+        return None
+    return outside_p(estimate["value"], se, sesoi, estimate.get("df"))
+
+
 def facts(
     estimate: Mapping[str, Any],
     rule: Mapping[str, Any],
     p_below: bool,
     tost_below: bool | None = None,
+    outside_below: bool | None = None,
 ) -> dict[str, Any]:
     """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
-    for the family, is below alpha; with none (the result has no standard error) the interval of
-    level 1 - 2 alpha decides, which is the same test without the adjustment."""
+    for the family, is below alpha, and ``outside_below`` whether the p value of the test that the
+    effect lies outside the margin is; with none (the result has no standard error) the interval
+    of level 1 - 2 alpha decides, which is the same test without the adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
     equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
+    equivalence_outside = has_margin and (low90 > sesoi or high90 < -sesoi)
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": sign_fact(estimate["value"], direction_of(rule)),
@@ -66,7 +79,8 @@ def facts(
         "tost_p_below_adjusted_alpha": has_margin
         and (equivalence_within if tost_below is None else tost_below),
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
-        "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
+        "equivalence_interval_outside_sesoi": has_margin
+        and (equivalence_outside if outside_below is None else outside_below),
     }
 
 
@@ -91,7 +105,7 @@ def verdict_at_alpha(
     """The verdict of ``estimate`` at the level ``rule["alpha"]`` with no adjustment for a family
     (a family of one); ``inconclusive`` when no row holds, as the judge reads it."""
     alpha = rule["alpha"]
-    tost = tost_p_value(estimate, rule)
+    tost, outside = tost_p_value(estimate, rule), outside_p_value(estimate, rule)
     index = row_index(
         table,
         facts(
@@ -99,6 +113,389 @@ def verdict_at_alpha(
             rule,
             estimate["p_value"] < alpha,
             None if tost is None else tost < alpha,
+            None if outside is None else outside < alpha,
         ),
     )
     return table[index]["verdict"] if index is not None else "inconclusive"
+
+
+#: Where each verdict word places the effect against the margin. Two words with one place make the
+#: same claim about the margin: ``trivial`` (differs from zero) and ``equivalent`` (does not) both
+#: say the effect is smaller than the margin.
+MARGIN_PLACE = {
+    "supported": "beyond, predicted side",
+    "contradicted": "beyond, other side",
+    "trivial": "inside",
+    "equivalent": "inside",
+    "inconclusive": "crossing",
+}
+
+
+def same_margin_claim(first: str, second: str) -> bool:
+    """Whether two verdict words place the effect at the same place against the margin; a word
+    outside the table only agrees with itself."""
+    return MARGIN_PLACE.get(first, first) == MARGIN_PLACE.get(second, second)
+
+
+#: The parts of the line an interval can reach against a margin, and against zero without one.
+BELOW, INSIDE, ABOVE = "below", "inside", "above"
+
+
+def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
+    """Where the interval of ``estimate`` places the effect: the parts of the line it reaches,
+    below minus the margin, inside the margin and above the margin; without a margin, below and
+    above zero. Two estimates with the same place make the same claim about the margin."""
+    low, high = estimate["ci_low"], estimate["ci_high"]
+    if not sesoi:
+        reached = ((BELOW, low < 0), (ABOVE, high > 0))
+    else:
+        reached = (
+            (BELOW, low < -sesoi),
+            (INSIDE, low < sesoi and high > -sesoi),
+            (ABOVE, high > sesoi),
+        )
+    return frozenset(part for part, hit in reached if hit)
+
+
+#: The kinds of the comparison designs that move columns whose order with the exposure nobody
+#: confirmed: the one that adds every such column to the planned set, and one that moves a single
+#: column into or out of it.
+UNCONFIRMED_SET = "unconfirmed_timing"
+UNCONFIRMED_COLUMN = "unconfirmed_timing_column"
+#: The kind of a comparison design that adds some, not all, of those columns (it names them in
+#: ``columns``), so that every set of replies about their order has its own locked answer.
+UNCONFIRMED_SUBSET = "unconfirmed_timing_subset"
+#: The kinds above, which every reader of the order comparisons reads.
+UNCONFIRMED_KINDS = (UNCONFIRMED_SET, UNCONFIRMED_COLUMN, UNCONFIRMED_SUBSET)
+
+
+#: The states of a premise of the design, here the order of a column with the exposure: the
+#: researcher said so; an agent stated it with a reason and the researcher has not objected;
+#: nobody gave a reason either way.
+CONFIRMED, STANDING, OPEN = "confirmed", "standing", "open"
+
+
+def _premise(premises: Mapping[str, str], column: str) -> str:
+    return premises.get(column, OPEN)
+
+
+def _moves(main: str, comparisons: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The comparisons that place the effect elsewhere against the margin than ``main``; one that
+    computed nothing says nothing."""
+    return [
+        c
+        for c in comparisons
+        if c["verdict"] != "not_computed" and not same_margin_claim(c["verdict"], main)
+    ]
+
+
+def _names(columns: Sequence[str]) -> str:
+    return ", ".join(columns)
+
+
+#: The steps of ``NextStepKind`` the claim function decides between, by name.
+WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
+#: The claim value of an answer that turns on a premise nobody gave a reason for.
+CONDITIONAL = "conditional"
+#: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
+RULE_ID = "assessment/4"
+
+
+def judge_claim(
+    verdict: str,
+    *,
+    comparisons: Sequence[Mapping[str, Any]] = (),
+    premises: Mapping[str, str] | None = None,
+    needs_margin: bool = False,
+    status: Mapping[str, Any] | None = None,
+    unproven: str | None = None,
+    differs: str | None = None,
+    graded: Sequence[str] = (),
+    not_fresh: bool = False,
+    open_rivals: Sequence[str] = (),
+    planned_step: str = "",
+    flag_steps: Sequence[tuple[str, str, str]] = (),
+    failed: Sequence[tuple[str, str, str]] = (),
+    premise: str = "the plan as locked",
+    experiment_id: str | None = None,
+    exposure: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The claim a main verdict allows, and the step that would settle it: the one rule that the
+    experiment design stage applies to the projected exploration estimates of each candidate
+    design before the lock and the execution stage applies to the confirmation results after the
+    unseal.
+
+    ``verdict`` is the word the locked table gives the main estimate. ``comparisons`` are the
+    comparison designs that move columns whose order with the exposure a premise holds, each with
+    its ``verdict`` and the ``columns`` it moves; ``premises`` maps each such column to its state
+    (``CONFIRMED``, ``STANDING``, ``OPEN``; a column it does not name is open). What only the
+    confirmation rows can say comes in as inputs: ``status`` is layer 1 of the program (its
+    ``state``, ``code`` and ``reason``; when None, read from the verdict), ``unproven`` and
+    ``differs`` the state of the second computation,
+    ``graded`` the flags that bear on the claim, ``not_fresh`` an earlier unseal of the claim on
+    these rows, ``open_rivals`` the rival explanations the design does not tell apart, in words.
+    ``planned_step`` is the next step of the table row of the verdict, ``flag_steps`` the
+    ``(flag, step, why)`` of each flag the verdict carries that changes a paper into another
+    step, strongest first, ``failed`` the ``(kind, step, why)`` of each requirement of an earlier
+    stage that failed. ``premise`` names the main design in a conditional answer, ``experiment_id``
+    its program, ``exposure`` the exposure columns the question names; a comparison may carry its
+    own ``premise`` and ``experiment_id``.
+
+    The value, read top-down, the first row that holds:
+
+    1. Layer 1 is ``blind_end`` or ``control_failed``: ``invalid`` with that code.
+    2. Layer 1 is ``not_computed``: ``inconclusive:not_computed``.
+    3. The second computation did not run, or gave another number: ``inconclusive:not_computed``.
+    4. A comparison that moves an open column places the effect elsewhere against the margin:
+       ``conditional:timing``. The locked answers disagree, so no single verdict stands: the
+       claim carries the main answer and each such comparison's, each under its premise, and the
+       question that selects between them, which the researcher owns (``conditional``). Only an
+       open column does this: an order a researcher confirmed, or an agent's that stands on
+       evidence code checked (``logos_engine.decisions.grounded``), rules the other order out
+       and is the plan's premise; an agent's reason alone leaves the order proposed, and so open.
+       When every comparison that moves an open column places the effect where the main answer
+       does, the claim holds under each open order: it keeps the main verdict, names those orders
+       (``open_premises``) and says that they bound the size and not the claim. The answers were
+       all locked before the unseal, so requiring them to agree adds no test.
+    5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
+       ``rivals_open``.
+    6. ``trivial`` and the claim needs the margin: ``unsupported:trivial``.
+    7. ``contradicted`` or ``equivalent``: ``unsupported``.
+    8. ``trivial`` otherwise or ``inconclusive``: ``inconclusive`` with that word.
+
+    A requirement of an earlier stage that failed changes the next step (``failed``), not the
+    value: it is not a condition of this computation.
+
+    From row 5 on, the same for every verdict: the claim keeps its verdict and names each
+    standing premise of its comparisons (``assumes``), saying that an agent stated it and nobody
+    confirmed it; a comparison that takes a standing premise away and reads otherwise is named
+    beside it and bears on the claim (``adjustment_flips``). A ``deviated`` program also carries
+    ``deviated``.
+
+    The next step is one decision and names what is missing: a conditional claim goes to
+    ``confirm_order``, since an order and no data are missing; else a paper step changes to the
+    step of the first flag, else to that of the first failed requirement; else the table's step
+    stands. ``next_step_note`` says why when the step is not the table's."""
+    premises = premises or {}
+    state = (status or {}).get("state") or (
+        "not_computed" if verdict == "not_computed" else "computed"
+    )
+    found: dict[str, Any] = {"assumes": []}
+
+    def done(value: str, codes: list[str], reason: str, step: str = "", note: str = "") -> dict:
+        step = step or _step(planned_step, flag_steps, failed)
+        note = note or _step_note(planned_step, step, flag_steps, failed)
+        return {
+            **found,
+            "value": value,
+            "codes": codes,
+            "reason": reason,
+            "rule_id": RULE_ID,
+            "next_step": step,
+            **({"next_step_note": note} if note else {}),
+        }
+
+    if state in ("blind_end", "control_failed"):
+        return done("invalid", [state], f"{state}: {(status or {}).get('reason')}")
+    if state == "not_computed":
+        return done(
+            "inconclusive",
+            ["not_computed"],
+            f"no estimate ({(status or {}).get('code')}): {(status or {}).get('reason')}; a "
+            "program that did not compute neither supports nor refutes the claim",
+        )
+    if unproven is not None:
+        return done("inconclusive", ["not_computed"], f"computed once: {unproven}")
+    if differs is not None:
+        return done("inconclusive", ["not_computed"], f"the two computations differ: {differs}")
+    value = claim_value(verdict, needs_margin=needs_margin)
+    moving = _moves(verdict, comparisons)
+    open_ = list(
+        dict.fromkeys(
+            c for m in moving for c in m.get("columns") or [] if _premise(premises, c) == OPEN
+        )
+    )
+    if open_:
+        exposures = " or ".join(exposure) or "the exposure"
+        verb = "was" if len(open_) == 1 else "were"
+        question = f"Was {_names(open_)} recorded before {exposures}?"
+        answers = [
+            {
+                "premise": premise,
+                "experiment_id": experiment_id,
+                "verdict": verdict,
+                "claim": value,
+            },
+            *(
+                {
+                    "premise": m.get("premise")
+                    or f"{_names(m.get('columns') or [])} moved into or out of the planned set",
+                    "experiment_id": m.get("experiment_id"),
+                    "verdict": m["verdict"],
+                    "claim": claim_value(m["verdict"], needs_margin=needs_margin),
+                }
+                for m in moving
+                if any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
+            ),
+        ]
+        said = "; ".join(f"{a['premise']}: {a['verdict']} ({a['claim']})" for a in answers)
+        reason = (
+            f"the answers locked before the unseal disagree, and what separates them is when "
+            f"{_names(open_)} {verb} recorded, an order no record in force rules either way; the "
+            f"answers are, {said}; no single verdict stands above them, and the researcher's "
+            f'answer to "{question}" selects between them'
+        )
+        found["conditional"] = {
+            "answers": answers,
+            "question": question,
+            "columns": open_,
+            "owner": "researcher",
+        }
+        return done(
+            CONDITIONAL,
+            ["timing"],
+            reason,
+            CONFIRM_ORDER,
+            f"the table of the hypothesis gives {planned_step or 'its step'}; no data are "
+            f"missing, an order is: the researcher confirming when {_names(open_)} {verb} "
+            f"recorded selects the locked answer, so the step is {CONFIRM_ORDER}",
+        )
+    standing = [
+        c
+        for c in dict.fromkeys(c for m in comparisons for c in m.get("columns") or [])
+        if _premise(premises, c) == STANDING
+    ]
+    flipped = [
+        c
+        for c in dict.fromkeys(c for m in moving for c in m.get("columns") or [])
+        if _premise(premises, c) == STANDING
+    ]
+    if verdict == "supported":
+        codes = list(graded)
+        parts = ["the verdict is supported"]
+        if codes:
+            parts.append(f"the flags {', '.join(codes)} bear on the claim")
+        if not_fresh:
+            codes.append("not_fresh")
+            parts.append(
+                "earlier runs already unsealed this claim on these rows, so this is a second look "
+                "at seen rows: the data agree with the claim, but this run is not a new test of it"
+            )
+        if open_rivals:
+            codes.append("rivals_open")
+            parts.append(
+                "the design does not tell these rival explanations apart, so the claim does not "
+                f"go beyond an association; open: {'; '.join(open_rivals)}"
+            )
+    elif verdict == "trivial" and needs_margin:
+        codes = ["trivial"]
+        parts = [
+            f"the verdict is trivial: {VERDICT_READING['trivial']}; the claim is wrong if the "
+            "effect is smaller than the margin that matters, and the data show that it is"
+        ]
+    else:
+        codes = [] if value == "unsupported" else [verdict]
+        parts = [f"the verdict is {verdict}: {VERDICT_READING[verdict]}"]
+    if flipped and FLIPS not in codes:
+        codes.append(FLIPS)
+    held_open = list(
+        dict.fromkeys(
+            c for m in comparisons for c in m.get("columns") or [] if _premise(premises, c) == OPEN
+        )
+    )
+    if held_open:
+        found["open_premises"] = held_open
+        unknown = [
+            _names(m.get("columns") or [])
+            for m in comparisons
+            if m["verdict"] == "not_computed"
+            and any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
+        ]
+        parts.append(
+            f"every locked answer under an order of {_names(held_open)} that no record rules out "
+            "places the effect where this one does, so the claim holds under each and those "
+            "orders bound the size of the effect, not the claim"
+            + (
+                f"; the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
+                "not shown to hold under it"
+                if unknown
+                else ""
+            )
+        )
+    if standing:
+        found["assumes"] = standing
+        beside = [
+            f"with {_names(m.get('columns') or [])} moved it reads {m['verdict']}"
+            for m in moving
+            if any(c in flipped for c in m.get("columns") or [])
+        ]
+        parts.append(
+            f"under the order of {_names(standing)} before the exposure, stated by an agent with a "
+            "reason and not confirmed"
+            + (f"; {'; '.join(beside)}, which bears on the claim" if beside else "")
+        )
+    if state == "deviated":
+        codes.append("deviated")
+        parts.append(f"a deviation names the program: {(status or {}).get('reason')}")
+    return done(value, codes, "; ".join(parts))
+
+
+#: The flag a disagreement under a standing premise carries: a limit that bears on the claim.
+FLIPS = "adjustment_flips"
+
+VERDICT_READING = {
+    "contradicted": "the effect lies beyond the margin on the other side than predicted",
+    "equivalent": "the effect lies inside the margin, so the predicted effect is not there",
+    "trivial": "the effect differs from zero but stays inside the margin",
+    "inconclusive": "the data do not settle where the effect lies against the margin",
+}
+
+
+def _step(
+    planned: str,
+    flag_steps: Sequence[tuple[str, str, str]],
+    failed: Sequence[tuple[str, str, str]],
+) -> str:
+    if planned != WRITE_PAPER:
+        return planned
+    if flag_steps:
+        return flag_steps[0][1]
+    if failed:
+        return failed[0][1]
+    return planned
+
+
+def _step_note(
+    planned: str,
+    step: str,
+    flag_steps: Sequence[tuple[str, str, str]],
+    failed: Sequence[tuple[str, str, str]],
+) -> str:
+    if step == planned:
+        return ""
+    if flag_steps:
+        flag, _, why = flag_steps[0]
+        return (
+            f"the table of the hypothesis gives {planned}; the flag {flag} changes it to {step}: "
+            f"{why}"
+        )
+    kinds = ", ".join(kind for kind, _, _ in failed)
+    return (
+        f"the table of the hypothesis gives {planned}; the failed requirement {kinds} changes it "
+        f"to {step}: the claim rests on a requirement of an earlier stage that was not met, and "
+        f"{failed[0][2]}"
+    )
+
+
+def claim_value(verdict: str, *, needs_margin: bool) -> str:
+    """The value of the claim a computed verdict allows when every validity condition holds and
+    two computations agree: ``supported`` for supported; ``unsupported`` for contradicted and
+    equivalent, and for trivial when the claim is wrong below the margin (``needs_margin``);
+    ``inconclusive`` for trivial otherwise and for inconclusive."""
+    if verdict == "supported":
+        return "supported"
+    if verdict in ("contradicted", "equivalent") or (verdict == "trivial" and needs_margin):
+        return "unsupported"
+    if verdict in ("trivial", "inconclusive"):
+        return "inconclusive"
+    raise ValueError(f"a computed program has no verdict {verdict!r}")

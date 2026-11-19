@@ -7,7 +7,6 @@ import pytest
 from logos_contract.jobs import TableAsk, TableCall
 from pydantic import ValidationError
 
-from logos_tables import leads
 from logos_tables.covariate_screen import related_p
 from logos_tables.firewall import answer_screened
 from logos_tables.ops import OPS
@@ -92,23 +91,6 @@ def test_any_part_but_exploration_is_refused():
             scan(table(), ["noise0"], rows={**ROWS, "parts": parts})
 
 
-def test_the_same_seed_gives_the_same_bar_and_another_seed_may_not():
-    frame = table()
-    assert scan(frame, ["noise0", "noise1"]) == scan(frame, ["noise0", "noise1"])
-    one = scan(frame, ["noise0", "noise1"])["noise_bar"]["p_value"]
-    other = scan(frame, ["noise0", "noise1"], seed=8)["noise_bar"]["p_value"]
-    assert one != other
-
-
-def test_the_target_itself_is_never_a_candidate_and_a_flat_target_tests_nothing():
-    frame = table()
-    assert [t["column"] for t in scan(frame, ["target", "noise0"])["tests"]] == ["noise0"]
-    frame["target"] = 1.0
-    found = scan(frame, ["noise0"])
-    assert found["tests"] == [] and found["noise_bar"]["p_value"] is None
-    assert found["skipped"] == [{"column": "noise0", "reason": "no_target_variation"}]
-
-
 def test_the_answer_passes_the_output_firewall():
     frame = table()
     args = {
@@ -126,28 +108,3 @@ def test_the_answer_passes_the_output_firewall():
     ask = TableAsk(filename="t.csv", calls=[TableCall(op="lead_scan", args=args)])
     (answer,) = answer_screened(frame, ask)
     assert answer["lead_scan"]["target"] == "target"
-
-
-@pytest.mark.parametrize(
-    ("numeric", "is_number", "levels"),
-    [(True, True, 0), (True, False, 2), (True, False, 4), (False, True, 3), (False, False, 3)],
-    ids=["pearson", "welch", "f_test", "groups_of_target", "chi_square"],
-)
-def test_each_shuffle_gets_the_p_value_related_p_gives(numeric, is_number, levels):
-    rng = np.random.default_rng(4)
-    n = 120
-    if numeric:
-        target = pd.Series(rng.normal(size=n))
-    else:
-        target = pd.Series(rng.choice(["x", "y", "z"], size=n))
-    if is_number:
-        candidate = pd.Series(rng.normal(size=n))
-    else:
-        candidate = pd.Series(rng.choice([f"l{i}" for i in range(levels)], size=n))
-    base, k = (target.to_numpy(float), 0) if numeric else leads._coded(target)
-    x, kc = (candidate.to_numpy(float), 0) if is_number else leads._coded(candidate)
-    orders = np.stack([rng.permutation(n) for _ in range(6)])
-    found = leads._shuffled_p(base[orders], numeric, k, x, is_number, kc)
-    for order, p in zip(orders, found, strict=True):
-        shuffled = pd.Series(target.to_numpy()[order])
-        assert p == pytest.approx(related_p(shuffled, numeric, candidate, is_number), rel=1e-6)

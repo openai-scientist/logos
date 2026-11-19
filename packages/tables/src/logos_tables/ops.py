@@ -21,12 +21,21 @@ from pydantic import BaseModel, Field
 
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
+from logos_tables.blind_review import (
+    balance,
+    marginals,
+    missing_by,
+    positivity,
+    reliability,
+    sparsity,
+)
 from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
 from logos_tables.cross_rules import cross_rule_candidates
-from logos_tables.dominance import dominance
+from logos_tables.dominance import EXPLORATION, EXPLORATION_ONLY, dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
+from logos_tables.implication import partial_association
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
 from logos_tables.leads import lead_scan
@@ -53,7 +62,7 @@ from logos_tables.quality import (
     text_variants,
 )
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
-from logos_tables.relations import UNKNOWN_COLUMN, Rows, _part_rows, relations
+from logos_tables.relations import UNKNOWN_COLUMN, Rows, _numbers, _part_rows, relations
 from logos_tables.screening import screening
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
@@ -109,6 +118,7 @@ class _Missingness(BaseModel):
 
 class _Checks(BaseModel):
     checks: list[dict[str, Any]]
+    rows: Rows | None = None  # when set, only the rows of these parts are checked
 
 
 class _CrossRules(BaseModel):
@@ -186,20 +196,27 @@ class _Impute(BaseModel):
     deltas: list[float]  # shifts of the imputed outcome, in standard deviations of the outcome
     sesoi: float | None = Field(None, gt=0)
     min_cell: int = Field(ge=1)
+    # the shift follows the exposure: the arm that is not the reference, or per sd of a number
+    by_exposure: bool = True
 
 
 class _ExposureScan(BaseModel):
     outcomes: list[str]
-    exposures: list[str]  # numeric or two-valued (0 and 1) columns
+    exposures: list[str]  # numeric columns, or columns of labels tested by their levels
     adjust: dict[str, list[str]] = {}  # the covariates of each outcome; the same for every exposure
     cluster: str | None = None  # standard errors are clustered by the units of this column
     min_rows: int = Field(ge=3)  # complete rows a test needs
-    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
+    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure or a level of labels needs
+    max_levels: int = Field(10, ge=2)  # an exposure of labels with more levels is skipped
+
+
+class _ExplorationScan(_ExposureScan):
+    rows: Rows  # required: a table job scans only the exploration part
 
 
 class _TableOne(BaseModel):
     exposure: str  # numeric with more than two values: tertiles; otherwise one group per value
-    covariates: list[str]  # the columns described in each group; never the outcome
+    covariates: list[str]  # the columns described in each group; an outcome only once unsealed
     min_cell: int = Field(ge=1)  # a group or a level of fewer rows is left out
 
 
@@ -282,8 +299,13 @@ def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def _checks(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Checks.model_validate(args)
+    try:
+        frame = _part_rows(frame, a.rows)
+    except ValueError:  # the split is by a unit column the table lacks
+        return {"error": UNKNOWN_COLUMN}
     runs: dict[str, Any] = {}
-    for raw in _Checks.model_validate(args).checks:
+    for raw in a.checks:
         check = DataCheck.model_validate(raw)
         if all(c in frame.columns for c in check.columns):
             runs[check.id] = run_check(frame, check).model_dump(mode="json")
@@ -529,6 +551,7 @@ def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             deltas=a.deltas,
             sesoi=a.sesoi,
             min_rows=a.min_cell,
+            by_exposure=a.by_exposure,
         )
     except ImputationError as error:
         return {"imputed": {"status": "fail", "reason": error.reason}}
@@ -560,14 +583,15 @@ def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    """The operation ``exposure_scan``. It is not in ``OPS`` yet, for the reason given at
-    ``impute_sensitivity``.
+    """The scan over a frame a stage already holds; ``exploration_scan`` is the one a table job
+    can ask for.
 
     Each outcome fitted on each exposure with the covariates of that outcome (least squares,
     robust standard errors, see ``association``). An answer holds, for each test, the exposure
     and outcome names, the estimate as a size and a sign (``_signed``), its standard error, the
     two-sided p, the rows used and the size of the effect in standard deviations; and the number
-    of tests skipped. No row and no cell value of one row leaves."""
+    of tests skipped. A test of an exposure of labels has no estimate and no standard error (both
+    None), but its number of levels and its Wald F. No row and no cell value of one row leaves."""
     a = _ExposureScan.model_validate(args)
     tests, skipped = association_scan(
         frame,
@@ -577,6 +601,7 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         cluster=a.cluster,
         min_rows=a.min_rows,
         min_cell=a.min_cell,
+        max_levels=a.max_levels,
     )
     return {
         "exposure_scan": {
@@ -584,11 +609,16 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
                 {
                     "exposure": t.exposure,
                     "outcome": t.outcome,
-                    "estimate": _signed(t.estimate),
+                    "estimate": None if t.estimate is None else _signed(t.estimate),
                     "se": t.se,
                     "p_value": t.p_value,
                     "n": t.n,
                     "effect": t.effect,
+                    **(
+                        {"levels": t.levels, "statistic": t.statistic}
+                        if t.levels is not None
+                        else {}
+                    ),
                 }
                 for t in tests
             ],
@@ -597,38 +627,96 @@ def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     }
 
 
+def exploration_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``exposure_scan`` of a table job: the scan of ``exposure_scan`` over the
+    exploration rows of the split and no other. Any other ``rows`` answer a fixed reason, whatever
+    the state of the run, so no table job scans a confirmation or a reserve row. The answer also
+    states the rows of the part (``n_rows``)."""
+    a = _ExplorationScan.model_validate(args)
+    if a.rows.parts != [EXPLORATION]:
+        return {"exposure_scan": {"reason": EXPLORATION_ONLY}}
+    named = {
+        *a.outcomes,
+        *a.exposures,
+        *(c for columns in a.adjust.values() for c in columns),
+        *([a.cluster] if a.cluster else []),
+        *([a.rows.unit_column] if a.rows.unit_column else []),
+    }
+    if not named <= {str(c) for c in frame.columns}:
+        return {"error": UNKNOWN_COLUMN}
+    part = _part_rows(frame, a.rows)
+    found = exposure_scan(_as_numbers(part, a), args)
+    return {"exposure_scan": {**found["exposure_scan"], "n_rows": len(part)}}
+
+
+def _as_numbers(part: pd.DataFrame, a: _ExplorationScan) -> pd.DataFrame:
+    """The rows with the outcomes and exposures read as numbers, since a file gives its cells as
+    text and a scan fits numbers. A cell that is no number is missing. An exposure with no number
+    in any filled cell stays as its labels, which the scan tests by their levels. A covariate is
+    read as numbers only when every filled cell of it is one; otherwise its levels are
+    indicators."""
+    columns = {c: _numbers(part[c], []) for c in a.outcomes}
+    for exposure in a.exposures:
+        numbers = _numbers(part[exposure], [])
+        if numbers.notna().any() or part[exposure].notna().sum() == 0:
+            columns[exposure] = numbers
+    for covariate in {c for names in a.adjust.values() for c in names}:
+        numbers = _numbers(part[covariate], [])
+        if numbers.notna().sum() == part[covariate].notna().sum():
+            columns[covariate] = numbers
+    return part.assign(**columns)
+
+
 _TERTILES = {2: ("low", "high"), 3: ("low", "middle", "high")}
 
 
-def _groups(exposure: pd.Series) -> pd.Series:
-    """The group of each row: the tertile of a numeric exposure with more than two values (fewer
-    groups when ties leave fewer cut points), otherwise the exposure's own value as text."""
+def _groups(exposure: pd.Series) -> tuple[pd.Series, dict[str, tuple[float, float]]]:
+    """The group of each row, and the cut points of each tertile group as (above, up to). The
+    group is the tertile of a numeric exposure with more than two values (fewer groups when ties
+    leave fewer cut points), otherwise the exposure's own value as text, which has no cut points.
+    The first group has no lower cut point and the last no upper one: they are -inf and +inf."""
     if pd.api.types.is_numeric_dtype(exposure) and exposure.nunique() > 2:
-        codes = pd.qcut(exposure, 3, labels=False, duplicates="drop")
+        codes, edges = pd.qcut(exposure, 3, labels=False, duplicates="drop", retbins=True)
         words = _TERTILES.get(int(codes.max()) + 1 if codes.notna().any() else 0)
-        return codes.map(dict(enumerate(words))) if words else pd.Series(None, index=exposure.index)
-    return exposure.astype(str).where(exposure.notna())
+        if not words:
+            return pd.Series(None, index=exposure.index), {}
+        edges = [-np.inf, *edges[1:-1], np.inf]
+        cuts = {w: (edges[i], edges[i + 1]) for i, w in enumerate(words)}
+        return codes.map(dict(enumerate(words))), cuts
+    return exposure.astype(str).where(exposure.notna()), {}
 
 
 def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
     """The operation ``table_one``. It is not in ``OPS``: it runs on a frame the engine holds.
 
-    The covariates described by exposure group: the rows of each group, and for each covariate the
-    mean (a size and a sign, see ``_signed``) and the standard deviation of a numeric one, or the
-    share of each level of a categorical one. A group of fewer than ``min_cell`` rows and a level
-    of fewer than ``min_cell`` rows in a group are left out; ``suppressed`` counts the groups left
-    out. No row and no cell value of one row leaves."""
+    The columns described by exposure group: the rows of each group, and for each listed column
+    the mean (a size and a sign, see ``_signed``) and the standard deviation of a numeric one, or
+    the rows and share of each level of a categorical one. The groups come in the order of the
+    exposure (low, middle, high for a numeric exposure) with the cut points that bound each (the
+    ``above`` and ``up_to`` of a tertile, left out at an open end). A group of fewer than
+    ``min_cell`` rows and a level of fewer than ``min_cell`` rows in a group are left out;
+    ``suppressed`` counts the groups left out. No row and no cell value of one row leaves. Which
+    columns may be listed is the caller's decision: an outcome of a sealed analysis is listed only
+    after the unseal."""
     a = _TableOne.model_validate(args)
-    group = _groups(frame[a.exposure])
+    group, cuts = _groups(frame[a.exposure])
+    order = [w for w in _TERTILES[3] if w in cuts] or sorted(group.dropna().unique())
     out: list[Answer] = []
     suppressed = 0
-    for label in sorted(group.dropna().unique()):
+    for label in order:
         part = frame.loc[group == label]
         if len(part) < a.min_cell:
             suppressed += 1
             continue
         columns = [_summary(name, part[name].dropna(), a.min_cell) for name in a.covariates]
-        out.append({"label": str(label), "n": len(part), "columns": columns})
+        cut = {}
+        if label in cuts:
+            above, up_to = cuts[label]
+            cut = {
+                "above": _signed(float(above)) if np.isfinite(above) else None,
+                "up_to": _signed(float(up_to)) if np.isfinite(up_to) else None,
+            }
+        out.append({"label": str(label), "n": len(part), **cut, "columns": columns})
     return {
         "table_one": {
             "exposure": a.exposure,
@@ -656,11 +744,19 @@ def _summary(name: str, cells: pd.Series, min_cell: int) -> Answer:
         "kind": "categorical",
         "n": len(cells),
         "levels": [
-            {"label": str(level), "share": int(n) / len(cells)}
+            {"label": str(level), "count": int(n), "share": int(n) / len(cells)}
             for level, n in sorted(counts.items())
             if n >= min_cell
         ],
     }
+
+
+def _estimate(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``estimate``: a registry program on the exploration rows. The registry lives
+    in ``logos_analysis``, which imports this package, so the call is made when it is asked for."""
+    from logos_analysis.estimate_op import estimate_exploration
+
+    return estimate_exploration(frame, args)
 
 
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -690,7 +786,40 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "dominance": dominance,
     "screening": screening,
     "cross_rules": _cross_rules,
+    "exposure_scan": exploration_scan,
     "lead_scan": lead_scan,
+    "marginals": marginals,
+    "balance": balance,
+    "positivity": positivity,
+    "sparsity": sparsity,
+    "missing_by": missing_by,
+    "reliability": reliability,
+    "estimate": _estimate,
+    "partial_association": partial_association,
+}
+
+#: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its
+#: ``outcomes`` argument, it reads an outcome only alone or through its empty cells, never with
+#: another column, so its answer stays the same when the present values of an outcome are shuffled
+#: among its rows. While the results are sealed only these answer on the confirmation rows
+#: (``logos_tables.firewall``). The others read whole rows (a hash, a repeated row), several
+#: columns that may hold an outcome (a relation, a rule between columns) or the outcome by unit.
+OUTCOME_BLIND: dict[str, bool] = {
+    **dict.fromkeys(OPS, False),
+    **dict.fromkeys(
+        (
+            "marginals",
+            "balance",
+            "positivity",
+            "sparsity",
+            "missing_by",
+            "reliability",
+            "collinearity",
+        ),
+        True,
+    ),
+    # reads an outcome with other columns, on the exploration rows alone
+    "partial_association": False,
 }
 
 

@@ -285,6 +285,20 @@ def test_e2e_a_changed_verdict_fails_the_judge_recompute(tmp_path: Path) -> None
     assert found.status == checks.FAIL and "H1-main.verdict" in found.detail["diff"][0]
 
 
+def test_e2e_a_comparison_sentence_of_another_rule_fails_the_judge_recompute(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    assert saved_checks(write_out(tmp_path / "same", objects))["verdicts"].status == checks.PASS
+    # a sentence the judge would not write: the replay writes the comparison rule again
+    objects[HANDOFF_SCHEMAS[EvidenceBundle]]["verdicts"][0]["adjustment_note"] = (
+        "The comparison set wide_adjustment lies outside the planned interval."
+    )
+    found = saved_checks(write_out(tmp_path / "other", objects))["verdicts"]
+    assert found.status == checks.FAIL
+    assert any("H1-main.adjustment_note" in d for d in found.detail["diff"])
+
+
 def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contradicts(
     tmp_path: Path,
 ) -> None:
@@ -301,6 +315,7 @@ def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contrad
         value=0.01, ci_low=-0.02, ci_high=0.04, ci90_low=-0.015, ci90_high=0.035, p_value=0.5
     )
     main["p"] = 0.5
+    main["second_path"] = {"status": "equal"}  # computed twice: the order is what is missing
 
     def replay() -> dict[str, Any]:
         return next(
@@ -319,13 +334,11 @@ def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contrad
     )
     result["p"] = 1e-9
     withheld = replay()
-    assert withheld["verdict"] == "inconclusive"
-    assert withheld["planned_verdict"] == "equivalent"
-    assert "YearsCode" in withheld["timing_withheld_reason"]
+    assert withheld["verdict"] == "equivalent" and withheld["next_step"] == "confirm_order"
     found = saved_checks(write_out(tmp_path, objects))["verdicts"]
     assert found.status == checks.FAIL
     assert any(
-        d.startswith("H3-main.verdict:") and d.endswith("judge 'inconclusive'")
+        d.startswith("H3-main.next_step:") and d.endswith("judge 'confirm_order'")
         for d in found.detail["diff"]
     )
 
@@ -355,7 +368,8 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
             "claim_ceiling": "descriptive",
         }
     ]
-    verdict["next_step"] = "replicate"
+    # a pair the data can only describe needs data that can carry the claim
+    verdict["next_step"] = "collect_more_data"
     verdict["next_step_note"] = next(
         v["next_step_note"]
         for v in checks.replayed_verdicts(
@@ -370,7 +384,9 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
     verdict["next_step"] = "write_paper"
     found = saved_checks(write_out(tmp_path / "ignored", objects))["verdicts"]
     assert found.status == checks.FAIL
-    assert found.detail["diff"] == ["H1-main.next_step: bundle 'write_paper', judge 'replicate'"]
+    assert found.detail["diff"] == [
+        "H1-main.next_step: bundle 'write_paper', judge 'collect_more_data'"
+    ]
 
 
 def test_e2e_a_missing_bundle_leaves_verdicts_and_replicator_unproven(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, S
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
-from ..context import RunContext, RunInterrupted
+from ..context import AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
@@ -95,6 +95,23 @@ class HarnessTool:
     #: agent: the question is queued as if the researcher were away, the agent goes on, and once
     #: the researcher approves, the harness runs the call with the arguments it was made with.
     answer_later: bool = False
+    #: The options of the question that approves a call, in place of approve and reject, built
+    #: from the arguments when the question is put; ``None`` keeps approve and reject. The list
+    #: holds ``approve``, which alone runs the call; another option refuses it as a reject does,
+    #: with its label as the researcher's words when they typed none.
+    options: Callable[[Any], Sequence[AskOption] | None] | None = None
+    #: Runs when the researcher answers that question with an option of ``options`` other than
+    #: approve, with the context, the arguments and the option's id, so code records what the
+    #: answer settles; what it returns joins the refusal the agent reads.
+    on_option: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
+    #: What the question that approves a call carries as data beside its words, built from the
+    #: arguments when the question is put (the parts of a plan, each with an id a reply can
+    #: name); ``None`` adds none. It is sent in an event of its own just before the question.
+    data: Callable[[Any], dict[str, Any] | None] | None = None
+    #: Runs when the researcher does not approve that question and types words, with the
+    #: context, the arguments and their words, so code records what the words name; what it
+    #: returns joins the refusal the agent reads.
+    on_words: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -130,6 +147,10 @@ _STANDING = (
     "The researcher wrote these words when they refused an action of this stage. They stand "
     "for the whole stage: follow them. When you cannot, say why through cannot_repair.\n"
 )
+_SENT_BACK = (
+    "This stage was sent back. The words of the send-back say what to change; act on them. "
+    "When your tools cannot, say why through cannot_repair.\n"
+)
 _EARLIER_HEADER = "Earlier attempts at this {noun}:"
 _EARLIER_RULE = (
     "Do not repeat an approach that already failed; if no other approach is left, call "
@@ -137,6 +158,8 @@ _EARLIER_RULE = (
 )
 
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
+#: Who makes the tool call now: the agent, except in a call the loop makes by code.
+_caller: ContextVar[Actor] = ContextVar("harness_caller", default=Actor.agent)
 
 
 def current_workspace() -> Workspace:
@@ -302,14 +325,14 @@ def _wrapped(
             checked = check_arguments(
                 ht.schema(current_workspace()),
                 args,
-                normalize=bool(_setting(ctx, "normalize_arguments", False)),
+                normalize=bool(_setting(ctx, "normalize_arguments", True)),
             )
             if checked.refusal:
                 return {"error": checked.refusal}
             args, fixed = checked.args, checked.fixed
         if ht.precheck is not None and (refused := ht.precheck(args)):
             return {"error": refused}
-        push = bool(contract) and bool(_setting(ctx, "push_progress", False))
+        push = bool(contract) and bool(_setting(ctx, "push_progress", True))
         before = peek(contract, current_workspace()) if push else []
         box: list[Any] = []
 
@@ -325,6 +348,8 @@ def _wrapped(
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
         hint = ht.hint(args) if ht.hint is not None else None
         text = ht.describe(args) if ht.describe is not None else None
+        offered = list(ht.options(args) or []) if ht.options is not None else []
+        data = ht.data(args) if ht.data is not None else None
         present = pipeline.policy.presence is Presence.present
         queue = current_questions() if ht.answer_later and present else None
         # the entries this call makes are its own, whatever other call records beside it; a call
@@ -336,7 +361,7 @@ def _wrapped(
             outcome = await pipeline.submit(
                 action,
                 plain,
-                Actor.agent,
+                _caller.get(),
                 do,
                 hint,
                 text=text,
@@ -346,6 +371,8 @@ def _wrapped(
                     if queue is not None
                     else None
                 ),
+                options=offered or None,
+                data=data or None,
             )
         finally:
             entry_owner.reset(owning)
@@ -375,7 +402,19 @@ def _wrapped(
                 "next": "the researcher answers this question later; do not call it again; "
                 "call finish",
             }
-        return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
+        # refused before the tool ran (a guard, a refusal by the researcher): the agent and the
+        # agent.tool event read a failed call, as for a refusal the tool returns itself
+        reason = reason or "refused"
+        chosen = mine[-1].chosen if mine else ""
+        told: dict[str, Any] = {}
+        if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
+            # the researcher's pick settles something only code records
+            told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+        elif ht.on_words is not None and mine and mine[-1].answered_by == "researcher":
+            if typed := mine[-1].typed.strip():
+                # the researcher's own words may name something only code records
+                told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
+        return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
     return replace(ht.tool, run=run, parameters=shown)
@@ -494,6 +533,19 @@ class _GiveUpArgs(BaseModel):
     )
 
 
+def wait_for_derived(names: Collection[str]) -> None:
+    """Block the calling worker thread until the derived objects ``names`` are computed for the
+    workspace as it stands: a look of an agent reads what they write. It does nothing outside a
+    step that has derived objects, and on the thread of the event loop, which it would stall."""
+    derivations = current_derivations()
+    if not names or derivations is None or derivations.loop is None:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run_coroutine_threadsafe(derivations.ready(names), derivations.loop).result()
+
+
 def _may_read(spec: "HarnessSpec", name: str) -> bool:
     return name not in spec.hidden and (not spec.views_only or name in spec.agent_views)
 
@@ -551,16 +603,21 @@ def _builtins(
                 args = _ReadArgs.model_validate(args)
             except ValidationError as exc:
                 return {"error": "; ".join(e["msg"] for e in exc.errors())}
+        wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
-        if not args.names:
-            return read_one(args.name, args.offset)
-        if args.name:
-            return {"error": "give name or names, not both"}
+        # no object name holds a comma, so "a, b" names two; name and names are read together
+        given = list(
+            dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
+        )
+        given = [n for n in given if n]
+        if len(given) <= 1 and not args.names:
+            return read_one(given[0] if given else args.name, args.offset)
         # several objects in one call: each from its start, so a long one says it is cut
-        return {"objects": [read_one(n, 0) for n in dict.fromkeys(args.names)]}
+        return {"objects": [read_one(n, 0) for n in given]}
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
+        wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
         return peek(spec.contract, ws)
@@ -664,6 +721,18 @@ def _guidance(ctx: RunContext) -> list[str]:
     return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
 
 
+def _sent_back(ctx: RunContext) -> str:
+    """The section that tells a repair task of a revision why the stage was sent back: the note of
+    the send-back and the issue of each finding, as the researcher or the Platform gave them."""
+    revision = getattr(ctx, "revision", None)
+    if revision is None:
+        return ""
+    lines = [*revision.notes, *(f.issue for f in revision.findings)]
+    if not lines:
+        return ""
+    return _SENT_BACK + "".join(f'- "{line}"\n' for line in lines)
+
+
 def _task(
     spec: "HarnessSpec",
     item: ContractItem,
@@ -675,11 +744,18 @@ def _task(
     nonce: str = "",
 ) -> str:
     obj = item.covers.partition(".")[0]
+    # an item that states its own task replaces the repair words with it, and the item it is the
+    # task of still stands on a line of its own; the parts below stay
+    own = item.task(ws).strip() if item.task is not None else ""
+    opening = (
+        f"{own}\nTask of contract item {item.key}.\n"
+        if own
+        else f"Repair contract item {item.key}.\n{_RULES}"
+    )
     # The text that is the same in every task comes first, so a provider that caches the start of
     # a prompt serves it from the cache; what differs per item follows.
     return (
-        f"Repair contract item {item.key}.\n"
-        f"{_RULES}"
+        f"{opening}"
         f"{_shared(spec, ws, guidance, standing)}"
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
@@ -875,8 +951,9 @@ async def settled_refresh(
     """``refresh`` once the deferred work is done, so the contract never reads what is still due.
     Without units at once the derived objects the checks need are computed first; with them, an
     item whose derived object is still being computed is not judged yet."""
-    await _settle(ctx, spec, ws)
-    return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
+    with span(ctx, "check", "contract"):
+        await _settle(ctx, spec, ws)
+        return refresh(ctx, spec, ws, status, limited, await _unjudged(spec))
 
 
 async def _unjudged(spec: "HarnessSpec") -> dict[str, str]:
@@ -923,6 +1000,41 @@ def _end_on_time(
         _emit_change(ctx, now, left)
         status[key] = left
         pipeline.leave_gap(key, ended)
+
+
+async def _ask_at_limit(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    status: dict[str, ItemStatus],
+    state: HarnessState,
+    pipeline: ActionPipeline,
+    tools: Sequence[Tool[Any]],
+    coded: dict[str, list[str]],
+    unjudged: Collection[str],
+) -> dict[str, ItemStatus]:
+    """The call each red item names for the end of the stage (``ContractItem.at_time_limit``),
+    made once before the items left red become gaps: a question only the researcher can answer is
+    still asked on the evidence held. An away researcher's answer is awaited, not assumed: the
+    item waits and is no gap. Returns the status judged again."""
+    made = False
+    for item in spec.contract:
+        now = status[item.key]
+        if (
+            item.at_time_limit is None
+            or now.state is not ItemState.red
+            or item.key in state.waiting
+            or item.key in state.limited
+            or item.key in unjudged
+        ):
+            continue
+        if spec.before_item is not None:
+            await asyncio.to_thread(spec.before_item, ctx, ws, [item.key])
+        queued = await _call_by_code(ctx, item, now, ws, tools, pipeline, coded, at_limit=True)
+        made = made or queued is not None
+        if queued:
+            state.waiting[item.key] = queued
+    return await settled_refresh(ctx, spec, ws, status, state.limited) if made else status
 
 
 async def work(
@@ -1164,6 +1276,9 @@ async def _repairs(
                 await derivations.settle_all()
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
                 unjudged = set(await _unjudged(spec))
+                status = await _ask_at_limit(
+                    ctx, spec, ws, status, state, pipeline, wrapped_now(), coded, unjudged
+                )
                 _end_on_time(ctx, state, status, pipeline, budgets.stage_s, unjudged)
                 state.status = status
                 break
@@ -1193,10 +1308,16 @@ async def _repairs(
                         with journal.changing():
                             state.status = status
                         continue
-                    if computing and computing != last_waited:
-                        # an item waits for a derived object: wait for it, then judge again
+                    if computing and (
+                        computing != last_waited or computing & derivations.running()
+                    ):
+                        # an item waits for a derived object: wait until one of them is done, then
+                        # judge again, so an item that needs only that one goes on while the
+                        # others compute. A wait for one a model computes ends at the call limit,
+                        # so the loop waits again while it still runs; the stage limit above ends
+                        # a wait that hangs
                         last_waited = computing
-                        await derivations.ready(sorted(computing))
+                        await derivations.first_ready(sorted(computing))
                         status = await settled_refresh(ctx, spec, ws, status, state.limited)
                         state.status = status
                         journal.save()
@@ -1274,7 +1395,11 @@ async def _repairs(
                     f"repair-{key}",
                     key=unit,
                     role="stage",
-                    system=spec.system_prompt,
+                    system=(
+                        spec.system_prompt_for(ws)
+                        if spec.system_prompt_for is not None
+                        else spec.system_prompt
+                    ),
                     task=pending["task"],
                     frame_results=True,
                     tools=[*wrapped_now(), *builtins],
@@ -1299,7 +1424,8 @@ async def _repairs(
                     status[key] = before.model_copy(
                         update={"spent_tokens": before.spent_tokens + spent}
                     )
-                    spent_so_far, limit = status[key].spent_tokens, allowance
+                    spent_so_far = status[key].spent_tokens
+                    limit = _item_allowance(ctx, allowance, items[key])
                 else:
                     spent_so_far = state.spent.get(key, 0) + spent
                     limit = _outcome_allowance(ctx, allowance, len(members))
@@ -1491,8 +1617,8 @@ def _start(
     words = ws.researcher_words()
     if outcome is None:
         task = _task(spec, scope[0], status[key], ws, notes, _guidance(ctx), words, nonce)
-        budget = allowance - status[key].spent_tokens
-        turns = spec.repair_turns
+        budget = _item_allowance(ctx, allowance, scope[0]) - status[key].spent_tokens
+        turns = scope[0].turns or spec.repair_turns
     else:
         task = _outcome_task(
             spec, outcome, scope, status, ws, notes, _guidance(ctx), words, nonce, state.limited
@@ -1503,6 +1629,7 @@ def _start(
         turns = min(spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns)
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(spec, ws, notes, nonce, "item" if outcome is None else "outcome")
+    task += _sent_back(ctx)
     return {
         ("outcome" if outcome else "item"): key,
         "attempt": state.attempts.get(key, 0) + 1,
@@ -1513,6 +1640,14 @@ def _start(
         "max_turns": turns,
         "used_before": ctx.budget.used,
     }
+
+
+def _item_allowance(ctx: RunContext, allowance: int, item: ContractItem) -> int:
+    """The tokens one item may spend: ``allowance``, or the item's own share of the same stage
+    budget."""
+    if item.budget_share is None:
+        return allowance
+    return max(1, int(allowance * item.budget_share / ctx.settings.item_budget_share))
 
 
 def _outcome_allowance(ctx: RunContext, allowance: int, items: int) -> int:
@@ -1617,18 +1752,21 @@ async def _call_by_code(
     tools: Sequence[Tool[Any]],
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
+    at_limit: bool = False,
 ) -> list[str] | None:
-    """Make the call the item names for itself (``ContractItem.by_code``) instead of starting an
-    agent task. ``None`` when no call was made; else the actions this call queued for the away
-    researcher: only those of entries this call made, so a call that runs beside another of the
-    same action never takes that one's question for its own. A call that fails leaves the item
-    red, and the item gets its agent task."""
-    if item.by_code is None:
+    """Make the call the item names for itself (``ContractItem.by_code``, or with ``at_limit`` its
+    ``at_time_limit``) instead of starting an agent task. ``None`` when no call was made; else the
+    actions this call queued for the away researcher: only those of entries this call made, so a
+    call that runs beside another of the same action never takes that one's question for its own.
+    A call that fails leaves the item red, and the item gets its agent task."""
+    build = item.at_time_limit if at_limit else item.by_code
+    if build is None:
         return None
-    earlier = coded.setdefault(item.key, [])
+    # the call at the limit keeps its own count: a refused call by code earlier never stops it
+    earlier = coded.setdefault(f"{item.key}@limit" if at_limit else item.key, [])
     if len(earlier) >= _CODE_CALLS or red.reason in earlier:
         return None
-    call = item.by_code(ws)
+    call = build(ws)
     if call is None:
         return None
     name, args = call
@@ -1639,6 +1777,7 @@ async def _call_by_code(
     before = len(pipeline.entries())
     owner = object()
     owning = entry_owner.set(owner)
+    caller = _caller.set(Actor.code)  # the entry names code as the one who made the call
     try:
         with span(ctx, "by_code", name, item=item.key) as timer:
             try:
@@ -1651,6 +1790,7 @@ async def _call_by_code(
                 return []
     finally:
         entry_owner.reset(owning)
+        _caller.reset(caller)
     return sorted(
         {e.action for e in pipeline.entries_of(owner, before) if e.outcome is Outcome.queued}
     )

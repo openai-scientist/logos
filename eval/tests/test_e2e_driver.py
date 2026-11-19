@@ -38,9 +38,14 @@ class FakePlatform:
         fail_stage: str | None = None,
         error_on: tuple[str, str] | None = None,
         input_missing: dict[str, int] | None = None,
+        told_missing: dict[str, int] | None = None,
     ):
         #: Stage key to the number of accepts the Platform refuses with NEXT_STAGE_INPUT_MISSING.
         self.input_missing = dict(input_missing or {})
+        #: Stage key to the number of completions the Platform says lack the next stage's input
+        #: (an attention with reason next_stage_input_missing); the accept of each refuses too.
+        self.told_missing = dict(told_missing or {})
+        self.told_sids: set[str] = set()
         self.revision: dict[str, int] = {}  # sends back by stage key; each makes a new stage run
         self.sent_back: list[tuple[str, dict[str, Any]]] = []
         self.accept_calls: list[str] = []
@@ -181,16 +186,18 @@ class FakePlatform:
                 {"seq": len(self.events) + 1, "type": "run.published", "stage_key": key,
                  "stage_run_id": f"sr-{key}", "ts": "2026-11-01T10:05:00Z", "payload": {}}
             )  # fmt: skip
+            self._completed(key)
             return self._ok({})
         if path.endswith("/send-back"):
             self.sent_back.append((key, json.loads(request.content)))
             self.revision[key] = self.revision.get(key, 0) + 1
             self.state = "done"  # the revised stage is completed again
+            self._completed(key)
             return self._ok({})
         if path.endswith("/accept"):
             self.accept_calls.append(key)
-            if self.input_missing.get(key):
-                self.input_missing[key] -= 1
+            if self.sid(key) in self.told_sids or self.input_missing.get(key):
+                self.input_missing[key] = max(0, self.input_missing.get(key, 0) - 1)
                 message = f"The next stage cannot start: {key} did not produce its input."
                 return httpx.Response(
                     409,
@@ -240,7 +247,28 @@ class FakePlatform:
             names = {k.replace("/", "_"): v for fs in STAGE_FILES.values() for k, v in fs}
             name = names[artifact]
             return httpx.Response(200, content=(FIXTURES / name).read_bytes())
+        if method == "POST" and path == f"{base}/abandon":
+            return self._ok({"status": "failed"})
         raise AssertionError(f"unexpected call {method} {path}")
+
+    def _completed(self, key: str) -> None:
+        """The stage run completed: say so when it lacks the next stage's input."""
+        if not self.told_missing.get(key):
+            return
+        self.told_missing[key] -= 1
+        self.told_sids.add(self.sid(key))
+        payload = {
+            "stage_run_id": self.sid(key),
+            "gate_id": None,
+            "kind": "stage_outcome",
+            "reason": "next_stage_input_missing",
+            "missing": ["hypothesis.set/v1"],
+            "text": f"The next stage cannot start: {key} did not produce hypothesis.set/v1.",
+        }
+        self.events.append(
+            {"seq": len(self.events) + 1, "type": "attention.required", "stage_key": key,
+             "stage_run_id": self.sid(key), "ts": "2026-11-01T10:06:00Z", "payload": payload}
+        )  # fmt: skip
 
     @staticmethod
     def _ok(data: Any) -> httpx.Response:
@@ -318,6 +346,43 @@ def test_e2e_driver_sends_a_stage_back_once_when_the_next_stage_lacks_its_input(
     sent = [a for a in record.answers if a["kind"] == "send_back"]
     assert [(a["stage"], a["rule"]) for a in sent] == [
         ("hypothesis", "send back: NEXT_STAGE_INPUT_MISSING")
+    ]
+    (seen,) = record.handoff_missing
+    assert seen["stage"] == "hypothesis" and seen["seen_at"] == "accept"
+
+
+def test_e2e_driver_sends_back_when_told_at_the_completion_without_trying_to_accept(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform(told_missing={"hypothesis": 1})
+    record, out = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert fake.accept_calls.count("hypothesis") == 1  # only the revision is accepted
+    ((key, body),) = fake.sent_back
+    assert key == "hypothesis" and "did not produce hypothesis.set/v1" in body["note"]
+    assert [k for k, _ in fake.accepted] == list(KEYS)
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    (seen,) = saved["handoff_missing"]
+    assert seen == {
+        "stage": "hypothesis",
+        "stage_run_id": "sr-hypothesis",
+        "missing": ["hypothesis.set/v1"],
+        "text": "The next stage cannot start: hypothesis did not produce hypothesis.set/v1.",
+        "seen_at": "completion",
+    }
+
+
+def test_e2e_driver_records_each_end_without_a_hand_off_and_fails_on_the_second(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform(told_missing={"hypothesis": 2})
+    record, out = run_flow(fake, tmp_path)
+    assert len(fake.sent_back) == 1 and "hypothesis" not in fake.accept_calls
+    assert record.failure is not None and record.failure["code"] == "NEXT_STAGE_INPUT_MISSING"
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert [s["stage_run_id"] for s in saved["handoff_missing"]] == [
+        "sr-hypothesis",
+        "sr-hypothesis-2",
     ]
 
 
@@ -422,6 +487,15 @@ def test_e2e_driver_ends_with_a_clear_failure_when_the_time_limit_passes(
     )  # fmt: skip
     assert record.failure is not None and record.failure["code"] == "E2E_TIMEOUT"
     assert record.failure["stage"] == "dataset"
+    # the run is abandoned, so its open stage stops holding a place of the engine
+    assert ("POST", "/projects/p1/runs/r1/abandon") in fake.calls
+
+
+def test_e2e_driver_does_not_abandon_a_run_that_finishes_in_time(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    record, _ = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert not [c for c in fake.calls if c[1].endswith("/abandon")]
 
 
 def _frozen(fake: FakePlatform):
@@ -525,13 +599,43 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
     assert e2e.decide(timing)[0]["option_id"] == "other"  # other sealed questions keep the default
 
 
+def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> None:
+    def question(hid: str) -> dict[str, Any]:
+        return {
+            "kind": "question",
+            "options": [
+                {"option_id": "unknown", "label": "I do not know yet"},
+                {"option_id": "direction_only", "label": "Only the direction matters"},
+                {"option_id": "other", "label": "None of these: type the answer"},
+            ],
+            "default_option_id": "other",
+            "prompt": f"Decision: For {hid}: what is the smallest change in y worth acting on?",
+        }
+
+    body, rule = e2e.decide(question("H1"), margins={"H1": "0.5"})
+    assert body == {"action": "answer", "option_id": "other", "text": "0.5"}
+    assert "not a student" in rule
+    # a hypothesis the script was given no value for keeps the question's default
+    assert "text" not in e2e.decide(question("H2"), margins={"H1": "0.5"})[0]
+    # a column the question names is a key too: the id of a hypothesis changes from run to run
+    assert e2e.decide(question("H7"), margins={"y": "2"})[0]["text"] == "2"
+    assert "text" not in e2e.decide(question("H7"), margins={"income": "2"})[0]
+
+
 def _pinned(words: str) -> dict[str, Any]:
     return {
         "kind": "question",
-        "prompt": f"{words}.\nWhy: it matters.",
+        "prompt": f"Decision: {words}.\nWhy: it matters.",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
         "default_option_id": "approve",
     }
+
+
+LOCK_APPROVAL = {
+    "action": "answer",
+    "option_id": "approve",
+    "text": e2e.SCRIPTED_LOCK_TEACH_BACK,
+}
 
 
 def test_e2e_the_dissenting_researcher_says_no_once_to_the_lock_and_once_to_the_selection() -> None:
@@ -540,20 +644,20 @@ def test_e2e_the_dissenting_researcher_says_no_once_to_the_lock_and_once_to_the_
     body, rule = e2e.decide(lock, still)
     assert body["option_id"] == "other" and "adjustment set" in body["text"]
     assert rule.startswith("dissent lock") and still == {"select"}
-    # asked again, the lock is approved
-    assert e2e.decide(lock, still)[0] == {"action": "answer", "option_id": "approve"}
+    # asked again, the lock is approved, with the teach-back the script types
+    assert e2e.decide(lock, still)[0] == LOCK_APPROVAL
     body, rule = e2e.decide(select, still)
     assert body["option_id"] == "other" and "fewer hypotheses" in body["text"]
     assert still == set()
     assert e2e.decide(select, still)[0]["option_id"] == "approve"
 
 
-def test_e2e_without_dissent_every_pinned_question_is_approved_as_before() -> None:
-    for kind in ("lock", "select"):
-        assert e2e.decide(_pinned(e2e.DISSENT[kind][0]))[0] == {
-            "action": "answer",
-            "option_id": "approve",
-        }
+def test_e2e_without_dissent_every_pinned_question_is_approved() -> None:
+    approval = {"action": "answer", "option_id": "approve"}
+    assert e2e.decide(_pinned(e2e.DISSENT["select"][0]))[0] == approval
+    # the lock needs the researcher's sentence, so its approval carries the scripted teach-back
+    body, rule = e2e.decide(_pinned(e2e.DISSENT["lock"][0]))
+    assert body == LOCK_APPROVAL and "written by the script" in rule
 
 
 def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
@@ -702,3 +806,19 @@ def test_e2e_waits_for_the_pi_before_it_accepts_a_stage_and_the_wait_has_a_limit
     first = next(i for i, c in enumerate(fake.calls) if c[0] == "POST" and "/accept" in c[1])
     polls = sum(1 for c in fake.calls[:first] if c[1].endswith("/pi"))
     assert (polls > 40) is waits
+
+
+def test_a_run_in_an_existing_project_creates_no_project_and_uploads_into_it(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "a.csv"
+    csv_path.write_text("a,b\n1,2\n", encoding="utf-8")
+    fake = FakePlatform()
+    e2e.start(signed_in(fake), e2e.Record(), env(), csv_path, e2e.Config(), "tag", None, "p1")
+    assert ("POST", "/projects") not in fake.calls
+    assert ("POST", "/projects/p1/datasets") in fake.calls
+    assert e2e.parse_args(["--file", "a.csv", "--out", "o", "--project", "p1"]).project == "p1"
+    # positive control: without it a new project is made
+    other = FakePlatform()
+    e2e.start(signed_in(other), e2e.Record(), env(), csv_path, e2e.Config(), "tag")
+    assert ("POST", "/projects") in other.calls

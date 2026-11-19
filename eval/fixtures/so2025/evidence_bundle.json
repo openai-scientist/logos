@@ -442,8 +442,8 @@
   "id": "evidence-bundle",
   "next_step": "write_paper",
   "pinned": {
-    "analysis-lock": "e95337354d233ed12af648e3b10ac2f8d083ac9028c7b1e6b13a859bb7670237",
-    "analysis-plan": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694",
+    "analysis-lock": "9298b5f444c17f310de5c95cbc47dfc27ab84055dbad1018707049405af31798",
+    "analysis-plan": "9252e13ddb5175cd3b6742bd2408431d223a9425281fe62bf9139f7088080dff",
     "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12"
   },
   "replication_package": {
@@ -473,7 +473,7 @@
       "golden_outputs_hash": "fc2b7230c7ec2aec90182c50ad62a48717ea7e2f4ebb9e80b2d377d35e004125",
       "id": "analysis-lock",
       "program_hash": "b940f5d39cb96daa54c5ab2c667e1063634b41c4a118c096b060ecafaa4adb4e",
-      "spec_hash": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694",
+      "spec_hash": "9252e13ddb5175cd3b6742bd2408431d223a9425281fe62bf9139f7088080dff",
       "split_digest": "8810cbbed0378d209fa286497dcd9ae364011e70855b88b39af65769c508873c"
     },
     "programs": [

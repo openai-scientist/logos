@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from logos_engine.harness import Actor, CheckResult, ContractItem, ContractOutcome, Workspace
@@ -29,6 +30,7 @@ from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.forecast import forecasts_problems
+from logos_experiment_design.tools.own_question import OWN_QUESTIONS
 from logos_experiment_design.tools.premortem import premortem_pending
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
@@ -37,6 +39,9 @@ from logos_experiment_design.tools.robustness import entry_problems
 from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
+from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.build import program_problems as workbench_program_problems
+from logos_experiment_design.workbench.task import lock_task
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
@@ -241,7 +246,9 @@ def null_count(entry: dict[str, Any]) -> int:
     """The replicates the false-positive rate of a diagnosis entry was counted over."""
     if entry["direction"] == "≈ 0":
         return int(entry["planted"]["reps"])
-    return int(entry["null"]["permutations"])
+    null = entry["null"]
+    # an entry stored before the rate came from the null replicates counted permutations
+    return int(null["replicates"] if "replicates" in null else null.get("permutations", 0))
 
 
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
@@ -309,30 +316,31 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
         )
     null = entry["null"]
     equivalence = rule["direction"] == "≈ 0"
-    # the permutation false-positive rate is about alpha, so its window moves with the level; the
-    # share of 95 % intervals inside the band with the effect at the SESOI is about 0.025 whatever
-    # the level. Neither window is narrower than three Monte Carlo standard errors of the rate on
-    # either side, or a correct test would fail by chance alone
+    # the false-positive rate on the simulated tables with no effect is about alpha, so its window
+    # moves with the level; the share of 95 % intervals inside the band with the effect at the
+    # SESOI is about 0.025 whatever the level. Neither window is narrower than three Monte Carlo
+    # standard errors of the rate on either side, or a correct test would fail by chance alone
     level = EQUIVALENCE_RATE if equivalence else entry["alpha"]
     scale = 1.0 if equivalence else level / limits.alpha
-    spread = 3 * math.sqrt(level * (1 - level) / max(1, null_count(entry)))
+    counted = null_count(entry)
+    spread = 3 * math.sqrt(level * (1 - level) / max(1, counted))
     fpr_low = max(0.0, min(limits.fpr_low * scale, level - spread))
     fpr_high = max(limits.fpr_high * scale, level + spread)
-    if equivalence:  # no permutations run: the rate is the share of intervals inside the band
+    if equivalence:  # the rate is the share of intervals inside the band at the SESOI
         if null["false_positive_rate"] > fpr_high:
             found.append(
                 f"{hid}: the share of intervals inside the SESOI band when the effect is at the "
                 f"SESOI is {null['false_positive_rate']:.3f}, above {fpr_high:.4g}"
             )
-    elif null["permutations"] < limits.min_permutations:
+    elif counted < 1:
         found.append(
-            f"{hid}: {null['permutations']} permutations ran, {limits.min_permutations} are "
-            f"needed{cap}"
+            f"{hid}: the program computed on no simulated table with no effect, so its "
+            f"false-positive rate is not measured{cap}"
         )
     elif not fpr_low <= null["false_positive_rate"] <= fpr_high:
         found.append(
-            f"{hid}: the permutation false-positive rate {null['false_positive_rate']:.3f} is "
-            f"outside [{fpr_low:.4g}, {fpr_high:.4g}]"
+            f"{hid}: the false-positive rate {null['false_positive_rate']:.3f} over {counted} "
+            f"simulated tables with no effect is outside [{fpr_low:.4g}, {fpr_high:.4g}]"
         )
     planted = entry["planted"]
     if planted["reps"] < 1 or entry["power"]["reps"] < limits.power_reps:
@@ -456,10 +464,49 @@ def check_forecasts(ws: Workspace) -> CheckResult:
 # -- the lock -----------------------------------------------------------------------------------
 
 
+#: The items whose checks a workbench run keeps; every other item passes as not applicable and its
+#: part of the plan is a named gap.
+WORKBENCH_ITEMS = ("estimands", "protocols", "adjustment", "programs")
+
+
+def workbench_problems(ws: Workspace) -> dict[str, list[str]]:
+    """What is wrong with the design code built, by item: each hypothesis has an estimand, a
+    protocol (a causal claim a diagram), a program the registry accepts for the columns, and a
+    golden output on the twin. These checks block the lock; the parts the workbench does not make
+    do not."""
+    found: dict[str, list[str]] = {key: [] for key in WORKBENCH_ITEMS}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        estimand = mapping(ws, "estimands").get(hid)
+        found["estimands"] += estimand_problems(ws, hid, estimand)
+        found["protocols"] += protocol_problems(ws, hid, mapping(ws, "protocols").get(hid))
+        if h["claim_type"] == "causal":
+            found["adjustment"] += dag_issues(ws, hid, mapping(ws, "dags").get(hid))
+        program = mapping(ws, "programs").get(hid)
+        if program is None:
+            found["programs"].append(f"{hid}: it has no program")
+            continue
+        invalid, _ = workbench_program_problems(ws, hid, program)
+        found["programs"] += invalid
+        diagnosis = current_diagnosis(ws, hid)
+        if diagnosis is None or not (diagnosis.get("golden") or {}).get("sha256"):
+            found["programs"].append(f"{hid}: the program has no golden output on the twin")
+    return found
+
+
 def build_problems(ws: Workspace) -> list[str]:
     """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal
-    and the lock tiers."""
+    and the lock tiers. A workbench run checks only that the renders are the same twice."""
     plan = assemble(ws)
+    if workbench.on(ws):
+        return [
+            f"the {name} does not render the same twice"
+            for name, render in (
+                ("statistical analysis plan", render_sap),
+                ("preregistration", render_preregistration),
+            )
+            if render_hash(render(plan)) != render_hash(render(plan))
+        ]
     # Code builds one flow diagram and one main slot per hypothesis, and no tool adds a slot, so the
     # floor asks for no more main slots than code can build for this plan.
     min_main_figures = min(limits_of(ws).min_main_figures, 1 + len(plan.hypotheses))
@@ -479,6 +526,30 @@ def render_hashes(ws: Workspace) -> dict[str, str]:
     }
 
 
+READY = "the plan is ready; lock_plan locks it with the researcher's approval"
+LOCK_ACTION = "experiment_design.lock_plan"
+
+
+def lock_give_up_refusal(ws: Workspace) -> str:
+    """Why the agent may not give the lock up: the plan is ready and the researcher has not been
+    asked to lock it in this stage. A gap that stays open is a limit the plan states, and the
+    researcher decides on it at the lock; it is no reason to end without asking them. Empty once
+    the researcher was asked: lock_plan was called, or they answered a question the agent put in
+    its own words (they may have said the design should not be locked), or while the plan is not
+    ready."""
+    if check_lock(ws).reason != READY:
+        return ""
+    if any(entry.action == LOCK_ACTION for entry in ws.decision_entries()):
+        return ""
+    if any(e.get("status") == "answered" for e in ws.get(OWN_QUESTIONS) or []):
+        return ""
+    return (
+        "the plan can be locked as it stands: call lock_plan, which asks the researcher. A gap "
+        "that stays open does not stop the lock; the plan and the result state it as a limit, "
+        "and the researcher decides whether that is acceptable"
+    )
+
+
 def check_lock(ws: Workspace) -> CheckResult:
     stored = ws.get("lock")
     if stored is None:
@@ -486,17 +557,17 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
-        if pending := (
-            comparison_pending(ws)
-            or timing_pending(ws)
-            or prior_pending(ws)
-            or premortem_pending(ws)
-            or tiers_pending(ws)
+        if not workbench.on(ws) and (
+            pending := (
+                comparison_pending(ws)
+                or timing_pending(ws)
+                or prior_pending(ws)
+                or premortem_pending(ws)
+                or tiers_pending(ws)
+            )
         ):
             return CheckResult(False, pending)
-        return CheckResult(
-            False, "the plan is ready; lock_plan locks it with the researcher's approval"
-        )
+        return CheckResult(False, READY)
     plan = assemble(ws)
     expected = lock_for(ws, plan, stored["locked_by"], stored["locked_at"])
     for field in (
@@ -579,14 +650,51 @@ CONTRACT = [
             "design_diagnosis",
             "forecasts",
         ),
+        give_up_refusal=lock_give_up_refusal,
+        task=lock_task,
     ),
 ]
+
+
+#: The share of the stage budget and the turns of one task of the lock.
+LOCK_BUDGET_SHARE = 0.6
+LOCK_TURNS = 40
+
+
+def workbench_contract(items: list[ContractItem]) -> list[ContractItem]:
+    """The contract of a workbench run: the items of ``WORKBENCH_ITEMS`` read the checks of the
+    design code built, the others pass as not applicable, and the lock keeps its own check. In any
+    other run each item checks as it did."""
+
+    def wrapped(item: ContractItem) -> ContractItem:
+        if item.key == "lock":
+            # In a workbench run the task of the lock is the whole design: reading it, the
+            # researcher's questions, the rehearsal, the power and the lock, about twenty calls
+            # that each send the conversation again. It gets the budget of that work.
+            return replace(item, budget_share=LOCK_BUDGET_SHARE, turns=LOCK_TURNS)
+
+        def check(ws: Workspace) -> CheckResult:
+            if not workbench.on(ws):
+                return item.check(ws)
+            if item.key in WORKBENCH_ITEMS:
+                return _red(workbench_problems(ws)[item.key])
+            return CheckResult(True, "the workbench does not make this part", not_applicable=True)
+
+        return replace(item, check=check)
+
+    return [wrapped(i) for i in items]
 
 
 def unmet(ws: Workspace) -> list[str]:
     """The reasons of every item but the lock that is not met. An external validation that no tool
     of this stage can set (the dataset stage left the harmonisation empty) is secondary to the
     plan: it stays a gap and does not hold the lock."""
+    if workbench.on(ws):
+        return [
+            f"{key}: {first}"
+            for key, found in workbench_problems(ws).items()
+            for first in found[:1]
+        ]
     reasons = []
     for item in CONTRACT:
         if item.key == "lock" or (item.key == "external_validation" and unharmonised(ws)):

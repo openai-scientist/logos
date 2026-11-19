@@ -1,0 +1,408 @@
+"""change_family: change the family of one hypothesis in a workbench run, before the lock."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
+    EXPOSURE_FORM,
+    FAMILY,
+    RoleParts,
+    parts_words,
+)
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness.tool_rules import accepted, describe, observation, violations
+from pydantic import BaseModel, Field
+
+from logos_experiment_design import ledger, timing
+from logos_experiment_design.tools import implication
+from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.dag import barred_reason, order_is_open
+from logos_experiment_design.tools.estimands import PER_UNIT
+from logos_experiment_design.tools.workbench_rules import (
+    ADJUSTMENT_RULES,
+    COMPARISON_RULES,
+    FAMILY_RULES,
+    PER_STEP,
+    TRY_RULES,
+    call_of,
+)
+from logos_experiment_design.workbench import build, outlook, state
+from logos_experiment_design.workspace import hypothesis_of, mapping
+
+CHANGE_FAMILY = ActionType(
+    name="experiment_design.change_family", group=ActionGroup.object_drafting
+)
+TRY_ADJUSTMENT = ActionType(name="experiment_design.try_adjustment", group=ActionGroup.read_compute)
+SET_COMPARISON = ActionType(
+    name="experiment_design.set_comparison", group=ActionGroup.object_drafting
+)
+SET_ADJUSTMENT = ActionType(
+    name="experiment_design.set_adjustment", group=ActionGroup.object_drafting
+)
+
+
+class FamilyArgs(BaseModel):
+    hypothesis_id: str
+    family: str = Field(
+        description="A family of the menu of this hypothesis (the object 'family_menu' lists each "
+        "with its effect measure and its second path)."
+    )
+
+
+def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if found := violations(FAMILY_RULES, call_of(ws, args)):
+        return observation(found)
+    hid = args.hypothesis_id
+    menu = (ws.get(state.MENU) or {}).get(hid) or []
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    # the columns the researcher placed before the exposure stay in the adjustment
+    kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
+    held = dict(ws.get(state.KEY) or {})
+    who = ledger.decider(ws, FAMILY, hid)
+    ws.put(
+        state.KEY,
+        {
+            **held,
+            "families": {**held.get("families", {}), hid: args.family},
+            "chosen_by": {**held.get("chosen_by", {}), hid: who},
+        },
+        Actor.code,
+    )
+    ledger.settle_objection(ws, FAMILY, hid)
+    build.clear(ws, hid)
+    build.build_hypothesis(ctx, ws, hypothesis, args.family, kept)
+    answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid)
+    chosen = next(o for o in menu if o["family"] == args.family)
+    return accepted(
+        hypothesis_id=hid,
+        family=args.family,
+        second_path=chosen["second_path"],
+        first_answer=answer,
+        gaps=_gaps(ws, hid),
+    )
+
+
+def _gaps(ws: Any, hid: str) -> list[str]:
+    return [
+        g["text"]
+        for g in state.gaps_of(ws)
+        if g["field"] == hid or g["field"].startswith(f"{hid}.")
+    ]
+
+
+ORDER_PARTS_HELP = (
+    "For each column in covariates whose order with the exposure nobody confirmed (the researcher "
+    "answered unknown, or was not asked): the column name and its role in parts, each with one "
+    "sentence from how the column is made or when it is recorded, and the ref it is known from or "
+    "none when you assume it: can the exposure change it, can the outcome change it, can it "
+    "change the exposure, can it change the outcome, and when is it fixed relative to the "
+    "exposure. Code derives the role; cannot_tell is a valid answer. A column the researcher said "
+    "the exposure could have changed is refused whatever the parts say."
+)
+
+
+def order_reasons(given: dict[str, RoleParts]) -> dict[str, str]:
+    """The parts of each column in words: the agent's reason for its order."""
+    return {column: parts_words(parts) for column, parts in given.items()}
+
+
+class TryArgs(BaseModel):
+    hypothesis_id: str
+    covariates: list[str] = Field(
+        description="The columns the tried design adjusts for, and no other: any columns of the "
+        "table that are not a key, not a near copy of the outcome and placed before the exposure. "
+        "An empty list tries the design with no adjustment."
+    )
+    order_parts: dict[str, RoleParts] = Field(
+        default_factory=dict,
+        description=ORDER_PARTS_HELP,
+    )
+
+
+class SetArgs(BaseModel):
+    hypothesis_id: str
+    covariates: list[str] = Field(
+        description="The columns the plan adjusts for, and no other. An empty list adjusts for "
+        "nothing."
+    )
+    reason: str = Field(
+        min_length=20,
+        description="Why this set, in one plain sentence the researcher reads in the plan: for "
+        "example which column made the model fail to compute, or why a column is a step on the "
+        "way and not a common cause. Never a reason about the size of the estimate.",
+    )
+    order_parts: dict[str, RoleParts] = Field(
+        default_factory=dict,
+        description=ORDER_PARTS_HELP,
+    )
+
+
+def placed_before_left_out(ws: Any, hid: str, columns: list[str]) -> list[str]:
+    """The columns the researcher placed before the exposure of ``hid`` in the timing question
+    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set."""
+    words = ((ws.get(timing.KEY) or {}).get("words") or {}).get(hid) or {}
+    return sorted(c for c, word in words.items() if word == timing.BEFORE and c not in columns)
+
+
+def _against_timing(left: list[str]) -> str:
+    return (
+        f"Checked by code against the timing answers: the researcher placed {', '.join(left)} "
+        "before the exposure, and this set leaves "
+        f"{'it' if len(left) == 1 else 'them'} out."
+    )
+
+
+def describe_adjustment(args: SetArgs) -> str:
+    """The call as the researcher approves it: the set, the agent's reason, and what code checked
+    of it against the researcher's own timing answers."""
+    columns = list(dict.fromkeys(args.covariates))
+    said = (
+        f"{args.hypothesis_id}: adjust for {', '.join(columns) or 'no column'}. "
+        f"The agent's reason: {args.reason.strip()}"
+    )
+    ws = current_workspace()
+    given = order_reasons(args.order_parts)
+    for column, why in _open_reasons(ws, args.hypothesis_id, columns, given).items():
+        said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
+    left = placed_before_left_out(ws, args.hypothesis_id, columns)
+    return f"{said} {_against_timing(left)}" if left else said
+
+
+def _open_reasons(ws: Any, hid: str, columns: list[str], given: dict[str, str]) -> dict[str, str]:
+    """The reasons for the columns of ``columns`` whose order nobody confirmed."""
+    return {c: given[c].strip() for c in columns if c in given and order_is_open(ws, hid, c)}
+
+
+def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
+    if found := violations(ADJUSTMENT_RULES, call_of(ws, args)):
+        return observation(found)
+    family = mapping(ws, "programs")[hid]["family"]
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))
+    if sources := [
+        f"{column}: {why}"
+        for column in stated
+        for why in ledger.source_problems(ws, hypothesis, column, args.order_parts[column])
+    ]:
+        return refuse("; ".join(sources))
+    # the order the parts place before the exposure; a column they place elsewhere, or cannot
+    # place, gets no order of the agent's
+    orders = {c: r for c, r in stated.items() if args.order_parts[c].fixed.answer == "before"}
+    if why := ledger.order_refusal(ws, orders):
+        return refuse(
+            f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "
+            "column out, or let the researcher place it"
+        )
+    for column in stated:
+        # the role the parts give, for each pair of the hypothesis, and the order they place
+        ledger.agent_role(ws, hypothesis, column, args.order_parts[column])
+    for column, reason in orders.items():
+        # the order the set rests on is a premise of the plan, with the agent's reason
+        ledger.agent_order(ws, column, reason)
+    # what each stated role implies, tested on the exploration rows; a role they do not fit is
+    # contested
+    implication.check(ctx, ws, hypothesis, list(stated))
+    who = ledger.decider(ws, ADJUSTMENT_SET, hid)
+    choices = dict(ws.get(state.ADJUSTMENT) or {})
+    ws.put(
+        state.ADJUSTMENT,
+        {**choices, hid: {"covariates": columns, "reason": args.reason.strip(), **who}},
+        Actor.code,
+    )
+    ledger.settle_objection(ws, ADJUSTMENT_SET, hid)
+    build.clear(ws, hid)
+    build.build_hypothesis(ctx, ws, hypothesis, family)
+    program = mapping(ws, "programs").get(hid) or {}
+    left = placed_before_left_out(ws, hid, columns)
+    outcome = (hypothesis.get("outcome") or [""])[0]
+    kept_out = {
+        c: why
+        for c in columns
+        if c not in (program.get("covariates") or [])
+        and (why := barred_reason(ws, hid, c, outcome)) is not None
+    }
+    return accepted(
+        hypothesis_id=hid,
+        covariates=program.get("covariates"),
+        **({"not_in_main_program": kept_out} if kept_out else {}),
+        first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        gaps=_gaps(ws, hid),
+        note="the plan now adjusts for exactly these columns; a rival whose column is left "
+        "out stays open and the claim says so",
+        **({"against_timing": _against_timing(left)} if left else {}),
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
+    )
+
+
+class ComparisonArgs(BaseModel):
+    hypothesis_id: str
+    form: Literal["two_levels", "per_step"] = Field(
+        "two_levels",
+        description="two_levels: compare two groups of the exposure, on the rows of those two "
+        "groups. per_step: for an ordered exposure whose levels are numbers (a 1-5 scale), one "
+        "step of the scale over every level and every row (a trend); it names no group.",
+    )
+    compared: str = Field(
+        "",
+        description="With two_levels: the group of the exposure the hypothesis is about, as the "
+        "data names it.",
+    )
+    reference: str = Field(
+        "", description="With two_levels: the group it is compared with, as the data names it."
+    )
+    reason: str = Field(
+        min_length=10,
+        description="Why this form and order, read from the hypothesis: for example 'the "
+        "hypothesis is about having home support, so Yes is compared with No', or 'the question "
+        "asks whether more of it goes with more of the outcome, so one step over every level'.",
+    )
+
+
+def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if found := violations(COMPARISON_RULES, call_of(ws, args)):
+        return observation(found)
+    per_step = args.form == PER_STEP
+    contrast = PER_UNIT if per_step else [args.reference, args.compared]
+    choices = dict(ws.get(state.COMPARISON) or {})
+    who = ledger.decider(ws, EXPOSURE_FORM, hid)
+    ws.put(
+        state.COMPARISON,
+        {**choices, hid: {"contrast": contrast, "reason": args.reason.strip(), **who}},
+        Actor.code,
+    )
+    ledger.settle_objection(ws, EXPOSURE_FORM, hid)
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    build.rebuild(ctx, ws, hypothesis)
+    rebuilt = mapping(ws, "programs").get(hid) or {}
+    return accepted(
+        hypothesis_id=hid,
+        compares="one step over every level"
+        if per_step
+        else f"{args.compared} with {args.reference}",
+        reference_level=rebuilt.get("reference_level"),
+        first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        note="a positive estimate now means the outcome is higher per step of the scale"
+        if per_step
+        else "a positive estimate now means the compared group is higher; a reply of the "
+        "researcher to ask_comparison overrides this order",
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
+    )
+
+
+def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if broken := violations(TRY_RULES, call_of(ws, args)):
+        return observation(broken)
+    found = build.try_adjustment(ctx, ws, hid, list(dict.fromkeys(args.covariates)), "agent")
+    if "error" in found:  # the design did not compute: no rule was broken
+        return refuse(found["error"])
+    return accepted(
+        hypothesis_id=hid,
+        tried=found,
+        plan={
+            "covariates": (mapping(ws, "programs").get(hid) or {}).get("covariates"),
+            "first_answer": (ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        },
+        note="exploration rows only; the plan is unchanged and the entry travels with it",
+        **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
+    )
+
+
+def family_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "set_comparison",
+                describe(
+                    "Say, in a workbench run and before the lock, which group of a categorical "
+                    "exposure the hypothesis is about and which group it is compared with. Read "
+                    "it from the hypothesis's words, not from the data. Code builds the design "
+                    "again, so the predicted sign is tested in the order the hypothesis means. "
+                    "For an ordered exposure whose levels are numbers, it also sets the form: "
+                    "per_step (one step of the scale over every level and every row, the code "
+                    "default) or two_levels (only the rows of the two groups, so the result says "
+                    "one group against the other and the other rows leave the test). A reply of "
+                    "the researcher to ask_comparison comes first.",
+                    COMPARISON_RULES,
+                ),
+                ComparisonArgs,
+                _compare,
+                memo=False,
+                mutates=True,
+            ),
+            SET_COMPARISON.name,
+        ),
+        HarnessTool(
+            Tool(
+                "set_adjustment",
+                describe(
+                    "Set, in a workbench run and before the lock, the columns the plan of one "
+                    "hypothesis adjusts for, with your reason. The adjustment is a judgment about "
+                    "what causes both the exposure and the outcome, and it is yours: code's first "
+                    "set holds only the columns someone placed in time, which can be none. Use "
+                    "it to put a common cause in, to take out a column that is on the path or a "
+                    "result of both, or when the design does not compute (the gap names the "
+                    "columns that, left out, let it compute). Code rebuilds the design and the "
+                    "first answer and writes your reason in the plan. A rival whose column you "
+                    "leave out stays open in the claim. Choose by what the columns are, never "
+                    "by the size of an estimate.",
+                    ADJUSTMENT_RULES,
+                ),
+                SetArgs,
+                _set,
+                memo=False,
+                mutates=True,
+            ),
+            SET_ADJUSTMENT.name,
+            describe=describe_adjustment,
+        ),
+        HarnessTool(
+            Tool(
+                "try_adjustment",
+                describe(
+                    "Try, in a workbench run and before the lock, the design of one hypothesis "
+                    "with another set of adjustment columns, on the exploration rows only. Code "
+                    "returns the estimate and its interval beside the first answer of the plan, "
+                    "with no p-value. The plan does not change; every design you try is listed "
+                    "in the plan, so the researcher sees what was looked at before the lock.",
+                    TRY_RULES,
+                ),
+                TryArgs,
+                _try,
+                memo=False,
+                mutates=True,
+            ),
+            TRY_ADJUSTMENT.name,
+        ),
+        HarnessTool(
+            Tool(
+                "change_family",
+                describe(
+                    "Change the family of one hypothesis to another family of its menu, in a "
+                    "workbench run, before the lock. Code rebuilds the estimand, protocol, "
+                    "diagram, program and the first answer on the exploration rows for that "
+                    "hypothesis and returns them with the state of the second path.",
+                    FAMILY_RULES,
+                ),
+                FamilyArgs,
+                _change,
+                memo=False,
+                mutates=True,
+            ),
+            CHANGE_FAMILY.name,
+        ),
+    ]

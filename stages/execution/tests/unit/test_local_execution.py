@@ -99,6 +99,10 @@ def test_a_local_main_program_is_computed_by_a_program_job(made):
         kind="main",
     )
     cloud.pop("seconds")
+    assert got.pop("second_path") == {
+        "status": "unproven",
+        "reason": GAP + "independent recomputation",
+    }
     assert got == {**cloud, **release(cloud)}
 
 

@@ -22,6 +22,20 @@ if TYPE_CHECKING:
 current_unit: ContextVar[str | None] = ContextVar("harness_unit", default=None)
 
 
+def _as_reloaded(value: Any) -> Any:
+    """``value`` as a later step reads it back from its saved file: the keys of every mapping in
+    the store's order, a tuple as a list, and no part shared with the caller's object. A plan
+    hashed in the step that put an object and in the step that reloads it is then the same plan;
+    without this, a list built in the order of a mapping's keys changed between the two. A value
+    that is not JSON (a test's object) is kept as it is."""
+    if not isinstance(value, dict | list | tuple):
+        return value
+    try:
+        return json.loads(json.dumps(value, sort_keys=True))
+    except (TypeError, ValueError):
+        return value
+
+
 class Actor(StrEnum):
     user = "user"
     agent = "agent"
@@ -82,6 +96,7 @@ class Workspace:
     def put(self, name: str, value: Any, actor: Actor) -> int:
         with self._lock:
             versions = self._versions.setdefault(name, [])
+            value = _as_reloaded(value)
             versions.append(value)
             version = len(versions)
             self._put_log.append(name)
@@ -96,6 +111,12 @@ class Workspace:
         for watcher in list(self._watchers):
             watcher(name)
         return version
+
+    def update(self, name: str, change: Callable[[Any | None], Any], actor: Actor) -> int:
+        """Put ``change(current value)`` as the next version, with no other put between the read
+        and the write: two writers that each change one field of an object both keep theirs."""
+        with self._lock:
+            return self.put(name, change(self.get(name)), actor)
 
     def put_mark(self) -> int:
         """A point in the order of puts; ``written_since`` names what was put after it."""
@@ -176,6 +197,12 @@ class ContractItem:
     #: action still holds. It is made at most three times per item, and not again while the
     #: item is red for the same reason.
     by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: The one tool call code makes for this red item when the stage ends on its time limit, so
+    #: a question that only the researcher can answer is still put once, on the evidence held. It
+    #: is made through the action pipeline like ``by_code``, once, before the item is left as a
+    #: gap; a call that is queued for an away researcher leaves the item waiting, not a gap.
+    #: ``None`` when the item asks nothing at the limit.
+    at_time_limit: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
     #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
     #: recipe"). Empty: the key with spaces for underscores.
     label: str = ""
@@ -209,6 +236,15 @@ class ContractItem:
     #: computed the item gets no repair task, and a check that cannot read its new version says
     #: the item is not judged yet, never that it is met.
     needs: tuple[str, ...] = ()
+    #: The opening of the agent's task for this red item, written by the stage from the workspace:
+    #: what the task is and how it ends, in place of the repair words every item gets. Empty or
+    #: ``None``: the task asks for a repair of the item, as for every other item.
+    task: Callable[[Workspace], str] | None = None
+    #: The share of the stage budget the tasks of this item may spend, in place of the setting
+    #: ``item_budget_share``, for an item that is the main work of its stage. ``None``: the setting.
+    budget_share: float | None = None
+    #: The most turns of one task of this item. ``None``: the stage's ``repair_turns``.
+    turns: int | None = None
 
     @property
     def plain_label(self) -> str:

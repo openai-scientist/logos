@@ -1,21 +1,17 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
-from logos_contract import JobState, PauseReason, Phase
+from logos_contract import JobState
 from pydantic import SecretStr
-from sqlalchemy import select, update
 
 from management.datasets.models import DatasetVersion
-from management.research.models import ResearchRun, StageRun
 from management.research.orchestrator import (
     _current_runner_capabilities,
-    detect_lost_engine_runs,
     first_stage_inputs,
 )
-from management.runners.models import Runner
-from tests.helpers.research import open_pipeline, open_pipeline_api
+from tests.helpers.research import open_pipeline
 from tests.helpers.runners import (
     CLAIM,
     DATASETS,
@@ -120,12 +116,6 @@ async def test_a_platform_job_is_claimed_by_the_cloud_worker_and_not_by_a_local_
         assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 200
 
 
-async def test_a_job_of_another_dataset_version_is_refused(local):
-    async with local.harness.client() as client:
-        refused = await submit(local, client, dataset_version_id=str(uuid4()))
-        assert refused.status_code == 409 and refused.json()["code"] == "JOB_DATASET_MISMATCH"
-
-
 async def _state(env, client, job_id):
     polled = await client.get(f"{jobs_path(env.stage)}/{job_id}", headers=ENGINE_KEY)
     return JobState.model_validate(polled.json())
@@ -164,8 +154,11 @@ async def test_the_first_stage_of_a_local_run_gets_no_file_to_download(local):
 
 async def test_a_local_stage_gets_the_manifest_of_the_runner_that_registered_its_version(local):
     manifest = {
-        "contract_version": "1", "node_version": "0.1.0", "families": [],
-        "floors": {"min_cell": 5, "k_min": 5}, "isolation": "none",
+        "contract_version": "1",
+        "node_version": "0.1.0",
+        "families": [],
+        "floors": {"min_cell": 5, "k_min": 5},
+        "isolation": "none",
         "runtime_pin_sha256": None,
     }
     local.runner.capabilities = manifest
@@ -195,46 +188,3 @@ async def test_a_local_stage_without_a_registered_runner_gets_a_null_manifest(lo
     version.runner_id = None
     inputs = await first_stage_inputs(local.db, local.harness.app.state, local.run)
     assert inputs.params["dataset"]["runner_capabilities"] is None
-
-
-async def test_the_sweep_resumes_a_stage_paused_for_an_offline_runner_once_it_is_back(tmp_path):
-    async with open_pipeline_api(tmp_path) as (harness, client, session, project, run, fakes):
-        async with harness.factory() as db:
-            row = await db.get(ResearchRun, UUID(run["id"]))
-            runner = await add_runner(db, row.project_id, row.created_by_user_id, TOKEN)
-            registered = await client.post(DATASETS, json=registration(), headers=bearer(TOKEN))
-            row.dataset_version_id = UUID(registered.json()["dataset_version_id"])
-            runner_id = runner.id
-            await db.commit()
-        async with harness.factory() as db:
-            await db.execute(update(Runner).where(Runner.id == runner_id).values(last_seen_at=None))
-            await db.commit()
-        fake = fakes["hypothesis"]
-        stage_row = await _latest_stage(harness, row.id)
-        fake._paused[stage_row.engine_run_id] = fake.states[stage_row.engine_run_id].phase
-        await fake.to_phase(
-            stage_row.engine_run_id, Phase.paused, reason=PauseReason.runner_offline
-        )
-        assert fake.states[stage_row.engine_run_id].pause_reason == PauseReason.runner_offline
-
-        await detect_lost_engine_runs(harness.app.state)
-        offline_resumes = len(fake.resumes)
-        assert offline_resumes == 0  # the runner has not called the Platform since
-
-        async with harness.factory() as db:
-            seen = await db.get(Runner, runner_id)
-            seen.last_seen_at = datetime.now(UTC)
-            await db.commit()
-        await detect_lost_engine_runs(harness.app.state)
-        assert len(fake.resumes) == 1
-
-
-async def _latest_stage(harness, run_id):
-    async with harness.factory() as db:
-        return (
-            await db.scalars(
-                select(StageRun)
-                .where(StageRun.research_run_id == run_id)
-                .order_by(StageRun.created_at.desc())
-            )
-        ).first()

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal, get_args
+from dataclasses import dataclass, field
+from typing import Any, Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -46,7 +46,8 @@ class Analysis:
     to the units - 1) and ``unit_column`` names its column; both are None when the analysis names
     no unit or no unit has two rows among the rows used. ``merge_rare_below`` is the rows under
     which a level of a categorical covariate is merged when the fit separates; None when the
-    plan registers no such branch."""
+    plan registers no such branch. ``fits`` keeps the model fits made on this analysis, so its
+    estimate and its diagnostics fit the model once; a changed copy starts with none."""
 
     row: IndexedExperiment
     frame: pd.DataFrame
@@ -56,6 +57,7 @@ class Analysis:
     units: np.ndarray | None = None
     unit_column: str | None = None
     merge_rare_below: int | None = None
+    fits: dict[str, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
 
 Estimator = Callable[[Analysis], Estimate]

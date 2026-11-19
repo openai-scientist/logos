@@ -9,7 +9,7 @@ from typing import Any
 
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design.workspace import limits_of, mapping, put
+from logos_experiment_design.workspace import mapping, put
 
 KEY = "answer_findings"
 FIRST_MARGIN_KEY = "sesoi_first_proposals"
@@ -34,24 +34,14 @@ def note_first_margin(ws: Workspace, hid: str, sesoi: float) -> None:
         put(ws, FIRST_MARGIN_KEY, {**first, hid: sesoi}, Actor.code)
 
 
-def within(ws: Workspace, proposed: float, stated: float) -> bool:
-    """Whether ``stated`` is within ``margin_tolerance`` of ``proposed``, as a share of it."""
-    if stated == proposed:
-        return True
-    if not proposed:
-        return False
-    return abs(stated - proposed) / abs(proposed) <= limits_of(ws).margin_tolerance
-
-
 def judge_margin(ws: Workspace, hid: str, stated: float) -> None:
-    """Compare the margin the researcher accepted with the agent's first proposal. A relative
-    difference above ``margin_tolerance`` is one finding; a close value leaves none."""
+    """Compare the margin the researcher accepted with the agent's first proposal. Any
+    difference is one finding; the researcher's value is the one used."""
     proposed = mapping(ws, FIRST_MARGIN_KEY).get(hid)
     if proposed is None:
         return
-    tolerance = limits_of(ws).margin_tolerance
     found = []
-    if not within(ws, proposed, stated):
+    if stated != proposed:
         found.append(
             {
                 "kind": "margin",
@@ -59,8 +49,7 @@ def judge_margin(ws: Workspace, hid: str, stated: float) -> None:
                 "researcher": stated,
                 "text": (
                     f"The agent proposed a margin of {proposed} and the researcher stated "
-                    f"{stated}, which differs by more than {tolerance:.0%}; the researcher's "
-                    "value is the one used."
+                    f"{stated}; the researcher's value is the one used."
                 ),
             }
         )

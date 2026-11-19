@@ -28,7 +28,16 @@
         "dominance",
         "screening",
         "cross_rules",
-        "lead_scan"
+        "exposure_scan",
+        "lead_scan",
+        "marginals",
+        "balance",
+        "positivity",
+        "sparsity",
+        "missing_by",
+        "reliability",
+        "estimate",
+        "partial_association"
       ],
       "title": "Op",
       "type": "string"

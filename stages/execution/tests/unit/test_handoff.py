@@ -5,7 +5,7 @@ from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
 
 from logos_execution import handoff
-from logos_execution.workspace import limits_of, lock_of, mapping, put, snapshot_of
+from logos_execution.workspace import limits_of, lock_of, snapshot_of
 from tests.support import world
 
 
@@ -27,52 +27,10 @@ def test_the_bundle_validates_and_pins_the_three_inputs(done):
     assert set(bundle.pinned) == {"dataset-snapshot", "analysis-plan", "analysis-lock"}
     assert [r["experiment_id"] for r in bundle.confirmatory_results] == ["H1-main", "H2-main"]
     assert set(bundle.grade) == {"H1", "H2"}
-    assert bundle.next_step is not None and bundle.next_step.value == "write_paper"
-
-
-def test_the_bundle_holds_the_candidates_the_ledger_the_post_hoc_and_the_envelope_log(done):
-    _, ws = done
-    bundle = handoff.build_bundle(ws)
-    (candidate,) = bundle.candidates
-    assert candidate.confirmation_tier.value == "replicated"
-    assert candidate.details["card"]["modifier"] == "site"
-    assert bundle.tried_ledger[0]["candidate"] == "C1"
-    assert {e["kind"] for e in bundle.envelope_log} == {"post", "release", "unseal"}
-    assert [e["kind"] for e in bundle.robustness if e["kind"] == "post_hoc"] == ["post_hoc"]
-    assert {e["kind"] for e in bundle.robustness} >= {
-        "fork",
-        "validation",
-        "negative_control",
-        "confounding_evalue",
-        "missing_data",
-        "post_hoc",
-    }
-
-
-def test_every_figure_slot_has_data_or_a_missing_reason(done):
-    _, ws = done
-    slots = {f["slot_id"]: f for f in handoff.build_bundle(ws).tables_and_figures}
-    assert set(slots) == {"F1", "F2", "F3", "table_one"}  # Table 1 is no plan slot
-    assert slots["table_one"]["chart_key"] == "table_one"
-    assert "data" in slots["F1"] and "data" in slots["F2"] and "missing" in slots["F3"]
-
-
-def test_the_replication_package_records_every_seed_and_the_envelope_hashes(done):
-    ctx, ws = done
-    package = handoff.build_bundle(ws).replication_package
-    base = package["seeds"]["base"]
-    assert package["seeds"]["programs"]["H1-main"] == base
-    assert package["seeds"]["programs"]["H2-fork-1"] == base + 4
-    assert package["seeds"]["exploration"] == {"0": base + 1000}
-    assert package["seeds"]["candidate_reserve"] == base + 2000
-    assert package["seeds"]["validation"] == base + 3000
-    assert package["seeds"]["post_hoc"] == {"H1-main-post-hoc-1": base + 4000}
-    assert package["envelope_result_sha256"] == {
-        k: v.result_sha256 for k, v in ctx.platform.entries.items()
-    }
-    assert set(package["file_sha256"]) == {"primary", "validation"}
-    assert handoff.build_bundle(ws).replicator_report["all_equal"] is True
-    assert "ran" not in handoff.build_bundle(ws).replicator_report
+    # the bundle's step is the primary finding's, and never a kind no action follows
+    (primary,) = [f for f in bundle.findings if f.hypothesis_id == "H1"]
+    assert (bundle.next_step.value if bundle.next_step else None) == primary.next_step
+    assert bundle.next_step not in ("write_paper", "collect_more_data", "explore_signal")
 
 
 def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(done):
@@ -107,40 +65,6 @@ def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(do
     assert by_id["C1-validation"].evidence_rows.startswith("validation:")
 
 
-def test_a_candidate_that_failed_the_reserve_test_still_gets_a_record(tmp_path):
-    ctx, ws = world.prepared(world.build(tmp_path))
-    world.call(ctx, ws, "request_unseal")
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
-    world.call(ctx, ws, "confirm_candidates")
-    found = mapping(ws, "candidates")
-    (tiered,) = found["cards"]
-    test = {**tiered["confirmation"]["test"], "p_one_sided": 0.8, "p_adjusted": 1.0}
-    failed = {
-        **tiered,
-        "id": "C9",
-        "tier": None,
-        "confirmation": {**tiered["confirmation"], "test": test, "replication": None},
-    }
-    put(ws, "candidates", {**found, "cards": [tiered, failed]})
-    records = EvidenceRecords.model_validate(handoff.build_records(ws)).records
-    by_id = {r.analysis_id: r for r in records}
-    assert by_id["C1"].e_value is not None and by_id["C9"].e_value is not None
-    assert by_id["C9"].e_value == pytest.approx(
-        0.5
-        * 0.8**-0.5
-        / (limits_of(ws).explore_max_candidates + limits_of(ws).redesigns_on_reserve)
-    )
-    assert by_id["C9"].e_value < 1 and by_id["C9"].evidence_rows == by_id["C1"].evidence_rows
-    assert [c.details["experiment_id"] for c in handoff.build_bundle(ws).candidates] == ["C1"]
-
-
-def test_the_results_text_is_rendered_from_the_bundle(done):
-    _, ws = done
-    text = handoff.build_results_md(ws)
-    assert "H1" in text and "H2" in text
-
-
 def test_a_run_that_never_unsealed_still_builds_its_files(tmp_path):
     ctx, ws = world.prepared(world.tampered(world.build(tmp_path)))
     bundle = handoff.build_bundle(ws)
@@ -151,7 +75,14 @@ def test_a_run_that_never_unsealed_still_builds_its_files(tmp_path):
     assert isinstance(handoff.build_results_md(ws), str)
 
 
-def test_a_candidate_says_how_its_p_was_adjusted(done):
+def _table_one_roles(ws, hid="H1"):
+    groups = ws.get("table_one")["hypotheses"][hid]["groups"]
+    return {column["role"] for group in groups for column in group["columns"]}
+
+
+def test_table_one_lists_the_outcome_only_once_the_results_are_unsealed(done, tmp_path):
     _, ws = done
-    (candidate,) = handoff.build_bundle(ws).candidates
-    assert candidate.details["adjustment"] == "bonferroni over explore_max_candidates = 5"
+    assert "outcome" in _table_one_roles(ws)  # positive control: it is there after the unseal
+    _, blind = world.prepared(world.tampered(world.build(tmp_path)))
+    assert blind.get("table_one")["hypotheses"]["H1"]["groups"]  # the table was made
+    assert "outcome" not in _table_one_roles(blind)

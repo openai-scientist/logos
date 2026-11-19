@@ -57,6 +57,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code counts the cards by topic and finds the gaps. It can be run again.",
         risk="A map built on few or weak cards can show a gap that is only a gap in your search.",
     ),
+    "hypothesis.write_brief": Checkpoint(
+        decides="Write what the studies say about each pair: the third factors that drive both, "
+        "the expected direction and the cards to cite.",
+        why="The table cannot tell which other columns cause both the exposure and the outcome. "
+        "The studies can, and the design stage reads this as its starting point.",
+        if_approved="Each factor and direction is recorded with the studies it rests on. Code "
+        "adds the size of the effect when a study reports one it can convert.",
+        risk="A factor read wrongly from a study can lead the design to adjust for the wrong "
+        "column. You can overrule each one.",
+    ),
     "hypothesis.dictionary_columns": Checkpoint(
         decides="List the columns of the data dictionary.",
         why="The names, types, time axes and roles of the columns guide which exposures and "
@@ -91,7 +101,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "claim you stated and an outcome you approved always have their own gap.",
         risk="A gap that looks open only because the search was narrow can lead to a study that "
         "repeats known work.",
-        otherwise="Take the top-ranked gap, and the run records that you did not confirm it.",
+        otherwise="Take every gap your question asks about, or the top-ranked gap when it names "
+        "none, and the run records that you did not confirm it.",
     ),
     "hypothesis.record_gaps": Checkpoint(
         decides="Store the gaps you chose and explain each one.",
@@ -116,6 +127,12 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "as a replication. The hypothesis stays.",
         risk="The search can miss a paper, or find one that does not really test the same thing.",
     ),
+    "hypothesis.ask_again": Checkpoint(
+        decides="Ask you again a question this run answered with your answer from an earlier run.",
+        why="Your earlier answer was used so you were not asked twice; you said to change it.",
+        if_approved="Code forgets the earlier answer and asks you, showing what you said before.",
+        risk="A changed claim or choice of gaps can change the hypotheses the agent proposed.",
+    ),
     "hypothesis.select_set": Checkpoint(
         idea=(
             "A claim fixed in advance is a confirmatory test; a claim found while looking at "
@@ -128,5 +145,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "even when it fails a check that the question shows.",
         risk="A choice made because a result looks promising, or one that is too wide, weakens "
         "what the study can claim.",
+        header="Hypotheses",
     ),
 }

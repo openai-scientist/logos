@@ -6,8 +6,14 @@ questions this stage proposes become the problem.
 
 from __future__ import annotations
 
+from typing import Any
+
 from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError
+from logos_engine.harness import Workspace, earlier_answers_of, same_question, where_answered
+
+#: The topic of the researcher's answer that fixes the outcome column of their own question.
+OUTCOME_TOPIC = "outcome"
 
 
 def read_case(ctx: RunContext) -> ResearchCase:
@@ -26,3 +32,26 @@ def objective_of(case: ResearchCase) -> str | None:
     if case.problem is None or case.problem.source != "researcher":
         return None
     return case.problem.text.strip() or None
+
+
+def earlier_outcome(ctx: RunContext, objective: str | None) -> dict[str, Any] | None:
+    """The outcome column the researcher approved for this same question on this same file,
+    earlier in this run or in an earlier run, with where they did; None without one, or when the
+    question is not the same. A run that looks for its own question in the data has none."""
+    if objective is None:
+        return None
+    found = earlier_answers_of(ctx, OUTCOME_TOPIC).get(OUTCOME_TOPIC)
+    if found is None or not same_question(found.question, objective):
+        return None
+    return {
+        "column": found.word,
+        "where": where_answered(ctx, found),
+        "run_id": found.run_id,
+        "record_id": found.record_id,
+    }
+
+
+def earlier_outcome_of(ws: Workspace) -> dict[str, Any] | None:
+    """The outcome the researcher approved earlier for this question on this file, as the prelude
+    found it (``earlier_outcome``)."""
+    return (ws.get("intent") or {}).get("earlier_outcome")

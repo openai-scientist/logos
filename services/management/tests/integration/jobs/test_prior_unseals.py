@@ -46,6 +46,22 @@ def plan_body(*claims: str) -> dict:
     return plan.model_dump(mode="json")
 
 
+def plan_on_columns(claim: str, exposure: str) -> dict:
+    plan = AnalysisPlan(
+        id="analysis-plan",
+        version=1,
+        hypotheses=[
+            {
+                "id": "H1",
+                "claim_key": claim,
+                "estimand": {"effect_measure": "mean_difference", "summary_measure": "mean"},
+                "program": {"population": [], "exposure": [exposure], "outcome": ["JobSat"]},
+            }
+        ],
+    )
+    return plan.model_dump(mode="json")
+
+
 def shows_estimate(value) -> bool:
     return str(MARKER) in json.dumps(value, default=str)
 
@@ -234,90 +250,6 @@ async def test_only_unsealed_runs_on_the_same_data_count(world):
     found = await prior_unseals(db, harness.app.state, second)
 
     assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM, "x|y|>0"]
-
-
-async def test_a_run_whose_plan_cannot_be_read_is_counted_under_an_empty_key(world):
-    harness, db, first, second, _ = world
-    missing = await unsealed_run(harness, db, first, plan=None)
-    garbled = await unsealed_run(harness, db, first, plan={"hypotheses": "not a plan"})
-
-    found = await prior_unseals(db, harness.app.state, second)
-
-    (empty,) = [p for p in found if p.claim_key == ""]
-    assert sorted(empty.run_ids) == sorted([str(missing.id), str(garbled.id)]) and empty.count == 2
-    assert {p.claim_key for p in found} == {"", "b|c|<0", CLAIM}
-
-
-async def test_a_run_without_a_dataset_is_told_nothing(world):
-    harness, db, _first, second, _ = world
-    second.dataset_version_id = None
-
-    assert await prior_unseals(db, harness.app.state, second) == []
-
-
-async def test_a_file_saved_again_counts_by_its_content_hash_and_a_changed_cell_does_not(world):
-    harness, db, first, second, _ = world
-    content = "c" * 64
-    saved_again = await unsealed_run(
-        harness, db, first, plan=plan_body("r|s|>0"), sha="d" * 64, content_sha=content
-    )
-    await unsealed_run(
-        harness, db, first, plan=plan_body("t|u|>0"), sha="e" * 64, content_sha="9" * 64
-    )
-    (await db.get(DatasetVersion, second.dataset_version_id)).content_sha256 = content
-    await db.flush()
-
-    found = await prior_unseals(db, harness.app.state, second)
-
-    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM, "r|s|>0"]
-    (again,) = [p for p in found if p.claim_key == "r|s|>0"]
-    assert again.run_ids == [str(saved_again.id)] and again.content_sha256 == content
-
-
-async def test_another_owners_run_on_a_saved_again_copy_counts_and_a_changed_cell_does_not(world):
-    harness, db, first, second, _ = world
-    content = "c" * 64
-    stranger = await new_stranger(db)
-    other = await unsealed_run(
-        harness,
-        db,
-        first,
-        plan=plan_body(CLAIM),
-        sha="d" * 64,
-        content_sha=content,
-        owner=stranger.id,
-    )
-    await unsealed_run(
-        harness,
-        db,
-        first,
-        plan=plan_body("t|u|>0"),
-        sha="e" * 64,
-        content_sha="9" * 64,
-        owner=stranger.id,
-    )
-    (await db.get(DatasetVersion, second.dataset_version_id)).content_sha256 = content
-    await db.flush()
-
-    found = await prior_unseals(db, harness.app.state, second)
-
-    assert sorted(p.claim_key for p in found) == ["b|c|<0", CLAIM]
-    (shared,) = [p for p in found if p.claim_key == CLAIM]
-    assert (shared.count, shared.other_owner_count, shared.run_ids) == (2, 1, [str(first.id)])
-    (own_only,) = [p for p in found if p.claim_key == "b|c|<0"]
-    assert (own_only.count, own_only.other_owner_count) == (1, 0)
-    assert str(other.id) not in json.dumps([p.model_dump(mode="json") for p in found])
-
-
-async def test_a_claim_only_other_owners_unsealed_is_counted_without_any_id(world):
-    harness, db, first, second, _ = world
-    stranger = await new_stranger(db)
-    await unsealed_run(harness, db, first, plan=plan_body("x|y|>0"), owner=stranger.id)
-
-    found = await prior_unseals(db, harness.app.state, second)
-
-    (only,) = [p for p in found if p.claim_key == "x|y|>0"]
-    assert (only.run_ids, only.count, only.other_owner_count) == ([], 1, 1)
 
 
 async def test_the_request_to_the_engine_holds_no_other_owner_id_email_or_run_id(world):

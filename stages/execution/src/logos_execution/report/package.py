@@ -26,17 +26,27 @@ def _field(entry: Any, name: str) -> Any:
 
 
 def _programs(plan: AnalysisPlan) -> list[dict[str, Any]]:
+    """Every program of the plan with two digests that are not the same thing. ``program_sha256``
+    covers the whole program, the words on where its smallest effect of interest came from
+    included: it is the digest the lock hashes. ``computation_sha256`` covers what the program
+    computes, those words left out: it is the digest a first answer on the exploration rows
+    records in the plan (``first_answer.program_sha256``) and the one to compare with it. Both
+    are digests of the program and of the installed analysis library version."""
     listed: list[dict[str, Any]] = []
     for hypothesis in plan.hypotheses:
         programs = [hypothesis["program"]]
         for fork in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []:
             programs.append(fork["program"])
         for program in programs:
+            model = IndexedExperiment.model_validate(program)
             listed.append(
                 {
                     "experiment_id": program["experiment_id"],
                     "program": program,
-                    "program_sha256": program_sha256(IndexedExperiment.model_validate(program)),
+                    "program_sha256": program_sha256(model),
+                    "computation_sha256": program_sha256(
+                        model.model_copy(update={"sesoi_source": None})
+                    ),
                 }
             )
     return listed

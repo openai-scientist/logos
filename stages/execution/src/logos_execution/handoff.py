@@ -7,9 +7,12 @@ workspace."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.finding import build_findings, live_step
 from logos_contract.artifacts.evidence import claim_key
+from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import (
     ConfirmationTier,
     DatasetSnapshot,
@@ -18,19 +21,25 @@ from logos_contract.handoff import (
     NextStepKind,
     content_hash,
 )
-from logos_engine.harness import Workspace, story_decisions
+from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
+from logos_contract.handoff_finding import FindingReview, ResearchFinding
+from logos_engine.decisions import DecisionRefused, attach_findings, record
+from logos_engine.harness import Workspace
+from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, screening, table_one
+from logos_execution import names, programs, screening, shape, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
+from logos_execution.report.assessment import unposted_rows, with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
+from logos_execution.report.references import reference_entries
 from logos_execution.report.render import results_md
-from logos_execution.report.student import student_report_md
+from logos_execution.report.specifications import specification_entries
 from logos_execution.workspace import (
     base_seed,
     limits_of,
@@ -82,8 +91,24 @@ def package_of(ws: Workspace) -> dict[str, Any]:
 
 
 def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:
-    """The unsealed results and the results of the external validations."""
+    """The unsealed results and the results of the external validations. A main program amended
+    before the unseal is held by its amended result, under its own id."""
+    return _results(ws, locked=False)
+
+
+def locked_results(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """``all_results`` with the result of the locked plan for an amended main program, which the
+    judging reports as a sensitivity analysis."""
+    return _results(ws, locked=True)
+
+
+def _results(ws: Workspace, *, locked: bool) -> dict[str, dict[str, Any]]:
     found = dict(mapping(ws, "results"))
+    for entry_id in [k for k in found if k.endswith(programs.AMENDED)]:
+        amended = found.pop(entry_id)
+        # an amended result with no estimate never stands in for the locked one
+        if not locked and amended.get("estimate") is not None:
+            found[amended["experiment_id"]] = amended
     for entry in mapping(ws, "replication").values():
         if entry.get("result"):
             found[entry["result"]["experiment_id"]] = entry["result"]
@@ -121,8 +146,8 @@ def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
                 else "interaction_coefficient"
             ),
             "value": test["estimate"],
-            "ci_low": test["ci_low"] if redesigned else None,
-            "ci_high": test["ci_high"] if redesigned else None,
+            "ci_low": test.get("ci_low"),
+            "ci_high": test.get("ci_high"),
             "p_value": test["p_one_sided"],
             "n_used": test["n"],
         }
@@ -174,7 +199,8 @@ def _grade_of(card: dict[str, Any], estimate: Any) -> dict[str, Any]:
         if estimate is None
         else ("supported" if card.get("tier") in _FRESH else "inconclusive")
     )
-    return grade(name, [], True, True)
+    # a candidate's test is one computation; no second path checks it
+    return grade(name, "computed once", [], True, True)
 
 
 def cards_of(ws: Workspace) -> list[dict[str, Any]]:
@@ -217,38 +243,246 @@ def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str
     return found, grades
 
 
+def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
+    """The verdicts with the run status of each program and the assessment of each claim, as the
+    workspace holds them now (see ``report.assessment.with_layers``)."""
+    plan, verdicts = plan_of(ws), listing(ws, "verdicts")
+    deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
+    layered = with_layers(
+        plan,
+        verdicts,
+        all_results(ws),
+        deviations,
+        blind_end,
+        mapping(ws, "evalues"),
+        mapping(ws, "dry_runs"),
+    )
+    return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
+
+
+def _unposted_reasons(ws: Workspace) -> dict[str, str]:
+    """Why a program of the plan has no result: the error of its envelope entry, why it was not
+    derived, or that it was not posted."""
+    envelope, skipped = mapping(ws, "envelope"), mapping(ws, "skipped").get("envelope")
+    replication = mapping(ws, "replication")
+    found: dict[str, str] = {}
+    for slot in programs.slots(plan_of(ws)):
+        entry = envelope.get(slot.entry_id) or {}
+        found[slot.entry_id] = str(
+            entry.get("error") or entry.get("not_derived") or skipped or "it was not posted"
+        )
+    for hid, entry in replication.items():
+        if entry.get("reason"):
+            found[f"{hid}-validation"] = str(entry["reason"])
+    return found
+
+
 def build_bundle(ws: Workspace) -> EvidenceBundle:
     plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
     posted, dry_runs = all_results(ws), mapping(ws, "dry_runs")
     results = {**posted, **failed_doubts(ws, posted)}
     found, _ = candidates_of(ws)
     package = package_of(ws)
+    post_hoc = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
+    verdicts, screened = layered_verdicts(ws), screening.summary(ws)
+    checks = [c["check"] for c in mapping(ws, "investigation").get("checks") or []]
     bundle = assemble_bundle(
         bundle_id=BUNDLE_ID,
         version=ws.ctx.request.round,
         plan=plan,
         snapshot=snapshot,
         lock=lock,
-        verdicts=listing(ws, "verdicts"),
+        verdicts=verdicts,
         results=results,
         grades=mapping(ws, "grades"),
         evalues=mapping(ws, "evalues"),
         dry_runs=dry_runs,
-        figures=[*figure_data(plan, results, dry_runs), *table_one.figure_entries(ws)],
+        figures=[
+            *figure_data(plan, results, dry_runs, snapshot.split.get("parts")),
+            *table_one.figure_entries(ws),
+            *shape.figure_entries(ws),
+            *specification_entries(plan, results, post_hoc),
+            *reference_entries(plan, results, verdicts, screened, checks),
+        ],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
         envelope_log=listing(ws, "envelope_log"),
         deviation_log=listing(ws, "deviations"),
         tried_ledger=listing(ws, "ledger"),
         candidates=found,
-        post_hoc=listing(ws, "post_hoc"),
-        screen=screening.summary(ws),
+        post_hoc=post_hoc,
+        screen=screened,
+        claim_acceptances=listing(ws, "claim_acceptances"),
     )
+    if (written := ws.get("interpretation")) is not None:
+        # the reading the result package carries, checked against the same shape
+        reading = Interpretation.model_validate(written).model_dump(mode="json")
+        bundle = bundle.model_copy(update={"interpretation": reading})
     if ws.get("blind_end"):
         return bundle.model_copy(
             update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
         )
-    return bundle
+    records = bundle_records(plan.decisions, bundle)
+    # a confirmed finding of this stage's review about a record is an open challenge on it
+    review = ws.get(REVIEW) if isinstance(ws.get(REVIEW), Mapping) else {}
+    records, _ = attach_findings(records, review.get("findings") or [], names.ENGINE_KEY)
+    case = (ws.ctx.params or {}).get("case") or {}
+    findings = build_findings(
+        plan.model_dump(mode="json"),
+        bundle.model_dump(mode="json"),
+        snapshot=snapshot.model_dump(mode="json"),
+        lock=lock.model_dump(mode="json"),
+        reviews=review_notes(ws.get(REVIEW), plan.open_gaps),
+        records=records,
+        question=(case.get("problem") or {}).get("text") or None,
+    )
+    verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
+    records = step_records(records, findings)
+    return bundle.model_copy(
+        update={
+            "decisions": records,
+            "findings": findings,
+            "verdicts": verdicts,
+            "next_step": step,
+        }
+    )
+
+
+def settled_steps(
+    verdicts: Sequence[Mapping[str, Any]],
+    findings: Sequence[ResearchFinding],
+    hypotheses: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], NextStepKind | None]:
+    """The verdicts with the next step of each main verdict read from its finding (``settles``,
+    derived from the finding's dimensions) and every other verdict's mapped to a step an action
+    follows (``live_step``), and the bundle's step: the primary hypothesis's. One story: the
+    verdict, the bundle and the finding name the same step."""
+    by_id = {f.hypothesis_id: f for f in findings}
+    mains = {h["program"]["experiment_id"]: h["id"] for h in hypotheses}
+    found = []
+    for verdict in verdicts:
+        entry = {k: v for k, v in verdict.items() if k not in ("next_step", "next_step_note")}
+        finding = by_id.get(mains.get(verdict["experiment_id"], ""))
+        if finding is not None:
+            step = finding.next_step
+            note = finding.settles.why if finding.settles else ""
+        else:
+            step, note = live_step(verdict.get("next_step")), ""
+        if step:
+            entry["next_step"] = step
+        if note:
+            entry["next_step_note"] = note
+        found.append(entry)
+    primary = next(
+        (
+            v
+            for v in found
+            if v["experiment_id"] in mains and v.get("gate") == "primary" and v.get("next_step")
+        ),
+        None,
+    )
+    return found, NextStepKind(primary["next_step"]) if primary else None
+
+
+def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -> list[Decision]:
+    """``records`` with code's ``NEXT_STEP`` record of each finding that has a step to settle."""
+    for finding in findings:
+        if finding.settles is not None and finding.next_step:
+            records = _write(
+                records,
+                kind=NEXT_STEP,
+                subject=finding.hypothesis_id,
+                value=finding.next_step,
+                reason=f"{finding.settles.subject}: {finding.settles.why}",
+                by="code",
+                derived=True,
+            )
+    return records
+
+
+def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list[Decision]:
+    """The plan's records, then the stage's own: the claim code read from the locked rule for
+    each main hypothesis, then the researcher's acceptance of a claim. A write the record in
+    force refuses leaves that record as it is. The next step is the finding's (``step_records``)."""
+    records = list(upstream)
+    writes = []
+    for verdict in bundle.verdicts:
+        assessment = verdict.get("assessment") or {}
+        if not assessment.get("value"):  # only a main program's verdict carries a claim
+            continue
+        hid = verdict["hypothesis_id"]
+        rule = f"the locked rule {assessment.get('rule_id')}: {assessment.get('reason')}"
+        writes.append(dict(kind=CLAIM, subject=hid, value=assessment["value"], reason=rule))
+    for kind in writes:
+        records = _write(records, by="code", derived=True, **kind)
+    for accepted in bundle.claim_acceptances:
+        if not accepted.accepted:
+            continue
+        claim = in_force(records, CLAIM, accepted.hypothesis_id)
+        records = _write(
+            records,
+            kind=CLAIM,
+            subject=accepted.hypothesis_id,
+            value=claim.value if claim else None,
+            by="researcher" if accepted.by == "user" else "agent",
+            reason=accepted.teach_back,
+        )
+    return records
+
+
+def _write(records: list[Decision], **fields: Any) -> list[Decision]:
+    try:
+        return record(records, stage=names.ENGINE_KEY, **fields)[0]
+    except DecisionRefused:
+        return records
+
+
+#: What was done about a finding of the stage's review, by how its second reader judged it.
+_DONE = {
+    "repaired": "confirmed and repaired before the hand-off",
+    "rejected": "a second reader did not confirm it, so nothing was changed",
+    "open": "kept open as a known risk of the result",
+}
+
+
+def review_notes(review: Any, open_gaps: Sequence[Mapping[str, Any]]) -> list[FindingReview]:
+    """What the reviewers raised and what was done about each: the design review's findings the
+    plan left open at the lock, then this stage's own review."""
+    notes = [
+        FindingReview(
+            stage="experiment_design",
+            finding_id=str(g.get("field") or f"D{i + 1}"),
+            severity="major",
+            issue=str(g.get("text") or ""),
+            outcome="open",
+            action="left open at the lock; the plan carries it",
+        )
+        for i, g in enumerate(open_gaps)
+        if g.get("kind") == "review_finding_open"
+    ]
+    review = review if isinstance(review, Mapping) else {}
+    risks = {(r.get("anchor"), r.get("evidence")) for r in review.get("known_risks") or []}
+    for i, raw in enumerate(review.get("findings") or []):
+        key = (raw.get("anchor"), raw.get("evidence"))
+        if raw.get("verification") == "rejected":
+            outcome = "rejected"
+        elif key in risks:
+            outcome = "open"
+        elif raw.get("severity") == "blocking" and raw.get("verification") == "confirmed":
+            outcome = "repaired"
+        else:
+            outcome = "not_recorded"
+        notes.append(
+            FindingReview(
+                stage=names.ENGINE_KEY,
+                finding_id=f"E{i + 1}",
+                severity=str(raw.get("severity") or ""),
+                issue=str(raw.get("failure_scenario") or raw.get("evidence") or ""),
+                outcome=outcome,  # type: ignore[arg-type]
+                action=_DONE.get(outcome, "no action is recorded"),
+            )
+        )
+    return notes
 
 
 def validation_digests(ws: Workspace) -> dict[str, str]:
@@ -277,7 +511,7 @@ def build_records(ws: Workspace) -> dict[str, Any]:
     built = evidence_records(
         ws.ctx.run_id,
         plan,
-        listing(ws, "verdicts"),
+        layered_verdicts(ws),
         all_results(ws),
         {**mapping(ws, "grades"), **candidate_grades, **failed_grades},
         lock,
@@ -298,7 +532,3 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 def build_results_md(ws: Workspace) -> str:
     return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
-
-
-def build_student_report_md(ws: Workspace) -> str:
-    return student_report_md(build_bundle(ws), plan_of(ws), story_decisions(ws.decision_entries()))

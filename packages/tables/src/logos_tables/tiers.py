@@ -12,7 +12,9 @@ of a call follows from those groups and the column roles:
 
 A call before unseal may read up to ``MAX_BEFORE_UNSEAL``; after unseal every tier is allowed.
 I3 is refused before unseal unless the ask reads a table whose exposure is scrambled
-(``TableAsk.scramble_exposure``); I4 and I5 are refused before unseal even then.
+(``TableAsk.scramble_exposure``); I4 and I5 are refused before unseal even then. The one exception
+is a call of ``EXPLORATION_READS`` over the exploration rows alone: those rows are set aside to be
+read, and no confirmation or reserve row is among them.
 
 A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a population filter
 picks rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between units
@@ -107,6 +109,27 @@ def _unit_icc(args: dict[str, Any]) -> list[list[str]]:
     return [[_name(args["column"])]]
 
 
+def _each(args: dict[str, Any]) -> list[list[str]]:
+    """Each column of ``columns`` read alone: its own distribution or its own levels."""
+    return [[str(c)] for c in args.get("columns", [])]
+
+
+def _arms(args: dict[str, Any]) -> list[list[str]]:
+    """The exposure read with each covariate: their balance or their overlap."""
+    exposure = str(args["exposure"])
+    return [[exposure, str(c)] for c in args.get("covariates", [])]
+
+
+def _missing_by(args: dict[str, Any]) -> list[list[str]]:
+    """The exposure and the grouping columns; the columns of ``columns`` are read only through
+    their empty cells."""
+    return [[str(args["exposure"]), *map(str, args.get("by", []))]]
+
+
+def _items(args: dict[str, Any]) -> list[list[str]]:
+    return [list(map(str, args.get("items", [])))]
+
+
 def _relation_filters(args: dict[str, Any]) -> list[str]:
     return [f["variable"] for key in ("population", "complete_within") for f in args.get(key, [])]
 
@@ -138,6 +161,34 @@ def _cross_rules(args: dict[str, Any]) -> list[list[str]]:
     return [sorted(read - blind)]
 
 
+def _estimate(args: dict[str, Any]) -> list[list[str]]:
+    program = args.get("program") or {}
+    columns = [
+        *program.get("outcome", []),
+        *program.get("exposure", []),
+        *program.get("covariates", []),
+    ]
+    return [list(dict.fromkeys(map(str, columns)))]
+
+
+def _partial(args: dict[str, Any]) -> list[list[str]]:
+    return [
+        [
+            str(args.get("column")),
+            *map(str, args.get("anchors", [])),
+            *map(str, args.get("given", [])),
+        ]
+    ]
+
+
+def _exposure_scan(args: dict[str, Any]) -> list[list[str]]:
+    exposures = list(map(str, args.get("exposures", [])))
+    return [
+        [str(o), *exposures, *map(str, args.get("adjust", {}).get(o, []))]
+        for o in args.get("outcomes", [])
+    ]
+
+
 #: The groups of columns each operation of ``OPS`` reads jointly. The operations that give counts,
 #: rates of missing cells, hashes or the table as a whole read no group.
 OP_READS: dict[str, Reads] = {
@@ -159,7 +210,16 @@ OP_READS: dict[str, Reads] = {
     "dominance": _dominance,
     "screening": _screening,
     "cross_rules": _cross_rules,
+    "exposure_scan": _exposure_scan,
+    "estimate": _estimate,
+    "partial_association": _partial,
     "lead_scan": _lead_scan,
+    "marginals": _each,
+    "balance": _arms,
+    "positivity": _arms,
+    "sparsity": _each,
+    "missing_by": _missing_by,
+    "reliability": _items,
 }
 
 
@@ -182,11 +242,38 @@ FLAG_ONLY = frozenset({"leakage"})
 #: the call does not declare is read with the other columns.
 DECLARES_OUTCOMES = frozenset({"screening"})
 
+#: The operation that reads each outcome it names with each exposure it names.
+EXPOSURE_SCAN = "exposure_scan"
+#: The operation that runs a program on the exploration rows. It reads no other part, whatever the
+#: call or the run says: the rows are the exploration rows of the split it carries, and a call that
+#: names another part gets a fixed reason.
+ESTIMATE = "estimate"
+#: The operations that read an outcome with other columns before unseal when the call names the
+#: exploration part and no other: a data check and a lead search answer from the rows set aside to
+#: be read, and a call that names any other part is read at the tier of that part.
+EXPLORATION_READS = frozenset({EXPOSURE_SCAN, "checks", "lead_scan"})
+#: The operation that tests whether a column is related to others given a set of columns, which
+#: may hold the outcome and the exposure. Like the scan it is read at I4 on the exploration rows
+#: alone and at I5 on any other rows, whatever outcome the run names.
+PARTIAL = "partial_association"
+
+
+def _scans_exploration(call: TableCall) -> bool:
+    """Whether ``call`` reads the exploration rows and no others, as the operations of
+    ``EXPLORATION_READS`` do when they name that part alone."""
+    parts = (call.args.get("rows") or {}).get("parts")
+    # the estimate reads the exploration rows whatever the call names; it refuses another part
+    return call.op == ESTIMATE or (
+        call.op in (*EXPLORATION_READS, PARTIAL) and parts == ["exploration"]
+    )
+
 
 def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = None) -> InfoTier:
     """The tier of ``call``. The outcome and exposure the call names itself win over the given
     ones, which are the roles of the run."""
     args = call.args
+    if call.op in (EXPOSURE_SCAN, ESTIMATE, PARTIAL):
+        return InfoTier.I4 if _scans_exploration(call) else InfoTier.I5
     own_outcome = args.get("outcome")
     outcome = _name(own_outcome) if own_outcome is not None else outcome
     own_exposure = args.get("exposure")
@@ -221,4 +308,7 @@ def refused_before_unseal(ask: TableAsk, scrambled: bool = False) -> list[bool]:
     if ask.unsealed:
         return [False] * len(ask.calls)
     ceiling = InfoTier.I3 if scrambled and ask.exposure is not None else MAX_BEFORE_UNSEAL
-    return [tier_of(c, ask.outcome, ask.exposure) > ceiling for c in ask.calls]
+    return [
+        tier_of(c, ask.outcome, ask.exposure) > ceiling and not _scans_exploration(c)
+        for c in ask.calls
+    ]

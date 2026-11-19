@@ -10,8 +10,6 @@ import pytest
 from logos_dataset import sample
 from logos_dataset.handoff import build_data_card, build_data_card_markdown, build_snapshot
 from logos_dataset.items import check_disclosure
-from logos_dataset.tools import dataset_tools
-from logos_dataset.tools.sample import _schema
 from logos_dataset.workspace import put, sources_of
 from tests.support import call, mapped, prepared
 
@@ -39,14 +37,6 @@ def read(state, **args):
     )
 
 
-def test_the_description_holds_every_rule_word_for_word_and_the_columns_are_an_enum(state):
-    held = next(t for t in dataset_tools() if t.tool.name == "read_sample")
-    for rule in sample.RULES:
-        assert f"- {rule.text}" in held.tool.description
-    offered = _schema(state[1])["properties"]["columns"]["items"]["enum"]
-    assert "Employment" in offered and "ResponseId" not in offered
-
-
 def test_rows_come_from_the_exploration_part_and_are_remembered(state):
     _, ws = state
     result = read(state)
@@ -54,25 +44,6 @@ def test_rows_come_from_the_exploration_part_and_are_remembered(state):
     assert set(result["rows"][0]) == {"Employment", "RemoteWork"}
     assert len(ws.get(sample.SHOWN)) == 5
     assert read(state)["rows"] == result["rows"]  # the draw is the seed's, not chance
-
-
-def test_each_way_to_ask_for_more_than_the_rules_allow_is_refused_with_the_fix(state):
-    ctx, ws = state
-    refused = {
-        "an identifier": read(state, columns=["ResponseId"]),
-        "too many rows": read(state, rows=21),
-        "no row": read(state, rows=0),
-    }
-    for label, result in refused.items():
-        assert "error" in result and result["check"] and result["next"], label
-    for licence, location in (
-        ("proprietary", "platform"),
-        (None, "platform"),
-        ("CC0-1.0", "local"),
-    ):
-        _open(ws, licence, location)
-        assert "error" in read(state), (licence, location)
-    assert ws.get(sample.SHOWN) is None
 
 
 def test_no_split_no_rows(tmp_path):

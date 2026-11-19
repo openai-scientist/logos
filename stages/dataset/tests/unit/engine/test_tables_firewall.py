@@ -2,14 +2,18 @@
 
 import json
 
+import numpy as np
+import pandas as pd
 import pytest
 from logos_engine import StepError
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
+from logos_tables.relations import Rows, _part_rows
+from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
-from logos_dataset import derived, handoff, prelude, screen, tables
-from logos_dataset.workspace import PRIMARY, put, sources_of
-from tests.support import as_researcher, call, mapped, prepared
+from logos_dataset import derived, handoff, screen, tables
+from logos_dataset.workspace import PRIMARY, put
+from tests.support import as_researcher, mapped, prepared
 
 TOKEN = "Zq7-cell-token-4417"
 MEASUREMENT_ANOMALIES = {"near_copy", "scale_shift", "unit_break", "mixed_unit"}
@@ -31,27 +35,6 @@ def test_an_answer_that_holds_a_cell_is_withheld(tmp_path, monkeypatch):
         tables.ask_one(ctx, ws, PRIMARY, "hash")
     assert raised.value.code == "TABLE_ANSWER_WITHHELD"
     assert TOKEN not in str(raised.value)
-
-
-def test_a_withheld_answer_stops_a_caller_that_indexes_a_key_with_a_step_error(
-    tmp_path, monkeypatch
-):
-    ctx, ws = prepared(tmp_path, validation=False)
-    leaking = {"candidates": [], "first": TOKEN}
-    monkeypatch.setitem(ops.OPS, "order_candidates", lambda _frame, _args: leaking)
-    with pytest.raises(StepError) as raised:
-        derived.refresh_order_candidates(ctx, ws)
-    assert raised.value.code == "TABLE_ANSWER_WITHHELD"
-
-
-def test_a_withheld_answer_stops_a_tool_with_a_step_error(tmp_path, monkeypatch):
-    ctx, ws = prepared(tmp_path)
-    monkeypatch.setitem(ops.OPS, "overlap", lambda _frame, _args: {"overlap": 1.0, "first": TOKEN})
-    with pytest.raises(StepError) as raised:
-        call(
-            ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting"
-        )
-    assert raised.value.code == "TABLE_ANSWER_WITHHELD"
 
 
 def test_a_withheld_answer_from_the_runner_stops_a_caller_with_a_step_error(tmp_path, monkeypatch):
@@ -96,10 +79,58 @@ def test_a_withheld_missingness_answer_marks_the_measurement_anomalies_unchecked
     assert measurement.status == "unknown" and "near_copy" in measurement.reason
 
 
-def test_a_withheld_answer_of_another_op_marks_no_measurement_anomaly(tmp_path, monkeypatch):
-    monkeypatch.setitem(ops.OPS, "text_variants", lambda _frame, _args: {"first": TOKEN})
-    _ctx, ws = prepared(tmp_path, validation=False)
-    assert not MEASUREMENT_ANOMALIES & set(_unchecked(ws))
+_FRACTIONS = {"exploration": 0.4, "confirmation": 0.4, "reserve": 0.2}
+#: The outcome ``y`` may not exceed 30 where the exposure ``x`` is "a"; the table plants a relation.
+_CAP = {
+    "id": "cap:y-by-x",
+    "kind": "conditional_max",
+    "columns": ["y", "x"],
+    "params": {"limits": [["a", 30.0]]},
+}
+
+
+def _planted() -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    x = rng.choice(["a", "b"], 1200)
+    y = np.where(x == "a", rng.normal(50, 10, 1200), rng.normal(10, 10, 1200)).clip(0, None)
+    return pd.DataFrame({"rid": np.arange(1200), "x": x, "y": y.round(1)})
+
+
+def _shuffled_in(frame: pd.DataFrame, rows: dict, part: str) -> pd.DataFrame:
+    kept = _part_rows(frame, Rows(**{**rows, "parts": [part]})).index
+    where = np.flatnonzero(frame.index.isin(kept))
+    values = frame["y"].to_numpy(copy=True)
+    values[where] = values[where][np.random.default_rng(3).permutation(len(where))]
+    return frame.assign(y=values)
+
+
+def test_a_check_of_the_outcome_with_the_exposure_answers_from_the_exploration_rows_only(
+    tmp_path, monkeypatch
+):
+    frame = _planted()
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    put(
+        ws,
+        "question_map",
+        [{"kind": "exposure", "column": "x"}, {"kind": "outcome", "column": "y"}],
+    )
+    put(ws, "outcome", {"column": "y", "question_id": None, "concerns": []})
+    put(ws, "split", {"fractions": _FRACTIONS, "unit_column": None, "outcomes": ["y"]})
+    rows = screen.exploration_rows(ws)
+
+    def runs(table: pd.DataFrame) -> dict:
+        monkeypatch.setattr(tables, "read_table", lambda _ctx, _id, _kept=None: table)
+        return derived._runs_of(ctx, ws, [_CAP])
+
+    planted = runs(frame)
+    assert planted[_CAP["id"]]["failing"] > 0
+    # the outcome shuffled among the confirmation rows changes no answer
+    assert runs(_shuffled_in(frame, rows, "confirmation")) == planted
+    # positive control: shuffled among the exploration rows it does
+    assert runs(_shuffled_in(frame, rows, "exploration")) != planted
+    # the same check asked of every row is refused, not answered
+    (answer,) = tables.answered(ctx, ws, PRIMARY, [tables.call("checks", checks=[_CAP])])
+    assert answer == {"error": REFUSED_BEFORE_UNSEAL}
 
 
 @pytest.mark.parametrize("op", ["quality", "keys", "hash"])
@@ -111,18 +142,3 @@ def test_the_prelude_ends_the_stage_when_an_answer_it_stands_on_is_withheld(
         prepared(tmp_path, validation=False)
     assert raised.value.code == "TABLE_ANSWER_WITHHELD"
     assert TOKEN not in str(raised.value)
-
-
-def test_a_withheld_overlap_leaves_the_pair_to_the_agent(tmp_path, monkeypatch):
-    ctx, ws = prepared(tmp_path)
-    source = next(s["id"] for s in sources_of(ws) if s["id"] != PRIMARY)
-    monkeypatch.setitem(ops.OPS, "overlap", lambda _frame, _args: {"overlap": 1.0, "first": TOKEN})
-    assert prelude._pairs_by_name(ctx, ws, source, ["WorkSetting"]) == []
-
-
-def test_an_error_answer_of_the_recipe_still_reaches_the_caller(tmp_path, monkeypatch):
-    ctx, ws = prepared(tmp_path, validation=False)
-    mapped(ctx, ws)
-    failing = {"error": "the recipe cannot be applied (ValueError)"}
-    monkeypatch.setitem(ops.OPS, "complete", lambda _frame, _args: failing)
-    assert derived.refresh_split(ctx, ws) == failing["error"]  # says why and raises nothing

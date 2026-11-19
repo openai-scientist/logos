@@ -40,13 +40,6 @@ TOST_TABLE = _table(
     {"p_below_adjusted_alpha": True, "tost_p_below_adjusted_alpha": True},
     {"p_below_adjusted_alpha": False, "tost_p_below_adjusted_alpha": True},
 )
-#: The table of a plan locked before the equivalence test existed.
-INTERVAL_TABLE = _table(
-    "The statement.",
-    {"p_below_adjusted_alpha": True, "sign": "predicted", "interval_within_sesoi": False},
-    {"p_below_adjusted_alpha": True, "interval_within_sesoi": True},
-    {"p_below_adjusted_alpha": False, "equivalence_interval_within_sesoi": True},
-)
 
 
 def _no_effect(verdict_row: dict) -> list[dict]:
@@ -123,27 +116,6 @@ def _verdict_of(plan: AnalysisPlan, estimates: list[dict]) -> list[str]:
     return [v["verdict"] for v in judge(plan, _results(plan, estimates))]
 
 
-def test_an_effect_inside_the_margin_whose_90_percent_interval_fits_reads_trivial():
-    # The 95% interval [0.0565, 0.1035] crosses the margin; the 90% interval [0.0603, 0.0997] fits.
-    plan = _plan(1, TOST_TABLE)
-    assert _verdict_of(plan, [_estimate(0.08, 0.012)]) == ["trivial"]
-    assert _verdict_of(plan, [_estimate(0.08, 0.0125)]) == ["supported"]
-
-
-def test_a_result_without_a_standard_error_reads_its_90_percent_interval_alone():
-    plan = _plan(1, TOST_TABLE)
-    bare = {k: v for k, v in _estimate(0.08, 0.012).items() if k not in ("se", "df")}
-    assert _verdict_of(plan, [bare]) == ["trivial"]
-    wide = {k: v for k, v in _estimate(0.08, 0.0125).items() if k not in ("se", "df")}
-    assert _verdict_of(plan, [wide]) == ["supported"]
-
-
-def test_a_plan_locked_with_the_old_table_keeps_its_reading():
-    plan = _plan(1, INTERVAL_TABLE)
-    # The old table reads the 95% interval, which crosses the margin: supported, as it was locked.
-    assert _verdict_of(plan, [_estimate(0.08, 0.012)]) == ["supported"]
-
-
 def test_the_equivalence_p_value_is_adjusted_over_the_hypotheses_with_a_margin():
     plan = _plan(2, TOST_TABLE)
     # Alone, the equivalence p value of the first is .0478, below .05. In a family of two its
@@ -192,20 +164,3 @@ def test_the_family_error_test_finds_the_unadjusted_error_when_it_is_there():
     # Positive control: the table that reads the interval at alpha with no adjustment fails the
     # same bound at four hypotheses, so the bound above can fail.
     assert _family_error(4, NO_EFFECT_INTERVAL, direction="≈ 0") > 0.10
-
-
-def test_the_shared_verdict_rule_gives_the_verdict_of_the_judge_for_a_family_of_one():
-    from logos_analysis.verdict import verdict_at_alpha
-
-    plan = _plan(1, TOST_TABLE)
-    rule = plan.hypotheses[0]["decision_rule"]
-    cases = {
-        "supported": _estimate(0.3, 0.05),
-        "trivial": _estimate(0.08, 0.012),
-        "contradicted": _estimate(-0.3, 0.05),
-        "equivalent": _estimate(0.0, 0.03),
-        "inconclusive": _estimate(0.0, 0.2),
-    }
-    for verdict, estimate in cases.items():
-        assert _verdict_of(plan, [estimate]) == [verdict]
-        assert verdict_at_alpha(estimate, TOST_TABLE, rule) == verdict

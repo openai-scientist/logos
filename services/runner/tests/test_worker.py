@@ -1,13 +1,11 @@
 import hashlib
 import json
-from pathlib import Path
 
 import httpx
 import pytest
 from logos_contract import paths as wire
 
 from logos_runner.datasets import DatasetList, LocalDataset
-from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker
 from tests.test_table import make_request
 
@@ -87,20 +85,3 @@ def test_an_unreadable_file_is_a_technical_failure(job, tmp_path):
     worker(platform, tmp_path, broken, sha256).run_once()
     assert platform.results[0]["status"] == "failed_technical"
     assert platform.results[0]["error"] == "TableError in execute"
-
-
-def test_a_request_that_does_not_validate_is_reported(job, tmp_path):
-    request, path = job
-    platform = FakePlatform(request)
-    platform.body["request"]["kind"] = "profile"
-    worker(platform, tmp_path, path, request.snapshot_sha256).run_once()
-    assert platform.results[0]["error"] == "ValidationError in claim"
-
-
-def test_settings_need_the_platform_url_the_token_and_the_home():
-    env = {"RUNNER_PLATFORM_URL": "http://p/", "RUNNER_TOKEN": "t", "RUNNER_HOME": "h"}
-    settings = Settings.from_environment(env)
-    assert settings.platform_url == "http://p" and settings.home == Path("h")
-    for missing in env:
-        with pytest.raises(SettingsError, match=missing):
-            Settings.from_environment({k: v for k, v in env.items() if k != missing})

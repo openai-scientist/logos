@@ -2,8 +2,8 @@
 
 The numbers are the E-values of ``report.evalue``, which reads each estimate on the scale the
 calculators of ``logos_analysis.confounding`` take. This module only states, for each confirmatory
-comparison, the E-value computed or the reason none could be: a claim that is not causal, a
-metric with no valid conversion, a contrast that could not be read. It never guesses a number.
+comparison, the E-value computed or the reason none could be: a prediction, a family with no
+conversion, a contrast that could not be read. It never guesses a number.
 """
 
 from __future__ import annotations
@@ -31,9 +31,7 @@ def confounding_sensitivity(
             continue
         base = {"comparison_id": comparison_id, "hypothesis_id": hid}
         entry = entries.get(hid)
-        if hypothesis["claim_type"] != "causal":
-            reason = "the claim is not causal, so unmeasured confounding is not read for it"
-        elif entry is None:
+        if entry is None:
             reason = "no E-value was recorded for this result"
         elif entry["kind"] == "confounding_evalue_gap":
             reason = entry["reason"]

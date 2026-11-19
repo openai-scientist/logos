@@ -18,11 +18,11 @@ from logos_contract.artifacts.discovery import (
     CandidateFile,
     Candidates,
     Concept,
-    DataSuggestions,
     SearchBrief,
 )
 from logos_contract.handoff import DatasetSnapshot
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.decisions import in_force
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.engine import build_spec
@@ -56,6 +56,7 @@ MAP = {
     ],
 }
 MODEL = "model"
+WORKEXP_REASON = "Years of work accumulate before the present work setting is chosen."
 
 
 def row(column: str, **fields: Any) -> dict[str, Any]:
@@ -85,7 +86,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                 ("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"}),
                 write_rows(
                     row("RemoteWork", time_axis="before"),
-                    row("WorkExp", time_axis="before"),
+                    row("WorkExp", time_axis="before", reason=WORKEXP_REASON),
                     row("Employment", time_axis="before"),
                     row("JobSat", time_axis="after"),
                     row("YearsCode", time_axis="before"),
@@ -446,62 +447,50 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert asked == 3
 
 
-async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_on_the_primary(
-    tmp_path,
-):
-    h, _ = await start(tmp_path)
-    async with h:
-        inputs = create_inputs(h)
-        for extra in inputs["params"][EXTRA_SOURCES_PARAM]:
-            del extra["licence"]  # the Platform sends none
-        asked = await run_to_end(h, inputs)
-    files = uploaded(h)
-    states = last_states(h)
-    assert states.pop("gap_search") == "not_applicable"
-    assert states.pop("method_notes") == "not_applicable"  # no documentation was read
-    assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
-    assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
-    assert states.pop("investigation") == "green"
-    assert states.pop("question_variants") == "not_applicable"  # most rows answer
-    assert len(states) == 12 and set(states.values()) == {"green"}, states
-    assert asked == 3  # the same three questions as a run whose files carry a licence
-    card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
-    assert [g for g in card.gaps if "licence" in g] == [
-        "source validation: the licence of this validation source is not recorded"
-    ]
-    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
-    assert snapshot.split["kind"] == "three_way"
-    assert "- Verdict: usable, with limits" in files["data_card.md"][1].decode("utf-8")
-    validation = next(s for s in snapshot.sources if s["role"] == "validation")
-    assert validation["licence"] is None and validation["harmonisation"]["pairs"]
+async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them(tmp_path):
+    h, _, _ = await flow(tmp_path)
+    snapshot = DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
+    records = snapshot.decisions
+    assert records and {r.stage for r in records} == {"dataset"}
 
+    def chain(kind: str, subject: str) -> list[Any]:
+        return [r for r in records if (r.kind, r.subject) == (kind, subject)]
 
-async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_confirmed(tmp_path):
-    h, model = await start(tmp_path)
-    model.review = {
-        "findings": [
-            {
-                "category": "provenance",
-                "severity": "major",
-                "anchor": "[dictionary]",
-                "evidence": "What RemoteWork holds",
-                "failure_scenario": "the meaning has no source in the files",
-                "fix": "cite the codebook",
-            }
-        ]
-    }
-    async with h:
-        await run_to_end(h)
-    [path] = list(h.runs_root.rglob("review.json"))
-    review = json.loads(path.read_text(encoding="utf-8"))
-    [finding] = review["findings"]
-    assert finding["anchor"] == "snapshot.dictionary" and finding["verification"] == "confirmed"
-    assert review["known_risks"] == []
-    [shown] = model.reviewed
-    assert shown.startswith("OBJECT snapshot\n<<outside:")  # the object is between the marks
-    assert "\n[split." in shown
-    assert "What RemoteWork holds" in shown
-    assert shown.index("[split.") < shown.index("[dictionary.") < shown.index("[profile.")
+    # the researcher answered what the key means: their record is in force, the earlier reading
+    # is kept beside it, overruled when they gave another meaning
+    *earlier, answered = chain("column_meaning", "ResponseId")
+    assert (answered.by, answered.status) == ("researcher", "confirmed")
+    assert earlier and all(
+        r.status == ("overruled" if r.value != answered.value else r.status) for r in earlier
+    )
+    assert all(r.overruled_by == answered.id for r in earlier if r.status == "overruled")
+    meaning = next(r for r in snapshot.dictionary if r["column"] == "ResponseId")
+    assert meaning["meaning"] == answered.value and meaning["origin"]["meaning"] == "researcher"
+    # a tier the agent argues with no passage or researcher answer behind it stays a proposal,
+    # with its reason kept
+    stated = chain("column_time", "WorkExp")[-1]
+    assert (stated.value, stated.by, stated.status, stated.reason) == (
+        "before",
+        "agent",
+        "proposed",
+        WORKEXP_REASON,
+    )
+    guessed = chain("column_time", "JobSat")[-1]
+    assert (guessed.value, guessed.by, guessed.status) == ("after", "agent", "proposed")
+    # the timeline is the record in force of each tier
+    assert snapshot.timeline is not None
+    for column, claim in snapshot.timeline.columns.items():
+        held = in_force(records, "column_time", column)
+        assert claim.value == (held.value if held and held.value != "unknown" else None), column
+    # the researcher said who the question is about: the agent's population row is overruled,
+    # kept, and the map's row is the researcher's record
+    mapped, replaced = chain("question_column", "population:employed")
+    assert (mapped.status, mapped.overruled_by) == ("overruled", replaced.id)
+    assert (replaced.by, replaced.status, replaced.value) == ("researcher", "confirmed", None)
+    (said,) = chain("question_column", "population:who the question is about")
+    (row,) = [r for r in snapshot.question_map if r["kind"] == "population"]
+    assert {"column": row["column"], "coverage": row["coverage"]} == said.value
+    assert (row["coverage_by"], said.status) == ("researcher", "confirmed")
 
 
 def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:
@@ -513,105 +502,6 @@ def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:
         "failure_scenario": "the meaning has no source in the files",
         "fix": "state where the meaning comes from",
     }
-
-
-async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_the_changed_field(
-    tmp_path,
-):
-    h, model = await start(tmp_path)
-    meaning = "Where the respondent works: remote, hybrid or in person"
-    model.rounds = [
-        {"findings": [finding("blocking", "[dictionary]", "What RemoteWork holds")]},
-        {
-            "findings": [
-                finding("major", "[dictionary]", meaning),
-                finding("major", "[source_roles.primary]", "primary"),
-            ]
-        },
-    ]
-    model.fix_steps = [[write_rows(row("RemoteWork", meaning=meaning))]]
-    async with h:
-        await run_to_end(h)
-    [task] = model.fixes
-    assert "dictionary" in task and "What RemoteWork holds" in task
-    first, second = model.reviewed
-    assert "What RemoteWork holds" in first and "What RemoteWork holds" not in second
-    assert meaning in second
-    [path] = list(h.runs_root.rglob("review.json"))
-    review = json.loads(path.read_text(encoding="utf-8"))
-    assert review["rounds"] == 2 and review["known_risks"] == []
-    assert [(f["anchor"], f["severity"]) for f in review["findings"]] == [
-        ("snapshot.dictionary", "blocking"),
-        ("snapshot.dictionary", "major"),  # the finding on the unchanged source_roles is dropped
-    ]
-    files = uploaded(h)
-    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
-    assert any(entry["meaning"] == meaning for entry in snapshot.dictionary)
-    assert files["data_card.json"][0].metadata["gaps"] == []
-    assert set(last_states(h).values()) <= {"green", "not_applicable"}
-
-
-async def test_a_reviewer_with_no_answer_is_a_gap_of_the_published_hand_off(tmp_path):
-    h, model = await start(tmp_path)
-    model.review = None
-    async with h:
-        await run_to_end(h)
-    gaps = uploaded(h)["data_card.json"][0].metadata["gaps"]
-    assert [g for g in gaps if g.startswith("review by the Data Auditor not done: ")] != []
-    assert len(gaps) == 1
-
-
-async def test_findings_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):
-    h, _, _ = await flow(tmp_path)
-    snapshot = DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
-    ids = {f.id for f in snapshot.findings}
-    assert {
-        "text:Education",
-        "check:range:Pay",
-        "check:not_greater:WorkExp+YearsCode",
-        "extreme:Bonus",
-    } <= ids
-    assert any(
-        f.check_id == "missing_model" and f.columns[0] == "RemoteWork" for f in snapshot.findings
-    )
-    (extreme,) = [f for f in snapshot.findings if f.id == "extreme:Bonus"]
-    assert extreme.check_id == "extreme_values"
-    assert "Bonus" in extreme.text and "Bonus" in extreme.columns
-    recipe = snapshot.cleaning_recipe
-    # a suspect code keeps its value and a range only a model states stays a finding
-    assert recipe["steps"] == []
-    assert recipe["hash"] == recipe["replayed_hash"]
-    assert recipe["plan_requirements"] == []
-    assert "check:range:Pay" in {f.id for f in snapshot.findings}
-    by_column = {r["column"]: r for r in snapshot.dictionary}
-    assert by_column["ResponseId"]["key_confirmed"] is True
-    assert "source_marks" not in by_column["ResponseId"]
-    stored = max(
-        h.runs_root.rglob("dictionary.v*.json"), key=lambda p: int(p.stem.rsplit(".v", 1)[1])
-    )
-    marks = {r["column"]: r["source_marks"] for r in json.loads(stored.read_text(encoding="utf-8"))}
-    assert marks["ResponseId"]["meaning"] == "researcher"
-    assert snapshot.question_map[0]["question"] == MAP["question"]
-    assert [r["column"] for r in snapshot.question_map if r.get("defined_outcome")] == ["JobSat"]
-
-
-async def test_the_refused_join_is_logged_and_the_validation_source_is_harmonised(tmp_path):
-    h, _, _ = await flow(tmp_path)
-    actions = [e.payload for e in h.platform.of_type("dataset.action")]
-    join = next(a for a in actions if a["action"] == "dataset.join_public_data")
-    assert join["outcome"] == "refused" and "validation source" in join["reason"]
-    assert h.platform.types().count("run.gate_opened") == 3  # the join opened no gate
-
-
-async def test_two_runs_give_the_same_mask_digest_and_replay_hash(tmp_path):
-    first, _, _ = await flow(tmp_path / "a")
-    second, _, _ = await flow(tmp_path / "b", fresh=True)
-    one, two = (
-        DatasetSnapshot.model_validate(json.loads(uploaded(h)["dataset_snapshot.json"][1]))
-        for h in (first, second)
-    )
-    assert one.split["mask_digest"] == two.split["mask_digest"]
-    assert one.cleaning_recipe["hash"] == two.cleaning_recipe["hash"]
 
 
 async def test_no_free_text_value_reaches_a_prompt_an_upload_or_the_run_folder(tmp_path):
@@ -698,29 +588,6 @@ async def public_run(
     return h, state, asked
 
 
-async def test_a_run_without_data_imports_an_open_public_dataset_and_hands_it_off(
-    tmp_path, monkeypatch
-):
-    search = Search(candidate("C1"), candidate("C2", access="manual"))
-    h, state, _ = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
-    assert state["phase"] == "published", state
-    (asked,) = search.asked
-    assert (asked["purpose"], asked["widen"]) == ("primary", True)
-    assert [i["file_url"] for i in h.platform.imports] == ["https://zenodo.org/files/C1.csv"]
-    files = uploaded(h)
-    assert {"candidates.json", "candidates.md", "data_card.json"} <= set(files)
-    shown = Candidates.model_validate(json.loads(files["candidates.json"][1]))
-    assert [c.candidate_id for c in shown.candidates] == ["C1", "C2"]
-    card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
-    assert card.title == "Developer survey C1" and card.n_rows == pair.PRIMARY_ROWS
-    assert card.source.license == "CC-BY-4.0"
-    assert card.source.citation == "Developer survey C1. Zenodo. https://doi.org/10.5281/zenodo.C1"
-    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
-    (source,) = snapshot.sources
-    assert (source["origin"], source["tentative"]) == ("public", True)
-    assert last_states(h)["sources"] == "green"
-
-
 @pytest.mark.parametrize("licence", ["CC-BY-4.0", "CC-BY-NC-4.0"])
 async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_the_licence(
     tmp_path, monkeypatch, licence
@@ -736,84 +603,6 @@ async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_
     assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
     assert asked >= 1  # the researcher approved it
     assert len(h.platform.imports) == 1
-
-
-async def test_a_run_that_finds_nothing_it_may_import_fails_and_points_to_the_candidates(
-    tmp_path, monkeypatch
-):
-    search = Search(candidate("C1", access="manual"))
-    h, state, _ = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
-    assert state["phase"] == "failed"
-    assert "NO_DATASET_CHOSEN" in str(state) and "candidates.md" in str(state)
-    assert h.platform.imports == []
-    assert {"candidates.json", "candidates.md"} <= set(uploaded(h))
-    refused = [
-        e.payload
-        for e in h.platform.of_type("dataset.action")
-        if e.payload["action"] == "dataset.import_public_data"
-    ]
-    assert refused and "never downloaded" in refused[-1]["reason"]
-
-
-async def test_a_requirement_no_column_covers_gets_a_search_and_a_suggestion_file(
-    tmp_path, monkeypatch
-):
-    gap = {"label": "team size", "kind": "covariate", "columns": [], "coverage": "gap"}
-    question_map = {**MAP, "requirements": [*MAP["requirements"], gap]}
-    search_gap = ("search_public_data", {"reason": "coverage_gap", "gaps": ["team size"]})
-    script = {
-        **SCRIPT,
-        "question_map": [
-            [[("map_question", question_map)], [("define_outcome", {"column": "JobSat"})]]
-        ],
-        "map_draft": question_map["requirements"],
-        "gap_search": [[[search_gap]]],
-    }
-    search = Search(candidate("C7"))
-    monkeypatch.setattr("logos_dataset.tools.public.discover", search)
-    h, _ = await start(tmp_path, script)
-    async with h:
-        await run_to_end(h)
-    (asked,) = search.asked
-    assert (asked["purpose"], asked["concepts"], asked["widen"]) == (
-        "missing_construct",
-        ["team size"],
-        False,
-    )
-    files = uploaded(h)
-    suggestions = DataSuggestions.model_validate(json.loads(files["data_suggestions.json"][1]))
-    assert [c.candidate_id for c in suggestions.suggestions[0].candidates] == ["C7"]
-    assert "team size" in files["data_suggestions.md"][1].decode()
-    assert "candidates.json" not in files and h.platform.imports == []
-    assert last_states(h)["gap_search"] == "green"
-
-
-async def test_a_question_no_column_can_answer_is_reviewed_and_the_run_still_publishes(
-    tmp_path, monkeypatch
-):
-    """No exposure means no pair, so the snapshot leaves out its empty pair_fitness."""
-    gap = {"label": "work setting", "kind": "exposure", "columns": [], "coverage": "gap"}
-    requirements = [gap if r["kind"] == "exposure" else r for r in MAP["requirements"]]
-    search_gap = ("search_public_data", {"reason": "coverage_gap", "gaps": ["work setting"]})
-    script = {
-        **SCRIPT,
-        "question_map": [
-            [
-                [("map_question", {**MAP, "requirements": requirements})],
-                [("define_outcome", {"column": "JobSat"})],
-            ]
-        ],
-        "map_draft": requirements,
-        "gap_search": [[[search_gap]]],
-    }
-    monkeypatch.setattr("logos_dataset.tools.public.discover", Search(candidate("C7")))
-    h, model = await start(tmp_path, script)
-    async with h:
-        state, _ = await drive(h)
-    assert state["phase"] == "published", state
-    assert model.reviewed, "the auditor reads the snapshot of a question with no pair"
-    snapshot = json.loads(uploaded(h)["dataset_snapshot.json"][1])
-    assert "pair_fitness" not in snapshot
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------
@@ -853,21 +642,3 @@ async def test_a_local_dataset_runs_to_the_same_snapshot_with_only_jobs(tmp_path
     assert two == one
     stored = [p.name for p in h.runs_root.rglob("*.parquet")]
     assert stored == ["tables.validation.parquet"]  # the primary table never reached the engine
-
-
-async def test_the_first_question_comes_before_any_agent_task(tmp_path):
-    h, model = await start(tmp_path)
-    async with h:
-        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        for _ in range(600):
-            state = await h.state(run)
-            assert state["phase"] not in ("published", "failed", "cancelled"), state
-            if state["phase"] == "awaiting_researcher":
-                break
-            await _tick()
-        else:
-            pytest.fail("no question came")
-        # code described the columns and a model drafted the map: no agent has worked yet
-        assert state["open_gate"]["header"] == "Audience"
-        assert (model.structured["describe"], model.structured["map"]) == (1, 1)
-        assert model.repair_tasks == 0

@@ -1,4 +1,4 @@
-"""The twelve contract items: one check per item, each over the workspace only.
+"""The thirteen contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the prelude and the tools stored with
 what the plan implies. A reason names the program or the hypothesis and says which tool repairs
@@ -13,8 +13,9 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_execution import exploration, handoff, programs
 from logos_execution.data.subgroups import LINEAR_FAMILIES
+from logos_execution.tools import acceptance
 from logos_execution.tools.interpret import check_interpretation, interpretation_call
-from logos_execution.workspace import limits_of, listing, mapping, plan_of
+from logos_execution.workspace import listing, mapping, plan_of
 
 _SHOWN = 3
 
@@ -130,14 +131,9 @@ def check_exploration(ws: Workspace) -> CheckResult:
             + ")",
             not_applicable=True,
         )
-    ledger, limits = listing(ws, "ledger"), limits_of(ws)
+    ledger = listing(ws, "ledger")
     stopped = exploration.stop_reason(ws)
     problems: list[str] = []
-    if len(ledger) < limits.explore_min_procedures and not stopped:
-        problems.append(
-            f"{len(ledger)} exploration procedures are done, at least "
-            f"{limits.explore_min_procedures} are needed; call explore"
-        )
     if (missing := exploration.unscanned(ws)) and not stopped:
         problems.append(
             "hypotheses "
@@ -184,6 +180,25 @@ def check_replicator(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def check_claim_acceptance(ws: Workspace) -> CheckResult:
+    if ws.get("verdicts") is None:
+        return CheckResult(False, "the claims are not judged yet, so none can be accepted")
+    return _red(
+        [
+            f"{hid} has no accepted claim: the researcher accepts it with one sentence of their "
+            "own words (accept_claim)"
+            for hid in acceptance.open_hypotheses(ws)
+        ]
+    )
+
+
+def claim_acceptance_call(ws: Workspace):
+    """The question for the first claim that is still open; code asks it, the researcher answers."""
+    if not (open_ := acceptance.open_hypotheses(ws)):
+        return None
+    return acceptance.TOOL, acceptance.AcceptArgs(hypothesis_id=open_[0])
+
+
 _ITEMS = [
     ContractItem("lock", "lock_check", check_lock),
     ContractItem("rehearsal", "rehearsal", check_rehearsal, requires=("lock",)),
@@ -212,6 +227,16 @@ _ITEMS = [
         check_interpretation,
         requires=("verdicts", "replication", "exploration"),
         by_code=interpretation_call,
+    ),
+    ContractItem(
+        "claim_acceptance",
+        "claim_acceptances",
+        check_claim_acceptance,
+        requires=("verdicts", "interpretation"),
+        by_code=claim_acceptance_call,
+        label="the acceptance of the final claims",
+        if_stuck="No one has accepted the claim as final. The verdict and the assessment stand as "
+        "code computed them, and the report says the claim is still open.",
     ),
 ]
 

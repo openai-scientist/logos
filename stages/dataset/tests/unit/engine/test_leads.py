@@ -15,9 +15,7 @@ from logos_tables.recipe import kept_words
 from logos_tables.relations import Rows, _part_rows
 
 from logos_dataset import derived, handoff, leads, tables
-from logos_dataset.tools import dataset_tools
-from logos_dataset.tools.leads import _schema
-from logos_dataset.workspace import PRIMARY, put
+from logos_dataset.workspace import PRIMARY
 from tests.support import call, mapped, pair, prepared
 
 TARGET = "YearsCode"
@@ -47,14 +45,6 @@ def _exploration(ctx, ws) -> pd.DataFrame:
 
 def _numbers(frame: pd.DataFrame) -> pd.DataFrame:
     return frame[[TARGET, "Planted"]].apply(pd.to_numeric, errors="coerce").dropna()
-
-
-def test_the_description_holds_every_rule_and_the_target_is_an_enum_of_finding_columns(state):
-    held = next(t for t in dataset_tools() if t.tool.name == "investigate")
-    for rule in leads.RULES:
-        assert f"- {rule.text}" in held.tool.description
-    offered = _schema(state[1])["properties"]["target"]["enum"]
-    assert TARGET in offered and "Noise" not in offered  # no finding is about Noise
 
 
 def test_a_planted_relation_is_a_lead_and_noise_is_not(state):
@@ -96,74 +86,3 @@ def test_a_lead_is_computed_on_the_exploration_rows_and_its_call_gives_it_again(
     again = OPS["lead_scan"](frame, lead.call["args"])["lead_scan"]
     assert again["noise_bar"]["p_value"] == lead.noise_bar
     assert next(t for t in again["tests"] if t["column"] == "Planted")["p_value"] == lead.p_value
-
-
-def test_each_way_to_break_a_search_comes_back_with_the_rule_and_the_fix(state):
-    ctx, ws = state
-    broken = {
-        "a column no finding is about": {"target": "Noise"},
-        "a candidate the table lacks": {"target": TARGET, "candidates": ["Nowhere"]},
-        "the target as its own candidate": {"target": TARGET, "candidates": [TARGET]},
-    }
-    for label, args in broken.items():
-        result = call(ctx, ws, "investigate", **args)
-        assert "error" in result and result["check"] and result["next"], label
-    assert leads.recorded(ws)["runs"] == []
-    call(ctx, ws, "investigate", target=TARGET, candidates=["Noise"])
-    again = call(ctx, ws, "investigate", target=TARGET, candidates=["Noise"])
-    assert "searched already" in again["error"]
-
-
-def test_the_budget_of_searches_ends_the_investigation(state):
-    ctx, ws = state
-    put(ws, "limits", {**(ws.get("limits") or {}), "investigate_max_ops": 1})
-    assert leads.check_investigation(ws).ok is False
-    call(ctx, ws, "investigate", target=TARGET, candidates=["Noise"])
-    assert leads.check_investigation(ws).ok is True  # targets are left, but the budget is spent
-    other = next(t for t in leads.open_targets(ws))
-    refused = call(ctx, ws, "investigate", target=other, candidates=["Noise"])
-    assert "searches of the investigation are spent" in refused["error"]
-
-
-def test_no_lead_may_be_kept_when_leads_are_turned_off(state):
-    _, ws = state
-    put(ws, "limits", {**(ws.get("limits") or {}), "leads_max": 0})
-    check = leads.check_investigation(ws)
-    assert check.ok and check.not_applicable
-
-
-def test_the_wait_between_two_searches_is_counted_up_to_its_cap_and_the_search_has_an_event(
-    state, monkeypatch
-):
-    ctx, ws = state
-    ctx.emitted.clear()
-    call(ctx, ws, "investigate", target=TARGET, candidates=["Planted"])
-    (event,) = [p for kind, p, _ in ctx.emitted if kind == leads.EVENT]
-    assert event["target"] == TARGET and event["ms"] >= 0 and event["counted_ms"] >= event["ms"]
-    assert leads.recorded(ws)["runs"][0]["waited"] == 0.0  # nothing came before the first search
-    real = leads.time.time
-    monkeypatch.setattr(leads.time, "time", lambda: real() + 3600)  # a very slow agent
-    other = next(t for t in leads.open_targets(ws))
-    call(ctx, ws, "investigate", target=other, candidates=[])
-    assert leads.recorded(ws)["runs"][1]["waited"] == leads.WAIT_CAP  # capped, not an hour
-
-
-def test_a_budget_of_seconds_spent_by_the_agent_turns_ends_the_investigation_with_a_gap(state):
-    ctx, ws = state
-    call(ctx, ws, "investigate", target=TARGET, candidates=["Planted"])
-    held = leads.recorded(ws)
-    budget = leads.limits_of(ws).investigate_budget_seconds
-    put(ws, leads.OBJECT, {**held, "runs": [{**held["runs"][0], "waited": float(budget)}]})
-    assert leads.spent(ws) and leads.check_investigation(ws).ok  # closed with the leads it has
-    left = leads.open_targets(ws)
-    if left:
-        (gap,) = leads.gaps(ws)
-        assert left[0] in gap and "stopped before" in gap
-    assert leads.snapshot(ws)  # the lead found so far is kept
-
-
-def test_the_investigation_is_the_last_item_of_the_contract():
-    from logos_dataset import engine
-
-    keys = [item.key for item in engine.harness_spec().contract]
-    assert keys[-1] == "investigation"

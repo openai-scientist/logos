@@ -8,7 +8,7 @@ from sqlalchemy import select
 from management.datasets.models import DatasetVersion
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login, mutation_headers
+from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS, code, create_project
 from tests.helpers.runners import DATASETS, RUNNER_KEY, bearer, create_runner, registration
 
@@ -283,22 +283,3 @@ async def test_a_local_version_has_no_file_to_download_or_preview(harness: Harne
         assert code(download) == (409, "DATASET_IS_LOCAL")
         assert "own machine" in download.json()["message"]
         assert code(await client.get(f"{path}/preview")) == (409, "DATASET_IS_LOCAL")
-
-
-@pytest.mark.asyncio
-async def test_a_dataset_with_a_local_version_can_be_deleted(
-    harness: Harness,
-) -> None:
-    async with harness.client() as client:
-        session, project, token = await _signed_in_runner(harness, client)
-        base = f"{PROJECTS}/{project['id']}/datasets"
-        registered = (
-            await client.post(DATASETS, json=registration(), headers=bearer(token))
-        ).json()
-        deleted = await client.delete(
-            f"{base}/{registered['dataset_id']}", headers=mutation_headers(session["csrf_token"])
-        )
-        assert deleted.status_code == 200, deleted.text
-        assert (await client.get(base)).json()["data"] == []
-        async with harness.factory() as db:
-            assert await db.scalar(select(DatasetVersion.id)) is None

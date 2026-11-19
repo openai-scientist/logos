@@ -1,0 +1,79 @@
+"""The prelude of this stage reads the artifacts a live run of the hypothesis stage saved. The
+files are copies of those objects, kept with the hypothesis stage's fixtures; they hold
+aggregates and text, never a data row. The prelude is driven alone (``prelude_inputs``), on the
+stub context of the other tests, because the steps after it send table jobs to a data host."""
+
+import json
+from pathlib import Path
+
+import pytest
+from logos_contract.handoff import HypothesisSet, content_hash
+from logos_engine.harness import Workspace, bound_workspace
+
+from logos_experiment_design.prelude import prelude_inputs
+from logos_experiment_design.settings import ExperimentDesignSettings
+from tests.support import world
+
+LIVE = Path(__file__).resolve().parents[4] / "stages" / "hypothesis" / "tests" / "fixtures" / "live"
+INQUIRY_PARTS = ("rivals", "stakes", "contribution_objective", "evidence_requirements")
+CARRIED = (
+    "statement",
+    "claim_key",
+    "claim_type",
+    "primary",
+    "exposure",
+    "outcome",
+    "covariates",
+    "prediction",
+    "origin",
+    "contribution_type",
+)
+
+
+def _saved(name: str) -> dict:
+    return json.loads((LIVE / name).read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def prelude(tmp_path):
+    """The workspace the prelude writes from the saved snapshot and the saved set, with both."""
+    snapshot, saved = _saved("dataset.snapshot.v1.json"), _saved("hypothesis.set.v1.json")
+    files = [
+        world.input_file(tmp_path, world.SNAPSHOT_SCHEMA, "snapshot.json", snapshot),
+        world.input_file(tmp_path, world.SET_SCHEMA, "set.json", saved),
+    ]
+    ctx = world.StubCtx(ExperimentDesignSettings(**world.FAST), {}, files)
+    ws = Workspace(ctx, None)
+    with bound_workspace(ws):
+        prelude_inputs(ctx, ws)
+    return ws, snapshot, saved
+
+
+def test_the_prelude_reads_the_saved_snapshot_and_set_and_keeps_their_hypotheses(prelude):
+    ws, snapshot, saved = prelude
+    inputs = ws.get("inputs")
+    assert inputs["snapshot"]["id"] == snapshot["id"]
+    assert inputs["snapshot"]["hash"] == saved["pinned"][snapshot["id"]]
+    assert inputs["set"]["hash"] == content_hash(HypothesisSet.model_validate(saved))
+    kept = ws.get("hypotheses")
+    assert [h["id"] for h in kept] == [e["id"] for e in saved["hypotheses"]]
+    for hypothesis, entry in zip(kept, saved["hypotheses"], strict=True):
+        for field in CARRIED:
+            assert hypothesis[field] == entry[field], (entry["id"], field)
+
+
+def test_the_prelude_keeps_the_rivals_stakes_objective_and_requirements_of_each_hypothesis(
+    prelude,
+):
+    ws, _, saved = prelude
+    for hypothesis, entry in zip(ws.get("hypotheses"), saved["hypotheses"], strict=True):
+        kept = hypothesis.get("inquiry") or {}
+        assert {part: kept.get(part) for part in INQUIRY_PARTS} == {
+            part: entry["inquiry"][part] for part in INQUIRY_PARTS
+        }, entry["id"]
+
+
+def test_the_prelude_keeps_the_exploration_trace_of_each_hypothesis(prelude):
+    ws, _, saved = prelude
+    for hypothesis, entry in zip(ws.get("hypotheses"), saved["hypotheses"], strict=True):
+        assert hypothesis.get("exploration") == entry["exploration"], entry["id"]
