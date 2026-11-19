@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
+from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
@@ -20,7 +21,6 @@ from management.core.sessions import (
     get_principal_without_touch,
     require_active_csrf,
     require_origin,
-    require_platform_admin,
 )
 from management.core.sse import sse_event as _sse_event
 from management.core.telemetry import SAMPLE_EVENT_TYPES

@@ -7,16 +7,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.pdp import Action, decide
 from management.audit.chain import open_incident_if_broken, verify_chain
 from management.audit.models import AuditEvent
 from management.audit.projection import AuditItem, audit_items
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok, paginated
-from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
-from management.identity.models import UserPlatformRole
-from management.projects.models import ProjectMembership
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -49,23 +47,14 @@ async def list_audit_events(
     if action is not None and not action.strip():
         raise APIError(422, "INVALID_AUDIT_ACTION", "Audit action cannot contain only whitespace")
 
-    is_platform_admin = await db.get(UserPlatformRole, principal.user.id) is not None
     query = select(AuditEvent)
     if project_id is None:
-        if not is_platform_admin:
-            raise APIError(404, "NOT_FOUND", "Audit scope was not found")
+        decision = await decide(db, principal.user.id, Action.PLATFORM_ADMIN)
     else:
-        is_project_manager = await db.scalar(
-            select(ProjectMembership.id).where(
-                ProjectMembership.project_id == project_id,
-                ProjectMembership.user_id == principal.user.id,
-                ProjectMembership.status == "active",
-                ProjectMembership.role_code == ProjectRole.MANAGER,
-            )
-        )
-        if not is_platform_admin and not is_project_manager:
-            raise APIError(404, "NOT_FOUND", "Audit scope was not found")
+        decision = await decide(db, principal.user.id, Action.PROJECT_MANAGE, project_id)
         query = query.where(AuditEvent.project_id == project_id)
+    if not decision.allowed:
+        raise APIError(404, "NOT_FOUND", "Audit scope was not found")
     if action is not None:
         query = query.where(AuditEvent.action == action.strip())
     if resource_type is not None:
@@ -124,7 +113,7 @@ async def audit_integrity(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[IntegrityReportOut]:
-    if await db.get(UserPlatformRole, principal.user.id) is None:
+    if not (await decide(db, principal.user.id, Action.PLATFORM_ADMIN)).allowed:
         raise APIError(404, "NOT_FOUND", "Audit scope was not found")
     secret = request.app.state.settings.audit_checkpoint_key
     report = await verify_chain(db, key=secret.get_secret_value() if secret else None)

@@ -5,10 +5,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import require_platform_admin
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, paginated
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_platform_admin
+from management.core.sessions import Principal
 from management.db.session import get_db
 from management.projects.models import Project
 from management.research.models import ResearchRun

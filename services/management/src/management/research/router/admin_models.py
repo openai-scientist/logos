@@ -8,10 +8,11 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 
+from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ok
-from management.core.sessions import Principal, require_active_csrf, require_platform_admin
+from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
 from management.research.model_profiles import _config, require_secret_box
 from management.research.models import IntegrationSecret, ModelProfile

@@ -1,0 +1,79 @@
+"""The one policy decision point: who may do what, on which project.
+
+Every permission check of a request asks `decide` and acts on its `Decision`; nothing else reads
+memberships or platform roles to allow or refuse. A decision names the policy version that made
+it, so an audited denial says which rules were applied.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.roles import ProjectRole
+from management.identity.models import UserPlatformRole
+from management.projects.models import ProjectMembership
+
+POLICY_VERSION = "1"
+
+
+class Action(StrEnum):
+    PROJECT_READ = "project.read"
+    PROJECT_CONTRIBUTE = "project.contribute"
+    PROJECT_MANAGE = "project.manage"
+    PLATFORM_ADMIN = "platform.admin"
+
+
+#: The project roles each project action allows.
+PROJECT_ROLES = {
+    Action.PROJECT_READ: {ProjectRole.MANAGER, ProjectRole.RESEARCHER, ProjectRole.REVIEWER},
+    Action.PROJECT_CONTRIBUTE: {ProjectRole.MANAGER, ProjectRole.RESEARCHER},
+    Action.PROJECT_MANAGE: {ProjectRole.MANAGER},
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    action: Action
+    allowed: bool
+    #: Why it was refused: `not_member` (the caller cannot know the project exists) or
+    #: `role_required` (a member whose role does not allow the action).
+    reason: str | None = None
+    membership: ProjectMembership | None = None
+    policy_version: str = POLICY_VERSION
+
+
+async def is_platform_admin(db: AsyncSession, user_id: UUID) -> bool:
+    return await db.get(UserPlatformRole, user_id) is not None
+
+
+async def active_membership(
+    db: AsyncSession, user_id: UUID, project_id: UUID
+) -> ProjectMembership | None:
+    return await db.scalar(
+        select(ProjectMembership)
+        .where(
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.user_id == user_id,
+            ProjectMembership.status == "active",
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+async def decide(
+    db: AsyncSession, user_id: UUID, action: Action, project_id: UUID | None = None
+) -> Decision:
+    if action == Action.PLATFORM_ADMIN:
+        allowed = await is_platform_admin(db, user_id)
+        return Decision(action, allowed, None if allowed else "role_required")
+    membership = await active_membership(db, user_id, project_id)
+    if await is_platform_admin(db, user_id):
+        return Decision(action, True, membership=membership)
+    if membership is None:
+        return Decision(action, False, "not_member")
+    if membership.role_code not in PROJECT_ROLES[action]:
+        return Decision(action, False, "role_required", membership)
+    return Decision(action, True, membership=membership)

@@ -10,7 +10,7 @@ from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.security import csrf_matches, csrf_token, token_digest
 from management.db.session import get_db
-from management.identity.models import AuthSession, User, UserPlatformRole, UserStatus
+from management.identity.models import AuthSession, User, UserStatus
 
 
 @dataclass(slots=True)
@@ -116,18 +116,6 @@ async def require_active_principal(
     principal: Principal = Depends(get_principal),
 ) -> Principal:
     # get_principal already rejects suspended users, the only non-active status.
-    return principal
-
-
-async def require_platform_admin(
-    request: Request,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
-) -> Principal:
-    role = await db.get(UserPlatformRole, principal.user.id)
-    if role is None:
-        raise APIError(403, "ROLE_REQUIRED", "Platform Admin role is required")
-    request.state.actor_user_id = str(principal.user.id)
     return principal
 
 

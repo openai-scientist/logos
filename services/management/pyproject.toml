@@ -87,7 +87,9 @@ layers = [
     "management.projects",
     "management.integrations",
     "management.identity | management.notifications",
-    "management.audit | management.access",
+    "management.audit",
+    # The policy decision point: every layer above asks it.
+    "management.access",
     "management.core : management.db : management.infra",
 ]
 ignore_imports = [

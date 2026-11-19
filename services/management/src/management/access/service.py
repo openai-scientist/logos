@@ -1,18 +1,19 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+from fastapi import Depends, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.pdp import Action, decide, is_platform_admin
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
-from management.core.sessions import Principal
-from management.identity.models import User, UserPlatformRole, UserStatus
+from management.core.sessions import Principal, require_active_principal
+from management.db.session import get_db
+from management.identity.models import User, UserStatus
 from management.projects.models import Project, ProjectMembership
 
-
-async def is_platform_admin(db: AsyncSession, user_id: UUID) -> bool:
-    return await db.get(UserPlatformRole, user_id) is not None
+__all__ = ["is_platform_admin"]
 
 
 async def lock_user(db: AsyncSession, user_id: UUID) -> User:
@@ -120,20 +121,6 @@ async def get_project(db: AsyncSession, project_id: UUID, *, lock: bool = False)
     return project
 
 
-async def get_project_membership(
-    db: AsyncSession, user_id: UUID, project_id: UUID
-) -> ProjectMembership | None:
-    return await db.scalar(
-        select(ProjectMembership)
-        .where(
-            ProjectMembership.project_id == project_id,
-            ProjectMembership.user_id == user_id,
-            ProjectMembership.status == "active",
-        )
-        .execution_options(populate_existing=True)
-    )
-
-
 async def require_project_access(
     db: AsyncSession,
     principal: Principal,
@@ -150,16 +137,31 @@ async def require_project_access(
     The membership is None when access comes from the Platform Admin role alone.
     """
     project = await get_project(db, project_id, lock=lock)
-    membership = await get_project_membership(db, principal.user.id, project_id)
-    if await is_platform_admin(db, principal.user.id):
-        return project, membership
-    if membership is None:
+    action = (
+        Action.PROJECT_MANAGE
+        if manage
+        else Action.PROJECT_CONTRIBUTE
+        if contribute
+        else Action.PROJECT_READ
+    )
+    decision = await decide(db, principal.user.id, action, project_id)
+    if decision.reason == "not_member":
         raise APIError(404, "NOT_FOUND", "Project was not found")
-    if manage and membership.role_code != ProjectRole.MANAGER:
-        raise APIError(403, "ROLE_REQUIRED", "Project Manager role is required")
-    if contribute and membership.role_code == ProjectRole.REVIEWER:
-        raise APIError(403, "ROLE_REQUIRED", "Project Manager or Researcher role is required")
-    return project, membership
+    if decision.reason == "role_required":
+        role = "Project Manager" if manage else "Project Manager or Researcher"
+        raise APIError(403, "ROLE_REQUIRED", f"{role} role is required")
+    return project, decision.membership
+
+
+async def require_platform_admin(
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+) -> Principal:
+    if not (await decide(db, principal.user.id, Action.PLATFORM_ADMIN)).allowed:
+        raise APIError(403, "ROLE_REQUIRED", "Platform Admin role is required")
+    request.state.actor_user_id = str(principal.user.id)
+    return principal
 
 
 def ensure_writable_project(project: Project) -> None:

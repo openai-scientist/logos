@@ -12,6 +12,7 @@ from management.access.service import (
     ensure_user_suspension_keeps_project_managers,
     lock_user,
     lock_user_project_scopes,
+    require_platform_admin,
 )
 from management.audit.service import record_audit
 from management.core.config import Settings
@@ -25,7 +26,6 @@ from management.core.sessions import (
     normalize_email,
     require_active_csrf,
     require_active_principal,
-    require_platform_admin,
     require_user_id,
 )
 from management.core.urls import api_prefix

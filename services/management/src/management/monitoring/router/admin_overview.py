@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import require_platform_admin
 from management.core.responses import ApiResponse, ErrorResponse, ok
-from management.core.sessions import Principal, require_platform_admin
+from management.core.sessions import Principal
 from management.db.session import get_db
 from management.monitoring.admin_overview import (
     OverviewSection,
