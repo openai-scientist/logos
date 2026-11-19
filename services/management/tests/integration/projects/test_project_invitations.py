@@ -308,3 +308,42 @@ async def test_an_invitation_expires_and_only_then_can_be_sent_again(harness: Ha
         joined = await resend(manager_client, manager, project["id"], invited["id"])
         assert code(joined) == (409, "INVITE_NOT_PENDING")
         assert len(harness.emails.sent) == 1
+
+
+async def test_an_invitation_from_someone_who_lost_the_right_to_invite_is_void(
+    harness: Harness,
+) -> None:
+    async with (
+        harness.client() as pm,
+        harness.client() as researcher,
+        harness.client() as guest,
+    ):
+        manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        res = await login(harness, researcher, uid="res", email="res@example.com")
+        invited = await login(harness, guest, uid="guest", email="guest@example.com")
+        project = await create_project(pm, manager)
+        settings = f"{PROJECTS}/{project['id']}/settings/access"
+        opened = await pm.patch(
+            settings,
+            json={"version": 0, "values": {"inviters": "researchers"}},
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert opened.status_code == 200, opened.text
+        await add_member(pm, manager, project["id"], "res@example.com", "researcher")
+        invitation = await invite_member(
+            researcher, res, project["id"], "guest@example.com", "researcher"
+        )
+        closed = await pm.patch(
+            settings,
+            json={"version": 1, "values": {"inviters": "managers"}},
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert closed.status_code == 200, closed.text
+
+        refused = await accept_invitation(guest, invited, invitation["id"])
+        assert code(refused) == (409, "INVALID_STATE")
+        assert refused.json()["error"]["reason"] == "M02.INVITER_NOT_AUTHORISED"
+        assert code(await guest.get(f"{PROJECTS}/{project['id']}")) == (404, "NOT_FOUND")
+    async with harness.factory() as db:
+        row = await db.get(ProjectMembership, UUID(invitation["id"]))
+        assert row.status == "revoked"

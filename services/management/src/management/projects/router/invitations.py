@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from management.access.pdp import active_membership
 from management.access.service import (
     ensure_writable_project,
     get_project,
@@ -27,6 +28,7 @@ from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.notifications.service import drop_invitation_notices, notify_project_members
 from management.projects.models import Project, ProjectMembership
+from management.projects.service import ProjectAccess
 from management.projects.settings_service import effective_section, email_domain_allowed
 
 router = APIRouter(prefix="/invitations", tags=["invitations"])
@@ -177,6 +179,28 @@ async def accept_invitation(
             "INVITE_DOMAIN_NOT_ALLOWED",
             "This project now only accepts people with an email at " + ", ".join(domains),
         )
+    # The invitation stands only while the person who sent it may still send it (EC-06).
+    if not await _inviter_may_invite(db, membership, project):
+        membership.status = "revoked"
+        record_audit(
+            db,
+            actor_user_id=principal.user.id,
+            action="project.invite_voided",
+            resource_type="project_membership",
+            resource_id=membership.id,
+            project_id=project.id,
+            request_id=getattr(request.state, "request_id", None),
+            details={"reason": "inviter_lost_authority"},
+        )
+        await _answer(db, principal, membership, "invite_declined")
+        await db.commit()
+        raise APIError(
+            409,
+            "INVALID_STATE",
+            "The person who invited you can no longer invite people to this project. Ask a "
+            "Project Manager to invite you again.",
+            reason="M02.INVITER_NOT_AUTHORISED",
+        )
     item = _item(membership, project.name, inviter, prefix)
     membership.status = "active"
     # The same action as before invitations existed: the moment someone became a member.
@@ -192,6 +216,24 @@ async def accept_invitation(
     )
     await _answer(db, principal, membership, "invite_accepted")
     return ok(item, "Invitation accepted")
+
+
+async def _inviter_may_invite(
+    db: AsyncSession, invitation: ProjectMembership, project: Project
+) -> bool:
+    """The inviter is still an active member whose role and the project's access setting let
+    them give this role, read now under the project lock."""
+    inviter = await active_membership(db, invitation.created_by_user_id, project.id)
+    if inviter is None:
+        return False
+    rights = ProjectAccess(
+        project=project,
+        membership=inviter,
+        access=await effective_section(db, project.id, "access"),
+    )
+    if invitation.role_code == ProjectRole.MANAGER:
+        return rights.can_manage
+    return rights.can_invite
 
 
 @router.post(
