@@ -7,7 +7,12 @@ runs where both are known: before the hand-off, after the question map, in one c
 columns (``describe_batch``). The stage model sees, for each column it dates, the passages of the
 documentation that name it (code finds them, ``documents.passages_about``), and beside them the
 passages that name the exposure and the outcome. It answers the tier with the sentence of a
-listed passage it rests on, or unknown when the passages state no time.
+listed passage it rests on, or unknown when the passages state no time. The tier is about when the
+value was determined, not when it was written down; a passage that gives only the occasion of
+writing dates the value there. A value that refers to an earlier time but was written down at the
+outcome's occasion or later keeps its earlier tier; the model says so apart (``recorded_later``),
+so that the occasion of writing is not taken for the tier. The card states it as a limit once the
+independent reading finds it too and the tier stands (``time_reading.state_recorded_later``).
 
 Code keeps the passage through the same path as the agent's ``time_quote``: the sentence is
 widened to the listed entry that holds it (``documents.listed_around``), then
@@ -47,17 +52,27 @@ listed column you see its name, its meaning when known, and the passages of the 
 that name it. Beside them you see the exposure and the outcome of the research question, each \
 with the passages that name it.
 
-Give each listed column one tier, read against both ends of the question:
-- before: a fixed trait, or recorded earlier than the exposure acts, and not set by the outcome;
-- concurrent: recorded while or after the exposure acts and earlier than the outcome, so the \
+Give each listed column one tier, read against both ends of the question. A tier is about when \
+the column's value was determined: the time the value refers to (the state, period or event it \
+describes), not the occasion it was written down. A value recalled, reported, entered, copied or \
+totalled later still refers to its own time, and a count or total over a period refers to that \
+period. When the passages give only the occasion the value was \
+written down, take that occasion as when it was determined: a value is never determined later \
+than it is written down, and nothing earlier is stated.
+- before: a fixed trait, or determined earlier than the exposure acts, and not set by the outcome;
+- concurrent: determined while or after the exposure acts and earlier than the outcome, so the \
 exposure may have changed it;
-- after: recorded at the same occasion as the outcome or later, or set from the outcome, so the \
-outcome may have changed it;
-- unknown: its passages do not say when it is recorded or fixed.
+- after: determined at the same occasion as the outcome or later, or set from the outcome or \
+derived from it in whatever words (a value assigned from the measurement the outcome records), \
+so the outcome may have changed it;
+- unknown: its passages do not say when it is determined or recorded.
 The exposure itself is concurrent when a passage dates it; the outcome itself is concurrent or \
 after. With a tier other than unknown, copy into quote the sentence of one of the column's own \
-listed passages that states when or by whom it is recorded, exactly. With unknown, send no \
-quote. Never infer a time from a column's name. Answer every listed column once.
+listed passages that states when the value is determined, or, when they give only that, when or \
+by whom it is recorded, exactly. With unknown, send no quote. Set recorded_later true when a \
+passage says the value was written down, recalled, reported or copied at the outcome's occasion \
+or later although it refers to an earlier time. Never infer a time from a column's name. Answer \
+every listed column once.
 
 {RULE}"""
 
@@ -66,6 +81,7 @@ class ColumnTier(BaseModel):
     column: str
     tier: Literal["before", "concurrent", "after", "unknown"]
     quote: str = ""
+    recorded_later: bool = False
 
 
 class TierAnswer(BaseModel):

@@ -9,8 +9,13 @@ and the outcome of the question (code finds them, ``documents.passages_about``).
 the agent's tier or reason.
 
 It answers two questions apart, each with the sentence of the passage it rests on, or none when
-the passage does not say: when is the column fixed relative to the exposure, and is it recorded
-before, at the occasion of, after or from the outcome. Time is not role: a column set at the
+the passage does not say: when is the column's value determined relative to the exposure, and is
+it determined before, at the occasion of, after or from the outcome. Both are about the time the
+value refers to, not the occasion it was written down; a passage that gives only the occasion of
+writing dates the value there, the latest it can be. A value written down at the outcome's
+occasion or later that refers to an earlier time keeps its earlier tier; the reading says so
+apart (``recorded_later``, with its sentence) and the card states it as a limit, since a value
+recalled then may be coloured by the outcome. Time is not role: a column set at the
 outcome's occasion was not changed by the exposure in any way the first question sees, yet the
 outcome may have set it, so the second question is asked directly. Code then derives the tiers
 both answers allow (``allowed``); the agent's tier stands only when it is one of them. Each
@@ -29,10 +34,11 @@ from logos_engine import Finish
 from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.framing import RULE
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel
 
 from logos_dataset import documents, ledger
+from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.workspace import outcome_column, question_rows
 
 TIERS = ("before", "concurrent", "after")
@@ -44,20 +50,30 @@ name and one passage that names it. Beside them you see the passages that name t
 the outcome of the research question, when the question names them. Nothing else.
 
 Answer two questions apart for each column, from its own passage read beside those of the \
-exposure and the outcome.
+exposure and the outcome. Both ask when the column's value was determined: the time the value \
+refers to (the state, period or event it describes), not the occasion it was written down. A \
+value recalled, reported, entered, copied or totalled later still refers to its own time, and a \
+count or total over a period refers to that period. When the passage \
+gives only the occasion the value was written down, take that occasion as when it was determined: \
+a value is never determined later than it is written down, and nothing earlier is stated.
 
-exposure: when is the column fixed, relative to the exposure?
+exposure: when is the column's value determined, relative to the exposure?
 - fixed: an inborn or fixed trait, which nothing done to the unit changes;
-- before: recorded or fixed earlier than the exposure acts;
-- after: recorded while or after the exposure acts, so the exposure may have changed it;
+- before: determined earlier than the exposure acts;
+- after: determined while or after the exposure acts, so the exposure may have changed it;
 - unknown: the passage does not say.
 
-outcome: when is the column recorded, relative to the outcome?
-- before: recorded earlier than the outcome;
-- at: recorded at the same occasion as the outcome, or by the same act;
-- after: recorded later than the outcome;
-- from: set from the outcome, or derived from it;
+outcome: when is the column's value determined, relative to the outcome?
+- before: determined earlier than the outcome;
+- at: determined at the same occasion as the outcome, or by the same act;
+- after: determined later than the outcome;
+- from: set from the outcome or derived from it, in whatever words: a value assigned from the \
+measurement the outcome records is from it;
 - unknown: the passage does not say.
+
+recorded_later: true when the passage says the value was written down, recalled, reported or \
+copied at the outcome's occasion or later although it refers to an earlier time; copy that \
+sentence into recorded_sentence. Otherwise false, with recorded_sentence empty.
 
 For each answer other than unknown, copy into its sentence field the sentence of the column's \
 own passage that the answer rests on, exactly. For unknown, leave the sentence empty: say \
@@ -76,6 +92,8 @@ class ColumnReading(BaseModel):
     exposure_sentence: str = ""
     outcome: Literal["before", "at", "after", "from", "unknown"]
     outcome_sentence: str = ""
+    recorded_later: bool = False
+    recorded_sentence: str = ""
 
 
 class TierAnswer(BaseModel):
@@ -83,11 +101,12 @@ class TierAnswer(BaseModel):
 
 
 def allowed(exposure: str | None, outcome: str | None) -> set[str]:
-    """The tiers two answers allow. ``exposure`` is None for the exposure itself, ``outcome`` for
-    the outcome itself: that question is not asked of it. A fixed trait stays before whenever it
-    is recorded, unless the outcome sets it; a column the outcome sets, or one recorded at its
-    occasion or later and not fixed before the exposure, is after; nothing is allowed on a
-    passage that states neither."""
+    """The tiers two answers allow, each about when the value was determined. ``exposure`` is
+    None for the exposure itself, ``outcome`` for the outcome itself: that question is not asked
+    of it. A fixed trait stays before unless the outcome sets it; a column the outcome sets, or
+    one determined at its occasion or later and not before the exposure, is after; answers that
+    contradict each other (determined before the exposure yet at the outcome) allow nothing, nor
+    does a passage that states neither."""
     if exposure is None:  # the exposure acts at its own time, before or at the outcome's
         return {"concurrent"} if outcome in ("before", "at") else set()
     if outcome is None:  # the outcome is recorded once the exposure acted
@@ -168,6 +187,12 @@ def _problems(answer: TierAnswer, passages: dict[str, str]) -> list[str]:
                     f"{found.column}: the {question} answer needs the sentence of its own passage "
                     "it rests on, copied exactly; say unknown when the passage does not say"
                 )
+        sentence = found.recorded_sentence.strip()
+        if found.recorded_later != bool(sentence and documents._flat(sentence) in held):
+            problems.append(
+                f"{found.column}: recorded_later true needs the sentence of its own passage that "
+                "says so, copied exactly; false has no sentence"
+            )
     return problems
 
 
@@ -204,6 +229,7 @@ def read(ctx: RunContext, ws: Workspace) -> None:
     )
     if result.output is None or _problems(result.output, passages):
         return
+    recalled = []
     for found in result.output.columns:
         tier, ref, _ = cited[found.column]
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, found.column)
@@ -224,5 +250,29 @@ def read(ctx: RunContext, ws: Workspace) -> None:
                 exposure_answer=on_exposure,
                 outcome_answer=on_outcome,
                 outcome_sentence=found.outcome_sentence.strip() if on_outcome else "",
+                recorded_later=found.recorded_later or None,
+                recorded_sentence=found.recorded_sentence.strip() if found.recorded_later else "",
             ),
         )
+        if found.recorded_later and tier in tiers and tier in ("before", "concurrent"):
+            recalled.append(found.column)
+    state_recorded_later(ws, recalled)
+
+
+def state_recorded_later(ws: Workspace, columns: list[str]) -> None:
+    """State on the card, as a limit, each column whose value refers to a time before the outcome
+    but was written down at the outcome's occasion or later."""
+    if not columns:
+        return
+    lines = [
+        f"{c}: its value refers to a time before the outcome but was written down at the "
+        "outcome's occasion or later; a value recalled then may be coloured by the outcome."
+        for c in columns
+    ]
+    ws.update(
+        "data_card",
+        lambda held: to_jsonable(
+            {**held, "caveats": list(dict.fromkeys([*(held.get("caveats") or []), *lines]))}
+        ),
+        Actor.agent,
+    )
