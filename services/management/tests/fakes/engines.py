@@ -9,7 +9,7 @@ from tests.fakes.fake_engine import FakeEngine
 
 
 async def seed_models(harness, user_id):
-    from management.research.models import ModelProfile
+    from management.research.models import CredentialVersion, ModelProfile
 
     async with harness.factory() as db:
         for role in ("stage", "review"):
@@ -19,11 +19,16 @@ async def seed_models(harness, user_id):
                     scope="global",
                     provider="openai_compatible",
                     model=role,
-                    api_key_encrypted=harness.app.state.secret_box.seal(
-                        {"api_key": "model-test-secret"}
-                    ),
                     extra={},
                     updated_by_user_id=UUID(str(user_id)),
+                )
+            )
+            db.add(
+                CredentialVersion(
+                    role=role,
+                    version=1,
+                    ciphertext=harness.app.state.secret_box.seal({"api_key": "model-test-secret"}),
+                    state="active",
                 )
             )
         await db.commit()

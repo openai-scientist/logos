@@ -10,7 +10,7 @@ from management.core.errors import APIError
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.infra.secret_box import SecretBox
 from management.research.model_profiles import load_models
-from management.research.models import ModelProfile
+from management.research.models import CredentialVersion
 from tests.helpers.identity import login, mutation_headers
 
 MODELS = "/api/v1/admin/models"
@@ -51,8 +51,8 @@ async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
             await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
         ).status_code == 200
     async with harness.factory() as db:
-        profiles = list((await db.scalars(select(ModelProfile))).all())
-        assert all("model-secret" not in row.api_key_encrypted for row in profiles)
+        sealed = list((await db.scalars(select(CredentialVersion))).all())
+        assert sealed and all("model-secret" not in row.ciphertext for row in sealed)
         models = await load_models(db, harness.app.state.secret_box)
         assert models.stage.api_key.get_secret_value() == "model-secret"
         audit = list((await db.scalars(select(AuditEvent))).all())
@@ -108,3 +108,29 @@ async def test_model_test_explains_a_refused_key_without_echoing_it(harness, pro
     assert data["ok"] is False
     assert data["message"].startswith("The provider refused the API key.")
     assert "typed-secret" not in response.text
+
+
+async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(harness):
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        for body in (model_payload(), model_payload(key="model-secret-2")):
+            assert (await client.put(MODELS + "/stage", json=body, headers=headers)).is_success
+        await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
+        history = (await client.get(MODELS + "/stage/credentials")).json()["data"]
+        assert [(v["version"], v["state"]) for v in history] == [(2, "active"), (1, "superseded")]
+        async with harness.factory() as db:
+            models = await load_models(db, harness.app.state.secret_box)
+            assert models.stage.api_key.get_secret_value() == "model-secret-2"
+
+        revoked = await client.post(MODELS + "/stage/credentials/revoke", headers=headers)
+        assert revoked.json()["data"]["state"] == "revoked"
+        assert "model-secret" not in revoked.text
+        assert (await client.get(MODELS)).json()["data"]["stage"]["has_api_key"] is False
+    async with harness.factory() as db:
+        with pytest.raises(APIError) as refused:
+            await load_models(db, harness.app.state.secret_box)
+        assert (refused.value.code, refused.value.reason) == (
+            "CREDENTIAL_UNAVAILABLE",
+            "M09.CREDENTIAL_REVOKED",
+        )

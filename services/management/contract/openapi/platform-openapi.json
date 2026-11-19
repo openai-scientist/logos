@@ -18419,6 +18419,96 @@
         ]
       }
     },
+    "/api/v1/admin/models/{role}/credentials": {
+      "get": {
+        "description": "Every key version of the role, newest first, without any value.",
+        "operationId": "list_credentials_api_v1_admin_models__role__credentials_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "stage",
+                "review"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Credentials",
+        "tags": [
+          "model configuration"
+        ]
+      }
+    },
+    "/api/v1/admin/models/{role}/credentials/revoke": {
+      "post": {
+        "description": "Revoke the key in force at once: its sealed value is wiped and no run starts with this\nrole until a new key is saved.",
+        "operationId": "revoke_credential_api_v1_admin_models__role__credentials_revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "stage",
+                "review"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Revoke Credential",
+        "tags": [
+          "model configuration"
+        ]
+      }
+    },
     "/api/v1/admin/models/{role}/test": {
       "post": {
         "description": "Send one small request with the form's values (the saved ones where a field is left out).",

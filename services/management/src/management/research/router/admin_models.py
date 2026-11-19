@@ -1,5 +1,5 @@
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -14,8 +14,8 @@ from management.core.errors import APIError
 from management.core.responses import ok
 from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
-from management.research.model_profiles import _config, require_secret_box
-from management.research.models import IntegrationSecret, ModelProfile
+from management.research.model_profiles import _config, credential, require_secret_box
+from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
 
 router = APIRouter(prefix="/admin", tags=["model configuration"])
 
@@ -35,10 +35,26 @@ class ModelProfileOut(BaseModel):
     model: str
     extra: dict[str, Any]
     has_api_key: bool
+    credential_version: int | None = Field(
+        description="The newest key version; null when no key was ever saved."
+    )
+    credential_state: Literal["active", "superseded", "revoked"] | None
     updated_at: datetime
 
 
-def profile_out(row):
+class CredentialItem(BaseModel):
+    """One key version, never its value."""
+
+    version: int
+    state: Literal["active", "superseded", "revoked"]
+    created_by_user_id: str | None
+    created_at: datetime
+    superseded_at: datetime | None
+    revoked_at: datetime | None
+    revoked_by_user_id: str | None
+
+
+def profile_out(row, version=None):
     if row is None:
         return None
     return ModelProfileOut(
@@ -46,8 +62,22 @@ def profile_out(row):
         base_url=row.base_url,
         model=row.model,
         extra=row.extra,
-        has_api_key=bool(row.api_key_encrypted),
+        has_api_key=version is not None and version.state == "active",
+        credential_version=version.version if version else None,
+        credential_state=version.state if version else None,
         updated_at=row.updated_at,
+    )
+
+
+def credential_item(version: CredentialVersion) -> CredentialItem:
+    return CredentialItem(
+        version=version.version,
+        state=version.state,
+        created_by_user_id=str(version.created_by_user_id) if version.created_by_user_id else None,
+        created_at=version.created_at,
+        superseded_at=version.superseded_at,
+        revoked_at=version.revoked_at,
+        revoked_by_user_id=str(version.revoked_by_user_id) if version.revoked_by_user_id else None,
     )
 
 
@@ -132,7 +162,12 @@ async def get_models(principal: Principal = Depends(require_platform_admin), db=
         p.role: p
         for p in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
     }
-    return ok({role: profile_out(profiles.get(role)) for role in ("stage", "review")})
+    return ok(
+        {
+            role: profile_out(profiles.get(role), await credential(db, role))
+            for role in ("stage", "review")
+        }
+    )
 
 
 @router.put("/models/{role}", dependencies=[Depends(require_active_csrf)])
@@ -170,8 +205,22 @@ async def put_model(
         body.model,
         body.extra,
     )
-    if body.api_key is not None and body.api_key.get_secret_value().strip():
-        row.api_key_encrypted = box.seal({"api_key": body.api_key.get_secret_value()})
+    current = await credential(db, role)
+    rotated = body.api_key is not None and bool(body.api_key.get_secret_value().strip())
+    if rotated:
+        # A new key is a new version; the one before stops being given to new runs.
+        now = datetime.now(UTC)
+        if current is not None and current.state == "active":
+            current.state, current.superseded_at = "superseded", now
+        current = CredentialVersion(
+            role=role,
+            version=(current.version if current else 0) + 1,
+            ciphertext=box.seal({"api_key": body.api_key.get_secret_value()}),
+            state="active",
+            created_by_user_id=principal.user.id,
+            created_at=now,
+        )
+        db.add(current)
     row.updated_by_user_id = principal.user.id
     record_audit(
         db,
@@ -180,10 +229,63 @@ async def put_model(
         resource_type="model_profile",
         resource_id=role,
         request_id=getattr(request.state, "request_id", None),
-        details={"role": role, "provider": body.provider, "model": body.model},
+        details={
+            "role": role,
+            "provider": body.provider,
+            "model": body.model,
+            "credential_version": current.version if rotated else None,
+        },
     )
     await db.flush()
-    return ok(profile_out(row))
+    return ok(profile_out(row, current))
+
+
+@router.get("/models/{role}/credentials")
+async def list_credentials(
+    role: Literal["stage", "review"],
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db),
+):
+    """Every key version of the role, newest first, without any value."""
+    versions = await db.scalars(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == role)
+        .order_by(CredentialVersion.version.desc())
+    )
+    return ok([credential_item(v) for v in versions])
+
+
+@router.post("/models/{role}/credentials/revoke", dependencies=[Depends(require_active_csrf)])
+async def revoke_credential(
+    role: Literal["stage", "review"],
+    request: Request,
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db),
+):
+    """Revoke the key in force at once: its sealed value is wiped and no run starts with this
+    role until a new key is saved."""
+    current = await db.scalar(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == role)
+        .order_by(CredentialVersion.version.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if current is None or current.state != "active":
+        raise APIError(409, "INVALID_STATE", "There is no key in force to revoke")
+    current.state, current.ciphertext = "revoked", None
+    current.revoked_at, current.revoked_by_user_id = datetime.now(UTC), principal.user.id
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="model.credential_revoked",
+        resource_type="model_profile",
+        resource_id=role,
+        request_id=getattr(request.state, "request_id", None),
+        details={"role": role, "credential_version": current.version},
+    )
+    await db.flush()
+    return ok(credential_item(current))
 
 
 @router.post("/models/{role}/test", dependencies=[Depends(require_active_csrf)])
@@ -206,8 +308,9 @@ async def test_model(
     if urlparse(base_url).scheme not in ("http", "https"):
         raise APIError(422, "VALIDATION_ERROR", "The base URL must start with http:// or https://")
     key = body.api_key.get_secret_value().strip() if body.api_key else ""
-    if not key and saved is not None and saved.api_key_encrypted:
-        key = _config(saved, request.app.state.secret_box).api_key.get_secret_value()
+    version = await credential(db, role)
+    if not key and saved is not None and version is not None:
+        key = _config(saved, request.app.state.secret_box, version).api_key.get_secret_value()
     return ok(await probe_model(base_url, model, key or None))
 
 

@@ -439,7 +439,6 @@ class ModelProfile(Base):
     provider: Mapped[str] = mapped_column(String(32))
     base_url: Mapped[str | None] = mapped_column(String(500))
     model: Mapped[str] = mapped_column(String(200))
-    api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     scope: Mapped[str] = mapped_column(String(20), default="global")
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
@@ -450,6 +449,33 @@ class ModelProfile(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+
+class CredentialVersion(Base):
+    """One version of a model role's API key, sealed by the SecretBox; the value never leaves
+    except to the engine of a run. Saving a key adds a version and supersedes the one before;
+    revoking one wipes its sealed value. The newest version decides: none means no key, a
+    revoked one means no run may start until a new key is saved."""
+
+    __tablename__ = "credential_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('active', 'superseded', 'revoked')", name="ck_credential_versions_state"
+        ),
+        UniqueConstraint("role", "version", name="uq_credential_versions_version"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
 
 
 class IntegrationSecret(Base):
