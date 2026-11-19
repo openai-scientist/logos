@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.chain import queue
 from management.audit.models import AuditEvent
+from management.audit.secrets import mask_values
 
 
 def record_audit(
@@ -29,7 +30,7 @@ def record_audit(
     """Add an audit row to the caller's transaction; it is chained when the transaction commits.
 
     The row is written only if the transaction commits, so audit and the change it records
-    are atomic.
+    are atomic. A secret inside a details string is masked before it is stored.
     """
     created_at = datetime.now(UTC)
     previous = db.info.get("last_audit_timestamp")
@@ -45,7 +46,7 @@ def record_audit(
             resource_id=str(resource_id),
             request_id=request_id,
             project_id=project_id,
-            details=details or {},
+            details=mask_values(details or {}),
             created_at=created_at,
             actor_kind=actor_kind,
             on_behalf_of_user_id=on_behalf_of_user_id,

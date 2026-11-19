@@ -1,5 +1,10 @@
+import json
+
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from management.audit.models import Incident
 
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -44,6 +49,21 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
 
         assert (await post(reviewer_client, reviewer, body="   ")).status_code == 422
         assert (await post(reviewer_client, reviewer, body="x" * 5001)).status_code == 422
+        # A provider key pasted into a comment is refused, never stored, and an incident opens.
+        key = "sk-ant-" + "a1B2" * 8
+        leaked = await post(reviewer_client, reviewer, body=f"my key is {key}")
+        assert leaked.status_code == 422
+        assert leaked.json()["error"]["reason"] == "M12.SECRET_DETECTED"
+        assert key not in leaked.text
+        stored = (await reviewer_client.get(comments)).json()["data"]
+        assert "Check the outcome variable." in [c["body"] for c in stored]
+        assert all(key not in c["body"] for c in stored)
+        async with harness.factory() as db:
+            [incident] = (
+                await db.scalars(select(Incident).where(Incident.kind == "secret_exposure"))
+            ).all()
+        assert incident.details["field"] == "body"
+        assert key not in json.dumps(incident.details)
         assert (await post(outsider_client, outsider, body="hello")).status_code == 404
         assert (await outsider_client.get(comments)).status_code == 404
 

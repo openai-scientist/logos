@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -19,7 +19,9 @@ import management.integrations.events  # noqa: F401  Posts run, comment and memb
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
+from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
+from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
@@ -108,7 +110,8 @@ logger = logging.getLogger("management.http")
 
 # Every failure uses the same envelope; replace FastAPI's default 422 schema with it.
 v1_router = APIRouter(
-    responses={422: {"model": ErrorResponse, "description": "Request validation failed"}}
+    responses={422: {"model": ErrorResponse, "description": "Request validation failed"}},
+    dependencies=[Depends(refuse_secrets)],
 )
 v1_router.include_router(health_router)
 v1_router.include_router(privacy_router)
@@ -119,6 +122,7 @@ v1_router.include_router(tenants_router)
 v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)
+v1_router.include_router(inbox_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
 v1_router.include_router(project_activity_router)

@@ -3,7 +3,7 @@ from tests.helpers.harness import Harness
 from tests.helpers.monitoring import login_admin
 
 
-async def test_audit_list_keeps_its_response_shape_and_raw_details(harness: Harness) -> None:
+async def test_audit_list_keeps_its_response_shape_and_hands_out_no_secret(harness: Harness) -> None:
     async with harness.client() as client:
         await login_admin(harness, client)
         async with harness.factory() as db:
@@ -13,7 +13,11 @@ async def test_audit_list_keeps_its_response_shape_and_raw_details(harness: Harn
                 action="shape.check",
                 resource_type="test",
                 resource_id="1",
-                details={"token": "kept-as-is", "nested": {"a": 1}},
+                details={
+                    "token": "dropped",
+                    "nested": {"a": 1},
+                    "note": "key sk-ant-" + "a1B2" * 8,
+                },
             )
             await db.commit()
 
@@ -35,4 +39,4 @@ async def test_audit_list_keeps_its_response_shape_and_raw_details(harness: Harn
         "details",
         "created_at",
     }
-    assert item["details"] == {"token": "kept-as-is", "nested": {"a": 1}}
+    assert item["details"] == {"nested": {"a": 1}, "note": "key •••"}

@@ -2668,6 +2668,37 @@
         "title": "ApiResponse[list[HoldItem]]",
         "type": "object"
       },
+      "ApiResponse_list_InboxItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/InboxItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[InboxItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_IntegrationItem__": {
         "properties": {
           "data": {
@@ -8729,6 +8760,62 @@
         "title": "ImportVersion",
         "type": "object"
       },
+      "InboxItem": {
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "description": "vote: a request waits for your vote. revise: your request came back with changes asked. answer_gate: a run of the project waits for a researcher's answer.",
+            "enum": [
+              "vote",
+              "revise",
+              "answer_gate"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_name": {
+            "title": "Project Name",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "project_id",
+          "project_name",
+          "since"
+        ],
+        "title": "InboxItem",
+        "type": "object"
+      },
       "InfluxConfig": {
         "additionalProperties": false,
         "properties": {
@@ -11179,7 +11266,8 @@
               "removed_from_project",
               "integration_failed",
               "budget_warning",
-              "budget_exceeded"
+              "budget_exceeded",
+              "approval_requested"
             ],
             "title": "Kind",
             "type": "string"
@@ -14091,6 +14179,18 @@
             "title": "Inputs",
             "type": "array"
           },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on a package of an exploratory run; every summary row carries it too.",
+            "title": "Label"
+          },
           "open_questions": {
             "items": {
               "additionalProperties": true,
@@ -14107,6 +14207,22 @@
             "additionalProperties": true,
             "title": "Pinned",
             "type": "object"
+          },
+          "run_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exploratory",
+                  "confirmatory"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "exploratory unless the case is a test or a compare, or the PI's charter says confirmatory.",
+            "title": "Run Mode"
           },
           "schema": {
             "title": "Schema",
@@ -21634,6 +21750,38 @@
         ]
       }
     },
+    "/api/v1/inbox": {
+      "get": {
+        "description": "Worked out from the requests and runs as they are now, so an item leaves once it is decided, withdrawn, or you lose the role it needs. Reading a notice changes nothing here. Oldest first.",
+        "operationId": "my_inbox_api_v1_inbox_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_InboxItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "What waits for you to decide, across your projects",
+        "tags": [
+          "authority"
+        ]
+      }
+    },
     "/api/v1/integrations/catalog": {
       "get": {
         "description": "Drives the add-integration form: providers with setup steps for finding the webhook URL, the events with their default, and the per-project limit.",
@@ -22757,7 +22905,8 @@
                     "removed_from_project",
                     "integration_failed",
                     "budget_warning",
-                    "budget_exceeded"
+                    "budget_exceeded",
+                    "approval_requested"
                   ],
                   "type": "string"
                 },
