@@ -69,6 +69,13 @@ class GateAnswerIn(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
     reason: str | None = Field(default=None, max_length=2000)
+    gate_digest: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        description="`open_gate.digest` of the gate you answer. When the gate changed since, the "
+        "answer is refused with 409 RECEIPT_STALE.",
+    )
 
 
 class AcceptIn(BaseModel):
@@ -197,7 +204,9 @@ async def answer_stage_gate(
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
     stage = await _stage(db, run, stage_run_id, lock=True)
-    payload = await normalize_comment(db, stage, body.model_dump(mode="json", exclude={"reason"}))
+    payload = await normalize_comment(
+        db, stage, body.model_dump(mode="json", exclude={"reason", "gate_digest"})
+    )
     try:
         answer = GateAnswer(**payload, actor="user", decided_by=str(principal.user.id))
     except ValidationError:
@@ -211,6 +220,7 @@ async def answer_stage_gate(
         user_id=principal.user.id,
         reason=body.reason,
         gate_id=gate_id,
+        gate_digest=body.gate_digest,
     )
     return ok({"gate_id": gate_id, "status": "applied"}, "Answer recorded")
 

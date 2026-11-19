@@ -86,6 +86,7 @@ layers = [
     "management.connections",
     "management.projects",
     "management.integrations",
+    "management.authority",
     "management.identity | management.notifications",
     "management.audit",
     # The policy decision point: every layer above asks it.

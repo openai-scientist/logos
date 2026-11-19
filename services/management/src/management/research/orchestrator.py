@@ -49,6 +49,8 @@ from sqlalchemy import func, or_, select, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
 from management.audit.service import record_audit
+from management.authority.service import digest_of
+from management.authority.service import record_decision as record_authority
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.dataset_ingest import dataset_download_path
@@ -1782,8 +1784,13 @@ async def answer_stage_gate(
     gate_id=None,
     consultation_id=None,
     event_extra=None,
+    gate_digest=None,
 ):
     """Record a gate answer and send it to the engine. Researcher and PI share this path.
+
+    A person's answer is bound to the digest of the gate as it stands (`gate_digest`, when the
+    client sends the one it saw, must match: 409 RECEIPT_STALE otherwise) and, once the engine
+    applied it, leaves an authority receipt.
 
     `answer.actor` and `answer.decided_by` are replaced: the engine hears `user`, or `system`
     with `decided_by` for the PI. `gate_id` defaults to the stage's open gate.
@@ -1804,7 +1811,7 @@ async def answer_stage_gate(
         if {
             k: v
             for k, v in decision.payload.items()
-            if k not in ("consultation_id", *QUESTION_KEYS)
+            if k not in ("consultation_id", "gate_digest", *QUESTION_KEYS)
         } != payload:
             raise APIError(409, "GATE_NOT_OPEN", "Gate was already answered")
         if decision.actor == "user":
@@ -1816,13 +1823,21 @@ async def answer_stage_gate(
         if not stage_run.open_gate or stage_run.open_gate.get("gate_id") != gate_id:
             raise APIError(409, "GATE_NOT_OPEN", "Gate is not open")
         validate_gate_action(stage_run.open_gate, answer)
+        seen = digest_of(stage_run.open_gate)
+        if gate_digest is not None and gate_digest != seen:
+            raise APIError(
+                409,
+                "RECEIPT_STALE",
+                "The question changed since you read it. Read it again, then answer.",
+            )
         decision = StageDecision(
             stage_run_id=stage_run.id,
             gate_id=gate_id,
             action=DECISION_ACTION[answer.action],
             payload=payload
             | _consultation_payload(consultation_id)
-            | gate_question(stage_run.open_gate),
+            | gate_question(stage_run.open_gate)
+            | {"gate_digest": seen},
             actor=actor,
             reason=reason,
             status="pending",
@@ -1857,6 +1872,17 @@ async def answer_stage_gate(
     stage_run = await _relock(db, StageRun, stage_id)
     decision = await db.get(StageDecision, decision_id, populate_existing=True)
     decision.status = "applied"
+    if decision.actor == "user":
+        await record_authority(
+            db,
+            project_id=run.project_id,
+            decision_ref=f"gate:{stage_id}:{gate_id}",
+            subject_type="gate",
+            subject_id=gate_id[:64],
+            # A decision recorded before answers were bound to a digest is bound to itself.
+            subject_digest=decision.payload.get("gate_digest") or digest_of(decision.payload),
+            decided_by_user_id=decision.decided_by_user_id,
+        )
     # The choice itself, so a client replaying the run can show what was decided.
     choice = {
         key: decision.payload[key]

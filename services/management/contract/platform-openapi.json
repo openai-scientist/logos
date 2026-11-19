@@ -556,6 +556,33 @@
         "title": "ApiResponse[AdminOverviewData]",
         "type": "object"
       },
+      "ApiResponse_ApprovalItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ApprovalItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ApprovalItem]",
+        "type": "object"
+      },
       "ApiResponse_CommentItem_": {
         "properties": {
           "data": {
@@ -1691,6 +1718,33 @@
         "title": "ApiResponse[VerificationPending]",
         "type": "object"
       },
+      "ApiResponse_VerifyOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VerifyOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[VerifyOut]",
+        "type": "object"
+      },
       "ApiResponse_WebhookTestResult_": {
         "properties": {
           "data": {
@@ -1747,6 +1801,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[ActivityItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_ApprovalItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ApprovalItem]]",
         "type": "object"
       },
       "ApiResponse_list_AuditItem__": {
@@ -2338,6 +2423,37 @@
         "title": "ApiResponse[list[ProjectUsageItem]]",
         "type": "object"
       },
+      "ApiResponse_list_ReceiptItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ReceiptItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ReceiptItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_ReviewRoundItem__": {
         "properties": {
           "data": {
@@ -2615,6 +2731,142 @@
           "meta"
         ],
         "title": "ApiResponse[list[str]]",
+        "type": "object"
+      },
+      "ApprovalItem": {
+        "properties": {
+          "approver_roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Approver Roles",
+            "type": "array"
+          },
+          "close_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Reason"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "policy_version": {
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
+          },
+          "requested_by_user_id": {
+            "title": "Requested By User Id",
+            "type": "string"
+          },
+          "required_votes": {
+            "title": "Required Votes",
+            "type": "integer"
+          },
+          "state": {
+            "description": "requested, in_review, changes_requested, approved, rejected, superseded or withdrawn",
+            "title": "State",
+            "type": "string"
+          },
+          "subject_digest": {
+            "title": "Subject Digest",
+            "type": "string"
+          },
+          "subject_id": {
+            "title": "Subject Id",
+            "type": "string"
+          },
+          "subject_type": {
+            "title": "Subject Type",
+            "type": "string"
+          },
+          "subject_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Version"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "votes": {
+            "items": {
+              "$ref": "#/components/schemas/VoteItem"
+            },
+            "title": "Votes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subject_type",
+          "subject_id",
+          "subject_version",
+          "subject_digest",
+          "summary",
+          "requested_by_user_id",
+          "approver_roles",
+          "required_votes",
+          "policy_version",
+          "state",
+          "close_reason",
+          "version",
+          "created_at",
+          "closed_at",
+          "receipt_id",
+          "votes"
+        ],
+        "title": "ApprovalItem",
         "type": "object"
       },
       "ArtifactRef": {
@@ -7051,6 +7303,20 @@
             },
             "title": "Findings",
             "type": "array"
+          },
+          "gate_digest": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`open_gate.digest` of the gate you answer. When the gate changed since, the answer is refused with 409 RECEIPT_STALE.",
+            "title": "Gate Digest"
           },
           "option_id": {
             "anyOf": [
@@ -11589,6 +11855,133 @@
         "title": "ReauthorizeConnection",
         "type": "object"
       },
+      "ReceiptItem": {
+        "properties": {
+          "approval_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Request Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_by_user_id": {
+            "title": "Decided By User Id",
+            "type": "string"
+          },
+          "decision_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Ref"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "on_behalf_of_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On Behalf Of User Id"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "policy_version": {
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "previous_receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Receipt Id"
+          },
+          "receipt_sha256": {
+            "title": "Receipt Sha256",
+            "type": "string"
+          },
+          "subject_digest": {
+            "title": "Subject Digest",
+            "type": "string"
+          },
+          "subject_id": {
+            "title": "Subject Id",
+            "type": "string"
+          },
+          "subject_type": {
+            "title": "Subject Type",
+            "type": "string"
+          },
+          "subject_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Version"
+          },
+          "vote_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Vote Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subject_type",
+          "subject_id",
+          "subject_version",
+          "subject_digest",
+          "outcome",
+          "decided_by_user_id",
+          "on_behalf_of_user_id",
+          "approval_request_id",
+          "decision_ref",
+          "vote_ids",
+          "policy_version",
+          "previous_receipt_id",
+          "receipt_sha256",
+          "created_at"
+        ],
+        "title": "ReceiptItem",
+        "type": "object"
+      },
       "RecentRun": {
         "properties": {
           "created_at": {
@@ -15999,6 +16392,165 @@
         "title": "VerificationPending",
         "type": "object"
       },
+      "VerifyIn": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "scientific_commitment",
+              "independent_review",
+              "resource",
+              "data_use",
+              "data_release",
+              "governance_change"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "receipt_id": {
+            "format": "uuid",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "subject_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Subject Digest",
+            "type": "string"
+          },
+          "subject_id": {
+            "maxLength": 64,
+            "title": "Subject Id",
+            "type": "string"
+          },
+          "subject_type": {
+            "maxLength": 40,
+            "title": "Subject Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "kind",
+          "subject_type",
+          "subject_id",
+          "subject_digest"
+        ],
+        "title": "VerifyIn",
+        "type": "object"
+      },
+      "VerifyOut": {
+        "properties": {
+          "match": {
+            "title": "Match",
+            "type": "boolean"
+          },
+          "mismatches": {
+            "description": "Fields that differ; empty when it matches.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Mismatches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "match",
+          "mismatches"
+        ],
+        "title": "VerifyOut",
+        "type": "object"
+      },
+      "VoteIn": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "approve",
+              "reject",
+              "request_changes"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "subject_digest": {
+            "description": "The digest you saw.",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Subject Digest",
+            "type": "string"
+          },
+          "version": {
+            "description": "The request version you saw.",
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "outcome",
+          "subject_digest",
+          "version"
+        ],
+        "title": "VoteIn",
+        "type": "object"
+      },
+      "VoteItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "subject_digest": {
+            "title": "Subject Digest",
+            "type": "string"
+          },
+          "voter_user_id": {
+            "title": "Voter User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "voter_user_id",
+          "outcome",
+          "reason",
+          "subject_digest",
+          "created_at"
+        ],
+        "title": "VoteItem",
+        "type": "object"
+      },
       "WebhookTest": {
         "additionalProperties": false,
         "properties": {
@@ -16089,6 +16641,24 @@
           "timezone"
         ],
         "title": "Window",
+        "type": "object"
+      },
+      "WithdrawIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "WithdrawIn",
         "type": "object"
       },
       "management__notifications__preferences__Capability": {
@@ -21028,6 +21598,287 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/approvals": {
+      "get": {
+        "description": "Requests for authority in this project, newest first. Any member reads them.",
+        "operationId": "list_approvals_api_v1_projects__project_id__approvals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ApprovalItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SELF_APPROVAL or FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not found, or not visible to you"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CONFLICT, RECEIPT_STALE or INVALID_STATE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List approval requests",
+        "tags": [
+          "authority"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/approvals/{approval_id}/votes": {
+      "post": {
+        "description": "Approve, reject or ask for changes, on the digest and request version you saw. The requester cannot vote (403 SELF_APPROVAL); a vote on another digest is refused (409 RECEIPT_STALE). Enough approvals issue one authority receipt. A vote on a closed request returns the request as it ended.",
+        "operationId": "vote_on_approval_api_v1_projects__project_id__approvals__approval_id__votes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ApprovalItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SELF_APPROVAL or FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not found, or not visible to you"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CONFLICT, RECEIPT_STALE or INVALID_STATE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Vote on an approval request",
+        "tags": [
+          "authority"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/approvals/{approval_id}/withdraw": {
+      "post": {
+        "operationId": "withdraw_approval_api_v1_projects__project_id__approvals__approval_id__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ApprovalItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SELF_APPROVAL or FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not found, or not visible to you"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CONFLICT, RECEIPT_STALE or INVALID_STATE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Withdraw your approval request",
+        "tags": [
+          "authority"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/archive": {
       "post": {
         "operationId": "archive_project_api_v1_projects__project_id__archive_post",
@@ -21098,6 +21949,198 @@
         "summary": "Archive a project (read-only, restorable)",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/authority-receipts": {
+      "get": {
+        "description": "Receipts in this project, newest first, optionally for one object.",
+        "operationId": "list_receipts_api_v1_projects__project_id__authority_receipts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subject Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subject Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ReceiptItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SELF_APPROVAL or FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not found, or not visible to you"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CONFLICT, RECEIPT_STALE or INVALID_STATE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List authority receipts",
+        "tags": [
+          "authority"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/authority-receipts/verify": {
+      "post": {
+        "description": "Matches when the receipt has this kind, object and digest.",
+        "operationId": "verify_authority_receipt_api_v1_projects__project_id__authority_receipts_verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VerifyOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SELF_APPROVAL or FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not found, or not visible to you"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CONFLICT, RECEIPT_STALE or INVALID_STATE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Check a receipt against what is about to be applied",
+        "tags": [
+          "authority"
         ]
       }
     },

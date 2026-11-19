@@ -3,6 +3,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
+from management.authority.models import AuthorityReceipt
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.models import StageDecision, StageRun
 from tests.helpers.identity import login, mutation_headers
@@ -113,6 +114,28 @@ async def test_pending_gate_retry_keeps_original_decision_maker(interaction, mon
         decision = (await db.scalars(select(StageDecision))).one()
         assert decision.status == "applied"
         assert decision.decided_by_user_id == UUID(manager["user"]["id"])
+
+
+async def test_an_answer_is_bound_to_the_gate_it_saw_and_leaves_a_receipt(interaction):
+    harness, client, manager, *_ = interaction
+    gate = await question(interaction)
+    url = f"/api/v1/projects/{interaction[3]['id']}/runs/{interaction[4]['id']}"
+    shown = (await client.get(url)).json()["data"]["current_stage"]["open_gate"]
+    body = {"action": "answer", "option_id": "b"}
+
+    stale = await answer(interaction, gate, body | {"gate_digest": "0" * 64})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "RECEIPT_STALE"
+    applied = await answer(interaction, gate, body | {"gate_digest": shown["digest"]})
+    assert applied.status_code == 200, applied.text
+
+    async with harness.factory() as db:
+        receipts = (await db.scalars(select(AuthorityReceipt))).all()
+    assert [
+        (r.kind, r.outcome, r.subject_id, r.subject_digest, str(r.decided_by_user_id))
+        for r in receipts
+    ] == [
+        ("scientific_commitment", "answered", gate.gate_id, shown["digest"], manager["user"]["id"])
+    ]
 
 
 def finding(artifact_id):

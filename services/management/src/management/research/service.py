@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.authority.service import digest_of
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.models import Dataset, DatasetVersion
@@ -133,6 +134,13 @@ def case_version_of(stage: StageRun) -> int | None:
     return version if isinstance(version, int) else None
 
 
+def gate_with_digest(open_gate: dict | None) -> dict | None:
+    """The open gate as a client sees it, with the digest its answer is bound to."""
+    if open_gate is None:
+        return None
+    return {**open_gate, "digest": digest_of(open_gate)}
+
+
 def current_stage_item(stage: StageRun) -> CurrentStage:
     return CurrentStage(
         stage_run_id=str(stage.id),
@@ -142,7 +150,7 @@ def current_stage_item(stage: StageRun) -> CurrentStage:
         phase=stage.phase,
         step_key=stage.step_key,
         waiting_input=bool(stage.waiting_input),
-        open_gate=stage.open_gate,
+        open_gate=gate_with_digest(stage.open_gate),
         tokens_used=stage.tokens_used,
         case_version=case_version_of(stage),
     )

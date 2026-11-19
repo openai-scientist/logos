@@ -19,6 +19,7 @@ import management.integrations.events  # noqa: F401  Posts run, comment and memb
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.service import record_audit
+from management.authority.router import router as authority_router
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -105,6 +106,7 @@ v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
 v1_router.include_router(audit_router)
+v1_router.include_router(authority_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
 v1_router.include_router(project_activity_router)
