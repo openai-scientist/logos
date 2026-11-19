@@ -3,6 +3,8 @@ read about the data (dictionary, split, fitness) and code confirms each finding 
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_engine.harness import Workspace, object_guard
@@ -57,6 +59,20 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     }
     # The contract leaves an empty pair_fitness or findings out of the dump.
     return {key: built.get(key, []) for key in _ORDER}
+
+
+def split_concern(ws: Workspace, known_risks: Sequence[Mapping[str, Any]]) -> str | None:
+    from logos_dataset.items import check_split
+
+    if not ws.get("split") or not check_split(ws).ok:
+        return "The dataset needs a usable split before the Hypothesis stage can start."
+    if any(
+        risk.get("severity") == "blocking"
+        and re.search(r"\bsplit\b", f"{risk.get('anchor', '')} {risk.get('failure_scenario', '')}")
+        for risk in known_risks
+    ):
+        return "The review found a blocking problem with the split."
+    return None
 
 
 def _working(ws: Workspace) -> dict[str, Any]:

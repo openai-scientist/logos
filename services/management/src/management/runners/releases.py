@@ -10,7 +10,8 @@ Receipt v1 carries the rounded whole-snapshot row count (`table_row_count`). Rec
 one later family: a missing-data band per column by position (`missingness_band`), a shape and
 tail label per requested column (`distribution_band`) or one Spearman coefficient in hundredths
 with a pair count rounded down to 10 (`rank_correlation`), a rounded data card (`data_card`),
-or quality, keys and a fingerprint in call order (`prelude_core`). None names a column.
+quality, keys and a fingerprint in call order (`prelude_core`), or rounded complete-case and
+split counts (`complete_counts`). These receipts use column positions.
 Cards and core answers are rebuilt using registered column names after verification.
 """
 
@@ -74,6 +75,8 @@ def released_table(
     if body["version"] == 1:
         return [{"rows": result["rounded_rows"], "rounding_step": ROUNDING_STEP}]
     family = result["family"]
+    if family == "complete_counts":
+        return _complete_table(result)
     if family == "prelude_core":
         assert version is not None
         names = version.column_names
@@ -444,6 +447,116 @@ def _valid_prelude(result: dict, column_count: int) -> bool:
     return True
 
 
+def _complete_table(result: dict[str, Any]) -> list[dict[str, Any]]:
+    answer = {k: v for k, v in result.items() if k != "family"}
+    answer["overlap"] = {"units": 0, "copies": 0} if answer["parts"] is not None else None
+    return [answer]
+
+
+def _valid_complete(result: dict[str, Any], column_count: int) -> bool:
+    if set(result) != {
+        "family",
+        "rows",
+        "complete",
+        "per_level",
+        "distinct",
+        "filled",
+        "within",
+        "parts",
+        "mask_digest",
+    }:
+        return False
+    rows = result["rows"]
+
+    def count(n):
+        return _whole(n) and 0 <= n <= rows and n % ROUNDING_STEP == 0
+
+    def columns(values, valid):
+        return isinstance(values, dict) and all(
+            re.fullmatch(r"v[1-9][0-9]{0,3}", key) and int(key[1:]) <= column_count and valid(value)
+            for key, value in values.items()
+        )
+
+    def levels(values):
+        return (
+            isinstance(values, list)
+            and 1 <= len(values) <= 30
+            and all(count(n) and n > 0 for n in values)
+            and sum(values) <= rows
+        )
+
+    def within(value):
+        if not isinstance(value, dict) or set(value) != {"rows", "complete"}:
+            return False
+        n, complete = value["rows"], value["complete"]
+        return (n is None or count(n)) and (
+            complete is None or (n is not None and count(complete) and complete <= n)
+        )
+
+    parts, mask = result["parts"], result["mask_digest"]
+    return (
+        _whole(rows)
+        and 100 <= rows <= 1_000_000_000
+        and count(rows)
+        and isinstance(result["complete"], list)
+        and len(result["complete"]) <= MAX_BAND_COLUMNS
+        and all(count(n) for n in result["complete"])
+        and columns(result["per_level"], levels)
+        and columns(
+            result["distinct"], lambda n: _whole(n) and (0 <= n < ROUNDING_STEP or count(n))
+        )
+        and columns(result["filled"], count)
+        and result["distinct"].keys() <= result["filled"].keys()
+        and all(
+            (n * ROUNDING_STEP if n < ROUNDING_STEP else n) <= result["filled"][c]
+            for c, n in result["distinct"].items()
+        )
+        and columns(result["within"], within)
+        and (
+            (parts is None and mask is None)
+            or (
+                isinstance(parts, dict)
+                and set(parts) <= {"exploration", "confirmation", "reserve"}
+                and all(count(n) for n in parts.values())
+                and sum(parts.values()) <= rows
+                and isinstance(mask, str)
+                and re.fullmatch(r"[a-f0-9]{64}", mask) is not None
+            )
+        )
+    )
+
+
+def _complete_for_job(
+    result: dict[str, Any], args: dict[str, Any], version: DatasetVersion
+) -> list[dict[str, Any]]:
+    """Restore the registered names only for columns the associated call requested."""
+    if not _valid_complete(result, len(version.column_names)):
+        raise _invalid("columns")
+    if result["rows"] < max(20 * args.get("min_cell", 1), 100):
+        raise _invalid("floor")
+    answer = _complete_table(result)[0]
+    names = {f"v{p + 1}": name or f"v{p + 1}" for p, name in enumerate(version.column_names)}
+    requested = {
+        "per_level": [*args.get("per_level", []), *args.get("two_level", [])],
+        "distinct": args.get("distinct", []),
+        "filled": args.get("distinct", []),
+        "within": args.get("within", {}),
+    }
+    for key, wanted in requested.items():
+        values = answer[key]
+        names_found = {names[alias]: value for alias, value in values.items()}
+        if not names_found.keys() <= set(wanted) or (
+            key in ("filled", "within") and names_found.keys() != set(wanted)
+        ):
+            raise _invalid("complete_columns")
+        answer[key] = names_found
+    # Absent optional split fields retain the normal logos_tables answer shape.
+    if answer["parts"] is None:
+        for key in ("parts", "mask_digest", "overlap"):
+            del answer[key]
+    return [answer]
+
+
 def _valid_result(version: Any, result: Any, column_count: int = MAX_BAND_COLUMNS) -> bool:
     """Exactly the fields of one registered family, with values the Node's gate can produce."""
     if not isinstance(result, dict):
@@ -465,6 +578,8 @@ def _valid_result(version: Any, result: Any, column_count: int = MAX_BAND_COLUMN
         return _valid_prelude(result, column_count)
     if family == "data_card":
         return _valid_card(result)
+    if family == "complete_counts":
+        return _valid_complete(result, column_count)
     if family == "missingness_band":
         bands = result.get("bands")
         return (
@@ -563,6 +678,27 @@ def verify_receipt(runner: Runner, job: RunnerJob, result: JobResult) -> dict[st
             )
         ):
             raise _invalid("prelude_job")
+    calls = (job.request.get("table") or {}).get("calls", [])
+    is_complete = (
+        job.request.get("kind") == "table" and len(calls) == 1 and calls[0]["op"] == "complete"
+    )
+    if is_complete != (signed_result.get("family") == "complete_counts"):
+        raise _invalid("complete_job")
+    if is_complete:
+        args = calls[0]["args"]
+        split = args.get("split")
+        parts = signed_result["parts"]
+        if (
+            digest.get("row_scope") != "whole"
+            or len(signed_result["complete"]) != len(args["groups"])
+            or (split is None) != (parts is None)
+            or (split is not None and parts.keys() != split["fractions"].keys())
+            or result.profile is not None
+            or result.recomputed is not None
+            or result.execution is not None
+            or result.environment is not None
+        ):
+            raise _invalid("complete_job")
     if result.status != "done" or (not card and not core and result.table != released_table(body)):
         raise _invalid("result")
     return body
@@ -648,6 +784,12 @@ async def append(
         result.profile = None
         result.recomputed = None
         result.environment = None
+    if body["result"].get("family") == "complete_counts":
+        version = await db.get(DatasetVersion, job.dataset_version_id)
+        if version is None or body["job"]["snapshot_sha256"] != version.sha256:
+            raise _invalid("snapshot")
+        args = job.request["table"]["calls"][0]["args"]
+        result.table = _complete_for_job(body["result"], args, version)
     if body["result"].get("family") == "data_card":
         version = await db.get(DatasetVersion, job.dataset_version_id)
         if version is None or len(body["result"]["variables"]) != len(version.column_names):

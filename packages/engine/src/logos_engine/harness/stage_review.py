@@ -2,6 +2,7 @@
 problems still open, with the choice to accept or to send the stage back with a note."""
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 from logos_contract.base import Severity
@@ -80,6 +81,8 @@ def question_words(
     last: bool,
     unmet: Sequence[str] = (),
     summary: Sequence[str] = (),
+    *,
+    concern: bool = False,
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
     count; the full findings stay in the review record. ``summary`` is what the stage's own code
@@ -96,6 +99,7 @@ def question_words(
             last,
             [short_text(s, width) for s in summary[:shown_summary]],
             len(summary) - shown_summary,
+            concern,
         )
         if len(text) <= _QUESTION_BUDGET:
             return text
@@ -112,6 +116,7 @@ def _question(
     last: bool,
     summary: Sequence[str] = (),
     more_summary: int = 0,
+    concern: bool = False,
 ) -> str:
     parts = []
     if summary:
@@ -141,6 +146,8 @@ def _question(
             "The stage is not sent back again. A note you write now is kept as an open gap in "
             "the result."
         )
+    elif concern:
+        parts.append("Send the stage back with a note that says what to change.")
     else:
         parts.append(
             "Accept the stage as it is, or send it back with a note that says what to change."
@@ -162,23 +169,25 @@ def _unmet(journal: Journal, review: StageReview) -> dict[str, str]:
     }
 
 
+ReviewConcern = Callable[[Workspace, Sequence[Mapping[str, Any]]], str | None]
+
 RECOMMENDED_MARK = " (recommended)"
 
 
-def _options(last: bool, framed: bool = False) -> list[AskOption]:
+def _options(last: bool, framed: bool = False, concern: str | None = None) -> list[AskOption]:
     accept = "Accept the stage as it is"
     send_back = "Keep my note as an open gap" if last else "Send it back: I will type a note"
-    if not framed:
+    if not framed and not concern:
         return [AskOption(id=APPROVE, label=accept), AskOption(id=SEND_BACK, label=send_back)]
     return [
         AskOption(
             id=APPROVE,
-            label=f"{accept}{RECOMMENDED_MARK}",
+            label=accept if concern else f"{accept}{RECOMMENDED_MARK}",
             description="The stage ends with the work as it is and what code decided is kept.",
         ),
         AskOption(
             id=SEND_BACK,
-            label=send_back,
+            label=f"{send_back}{RECOMMENDED_MARK}" if concern else send_back,
             description=(
                 "Your note stays as an open gap of the stage."
                 if last
@@ -227,6 +236,7 @@ async def ask_stage_review(
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
     header: str = "",
+    concern: ReviewConcern | None = None,
 ) -> None:
     """Ask the researcher once, near the end of the stage, about what the agent did for them and
     what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
@@ -242,15 +252,27 @@ async def ask_stage_review(
         lines = done_lines(state.inbox, checkpoints)
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
-        if not lines and not unmet and not decided:
+        known_risks = (state.review or {}).get("known_risks", [])
+        issue = concern(ws, known_risks) if concern is not None else None
+        if not lines and not unmet and not decided and not issue:
             review.closed = True
             break
         last = review.rounds >= max_rounds
-        risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
+        risks = [r["failure_scenario"] for r in known_risks]
+        if issue:
+            decided = [issue, *decided]
         answer = await ctx.ask_async(
-            question_words(lines, risks, review.rounds, last, list(unmet.values()), decided),
-            _options(last, framed=bool(header)),
-            APPROVE,
+            question_words(
+                lines,
+                risks,
+                review.rounds,
+                last,
+                list(unmet.values()),
+                decided,
+                concern=bool(issue),
+            ),
+            _options(last, framed=bool(header), concern=issue),
+            SEND_BACK if issue else APPROVE,
             (
                 "Your permission settings let the agent act on its own on this kind of work. This "
                 "is where you can answer it."

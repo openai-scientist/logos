@@ -9,7 +9,11 @@ from sqlalchemy import select, update
 
 from management.datasets.models import DatasetVersion
 from management.research.models import ResearchRun, StageRun
-from management.research.orchestrator import detect_lost_engine_runs, first_stage_inputs
+from management.research.orchestrator import (
+    _current_runner_capabilities,
+    detect_lost_engine_runs,
+    first_stage_inputs,
+)
 from management.runners.models import Runner
 from tests.helpers.research import open_pipeline, open_pipeline_api
 from tests.helpers.runners import (
@@ -170,6 +174,17 @@ async def test_a_local_stage_gets_the_manifest_of_the_runner_that_registered_its
     await local.db.refresh(local.run)
     inputs = await first_stage_inputs(local.db, local.harness.app.state, local.run)
     assert inputs.params["dataset"]["runner_capabilities"] == manifest
+
+
+async def test_a_rerun_reads_the_manifest_the_runner_has_now(local):
+    await local.db.refresh(local.run)
+    stale = await first_stage_inputs(local.db, local.harness.app.state, local.run)
+    manifest = {"contract_version": "1", "families": [{"family": "data_card"}]}
+    local.runner.capabilities = manifest
+    await local.db.commit()
+    fresh = await _current_runner_capabilities(local.db, stale)
+    assert fresh.params["dataset"]["runner_capabilities"] == manifest
+    assert fresh.params["dataset"]["sha256"] == stale.params["dataset"]["sha256"]
 
 
 async def test_a_local_stage_without_a_registered_runner_gets_a_null_manifest(local, monkeypatch):

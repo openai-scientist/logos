@@ -32,10 +32,13 @@ NODE_FAMILY_FOR = {
     "quality": "table_quality",
     "keys": "key_uniqueness",
     "hash": "table_fingerprint",
+    "complete": "complete_counts",
 }
 _CAPABILITY_MESSAGES = {
     "profile": "This Local Node cannot build a data card yet. Update the Local Node, then run "
     "this stage again.",
+    "complete": "This Local Node cannot compute complete-case and split counts yet. Update its "
+    "protected runtime, then run this stage again.",
     **{
         step: f"This Local Node cannot compute {step} yet. Update the Local Node, then run "
         "this stage again."

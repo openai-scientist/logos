@@ -1919,6 +1919,20 @@ async def send_back(
     return decision
 
 
+async def _current_runner_capabilities(db, inputs: Inputs) -> Inputs:
+    """A rerun reads the Local Node's capabilities again, so an updated Node is not refused with
+    the capabilities it had when the stage first ran."""
+    dataset = inputs.params.get("dataset") or {}
+    version_id = dataset.get("dataset_version_id")
+    if dataset.get("storage") != "local" or not version_id:
+        return inputs
+    version = await db.get(DatasetVersion, UUID(version_id))
+    if version is None:
+        return inputs
+    fresh = {**dataset, **await local_dataset_params(db, version)}
+    return inputs.model_copy(update={"params": {**inputs.params, "dataset": fresh}})
+
+
 async def rerun_stage(
     db,
     app_state,
@@ -1956,7 +1970,9 @@ async def rerun_stage(
         if start_after is None or exc.code != "ENGINE_UNAVAILABLE":
             raise
         reuses = True  # the engine is down; an engine that reuses nothing ignores the prior run
-    inputs = inputs or Inputs.model_validate(stage_run.config_snapshot["inputs"])
+    inputs = await _current_runner_capabilities(
+        db, inputs or Inputs.model_validate(stage_run.config_snapshot["inputs"])
+    )
     if caps is not None:
         await require_stage_inputs(db, app_state, caps, stage_run.stage_key, inputs.artifacts)
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST

@@ -32,6 +32,12 @@ def test_manifest_round_trips_with_defaults_and_bounded_families():
     assert CapabilityManifest.model_validate_json(value.model_dump_json()) == value
 
 
+def test_manifest_carries_the_complete_counts_family():
+    complete = family(family="complete_counts", op="complete", max_calls=1)
+    value = CapabilityManifest.model_validate(manifest(families=[complete]))
+    assert value.model_dump()["families"] == [complete]
+
+
 @pytest.mark.parametrize(
     "changes",
     [

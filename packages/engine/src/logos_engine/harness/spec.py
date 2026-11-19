@@ -38,7 +38,7 @@ from .review import (
     wire_findings,
 )
 from .schedule import Unit, chain
-from .stage_review import ask_stage_review, asks_at_the_end
+from .stage_review import ReviewConcern, ask_stage_review, asks_at_the_end
 
 WORK = "work"
 REVIEW = "review"
@@ -184,6 +184,7 @@ class HarnessSpec:
     #: The topic label (at most 12 characters) of that question. Set, the question carries the
     #: full frame: a label, a description for each option and the recommended option marked.
     stage_review_header: str = ""
+    stage_review_concern: ReviewConcern | None = None
     #: Rewrites the question about an action that has a topic label in plainer words for a
     #: beginner, given the question, its options and the label; it returns them unchanged when it
     #: cannot. The pipeline records the words of code beside the rewritten ones.
@@ -603,6 +604,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     policy_chosen=ctx.request.permission_policy is not None,
                     summary=h.stage_review_summary,
                     header=h.stage_review_header,
+                    concern=h.stage_review_concern,
                     on_accepted=h.on_stage_accepted,
                 )
         return await close(ctx, journal, ws)

@@ -53,6 +53,87 @@ def test_core_families_allow_the_prelude_to_continue_without_optional_checks(tmp
         )
 
 
+def test_node_complete_counts_capability_decides_a_local_split(tmp_path):
+    from logos_dataset.handoff import build_snapshot
+    from logos_dataset.items import check_split
+
+    ctx, ws = prepared(
+        tmp_path,
+        local=True,
+        dataset={
+            "runner_capabilities": _capabilities(
+                "data_card",
+                "table_quality",
+                "key_uniqueness",
+                "table_fingerprint",
+                "complete_counts",
+            )
+        },
+    )
+    mapped(ctx, ws)
+    complete_calls = [
+        c
+        for request in ctx.sent
+        if request.table
+        for c in request.table.calls
+        if c.op == "complete"
+    ]
+    assert any(c.args.get("split") for c in complete_calls)
+    assert check_split(ws).ok
+    assert build_snapshot(ws).split
+
+
+@pytest.mark.parametrize("blocking_finding", [False, True])
+async def test_dataset_review_recommends_send_back_for_an_unfinished_split(
+    tmp_path,
+    blocking_finding,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from logos_engine.context import Answer
+    from logos_engine.harness.stage_review import SEND_BACK, ask_stage_review
+
+    from logos_dataset.review import split_concern
+
+    ctx, ws = prepared(tmp_path)
+    risks = []
+    if blocking_finding:
+        mapped(ctx, ws)
+        risks = [
+            {
+                "anchor": "snapshot.split",
+                "severity": "blocking",
+                "failure_scenario": "Copied rows cross split parts.",
+            }
+        ]
+    journal = SimpleNamespace(
+        state=SimpleNamespace(
+            stage_review=None, inbox=[], status={}, review={"known_risks": risks}
+        ),
+        save=Mock(),
+    )
+    ask = AsyncMock(
+        return_value=Answer(by="agent", option_id=SEND_BACK, label="Send it back", text="")
+    )
+    await ask_stage_review(
+        SimpleNamespace(ask_async=ask),
+        journal,
+        ws,
+        {},
+        review_object="snapshot",
+        revise=None,
+        after_revise=AsyncMock(),
+        max_rounds=2,
+        header="Dataset review",
+        concern=split_concern,
+    )
+    prompt, options, default, _ = ask.await_args.args
+    assert "split" in prompt
+    assert default == SEND_BACK
+    assert [option.id for option in options if "(recommended)" in option.label] == [SEND_BACK]
+
+
 @pytest.mark.parametrize("op", ["missingness", "text_variants", "screening"])
 @pytest.mark.parametrize("reason", ["unsupported", "disclosure", "budget_exhausted"])
 def test_optional_computation_refusals_leave_gaps_and_do_not_retry(
@@ -438,7 +519,8 @@ def test_a_node_prelude_keeps_suppressed_core_values_and_fixed_gaps(tmp_path, mo
                 quality = result.table[0]["quality"]
                 quality["duplicate_rows"] = None
                 quality["timeliness"] = {
-                    "value": None, "reason": "not shown at this disclosure level"
+                    "value": None,
+                    "reason": "not shown at this disclosure level",
                 }
                 for dims in quality["columns"].values():
                     dims["completeness"] = {"value": None, "reason": "near_complete"}
@@ -450,11 +532,16 @@ def test_a_node_prelude_keeps_suppressed_core_values_and_fixed_gaps(tmp_path, mo
         return jobs
 
     monkeypatch.setattr(support, "runner_jobs", node)
-    _, ws = prepared(tmp_path, local=True, fresh=True, dataset={
-        "runner_capabilities": _capabilities(
-            "data_card", "table_quality", "key_uniqueness", "table_fingerprint"
-        ),
-    })
+    _, ws = prepared(
+        tmp_path,
+        local=True,
+        fresh=True,
+        dataset={
+            "runner_capabilities": _capabilities(
+                "data_card", "table_quality", "key_uniqueness", "table_fingerprint"
+            ),
+        },
+    )
     assert ws.get("cleaning_recipe")["hash"]
     shown = shown_to_a_model(ws, "profile")["primary"]
     assert shown["duplicate_rows"] is None

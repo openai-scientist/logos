@@ -61,7 +61,7 @@ from logos_dataset import (
 from logos_dataset.checkpoints import CHECKPOINTS, STAGE_REVIEW_HEADER
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
-from logos_dataset.review import AUDITOR, OBJECT, reviewed
+from logos_dataset.review import AUDITOR, OBJECT, reviewed, split_concern
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
@@ -504,6 +504,7 @@ def harness_spec() -> HarnessSpec:
         stage_review=True,
         stage_review_summary=end_of_stage_lines,
         stage_review_header=STAGE_REVIEW_HEADER,
+        stage_review_concern=split_concern,
         reword_question=plain.reword,
         calls=CALLS,
         budgets=BUDGETS,
