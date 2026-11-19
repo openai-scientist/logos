@@ -498,7 +498,10 @@ async def stream_run_events(
                 had_new_events = False
                 try:
                     async with factory() as db:
-                        await get_principal(request, db)
+                        # Access is checked again on every turn: a member removed from the
+                        # project receives nothing more from an open stream.
+                        principal = await get_principal(request, db)
+                        await require_project_access(db, principal, project_id)
                         run_status = await db.scalar(
                             select(ResearchRun.status).where(ResearchRun.id == run_id)
                         )
