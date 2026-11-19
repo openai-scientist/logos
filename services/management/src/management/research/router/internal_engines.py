@@ -41,7 +41,11 @@ router = APIRouter(
 )
 
 
-async def locked_stage(db, engine_key, stage_run_id):
+CLOSED_STAGE = frozenset({"SUPERSEDED", "STOPPED", "FAILED"})
+STAGE_CLOSED_BODY = {"code": "STAGE_CLOSED", "message": "Stage run is closed"}
+
+
+async def locked_stage(db, engine_key, stage_run_id, *, allow_closed=False):
     stage = await db.scalar(
         select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
     )
@@ -59,7 +63,7 @@ async def locked_stage(db, engine_key, stage_run_id):
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if stage.status in {"SUPERSEDED", "STOPPED", "FAILED"}:
+    if stage.status in CLOSED_STAGE and not allow_closed:
         raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
     return run, stage
 
@@ -99,11 +103,17 @@ async def events(
     background: BackgroundTasks,
     db=Depends(get_db, scope="function"),
 ):
-    run, stage = await locked_stage(db, engine_key, stage_run_id)
+    run, stage = await locked_stage(db, engine_key, stage_run_id, allow_closed=True)
+    # A closed stage still books the tokens its engine spent before it stopped: the cost events
+    # at the head of a batch are taken, and the rest is refused as closed.
+    closed = stage.status in CLOSED_STAGE
+    refused_rest = False
     delivered = stage.last_source_seq
     accepted, skipped, actions = [], 0, []
     for event in body.events:
         if event.source_seq <= delivered:
+            if closed and await _replay_differs(db, stage, event):
+                return JSONResponse(status_code=409, content=STAGE_CLOSED_BODY)  # already ended
             if await _replay_differs(db, stage, event):
                 # The same sequence number with other content: the stream is not trusted, so
                 # nothing of the batch is taken and the difference is recorded.
@@ -146,9 +156,14 @@ async def events(
                     "delivered_seq": stage.last_source_seq,
                 },
             )
+        elif closed and event.type != "run.cost":
+            refused_rest = True
+            break
         else:
             accepted.append(event)
             delivered = event.source_seq
+    if closed and not accepted:
+        return JSONResponse(status_code=409, content=STAGE_CLOSED_BODY)
     for event in accepted:
         append_run_event(
             db,
@@ -165,6 +180,15 @@ async def events(
             actions.append(action)
         stage.last_source_seq = event.source_seq
     await db.flush()
+    if closed:
+        return (
+            JSONResponse(status_code=409, content=STAGE_CLOSED_BODY)
+            if refused_rest
+            else {
+                "accepted": len(accepted),
+                "skipped": skipped,
+            }
+        )
     if accepted and pi_active(request.app.state, run):
         await flush_consultations(db, request.app.state, run.id)
     if "pause" in actions:

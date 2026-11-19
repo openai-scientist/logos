@@ -80,6 +80,19 @@ async def test_events_contiguous_gap_duplicates_and_closed_stage(pipeline):
         assert (stage.status, stage.failure["code"]) == ("FAILED", "ENGINE_EVENT_CONFLICT")
         closed = await send(client, stage, [event])
         assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"
+        # The tokens the engine spent before it stopped are still booked; nothing else is taken.
+        cost = lifecycle(
+            "run.cost",
+            seq=2,
+            payload={"usage": {"stage": {"input_tokens": 300, "output_tokens": 200}}},
+        )
+        then = lifecycle(
+            "run.phase_changed", phase="reviewing", payload={"from": "drafting"}, seq=3
+        )
+        late = await send(client, stage, [cost, then])
+        assert late.status_code == 409 and late.json()["code"] == "STAGE_CLOSED"
+        await db.refresh(stage)
+        assert (stage.status, stage.tokens_used, stage.last_source_seq) == ("FAILED", 500, 2)
 
 
 async def test_artifact_upload_hash_idempotence_and_download_scope(pipeline):
