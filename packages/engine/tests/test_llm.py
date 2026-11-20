@@ -86,6 +86,25 @@ def test_401_raises_rejected_without_retry():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "invalid_api_key"), (403, "run_not_active"), (409, "run_not_active")],
+)
+def test_a_lease_the_platform_gateway_refuses_pauses_the_run_without_retry(status, code):
+    # a paused run is resumed with fresh leases; a refusal of the request itself stays final
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(
+            status, json={"error": {"type": "invalid_request_error", "code": code}}
+        )
+
+    with pytest.raises(ProviderUnavailable):
+        client(handler).complete(MESSAGES, [TOOL])
+    assert len(calls) == 1
+
+
 def test_recorder_gets_request_and_body_never_the_key():
     records = []
     answers = [httpx.Response(503, json={"error": "busy"}), httpx.Response(200, json=OK_BODY)]

@@ -131,6 +131,20 @@ def _is_transient(code: int, text: str) -> bool:
     return code == 400 and any(marker in text.lower() for marker in _TRANSIENT_400)
 
 
+#: The error codes with which the Platform model gateway refuses a lease, not the request.
+_LEASE_REFUSALS = {401: "invalid_api_key", 403: "run_not_active", 409: "run_not_active"}
+
+
+def _lease_refused(code: int, response: httpx.Response) -> bool:
+    if code not in _LEASE_REFUSALS:
+        return False
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, dict) and error.get("code") == _LEASE_REFUSALS[code]
+
+
 def _retry_after(response: httpx.Response | None) -> float | None:
     if response is None:
         return None
@@ -543,6 +557,10 @@ class OpenAIClient:
                         note(code, response.json())
                     except ValueError:
                         note(code, text)
+                    if _lease_refused(code, response):
+                        # the Platform gateway no longer takes this lease (it ran out, or the
+                        # run is not active): pause, and a resume brings fresh leases
+                        raise ProviderUnavailable(f"model lease refused: HTTP {code} {text[:200]}")
                     if not _is_transient(code, text):
                         raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
                     failure = RuntimeError(f"HTTP {code}")
