@@ -75,7 +75,7 @@ class OpenML:
             record_id=data_id,
             doi=None,
             title=name,
-            description=clean_text(doc.get("description"))[:2000],
+            description=clean_text(doc.get("description")),
             source_url=f"https://www.openml.org/search?type=data&id={data_id}",
             access="open" if files else "manual",
             access_note=None if files else _UNREADABLE,
@@ -89,12 +89,16 @@ class OpenML:
     @staticmethod
     def _csv_exists(client: httpx.Client, url: str) -> bool:
         """Whether OpenML serves this dataset as csv. Older uploads have a csv, newer ones do
-        not. Only the response headers are read."""
-        with client.stream("GET", url, timeout=TIMEOUT) as response:
-            if response.status_code == 404:
-                return False
-            response.raise_for_status()
-            return "html" not in response.headers.get("content-type", "")
+        not. Only the response headers are read. A probe that fails leaves this hit to be
+        requested by hand instead of failing every hit of the search."""
+        try:
+            with client.stream("GET", url, timeout=TIMEOUT) as response:
+                if response.status_code == 404:
+                    return False
+                response.raise_for_status()
+                return "html" not in response.headers.get("content-type", "")
+        except httpx.HTTPError:
+            return False
 
     def enrich(self, client: httpx.Client, hit: Hit) -> Hit:
         features = get_json(client, f"{_API}/data/features/{hit.record_id}")

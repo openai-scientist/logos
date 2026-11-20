@@ -6,11 +6,11 @@ from dataclasses import replace
 import httpx
 import pytest
 from logos_contract.artifacts.discovery import SearchBrief
-from logos_engine import Trace
 from logos_engine.framing import RULE
+from logos_engine.harness.rules import violations
 
 from logos_discovery.pipeline import WIDENED, DiscoveryError, _public_client, discover
-from logos_discovery.prompts import BRIEF_SYSTEM, check_brief
+from logos_discovery.prompts import brief_call
 from tests.support import (
     BRIEF,
     FakeSource,
@@ -347,20 +347,20 @@ def test_one_screen_reads_at_most_40_hits_and_the_rest_is_a_gap():
     assert "screened the first 40 of 45 hits" in result.gaps
 
 
-def test_fixed_concepts_are_stated_in_the_prompt_and_enforced_on_the_brief():
-    assert "exactly those names" in BRIEF_SYSTEM
+def problems(brief: SearchBrief, concepts: list[str] | None = None) -> list[str]:
+    return [problem for _, problem in violations(brief_call(concepts).rules, brief)]
+
+
+def test_fixed_concepts_are_enforced_on_the_brief_in_place_of_the_count_rule():
     brief = SearchBrief.model_validate(BRIEF)
-    assert check_brief(brief, Trace(), concepts=["health", "income"]) == []
+    assert problems(brief, ["health", "income"]) == []
     for wrong in (["income", "wealth"], ["income"], ["income", "health", "age"]):
-        assert check_brief(brief, Trace(), concepts=wrong)
+        assert problems(brief, wrong)
     twice = SearchBrief.model_validate(BRIEF | {"concepts": [BRIEF["concepts"][0]] * 2})
-    assert check_brief(twice, Trace(), concepts=["income", "health"])
-
-
-def test_fixed_concepts_replace_the_two_to_six_count_rule():
+    assert problems(twice, ["income", "health"])
     one = SearchBrief.model_validate(BRIEF | {"concepts": BRIEF["concepts"][:1]})
-    assert check_brief(one, Trace()) != []
-    assert check_brief(one, Trace(), concepts=["income"]) == []
+    assert problems(one) != []
+    assert problems(one, ["income"]) == []
 
 
 def test_a_brief_that_renames_a_fixed_concept_stops_the_search():

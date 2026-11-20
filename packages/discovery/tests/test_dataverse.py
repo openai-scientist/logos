@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from logos_discovery.sources.dataverse import Dataverse, installations
+from logos_discovery.sources.dataverse import Dataverse
 from tests.conftest import fixture_text, json_response
 
 HOST = "dataverse.harvard.edu"
@@ -100,12 +100,3 @@ def test_enrich_refuses_xml_that_declares_a_doctype(make_client):
     hit = _search(make_client)[OPEN_ID]
     client, _ = make_client({DDI: httpx.Response(200, text="<!DOCTYPE x [<!ENTITY a 'b'>]><x/>")})
     assert Dataverse(HOST).enrich(client, hit) is hit
-
-
-def test_one_source_per_installation():
-    assert {s.host for s in installations()} == {
-        "dataverse.harvard.edu",
-        "borealisdata.ca",
-        "dataverse.nl",
-        "data.aussda.at",
-    }

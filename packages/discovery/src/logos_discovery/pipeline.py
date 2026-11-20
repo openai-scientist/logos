@@ -167,11 +167,11 @@ def _brief(
 def _wide_queries(brief: SearchBrief) -> list[str]:
     firsts = [concept.synonyms[0] for concept in brief.concepts]
     rest = [s for concept in brief.concepts for s in concept.synonyms[1:]]
-    queries: list[str] = []
+    queries: dict[str, str] = {}
     for query in [*firsts, *rest]:
-        if query.strip() and query.lower() not in (q.lower() for q in queries):
-            queries.append(query)
-    return queries[:MAX_WIDE_QUERIES]
+        if query.strip():
+            queries.setdefault(query.lower(), query)
+    return list(queries.values())[:MAX_WIDE_QUERIES]
 
 
 def _pass(
@@ -306,8 +306,8 @@ def _usable(item: _Found, max_bytes: int) -> _Found | None:
     ]
     if not files:
         return None
-    sized = [f for f in files if f.size_bytes is not None]
-    chosen = max(sized, key=lambda f: f.size_bytes or 0) if sized else files[0]
+    # the largest file of known size; the first when no size is known
+    chosen = max(files, key=lambda f: -1 if f.size_bytes is None else f.size_bytes)
     return _Found(replace(hit, files=(chosen,)), item.origin)
 
 

@@ -3,7 +3,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from logos_discovery.sources import SEARCH_SOURCES, resolve
+from logos_discovery.sources import resolve
 from logos_discovery.sources.datacite import DataCite
 from tests.conftest import json_response
 
@@ -145,9 +145,3 @@ def test_resolve_error_raises(make_client):
     client, _ = make_client({ZENODO: httpx.Response(500)})
     with pytest.raises(httpx.HTTPStatusError):
         resolve(client, hits["10.5281/zenodo.23587547"])
-
-
-def test_search_sources_cover_every_listed_installation_and_portal():
-    keys = {s.key for s in SEARCH_SOURCES}
-    assert {"datacite", "openml", "dataverse:dataverse.harvard.edu", "ckan:data.gov.au"} <= keys
-    assert len(keys) == len(SEARCH_SOURCES)

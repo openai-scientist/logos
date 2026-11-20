@@ -52,7 +52,6 @@ class ZipListing:
     size: int
     method: int
     offset: int  # of the member's local header in the zip file
-    compressed_size: int
 
 
 def _fetch(client: httpx.Client, url: str, start: int, end: int) -> bytes | None:
@@ -140,7 +139,7 @@ def read_zip(
         raise ZipUnreadable("a zip64 file")
     if disk or directory_disk:
         return None
-    if total == 0xFFFF or total == 0 or total > MAX_ZIP_MEMBERS:
+    if not 0 < total <= MAX_ZIP_MEMBERS:
         return None
     if directory_size > _MAX_DIRECTORY or directory_offset + directory_size > size_bytes:
         return None
@@ -170,12 +169,10 @@ def read_zip(
     ]
     if not candidates:
         return None
-    name, _, method, compressed, size, offset = max(candidates, key=lambda entry: entry[4])
+    name, _, method, _, size, offset = max(candidates, key=lambda entry: entry[4])
     if size > MAX_ZIP_MEMBER_BYTES or method not in (_STORED, _DEFLATED):
         return None
-    return ZipListing(
-        member=name, size=size, method=method, offset=offset, compressed_size=compressed
-    )
+    return ZipListing(member=name, size=size, method=method, offset=offset)
 
 
 def read_member_header(

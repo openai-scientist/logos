@@ -14,7 +14,6 @@ from typing import Any
 from logos_contract.artifacts.discovery import CandidateColumn, SearchBrief
 from logos_engine import Trace
 from logos_engine.harness import CallSpec, HarnessRule
-from logos_engine.harness.rules import violations
 from logos_engine.structured import obj
 from pydantic import BaseModel, Field
 
@@ -31,7 +30,6 @@ __all__ = [
     "ScreenItem",
     "Screened",
     "brief_call",
-    "check_brief",
     "check_screen",
     "trim_sentences",
 ]
@@ -158,13 +156,6 @@ def brief_call(concepts: Sequence[str] | None) -> CallSpec:
         "the search stops with an error: nothing can be searched without a brief",
         optional=False,
     )
-
-
-def check_brief(
-    brief: SearchBrief, trace: Trace, *, concepts: Sequence[str] | None = None
-) -> list[str]:
-    """The problems of a brief. With fixed ``concepts`` it must name exactly those, each once."""
-    return [problem for _, problem in violations(brief_call(concepts).rules, brief)]
 
 
 # -- the screen -----------------------------------------------------------------------------

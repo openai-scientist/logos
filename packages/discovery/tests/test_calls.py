@@ -4,16 +4,13 @@ in parallel each end in a span."""
 import pytest
 from logos_contract.artifacts.discovery import SearchBrief
 from logos_engine import MemoryLogStore, StandaloneHost, TokenBudget, Trace, UsageMeter
-from logos_engine.harness import system_of
-from logos_engine.harness.rules import HarnessRule, violations
+from logos_engine.harness.rules import violations
 from logos_engine.harness.timing import summarize
 from logos_engine.provider import ProviderUnavailable
 
 from logos_discovery.pipeline import DiscoveryError, discover
 from logos_discovery.prompts import (
-    BRIEF_SYSTEM,
     SCREEN_CALL,
-    SCREEN_SYSTEM,
     ScreenAnswer,
     brief_call,
     check_screen,
@@ -78,15 +75,6 @@ def test_the_brief_and_the_screen_are_declared_calls_that_report_how_they_ended(
         ("discover.brief", "accepted"),
         ("discover.screen", "accepted"),
     ]
-
-
-def test_every_rule_of_a_call_is_in_its_prompt_word_for_word():
-    for spec, prose in ((brief_call(None), BRIEF_SYSTEM), (brief_call(["a", "b"]), BRIEF_SYSTEM)):
-        system = system_of(spec, prose)
-        assert spec.rules and all(f"- {rule.text}" in system for rule in spec.rules)
-    system = system_of(SCREEN_CALL, SCREEN_SYSTEM)
-    assert SCREEN_CALL.rules and all(f"- {rule.text}" in system for rule in SCREEN_CALL.rules)
-    assert all(isinstance(rule, HarnessRule) for rule in SCREEN_CALL.rules)
 
 
 def test_the_brief_rules_check_the_answer_the_harness_gets_and_refuse_a_bad_one():

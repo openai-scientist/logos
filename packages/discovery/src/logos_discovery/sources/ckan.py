@@ -57,7 +57,7 @@ class Ckan:
         for resource in package.get("resources", []):
             url = resource.get("url") or ""
             fmt = file_format(url, resource.get("format"))
-            if fmt is not None and url.startswith("http"):
+            if fmt is not None and url.startswith("https://"):  # the client refuses plain http
                 readable.append((resource, url, fmt))
         if not readable:
             return None
@@ -86,7 +86,7 @@ class Ckan:
             record_id=package["id"],
             doi=None,
             title=clean_text(package.get("title")),
-            description=clean_text(package.get("notes"))[:2000],
+            description=clean_text(package.get("notes")),
             source_url=f"https://{self.host}/dataset/{package['name']}",
             access=access,
             access_note=note,

@@ -43,7 +43,7 @@ def _hit(attributes: dict) -> Hit:
         record_id=doi,
         doi=doi,
         title=clean_text(titles[0].get("title")),
-        description=clean_text(descriptions[0].get("description"))[:2000],
+        description=clean_text(descriptions[0].get("description")),
         source_url=attributes.get("url") or f"https://doi.org/{doi}",
         access="manual",
         access_note=_UNLISTED,

@@ -54,7 +54,7 @@ class Dataverse:
                 record_id=global_id,
                 doi=global_id.removeprefix("doi:") if global_id.startswith("doi:") else None,
                 title=clean_text(item["name"]),
-                description=clean_text(item.get("description"))[:2000],
+                description=clean_text(item.get("description")),
                 source_url=item["url"],
                 access="manual",
                 access_note=None,
