@@ -135,8 +135,10 @@ class Incident(Base):
 
 
 # The database refuses to change audit evidence. The only allowed updates are the redaction of
-# details (to `{}`) and the actor link set to NULL when the user row goes; both leave the
-# chained hash intact. Checkpoints are never changed or deleted.
+# details (to `{}`), which leaves the chained hash intact (details are hashed apart), and the
+# actor link set to NULL by the foreign key when a user row goes. The Platform never deletes a
+# user row (a deleted account is anonymised), so that happens only by hand, and the chain check
+# then reports the row: the actor is part of its hash. Checkpoints are never changed or deleted.
 APPEND_ONLY_SQL = """
 CREATE OR REPLACE FUNCTION audit_refuse_change() RETURNS trigger AS $$
 BEGIN

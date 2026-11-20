@@ -12,7 +12,7 @@ from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ok
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import Principal, ensure_recent_auth, require_active_csrf
 from management.db.outbox import emit
 from management.db.session import get_db
 from management.research.model_profiles import _config, credential, require_secret_box
@@ -181,6 +181,7 @@ async def put_model(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
+    ensure_recent_auth(request, principal)
     box = require_secret_box(request.app.state.secret_box)
     # Stage and review must differ.
     other_roles = {"stage": ("review",), "review": ("stage",)}
@@ -267,6 +268,7 @@ async def revoke_credential(
 ):
     """Revoke the key in force at once: its sealed value is wiped and no run starts with this
     role until a new key is saved."""
+    ensure_recent_auth(request, principal)
     current = await db.scalar(
         select(CredentialVersion)
         .where(CredentialVersion.role == role)

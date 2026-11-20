@@ -9,18 +9,25 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import get_project, require_platform_admin
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
-from management.authority.service import approved, digest_of, request_approval
+from management.authority.service import approved, approved_many, digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_recent_auth
 from management.db.session import get_db
 from management.projects.models import LegalHold
+
+
+async def lock_holds(db: AsyncSession) -> None:
+    """Serialise placing a hold with a ledger purge, so a purge that read the holds in force
+    cannot delete rows of a project held after that read."""
+    if db.bind.dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(1808, 1)"))
 
 
 async def hold_state(db: AsyncSession, hold: LegalHold) -> str:
@@ -48,11 +55,9 @@ async def ensure_no_legal_hold(db: AsyncSession, project_id: UUID) -> None:
 
 async def held_project_ids(db: AsyncSession) -> set[UUID]:
     """Projects with a hold in force; nothing of theirs may be deleted or purged."""
-    return {
-        hold.project_id
-        for hold in await db.scalars(select(LegalHold))
-        if await hold_state(db, hold) != "released"
-    }
+    holds = (await db.execute(select(LegalHold.project_id, LegalHold.release_request_id))).all()
+    released = await approved_many(db, [request_id for _, request_id in holds])
+    return {project_id for project_id, request_id in holds if request_id not in released}
 
 
 router = APIRouter(prefix="/admin/legal-holds", tags=["legal holds"])
@@ -108,6 +113,7 @@ async def place_hold(
     principal: Principal = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[HoldItem]:
+    await lock_holds(db)
     await get_project(db, body.project_id, lock=True)
     hold = LegalHold(
         project_id=body.project_id,

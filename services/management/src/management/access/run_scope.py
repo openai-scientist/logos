@@ -5,6 +5,7 @@ of that project with no review assignment on the run gets 404, as if the run did
 other caller, and a request with no session, is left to the route's own checks.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import Depends, Request
@@ -50,9 +51,14 @@ async def reviewer_run_scope(
     secret = request.cookies.get(request.app.state.settings.session_cookie_name)
     if not secret:
         return
+    now = datetime.now(UTC)
+    # Only a live session counts: an expired one is left to the route, which answers 401.
     user_id = await db.scalar(
         select(AuthSession.user_id).where(
-            AuthSession.token_digest == token_digest(secret), AuthSession.revoked_at.is_(None)
+            AuthSession.token_digest == token_digest(secret),
+            AuthSession.revoked_at.is_(None),
+            AuthSession.idle_expires_at > now,
+            AuthSession.absolute_expires_at > now,
         )
     )
     if user_id is None:

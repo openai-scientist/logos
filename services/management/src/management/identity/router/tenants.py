@@ -17,6 +17,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
     Principal,
+    ensure_recent_auth,
     normalize_email,
     require_active_csrf,
     require_active_principal,
@@ -111,6 +112,7 @@ async def change_tenant(
     principal: Principal = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TenantItem]:
+    ensure_recent_auth(request, principal)
     tenant = await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
     if tenant is None:
         raise APIError(404, "NOT_FOUND", "Tenant was not found")
@@ -192,10 +194,11 @@ async def _admin_count(db: AsyncSession, tenant_id: UUID) -> int:
 
 
 async def _tenant_for(
-    db: AsyncSession, principal: Principal, tenant_id: UUID, *, naming_admin: bool = False
+    db: AsyncSession, principal: Principal, tenant_id: UUID, *, operator_may: bool = False
 ) -> Tenant:
     """The tenant, locked, when the caller manages its members: its Tenant Admin, or the
-    Platform Operator naming the first Tenant Admin of a tenant that has none."""
+    Platform Operator where `operator_may` (it moves a person in, or names the first Tenant
+    Admin of a tenant that has none)."""
     if tenant_id == principal.user.tenant_id and await is_tenant_admin(
         db, principal.user.id, tenant_id
     ):
@@ -204,7 +207,7 @@ async def _tenant_for(
         tenant = await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
         if tenant is None:
             raise APIError(404, "NOT_FOUND", "Tenant was not found")
-        if naming_admin and await _admin_count(db, tenant_id) == 0:
+        if operator_may:
             return tenant
     raise APIError(403, "ROLE_REQUIRED", "Tenant Admin role is required")
 
@@ -278,9 +281,12 @@ async def add_member(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MemberItem]:
-    """A Tenant Admin adds people of their tenant. The operator may also move someone of the
-    default tenant, only while they belong to no project and hold no tenant role there."""
-    await _tenant_for(db, principal, tenant_id, naming_admin=body.role == "admin")
+    """A Tenant Admin adds people of their tenant. The operator also moves someone of the
+    default tenant in, only while they belong to no project and hold no tenant role there, and
+    names a tenant's first Tenant Admin; later admins are the Tenant Admins' to name."""
+    ensure_recent_auth(request, principal)
+    first_admin = body.role == "admin" and await _admin_count(db, tenant_id) == 0
+    await _tenant_for(db, principal, tenant_id, operator_may=body.role == "member" or first_admin)
     user_id = await db.scalar(
         select(User.id).where(User.email_normalized == normalize_email(body.email))
     )
@@ -336,10 +342,13 @@ async def set_member_role(
 ) -> ApiResponse[MemberItem]:
     """The tenant keeps at least one Tenant Admin. The old row ends and a new one starts, so the
     history of who held the role stays."""
+    ensure_recent_auth(request, principal)
     await _tenant_for(db, principal, tenant_id)
     user = await lock_user(db, user_id)
     if user.tenant_id != tenant_id:
         raise APIError(404, "NOT_FOUND", "User was not found")
+    if await is_platform_admin(db, user.id) and not await is_platform_admin(db, principal.user.id):
+        raise APIError(403, "ROLE_REQUIRED", "Only a Platform Admin changes a Platform Admin")
     current = await _active(db, tenant_id, user.id)
     if (current.role if current else "member") == body.role:
         return ok(_member(user, current))

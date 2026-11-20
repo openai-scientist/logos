@@ -17,6 +17,7 @@ from management.core.sessions import (
     clear_session_cookie,
     csrf_for_principal,
     email_local_part,
+    ensure_recent_auth,
     get_principal,
     last_authenticated_at,
     normalize_email,
@@ -443,6 +444,7 @@ async def delete_my_account(
     principal: Principal = Depends(require_csrf),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
+    ensure_recent_auth(request, principal)
     await _lock_platform_admin_set(db)
     user = await lock_user(db, principal.user.id)
     owned = await db.scalar(select(Project.id).where(Project.owner_user_id == user.id).limit(1))

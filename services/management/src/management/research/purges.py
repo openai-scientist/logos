@@ -10,13 +10,16 @@ row for the next sweep.
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
+from management.identity.models import AuthSession
 from management.projects.legal_holds import held_project_ids
+from management.projects.models import Notification
 from management.research import gateway
 from management.research.engines.client import EngineRejected
 from management.research.models import (
     OVERSIGHT_TARGET,
+    EngineCommand,
     PendingPurge,
     ResearchRun,
     StageRun,
@@ -30,6 +33,7 @@ logger = logging.getLogger(__name__)
 #: Rows one sweep works, so a long list cannot hold the sweep.
 BATCH = 50
 NOT_FOUND = 404
+SPENT_BATCH = 1000
 
 
 async def queue_retention_purges(app_state) -> int:
@@ -65,6 +69,28 @@ async def queue_retention_purges(app_state) -> int:
             stage.engine_purged_at = datetime.now(UTC)
         await db.commit()
     return len(stages)
+
+
+async def prune_spent_rows(app_state) -> int:
+    """Delete rows that only served while they were live: sessions that ended, engine commands
+    that settled and notices that were read, `spent_row_retention_days` after that. At most
+    `SPENT_BATCH` rows of each kind go per sweep."""
+    cutoff = datetime.now(UTC) - timedelta(days=app_state.settings.spent_row_retention_days)
+    spent = (
+        (
+            AuthSession.id,
+            or_(AuthSession.revoked_at < cutoff, AuthSession.absolute_expires_at < cutoff),
+        ),
+        (EngineCommand.id, EngineCommand.settled_at < cutoff),
+        (Notification.id, Notification.read_at < cutoff),
+    )
+    removed = 0
+    async with app_state.session_factory() as db:
+        for key, ended in spent:
+            ids = select(key).where(ended).limit(SPENT_BATCH).scalar_subquery()
+            removed += (await db.execute(delete(key.class_).where(key.in_(ids)))).rowcount or 0
+        await db.commit()
+    return removed
 
 
 async def _purge(app_state, engine_key: str, target_id: str) -> None:

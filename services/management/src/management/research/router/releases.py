@@ -4,7 +4,7 @@ Nothing leaves a project except members of an approved manifest, to a signed-in 
 share grant; every download checks the grant, the approval and the package again.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -34,6 +34,7 @@ from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
 from management.notifications.service import notify_user
 from management.research.package_build import ensure_labelled, package_now
+from management.research.platform_settings import load_platform_settings
 from management.research.release.models import ReleaseManifest, ShareGrant
 from management.research.service import get_run
 
@@ -264,8 +265,10 @@ async def create_grant(
             "This release is not approved, so it cannot be shared.",
             reason="M07.NOT_APPROVED",
         )
-    if _aware(body.expires_at) <= datetime.now(UTC):
-        raise APIError(422, "VALIDATION_FAILED", "Choose an expiry in the future")
+    now = datetime.now(UTC)
+    longest = (await load_platform_settings(db)).release_share_max_days
+    if not now < _aware(body.expires_at) <= now + timedelta(days=longest):
+        raise APIError(422, "VALIDATION_FAILED", f"Choose an expiry in the next {longest} days")
     recipient = await db.get(User, body.recipient_user_id)
     # Nothing is shared outside the project's tenant; another tenant's account is not named.
     if (

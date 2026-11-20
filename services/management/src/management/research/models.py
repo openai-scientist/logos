@@ -560,6 +560,11 @@ class BudgetAccount(Base):
     )
     #: The newest cutoff a purge used: every purged row occurred before it.
     purged_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: What the exceptions that ended before `purged_before` keep in the cap, settled by the
+    #: purge while their spend rows still existed.
+    kept_credits: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),

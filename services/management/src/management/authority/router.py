@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import assigned_runs
 from management.access.service import require_project_access
 from management.authority.models import (
     KINDS,
@@ -143,14 +144,32 @@ def _receipt_item(r: AuthorityReceipt) -> ReceiptItem:
 
 
 async def _approval_item(db: AsyncSession, request: ApprovalRequest) -> ApprovalItem:
-    votes = await db.scalars(
+    return (await _approval_items(db, [request]))[0]
+
+
+async def _approval_items(db: AsyncSession, requests: list[ApprovalRequest]) -> list[ApprovalItem]:
+    """The items of many requests with two queries in all: their votes and their receipts."""
+    ids = [r.id for r in requests]
+    votes_of: dict = {i: [] for i in ids}
+    for v in await db.scalars(
         select(ApprovalVote)
-        .where(ApprovalVote.request_id == request.id)
+        .where(ApprovalVote.request_id.in_(ids))
         .order_by(ApprovalVote.created_at, ApprovalVote.id)
+    ):
+        votes_of[v.request_id].append(v)
+    receipt_of = dict(
+        (
+            await db.execute(
+                select(AuthorityReceipt.approval_request_id, AuthorityReceipt.id).where(
+                    AuthorityReceipt.approval_request_id.in_(ids)
+                )
+            )
+        ).all()
     )
-    receipt_id = await db.scalar(
-        select(AuthorityReceipt.id).where(AuthorityReceipt.approval_request_id == request.id)
-    )
+    return [_item(r, votes_of[r.id], receipt_of.get(r.id)) for r in requests]
+
+
+def _item(request: ApprovalRequest, votes, receipt_id) -> ApprovalItem:
     return ApprovalItem(
         id=str(request.id),
         kind=request.kind,
@@ -196,14 +215,20 @@ async def list_approvals(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ApprovalItem]]:
-    await require_project_access(db, principal, project_id)
+    _, membership = await require_project_access(db, principal, project_id)
     query = select(ApprovalRequest).where(ApprovalRequest.project_id == project_id)
+    if membership.role_code == ProjectRole.REVIEWER:
+        # A Reviewer sees the requests of the runs they were asked to review, nothing else.
+        runs = [str(run_id) for run_id in await db.scalars(assigned_runs(principal.user.id))]
+        query = query.where(
+            ApprovalRequest.subject_type == "research_run", ApprovalRequest.subject_id.in_(runs)
+        )
     if state == "open":
         query = query.where(ApprovalRequest.state.in_(OPEN_STATES))
     elif state == "closed":
         query = query.where(ApprovalRequest.state.not_in(OPEN_STATES))
-    rows = await db.scalars(query.order_by(ApprovalRequest.created_at.desc()).limit(200))
-    return ok([await _approval_item(db, row) for row in rows])
+    rows = list(await db.scalars(query.order_by(ApprovalRequest.created_at.desc()).limit(200)))
+    return ok(await _approval_items(db, rows))
 
 
 @router.post(
@@ -367,24 +392,24 @@ async def my_inbox(
                 ApprovalRequest.id.not_in(voted),
             )
         )
+        mine: list[tuple[str, ApprovalRequest]] = []
         for request in requests:
             if request.requested_by_user_id == me:
-                if request.state != "changes_requested":
-                    continue
-                kind = "revise"
-            elif await eligible(db, request, me):
-                kind = "vote"
-            else:
-                continue
-            items.append(
-                InboxItem(
-                    kind=kind,
-                    project_id=str(request.project_id),
-                    project_name=name_of[request.project_id],
-                    approval=await _approval_item(db, request),
-                    since=request.created_at,
-                )
+                if request.state == "changes_requested":
+                    mine.append(("revise", request))
+            elif request.state != "changes_requested" and await eligible(db, request, me):
+                mine.append(("vote", request))
+        approvals = await _approval_items(db, [request for _, request in mine])
+        items.extend(
+            InboxItem(
+                kind=kind,
+                project_id=str(request.project_id),
+                project_name=name_of[request.project_id],
+                approval=approval,
+                since=request.created_at,
             )
+            for (kind, request), approval in zip(mine, approvals, strict=True)
+        )
         answering = [pid for pid, role in role_of.items() if role in ANSWERING_ROLES]
         runs = await db.execute(
             select(ResearchRun.id, ResearchRun.project_id, ResearchRun.updated_at).where(

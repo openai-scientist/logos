@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.research.credits import credits_for, freeze_if_over
 from management.research.models import CostEntry, CostLedgerStart, ResearchRun, StageRun
-from management.research.platform_settings import load_platform_settings, platform_version
+from management.research.platform_settings import load_platform_settings, rate_card_version
 from management.research.project_budget import send_budget_alerts
 
 
@@ -39,7 +39,7 @@ async def _write(db: AsyncSession, rows: list[dict]) -> None:
     # is charged the rounded-up total of its source and role minus the rounded-up total before
     # it, so many small reports cost what one report of their sum would, not one credit each.
     rate = (await load_platform_settings(db)).credits_per_million_tokens
-    version = await platform_version(db)
+    version = await rate_card_version(db)
     before = {source: await _recorded(db, source) for source in {r["source_id"] for r in rows}}
     for row in rows:
         done = sum(before[row["source_id"]].get(row["role"], (0, 0)))

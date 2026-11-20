@@ -80,7 +80,12 @@ from management.connections.service import (
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+    require_active_principal,
+)
 from management.db.session import get_db
 from management.identity.google_oauth import GoogleOAuthError
 from management.infra.secret_box import SecretBox, get_secret_box
@@ -253,6 +258,7 @@ async def create_connection(
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> ApiResponse[ConnectionItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     box = require_box(box)
@@ -698,6 +704,7 @@ async def reauthorize_connection(
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> ApiResponse[ConnectionItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     box = require_box(box)

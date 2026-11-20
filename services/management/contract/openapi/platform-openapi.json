@@ -12502,6 +12502,13 @@
             "title": "Project Lesson Min Runs",
             "type": "integer"
           },
+          "release_share_max_days": {
+            "default": 90,
+            "maximum": 3650.0,
+            "minimum": 1.0,
+            "title": "Release Share Max Days",
+            "type": "integer"
+          },
           "run_default_token_budget": {
             "default": 30000000,
             "exclusiveMinimum": 0.0,
@@ -35832,7 +35839,7 @@
         ]
       },
       "post": {
-        "description": "A Tenant Admin adds people of their tenant. The operator may also move someone of the\ndefault tenant, only while they belong to no project and hold no tenant role there.",
+        "description": "A Tenant Admin adds people of their tenant. The operator also moves someone of the\ndefault tenant in, only while they belong to no project and hold no tenant role there, and\nnames a tenant's first Tenant Admin; later admins are the Tenant Admins' to name.",
         "operationId": "add_member_api_v1_tenants__tenant_id__members_post",
         "parameters": [
           {
@@ -36219,7 +36226,7 @@
         ]
       },
       "get": {
-        "description": "Any signed-in user. With the `v` value from `avatar_url` the answer may be cached for good; without it, or with an old one, it is checked again on every use.",
+        "description": "Any signed-in user of the same tenant, or a Platform Admin. With the `v` value from `avatar_url` the answer may be cached for good; without it, or with an old one, it is checked again on every use.",
         "operationId": "get_user_avatar_api_v1_users__user_id__avatar_get",
         "parameters": [
           {

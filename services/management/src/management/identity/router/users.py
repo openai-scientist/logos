@@ -8,6 +8,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.pdp import is_platform_admin
 from management.access.service import (
     ensure_user_suspension_keeps_project_managers,
     lock_user,
@@ -24,6 +25,7 @@ from management.core.search import SearchTerm, matches
 from management.core.sessions import (
     Principal,
     as_utc,
+    ensure_recent_auth,
     normalize_email,
     require_active_csrf,
     require_active_principal,
@@ -344,8 +346,9 @@ async def delete_user_avatar(
     "/{user_id}/avatar",
     summary="Get a user's picture",
     description=(
-        "Any signed-in user. With the `v` value from `avatar_url` the answer may be cached "
-        "for good; without it, or with an old one, it is checked again on every use."
+        "Any signed-in user of the same tenant, or a Platform Admin. With the `v` value from "
+        "`avatar_url` the answer may be cached for good; without it, or with an old one, it is "
+        "checked again on every use."
     ),
     response_class=StreamingResponse,
     responses={
@@ -359,10 +362,14 @@ async def delete_user_avatar(
 async def get_user_avatar(
     user_id: UUID,
     v: str | None = Query(default=None, max_length=32),
-    _: Principal = Depends(require_active_principal),
+    principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
+    # A person of another tenant answers as one with no picture.
+    tenant_id = await db.scalar(select(User.tenant_id).where(User.id == user_id))
+    if tenant_id != principal.user.tenant_id and not await is_platform_admin(db, principal.user.id):
+        raise APIError(404, "NOT_FOUND", "Avatar was not found")
     return await serve_avatar(db, store, user_id, v)
 
 
@@ -376,6 +383,7 @@ async def update_user_status(
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
+    ensure_recent_auth(request, principal)
     target_id = require_user_id(user_id)
     await _lock_platform_admin_set(db)
     # Unlocked here: project scopes are taken before the user row, as everywhere else.
@@ -424,6 +432,7 @@ async def update_platform_role(
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
+    ensure_recent_auth(request, principal)
     target_id = require_user_id(user_id)
     await _lock_platform_admin_set(db)
     target = await lock_user(db, target_id)

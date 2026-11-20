@@ -24,7 +24,7 @@ from management.db.outbox import emit
 from management.db.session import get_db
 from management.research import credits
 from management.research.models import BudgetAllocation
-from management.research.platform_settings import load_platform_settings, platform_version
+from management.research.platform_settings import load_platform_settings, rate_card_version
 from management.research.project_budget import open_hold_tokens
 
 router = APIRouter(prefix="/projects/{project_id}/budget-account", tags=["credits"])
@@ -110,7 +110,7 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
         held=held,
         available=None if cap is None else max(cap - spent, 0),
         over_cap=0 if cap is None else max(spent - cap, 0),
-        rate_card_version=await platform_version(db),
+        rate_card_version=await rate_card_version(db),
         credits_per_million_tokens=rate,
         allocations=[
             AllocationItem(

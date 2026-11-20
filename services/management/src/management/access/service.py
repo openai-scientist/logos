@@ -47,15 +47,23 @@ async def lock_project_scope(db: AsyncSession, project_id: UUID) -> None:
 
 
 async def lock_user_project_scopes(db: AsyncSession, user_id: UUID) -> None:
-    project_ids = (
-        await db.scalars(
-            select(ProjectMembership.project_id)
-            .where(ProjectMembership.user_id == user_id, ProjectMembership.status == "active")
-            .distinct()
+    """Lock the scope of every project the user is active in. The memberships are read again
+    after each round, so a project the user joined while the locks were taken is locked too."""
+    locked: set[UUID] = set()
+    while True:
+        project_ids = set(
+            await db.scalars(
+                select(ProjectMembership.project_id)
+                .where(ProjectMembership.user_id == user_id, ProjectMembership.status == "active")
+                .distinct()
+            )
         )
-    ).all()
-    for project_id in sorted(project_ids, key=str):
-        await lock_project_scope(db, project_id)
+        new = sorted(project_ids - locked, key=str)
+        if not new:
+            return
+        for project_id in new:
+            await lock_project_scope(db, project_id)
+            locked.add(project_id)
 
 
 def _active_members(project_id: UUID):

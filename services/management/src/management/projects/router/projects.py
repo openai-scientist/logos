@@ -27,6 +27,7 @@ from management.core.roles import ProjectRole
 from management.core.search import SearchTerm, matches
 from management.core.sessions import (
     Principal,
+    ensure_recent_auth,
     get_principal,
     normalize_email,
     require_active_csrf,
@@ -603,6 +604,7 @@ async def add_project_member(
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[ProjectMemberItem]:
+    ensure_recent_auth(request, principal)
     settings: Settings = request.app.state.settings
     await lock_project_scope(db, project_id)
     # Refuse callers who cannot invite before looking the email up, so the answer never
@@ -746,6 +748,7 @@ async def update_project_member_role(
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[ProjectMemberItem]:
+    ensure_recent_auth(request, principal)
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, manage=True)
     membership, user = await _locked_member(db, project_id, membership_id)
@@ -800,6 +803,7 @@ async def remove_project_member(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[None]:
+    ensure_recent_auth(request, principal)
     await lock_project_scope(db, project_id)
     await require_project_access(db, principal, project_id, manage=True)
     membership, user = await _locked_member(db, project_id, membership_id)

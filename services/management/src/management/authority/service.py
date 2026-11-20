@@ -111,6 +111,15 @@ async def request_approval(
         select(ApprovalRequest).where(ApprovalRequest.idempotency_key == idempotency_key)
     )
     if existing is not None:
+        # A key names one request: reused for another subject or digest it would hand back a
+        # request that does not cover what is asked.
+        if (existing.kind, existing.subject_type, existing.subject_id, existing.subject_digest) != (
+            kind,
+            subject_type,
+            subject_id,
+            subject_digest,
+        ):
+            raise APIError(409, "CONFLICT", "This request key was used for another subject")
         return existing
     policy = await policy_in_force(db, project_id)
     policy_version = policy.policy_version if policy else POLICY_VERSION
@@ -216,6 +225,12 @@ async def vote(
         )
     if not await eligible(db, request, voter_user_id):
         raise APIError(403, "FORBIDDEN", "Your project role cannot approve this request.")
+    if request.state == "changes_requested":
+        # The digest is fixed, so an approval now could not cover the asked change: the request
+        # waits for its author to withdraw it and ask again on the revised object.
+        raise APIError(
+            409, "INVALID_STATE", "Changes were asked for: the author revises it and asks again."
+        )
     if request_version is not None and request_version != request.version:
         raise APIError(409, "CONFLICT", "The request changed. Load it again, then vote.")
     if subject_digest != request.subject_digest:

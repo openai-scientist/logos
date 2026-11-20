@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.authority.service import approved_many
@@ -27,14 +29,20 @@ def credits_for(tokens: int, credits_per_million: int) -> int:
 
 
 async def account(db: AsyncSession, project_id: UUID, *, lock: bool = False) -> BudgetAccount:
+    """The project's account, made on first use. Two first uses at once both see one row: the
+    insert skips a row another transaction already added."""
     query = select(BudgetAccount).where(BudgetAccount.project_id == project_id)
     if lock:
         query = query.with_for_update()
     row = await db.scalar(query)
     if row is None:
-        row = BudgetAccount(project_id=project_id, state="open")
-        db.add(row)
-        await db.flush()
+        insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
+        await db.execute(
+            insert(BudgetAccount)
+            .values(project_id=project_id, state="open", purged_credits=0, kept_credits=0)
+            .on_conflict_do_nothing(index_elements=["project_id"])
+        )
+        row = await db.scalar(query.execution_options(populate_existing=True))
     return row
 
 
@@ -51,20 +59,38 @@ async def cap(db: AsyncSession, project_id: UUID) -> int | None:
     now = datetime.now(UTC)
     lasting = [r for r in rows if r.expires_at is None]
     running = sum(r.amount for r in rows if r.expires_at and as_utc(r.expires_at) > now)
-    ended = sorted(
-        (r for r in rows if r.expires_at and as_utc(r.expires_at) <= now),
+    ended = [r for r in rows if r.expires_at and as_utc(r.expires_at) <= now]
+    return sum(r.amount for r in lasting) + running + await kept(db, project_id, lasting, ended)
+
+
+async def kept(
+    db: AsyncSession,
+    project_id: UUID,
+    lasting: list[BudgetAllocation],
+    ended: list[BudgetAllocation],
+) -> int:
+    """What the ended exceptions keep in the cap: the part spent under each before its end.
+
+    Exceptions that ended before the last ledger purge's cutoff were settled by that purge
+    (`BudgetAccount.kept_credits`), while their spend rows still existed; only later ones are
+    worked out here, from the rows left and the purged credits, which all came before them."""
+    account = await db.scalar(select(BudgetAccount).where(BudgetAccount.project_id == project_id))
+    settled_until = account.purged_before if account else None
+    total = account.kept_credits if account and settled_until else 0
+    purged = account.purged_credits if account else 0
+    open_rows = sorted(
+        (r for r in ended if not settled_until or as_utc(r.expires_at) > as_utc(settled_until)),
         key=lambda r: as_utc(r.expires_at),
     )
-    spent_before = await _charged_before(db, project_id, [r.expires_at for r in ended])
-    kept = 0
-    for row, spent in zip(ended, spent_before, strict=True):
+    spent_before = await _charged_before(db, project_id, [r.expires_at for r in open_rows])
+    for row, spent in zip(open_rows, spent_before, strict=True):
         # Only what lasted while the exception ran was there to spend before it; a cut below
         # zero leaves nothing lasting, it does not make room under the exception.
         base = max(
             sum(r.amount for r in lasting if as_utc(r.created_at) < as_utc(row.expires_at)), 0
         )
-        kept += min(max(spent - base - kept, 0), row.amount)
-    return sum(r.amount for r in lasting) + running + kept
+        total += min(max(spent + purged - base - total, 0), row.amount)
+    return total
 
 
 async def in_force(db: AsyncSession, project_id: UUID) -> list[BudgetAllocation]:
@@ -77,9 +103,7 @@ async def in_force(db: AsyncSession, project_id: UUID) -> list[BudgetAllocation]
 
 
 async def _charged_before(db: AsyncSession, project_id: UUID, moments: list) -> list[int]:
-    """The credits charged before each moment, in one query. Purged credits count for a moment
-    after the purge's cutoff only: before it, when they were spent is no longer known, so the
-    spend is taken low (a smaller cap), never high."""
+    """The credits of the ledger rows left before each moment, in one query."""
     if not moments:
         return []
     sums = [
@@ -87,22 +111,7 @@ async def _charged_before(db: AsyncSession, project_id: UUID, moments: list) -> 
         for moment in moments
     ]
     row = (await db.execute(select(*sums).where(CostEntry.project_id == project_id))).one()
-    purged, before = await _purged(db, project_id)
-    return [
-        int(value or 0) + (purged if before and as_utc(moment) >= as_utc(before) else 0)
-        for value, moment in zip(row, moments, strict=True)
-    ]
-
-
-async def _purged(db: AsyncSession, project_id: UUID) -> tuple[int, datetime | None]:
-    row = (
-        await db.execute(
-            select(BudgetAccount.purged_credits, BudgetAccount.purged_before).where(
-                BudgetAccount.project_id == project_id
-            )
-        )
-    ).one_or_none()
-    return (int(row[0] or 0), row[1]) if row else (0, None)
+    return [int(value or 0) for value in row]
 
 
 async def charged(db: AsyncSession, project_id: UUID) -> int:
@@ -110,7 +119,10 @@ async def charged(db: AsyncSession, project_id: UUID) -> int:
     query = select(func.coalesce(func.sum(CostEntry.credits), 0)).where(
         CostEntry.project_id == project_id
     )
-    return int(await db.scalar(query) or 0) + (await _purged(db, project_id))[0]
+    purged = await db.scalar(
+        select(BudgetAccount.purged_credits).where(BudgetAccount.project_id == project_id)
+    )
+    return int(await db.scalar(query) or 0) + int(purged or 0)
 
 
 async def freeze_if_over(db: AsyncSession, project_id: UUID) -> None:

@@ -12,7 +12,12 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
-from management.core.sessions import Principal, require_active_csrf, require_recent_auth
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+    require_recent_auth,
+)
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, get_file_store
@@ -62,6 +67,7 @@ async def transfer_project_ownership(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await _owned_project(db, principal, project_id)
     ensure_writable_project(project)
     if body.new_owner_user_id == principal.user.id:

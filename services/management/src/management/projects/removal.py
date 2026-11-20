@@ -2,12 +2,17 @@
 
 Most tables point at projects with ON DELETE RESTRICT, so rows go child first. The audit
 log has no foreign key to projects: it keeps which actions happened, and loses their details,
-which can hold project, dataset and file names. The cost ledger stays too: it is a financial
-record, purged only by age (`research.ledger_retention`). The engines and the AI PI keep their
+which can hold project, dataset and file names, except for releases: who was given which
+package, and which file left, stays provable. The cost ledger stays too: it is a financial
+record, purged only by age (`research.ledger_retention`). So do the governance records of what
+data left and under which decision: release manifests, share grants (revoked here, so nothing
+more is served), data-use grants and dataset classifications. None of them has a foreign key to
+the project. The engines and the AI PI keep their
 own copy of each run; the stage runs and consultations of the project go to ``pending_purges`` in
 the same transaction, and the sweep makes those services delete them.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -18,9 +23,7 @@ from management.configuration.models import ConfigSnapshot, ConfigVersion
 from management.connections.models import DataConnection, GoogleConnectionGrant
 from management.datasets.models import (
     Dataset,
-    DatasetClassification,
     DatasetVersion,
-    DataUseGrant,
 )
 from management.integrations.models import IntegrationDelivery, ProjectIntegration
 from management.projects.models import (
@@ -49,7 +52,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
-from management.research.release.models import ReleaseManifest, ShareGrant
+from management.research.release.models import ShareGrant
 from management.runners.models import Runner
 
 
@@ -84,7 +87,14 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
             db.add(PendingPurge(engine_key=target[0], engine_run_id=target[1]))
 
     await db.execute(
-        update(AuditEvent).where(AuditEvent.project_id == project_id).values(details={})
+        update(AuditEvent)
+        .where(AuditEvent.project_id == project_id, AuditEvent.action.not_like("release.%"))
+        .values(details={})
+    )
+    await db.execute(
+        update(ShareGrant)
+        .where(ShareGrant.project_id == project_id, ShareGrant.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
     )
 
     # Stage runs and decisions point at each other; break those links first.
@@ -112,8 +122,6 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(ConflictDeclaration).where(ConflictDeclaration.run_id.in_(runs)),
         delete(ResearchRun).where(ResearchRun.project_id == project_id),
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
-        delete(DataUseGrant).where(DataUseGrant.project_id == project_id),
-        delete(DatasetClassification).where(DatasetClassification.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
         delete(Runner).where(Runner.project_id == project_id),
@@ -126,8 +134,6 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
             ConfigVersion.scope_type == "project", ConfigVersion.scope_id == str(project_id)
         ),
         delete(ConfigSnapshot).where(ConfigSnapshot.project_id == project_id),
-        delete(ShareGrant).where(ShareGrant.project_id == project_id),
-        delete(ReleaseManifest).where(ReleaseManifest.project_id == project_id),
         delete(NotificationPreference).where(NotificationPreference.project_id == project_id),
         delete(SpendingAlert).where(SpendingAlert.project_id == project_id),
         delete(ProjectMembership).where(ProjectMembership.project_id == project_id),

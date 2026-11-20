@@ -208,8 +208,13 @@ def create_app(
     configure_logging("DEBUG" if settings.debug else "INFO")
     owned_engine = engine is None
     # hide_parameters keeps bound values (emails, IDs) out of logged database errors.
+    pool = (
+        {"pool_size": settings.database_pool_size, "max_overflow": settings.database_max_overflow}
+        if settings.database_url.startswith("postgresql")
+        else {}
+    )
     app_engine = engine or create_async_engine(
-        settings.database_url, pool_pre_ping=True, hide_parameters=True
+        settings.database_url, pool_pre_ping=True, hide_parameters=True, **pool
     )
     app_session_factory = session_factory or async_sessionmaker(
         app_engine, expire_on_commit=False, autoflush=False
@@ -268,6 +273,8 @@ def create_app(
             withdrawals.cancel()
             set_sink(None)
             await alert_webhook.drain()
+            if provider := getattr(app.state, "model_gateway_client", None):
+                await provider[1].aclose()
             try:
                 await monitoring_telemetry.close()
             finally:

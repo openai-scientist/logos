@@ -27,7 +27,7 @@ from management.research.models import (
 from management.research.pi import context
 from management.research.pi.authority import authority_for, run_mode
 from management.research.pi.client import PIError, PIUnavailable
-from management.research.purges import purge_pending, queue_retention_purges
+from management.research.purges import prune_spent_rows, purge_pending, queue_retention_purges
 from management.research.stage_runs import append_run_event
 
 logger = logging.getLogger(__name__)
@@ -287,19 +287,28 @@ async def sweep(app_state) -> None:
         await _sweep_consultations(app_state)
     from management.research.orchestrator import (  # noqa: PLC0415
         detect_lost_engine_runs,
+        resend_lost_cancels,
         restart_unreached_stages,
         resume_interrupted_runs,
         settle_migrated_cases,
         start_scheduled_stages,
     )
 
-    await detect_lost_engine_runs(app_state)
-    await start_scheduled_stages(app_state)
-    await restart_unreached_stages(app_state)
-    await resume_interrupted_runs(app_state)
-    await settle_migrated_cases(app_state)
-    await queue_retention_purges(app_state)
-    await purge_pending(app_state)
+    for step in (
+        detect_lost_engine_runs,
+        start_scheduled_stages,
+        restart_unreached_stages,
+        resume_interrupted_runs,
+        resend_lost_cancels,
+        settle_migrated_cases,
+        queue_retention_purges,
+        purge_pending,
+        prune_spent_rows,
+    ):
+        try:
+            await step(app_state)
+        except Exception:  # noqa: BLE001 - one failing step must not skip the others this pass
+            logger.exception("Sweep step %s failed", step.__name__)
 
 
 async def _sweep_consultations(app_state) -> None:

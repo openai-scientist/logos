@@ -1,9 +1,11 @@
 from uuid import UUID
 
+import pytest
 from sqlalchemy import select
 
 from management.authority.models import AuthorityReceipt
 from management.authority.service import request_approval
+from management.core.errors import APIError
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -83,6 +85,41 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
         }
         stale = await pm.post(verify, json=body | {"subject_digest": OTHER}, headers=headers)
         assert stale.json()["data"] == {"match": False, "mismatches": ["subject_digest"]}
+
+        # Changes asked for: the request waits for its author, who revises and asks again; no
+        # later approval can settle it, and a key reused for another digest is refused.
+        async with harness.client() as pm2_client:
+            pm2 = await login(harness, pm2_client, uid="pm2", email="pm2@example.com")
+            await add_member(pm, manager, pid, "pm2@example.com", "project_manager")
+            async with harness.factory() as db:
+                second = await request_approval(
+                    db, project_id=UUID(pid), kind="resource", subject_type="budget_exception",
+                    subject_id="x2", subject_digest=DIGEST,
+                    requested_by_user_id=UUID(res["user"]["id"]), idempotency_key="x2",
+                )  # fmt: skip
+                await db.commit()
+                with pytest.raises(APIError) as reused:
+                    await request_approval(
+                        db, project_id=UUID(pid), kind="resource", subject_type="budget_exception",
+                        subject_id="x2", subject_digest=OTHER,
+                        requested_by_user_id=UUID(res["user"]["id"]), idempotency_key="x2",
+                    )  # fmt: skip
+            assert reused.value.code == "CONFLICT"
+            votes = f"{PROJECTS}/{pid}/approvals/{second.id}/votes"
+            changes = await pm.post(
+                votes,
+                json={"outcome": "request_changes", "subject_digest": DIGEST, "version": 1},
+                headers=headers,
+            )
+            assert changes.json()["data"]["state"] == "changes_requested"
+            assert await inbox(researcher) == [("revise", str(second.id))]
+            assert await inbox(pm2_client) == []
+            late = await pm2_client.post(
+                votes,
+                json={"outcome": "approve", "subject_digest": DIGEST, "version": 2},
+                headers=mutation_headers(pm2["csrf_token"]),
+            )
+            assert code(late) == (409, "INVALID_STATE")
 
     async with harness.factory() as db:
         receipts = (await db.scalars(select(AuthorityReceipt))).all()

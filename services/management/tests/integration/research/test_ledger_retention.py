@@ -73,3 +73,71 @@ async def test_spend_outlives_its_project_and_only_expired_unheld_rows_are_purge
         async with harness.factory() as db:  # a purge gives no credits back under the cap
             assert await credits.charged(db, pid) == spent == 14
         assert {(hid, old), (pid, now)} <= left
+
+        # An exception that ended before the cutoff keeps what was spent under it after its
+        # rows are purged: the cap does not drop, so the account is not frozen by the purge.
+        from management.research.models import BudgetAllocation
+
+        sid = uuid4()
+        async with harness.factory() as db:
+            db.add_all([
+                BudgetAllocation(project_id=sid, amount=1000, created_by_user_id=sid,
+                                 created_at=old - timedelta(days=10)),
+                BudgetAllocation(project_id=sid, amount=5000, created_by_user_id=sid,
+                                 expires_at=old + timedelta(hours=1),
+                                 created_at=old - timedelta(days=10)),
+            ])  # fmt: skip
+            spend = _entry(sid, rid, old)
+            spend.credits = 3000
+            db.add(spend)
+            await db.commit()
+            before = await credits.cap(db, sid)
+        await admin_client.post(
+            "/api/v1/admin/ledger/purge", headers=mutation_headers(admin["csrf_token"])
+        )
+        async with harness.factory() as db:
+            assert (before, await credits.cap(db, sid), await credits.charged(db, sid)) == (
+                3000,
+                3000,
+                3000,
+            )
+
+
+async def test_only_spent_sessions_commands_and_read_notices_are_pruned(harness: Harness) -> None:
+    from management.identity.models import AuthSession
+    from management.projects.models import Notification
+    from management.research.models import EngineCommand
+    from management.research.purges import prune_spent_rows
+
+    old = datetime.now(UTC) - timedelta(days=harness.settings.spent_row_retention_days + 1)
+    async with harness.client() as kept_client, harness.client() as ended_client:
+        pm = await login(harness, kept_client, uid="pm", email="pm@example.com")
+        await login(harness, ended_client, uid="pm", email="pm@example.com")
+        project = await create_project(kept_client, pm)
+    me, pid = UUID(pm["user"]["id"]), UUID(project["id"])
+    async with harness.factory() as db:
+        sessions = list(await db.scalars(select(AuthSession).order_by(AuthSession.created_at)))
+        sessions[1].revoked_at = old
+        notices = {"unread": None, "recent": datetime.now(UTC), "old": old}
+        ids = {name: uuid4() for name in notices}
+        for name, read_at in notices.items():
+            db.add(
+                Notification(
+                    id=ids[name], recipient_user_id=me, kind="run_finished", project_id=pid,
+                    read_at=read_at,
+                )
+            )  # fmt: skip
+        for name, settled_at in (("open", None), ("settled", old)):
+            db.add(
+                EngineCommand(
+                    id=name, kind="cancel", engine_key="e", payload_sha256="0" * 64,
+                    first_sent_at=old, last_sent_at=old, settled_at=settled_at,
+                )
+            )  # fmt: skip
+        await db.commit()
+
+    assert await prune_spent_rows(harness.app.state) == 3
+    async with harness.factory() as db:
+        assert list(await db.scalars(select(AuthSession.id))) == [sessions[0].id]
+        assert set(await db.scalars(select(Notification.id))) == {ids["unread"], ids["recent"]}
+        assert list(await db.scalars(select(EngineCommand.id))) == ["open"]

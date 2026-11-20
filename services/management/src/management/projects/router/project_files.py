@@ -287,7 +287,8 @@ async def delete_project_file(
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    # The project row is locked as placing a hold locks it, so a hold cannot slip in between.
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     await ensure_no_legal_hold(db, project_id)
     row = await _get_file(db, project_id, file_id)

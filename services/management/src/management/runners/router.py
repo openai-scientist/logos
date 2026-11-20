@@ -13,7 +13,12 @@ from management.access.service import (
 from management.audit.service import record_audit
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.security import token_digest
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+    require_active_principal,
+)
 from management.db.session import get_db
 from management.runners.models import Runner
 from management.runners.schemas import RunnerCreate, RunnerCreated, RunnerItem
@@ -59,6 +64,7 @@ async def create_runner(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunnerCreated]:
+    ensure_recent_auth(request, principal)
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     token = new_runner_token()

@@ -210,6 +210,15 @@ async def verify_chain(db, *, key: str | None, chain: str = DEFAULT_CHAIN) -> In
             Range("unproven", None, None, int(legacy), "written before the audit chain existed")
         )
 
+    checkpoints = (
+        await db.scalars(
+            select(AuditCheckpoint)
+            .where(AuditCheckpoint.chain == chain)
+            .order_by(AuditCheckpoint.seq_to)
+        )
+    ).all()
+    # Only the hashes a checkpoint seals are kept, not one per row.
+    sealed = {checkpoint.seq_to for checkpoint in checkpoints}
     breaks: list[tuple[int, str]] = []
     hashes: dict[int, str] = {}
     expected_seq, prev = 1, None
@@ -232,16 +241,10 @@ async def verify_chain(db, *, key: str | None, chain: str = DEFAULT_CHAIN) -> In
                 breaks.append((row.seq, "the details were changed after they were written"))
             else:
                 report.redacted_rows += 1
-        hashes[row.seq] = row.row_hash
+        if row.seq in sealed:
+            hashes[row.seq] = row.row_hash
         expected_seq, prev, last_seq = row.seq + 1, row.row_hash, row.seq
 
-    checkpoints = (
-        await db.scalars(
-            select(AuditCheckpoint)
-            .where(AuditCheckpoint.chain == chain)
-            .order_by(AuditCheckpoint.seq_to)
-        )
-    ).all()
     sealed_to, prev_checkpoint = 0, None
     for checkpoint in checkpoints:
         reason = None

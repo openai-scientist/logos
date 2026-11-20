@@ -78,6 +78,11 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
             headers=mutation_headers(pm["csrf_token"]),
         )
         assert vote.status_code == 200, vote.text
+        forever = share | {"expires_at": "9999-01-01T00:00:00Z"}
+        assert code(await res_client.post(grants, json=forever, headers=res_headers)) == (
+            422,
+            "VALIDATION_FAILED",
+        )
         granted = await res_client.post(grants, json=share, headers=res_headers)
         assert granted.status_code == 201, granted.text
         grant = granted.json()["data"]
@@ -98,6 +103,35 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
         refused = await guest_client.get(f"{url}/files/results.md")
         assert code(refused) == (403, "FORBIDDEN")
         assert refused.json()["error"]["reason"] == "M07.SHARE_REVOKED"
+
+        # Deleting the project keeps the record of what left and to whom, and stops every share.
+        from uuid import UUID
+
+        from sqlalchemy import select, update
+
+        from management.audit.models import AuditEvent
+        from management.research.models import ResearchRun
+        from management.research.release.models import ReleaseManifest, ShareGrant
+
+        open_share = await res_client.post(grants, json=share, headers=res_headers)
+        assert open_share.status_code == 201, open_share.text
+        async with harness.factory() as db:
+            await db.execute(update(ResearchRun).values(status="completed", pipeline_key=None))
+            await db.commit()
+        deleted = await pm_client.delete(base, headers=mutation_headers(pm["csrf_token"]))
+        assert deleted.status_code == 200, deleted.text
+        async with harness.factory() as db:
+            assert await db.get(ReleaseManifest, UUID(manifest["id"])) is not None
+            shares = list(await db.scalars(select(ShareGrant)))
+            downloaded = await db.scalar(
+                select(AuditEvent).where(AuditEvent.action == "release.downloaded")
+            )
+        assert len(shares) == 2 and all(g.revoked_at is not None for g in shares)
+        assert downloaded.details.get("path") == "files/results.md"
+        gone = await guest_client.get(
+            f"/api/v1/shares/{open_share.json()['data']['id']}/assets/files/results.md"
+        )
+        assert gone.status_code in (403, 404)
 
 
 async def test_a_package_of_an_exploratory_run_is_labelled_everywhere_it_leaves(

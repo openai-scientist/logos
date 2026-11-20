@@ -17,6 +17,7 @@ from management.core.errors import APIError
 
 logger = logging.getLogger(__name__)
 CACHE_KEY = "platform_settings"
+FALLBACK_KEY = "platform_settings_fallback"
 
 
 #: A route target that keeps the loop inside the stage that found the signal.
@@ -76,6 +77,8 @@ class PlatformSettings(BaseModel):
     # The rate card: credits a million tokens (input + output) cost. Its version is the
     # Platform settings version in force when usage is recorded.
     credits_per_million_tokens: int = Field(1_000_000, ge=0)
+    # Days a share of an approved release may last at most: a share outlives no project forever.
+    release_share_max_days: int = Field(90, ge=1, le=3650)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
@@ -142,6 +145,7 @@ async def load_platform_settings(db: AsyncSession) -> PlatformSettings:
             # A row an older release wrote: fall back to the defaults rather than stop every run.
             logger.error("saved platform_settings are invalid; using the defaults")
             cached = PlatformSettings()
+            db.info[FALLBACK_KEY] = True
         db.info[CACHE_KEY] = cached
     return cached
 
@@ -150,6 +154,13 @@ async def platform_version(db: AsyncSession) -> int:
     """The published version in force; 0 while the Platform runs on the defaults."""
     row = await store.head(db, "platform", "platform")
     return row.version if row else 0
+
+
+async def rate_card_version(db: AsyncSession) -> int:
+    """The version a cost is valued under: that of the settings in force, or 0 when the saved
+    row could not be read and the defaults (the rate of version 0) were used instead."""
+    await load_platform_settings(db)
+    return 0 if db.info.get(FALLBACK_KEY) else await platform_version(db)
 
 
 async def save_platform_settings(db: AsyncSession, values: PlatformSettings, user_id) -> None:
@@ -165,6 +176,7 @@ async def save_platform_settings(db: AsyncSession, values: PlatformSettings, use
     )
     await db.flush()
     db.info[CACHE_KEY] = values
+    db.info.pop(FALLBACK_KEY, None)
 
 
 def schema_defaults(schema: dict[str, Any]) -> dict[str, Any]:

@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     debug: bool = False
     api_prefix: str = "/api/v1"
     database_url: str = "postgresql+asyncpg://platform:platform@localhost:5432/platform"
+    # Connections each process keeps open, and how many more it may open under load.
+    database_pool_size: int = Field(default=5, ge=1, le=200)
+    database_max_overflow: int = Field(default=10, ge=0, le=200)
     cors_allowed_origins: str = (
         "http://localhost:3000,http://localhost:5173,http://localhost:5500,"
         "http://127.0.0.1:3000,http://127.0.0.1:5173,http://127.0.0.1:5500"
@@ -158,6 +161,9 @@ class Settings(BaseSettings):
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)
     # The cost ledger is a financial record: kept this long, also after its project is deleted.
     ledger_retention_days: int = Field(default=2555, ge=365)
+    # Ended sign-in sessions, settled engine commands and read notices are deleted this long
+    # after they ended; they record no research and no money.
+    spent_row_retention_days: int = Field(default=90, ge=7)
     monitoring_event_max_bytes: int = Field(default=4096, ge=512, le=16_384)
     monitoring_error_rate_alert_threshold_percent: float | None = Field(default=None, ge=0, le=100)
     monitoring_error_rate_alert_recovery_percent: float | None = Field(default=None, ge=0, le=100)
