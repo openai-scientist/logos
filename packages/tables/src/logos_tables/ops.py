@@ -20,7 +20,7 @@ from logos_contract.jobs import TableAsk, TableCall, TableRecipe
 from pydantic import BaseModel, Field
 
 from logos_tables.association import association_scan
-from logos_tables.blind import leakage_flags
+from logos_tables.blind import leakage_screen
 from logos_tables.blind_review import (
     balance,
     marginals,
@@ -62,7 +62,14 @@ from logos_tables.quality import (
     text_variants,
 )
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
-from logos_tables.relations import UNKNOWN_COLUMN, Rows, _numbers, _part_rows, relations
+from logos_tables.relations import (
+    UNKNOWN_COLUMN,
+    MissingUnit,
+    Rows,
+    _numbers,
+    _part_rows,
+    relations,
+)
 from logos_tables.screening import screening
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 from logos_tables.unit_icc import unit_icc
@@ -530,7 +537,7 @@ def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         return {"error": UNKNOWN_COLUMN}
     wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
     others = [c for c in wanted if c != a.outcome and c in frame.columns]
-    return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}
+    return {"flags": leakage_screen(frame, a.outcome, others, a.threshold)[0]}
 
 
 def _signed(x: float) -> Answer:
@@ -842,7 +849,16 @@ def answer_calls(
             frame = cleaned(frame, recipe)
         except RecipeError as exc:
             return [{"error": f"the recipe cannot be applied ({exc})"} for _ in calls]
-    return [OPS[call.op](frame, call.args) for call in calls]
+    return [_answer_one(frame, call) for call in calls]
+
+
+def _answer_one(frame: pd.DataFrame, call: TableCall) -> Answer:
+    # an operation that names a split by a unit the table lacks answers with the column error,
+    # as the others do, instead of failing every call of the job
+    try:
+        return OPS[call.op](frame, call.args)
+    except MissingUnit:
+        return {"error": UNKNOWN_COLUMN}
 
 
 def answer(raw: pd.DataFrame, ask: TableAsk) -> list[Answer]:

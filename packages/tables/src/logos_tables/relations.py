@@ -147,12 +147,17 @@ def _numbers(series: pd.Series, missing: list[str | int | float]) -> pd.Series:
     return numbers.mask(~np.isfinite(numbers))
 
 
+class MissingUnit(ValueError):
+    """The split is by a unit column the table lacks."""
+
+
 def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
-    """The rows of the named parts; every row when none are named."""
+    """The rows of the named parts; every row when none are named. ``MissingUnit`` when the
+    split is by a unit column the table lacks."""
     if rows is None:
         return frame
     if rows.unit_column is not None and rows.unit_column not in frame.columns:
-        raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
+        raise MissingUnit(f"the split is by unit {rows.unit_column}, a column the table lacks")
     units = None if rows.unit_column is None else frame[rows.unit_column]
     labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame, rows.outcomes)
     wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]

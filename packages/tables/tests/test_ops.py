@@ -433,3 +433,21 @@ def test_complete_counts_the_parts_of_a_split_by_row_and_keeps_copies_whole():
     assert found["mask_digest"] == mask_digest(labels)
     # Positive control: drawn row by row, the 40 pairs cross the parts and the digest differs.
     assert found["mask_digest"] != mask_digest(split_labels(len(frame), "ab" * 32, fractions))
+
+
+def test_a_split_by_a_unit_the_table_lacks_answers_that_call_alone_with_an_error():
+    from logos_contract.jobs import TableCall
+
+    from logos_tables.ops import answer_calls
+    from logos_tables.relations import UNKNOWN_COLUMN
+
+    frame = pd.DataFrame({"y": [1.0, 2.0, 3.0] * 10, "id": list(range(30))})
+    rows = {"seed_sha256": "0" * 64, "fractions": {"exploration": 1.0}, "parts": ["exploration"]}
+    args = {"columns": [{"name": "y", "kind": "numeric"}], "min_cell": 5, "max_levels": 5}
+    calls = [
+        TableCall(op="relations", args={**args, "rows": {**rows, "unit_column": "zz"}}),
+        TableCall(op="relations", args={**args, "rows": {**rows, "unit_column": "id"}}),
+    ]
+    missing, kept = answer_calls(frame, calls)
+    assert missing == {"error": UNKNOWN_COLUMN}
+    assert "error" not in kept  # positive control: a unit the table holds is read

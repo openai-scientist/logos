@@ -125,10 +125,3 @@ def unconfirmed_screen(
     ``scan`` is ``associations`` of the same arguments when the caller already holds it."""
     measured, _ = scan or associations(frame, outcome, columns)
     return [c for c, v in measured.items() if low <= v < high]
-
-
-def leakage_flags(
-    frame: pd.DataFrame, outcome: str, columns: Sequence[str], threshold: float
-) -> list[dict[str, Any]]:
-    """The flags of ``leakage_screen``."""
-    return leakage_screen(frame, outcome, columns, threshold)[0]
