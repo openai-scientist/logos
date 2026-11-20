@@ -140,9 +140,10 @@ async def conclude_command(
     ensure_recent_auth(request, principal)
     command, stage = await _waiting_create(db, command_id)
     if len(body.evidence.strip()) < 10 or len(body.reason.strip()) < 3:
+        # A hold is released only with evidence that the run never started.
         raise APIError(
-            422,
-            "VALIDATION_FAILED",
+            409,
+            "INVALID_STATE",
             "Name the evidence that the engine never received it, and a reason",
             reason="M06.EVIDENCE_REQUIRED",
         )

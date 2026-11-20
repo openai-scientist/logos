@@ -334,7 +334,7 @@ async def unreachable(ctx, key):
             return await admin_client.post(f"{command}/{tail}", json=body, headers=headers)
 
         bare = await act("conclude", evidence="", reason="lost")
-        assert (bare.status_code, bare.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
+        assert (bare.status_code, bare.json()["error"]["code"]) == (409, "INVALID_STATE")
         assert (await newest(ctx, key)).status == "PENDING"
         retried = await act("retry")
         assert retried.status_code == 200, retried.text

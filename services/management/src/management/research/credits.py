@@ -38,23 +38,44 @@ async def account(db: AsyncSession, project_id: UUID, *, lock: bool = False) -> 
 
 
 async def cap(db: AsyncSession, project_id: UUID) -> int | None:
-    """The approved allocations' sum; None while the project has no allocation (no cap)."""
+    """The approved allocations' sum; None while the project has no allocation (no cap).
+
+    A budget exception (an allocation with `expires_at`) counts in full until it ends. Spend
+    above the lasting allocations uses the exceptions that end first; once one ended, only the
+    part spent under it before its end stays in the cap, and the rest is gone."""
     rows = list(
         await db.scalars(select(BudgetAllocation).where(BudgetAllocation.project_id == project_id))
     )
-    total, any_in_force = 0, False
+    now = datetime.now(UTC)
+    lasting, running, ended, any_in_force = 0, 0, [], False
     for row in rows:
         if row.approval_request_id is not None:
             if not await approved(db, row.approval_request_id):
                 continue
-        total, any_in_force = total + row.amount, True
-    return total if any_in_force else None
+        any_in_force = True
+        if row.expires_at is None:
+            lasting += row.amount
+        elif _aware(row.expires_at) > now:
+            running += row.amount
+        else:
+            ended.append(row)
+    kept = 0
+    for row in sorted(ended, key=lambda r: _aware(r.expires_at)):
+        spent = await charged(db, project_id, before=row.expires_at)
+        kept += min(max(spent - lasting - kept, 0), row.amount)
+    return lasting + running + kept if any_in_force else None
 
 
-async def charged(db: AsyncSession, project_id: UUID) -> int:
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def charged(db: AsyncSession, project_id: UUID, *, before: datetime | None = None) -> int:
     query = select(func.coalesce(func.sum(CostEntry.credits), 0)).where(
         CostEntry.project_id == project_id
     )
+    if before is not None:
+        query = query.where(CostEntry.occurred_at < before)
     return int(await db.scalar(query) or 0)
 
 

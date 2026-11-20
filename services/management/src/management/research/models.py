@@ -562,6 +562,9 @@ class BudgetAllocation(Base):
     amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     approval_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    #: Set on a budget exception: the raise holds until then; afterwards only what was spent
+    #: under it stays in the cap.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)

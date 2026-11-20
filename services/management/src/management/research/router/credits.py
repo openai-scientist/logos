@@ -1,6 +1,6 @@
 """A project's budget account in credits: balance, held, charged, allocations, reopening."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request
@@ -30,12 +30,18 @@ class AllocationIn(BaseModel):
 
     amount: int = Field(description="Credits to add (positive) or take off (negative) the cap.")
     reason: str | None = Field(default=None, max_length=2000)
+    expires_at: datetime | None = Field(
+        default=None,
+        description="A budget exception: the raise holds until then; afterwards only what was "
+        "spent under it stays in the cap. Raises only.",
+    )
 
 
 class AllocationItem(BaseModel):
     id: str
     amount: int
-    state: str = Field(description="in_force, requested, rejected or withdrawn.")
+    state: str = Field(description="in_force, expired, requested, rejected or withdrawn.")
+    expires_at: datetime | None
     reason: str | None
     approval_request_id: str | None
     created_by_user_id: str
@@ -60,7 +66,14 @@ async def _allocation_state(db: AsyncSession, row: BudgetAllocation) -> str:
         return "in_force"
     request = await db.get(ApprovalRequest, row.approval_request_id)
     state = request.state if request else "rejected"
-    return "in_force" if state == "approved" else "requested" if state == "in_review" else state
+    if state == "approved":
+        ended = row.expires_at is not None and _aware(row.expires_at) <= datetime.now(UTC)
+        return "expired" if ended else "in_force"
+    return "requested" if state == "in_review" else state
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
@@ -90,6 +103,7 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
                 id=str(r.id),
                 amount=r.amount,
                 state=await _allocation_state(db, r),
+                expires_at=r.expires_at,
                 reason=r.reason,
                 approval_request_id=str(r.approval_request_id) if r.approval_request_id else None,
                 created_by_user_id=str(r.created_by_user_id),
@@ -131,6 +145,12 @@ async def allocate(
     )
     if body.amount == 0:
         raise APIError(422, "VALIDATION_FAILED", "Give a non-zero amount")
+    if body.expires_at is not None and (
+        body.amount < 0 or _aware(body.expires_at) <= datetime.now(UTC)
+    ):
+        raise APIError(
+            422, "VALIDATION_FAILED", "A budget exception is a raise that ends in the future"
+        )
     if body.amount < 0:
         cap = await credits.cap(db, project_id)
         if cap is None:
@@ -146,16 +166,20 @@ async def allocate(
             )
     row_id, approval_id = uuid4(), None
     if body.amount > 0:
+        # The receipt covers this amount and, for an exception, this end: nothing wider.
+        scope = {"project_id": str(project_id), "amount": body.amount}
+        if body.expires_at is not None:
+            scope["expires_at"] = _aware(body.expires_at).isoformat()
         approval = await request_approval(
             db,
             project_id=project_id,
             kind="resource",
             subject_type="budget_allocation",
             subject_id=str(row_id),
-            subject_digest=digest_of({"project_id": str(project_id), "amount": body.amount}),
+            subject_digest=digest_of(scope),
             requested_by_user_id=principal.user.id,
             idempotency_key=f"allocation:{row_id}",
-            summary={"amount": body.amount, "unit": "credits"},
+            summary={"unit": "credits", **scope},
         )
         approval_id = approval.id
     db.add(
@@ -164,6 +188,7 @@ async def allocate(
             project_id=project_id,
             amount=body.amount,
             reason=body.reason,
+            expires_at=body.expires_at,
             approval_request_id=approval_id,
             created_by_user_id=principal.user.id,
         )

@@ -461,6 +461,19 @@
             "title": "Amount",
             "type": "integer"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A budget exception: the raise holds until then; afterwards only what was spent under it stays in the cap. Raises only.",
+            "title": "Expires At"
+          },
           "reason": {
             "anyOf": [
               {
@@ -506,6 +519,18 @@
             "title": "Created By User Id",
             "type": "string"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -522,7 +547,7 @@
             "title": "Reason"
           },
           "state": {
-            "description": "in_force, requested, rejected or withdrawn.",
+            "description": "in_force, expired, requested, rejected or withdrawn.",
             "title": "State",
             "type": "string"
           }
@@ -531,6 +556,7 @@
           "id",
           "amount",
           "state",
+          "expires_at",
           "reason",
           "approval_request_id",
           "created_by_user_id",
