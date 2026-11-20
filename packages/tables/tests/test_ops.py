@@ -319,6 +319,20 @@ def test_a_level_count_never_gives_a_small_level_back_by_subtraction():
     asked = {"groups": [], "level_rows": {"g": ["A", "B", "C", "D"]}, "min_cell": 5}
     counts = OPS["complete"](frame, asked)["level_rows"]["g"]["counts"]
     assert counts == {"A": 50, "B": 30, "C": None, "D": None}  # the hidden rows reach the floor
+    # a value no row holds answers as one a few rows hold, so a listed identifier is not told
+    asked = {"groups": [], "level_rows": {"g": ["A", "Z"]}, "min_cell": 5}
+    assert OPS["complete"](frame, asked)["level_rows"]["g"]["counts"]["Z"] is None
+    # the counts per level and the filled total leave no small level by subtraction either
+    frame = pd.DataFrame({"g": ["a"] * 10 + ["rare"] * 2 + ["b"] * 20, "y": [1.0] * 32})
+    found = OPS["complete"](frame, {"groups": [["g"]], "per_level": ["g"], "min_cell": 5})
+    assert found["complete"] == [32] and found["per_level"]["g"] == [None, 20, None]
+    marginals = OPS["marginals"](frame, {"columns": ["g"], "outcomes": ["y"], "min_cell": 5})
+    shown = marginals["marginals"]["g"]
+    assert shown["n"] - sum(level["count"] for level in shown["levels"]) >= 5
+    column = {"name": "g", "kind": "categorical", "levels": ["Z", "rare"]}
+    asked = {"columns": [column], "min_cell": 5, "max_levels": 10}
+    levels = OPS["relations"](frame, asked)["columns"]["g"]["levels"]
+    assert "Z" not in [level["label"] for level in levels]  # absent and rare answer alike
 
 
 def test_a_declared_missing_code_changes_no_part_of_the_split():

@@ -152,11 +152,17 @@ def marginals(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             entry |= {"kind": "numeric", "statistics": stats, "integer": whole}
         else:
             counts = _texts(filled).value_counts()
-            shown_levels = sorted((str(k), int(n)) for k, n in counts.items() if n >= a.min_cell)
+            shown = {str(k): int(n) for k, n in counts.items() if n >= a.min_cell}
+            hidden = int(counts[counts < a.min_cell].sum())
+            # the rows left unlisted are never fewer than min_cell, so ``n`` less the levels
+            # shown is no small count
+            while 0 < hidden < a.min_cell and shown:
+                smallest = min(shown, key=lambda k: (shown[k], k))
+                hidden += shown.pop(smallest)
             entry |= {
                 "kind": "categorical",
-                "levels": [{"label": k, "count": n} for k, n in shown_levels],
-                "unlisted": int((counts < a.min_cell).sum()),
+                "levels": [{"label": k, "count": n} for k, n in sorted(shown.items())],
+                "unlisted": len(counts) - len(shown),
             }
         found[name] = entry
     return {"marginals": found}

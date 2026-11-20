@@ -356,9 +356,17 @@ def _level_cells(cells: pd.Series) -> pd.Series:
 
 def _rows_per_level(cells: pd.Series, min_cell: int) -> list[int | None]:
     """The rows of each level of ``cells`` in the order of the values; a level of fewer than
-    ``min_cell`` rows is None, so no small count leaves."""
+    ``min_cell`` rows is None, so no small count leaves. When the rows left without a count are
+    fewer than ``min_cell``, the smallest count goes too, so none of them is the filled rows less
+    the counts shown."""
     counts = sorted(_level_cells(cells).value_counts().items(), key=lambda kv: _value_order(kv[0]))
-    return [int(n) if n >= min_cell else None for _, n in counts]
+    shown: list[int | None] = [int(n) if n >= min_cell else None for _, n in counts]
+    hidden = sum(int(n) for _, n in counts if n < min_cell)
+    while 0 < hidden < min_cell and any(n is not None for n in shown):
+        smallest = min((i for i, n in enumerate(shown) if n is not None), key=lambda i: shown[i])
+        hidden += shown[smallest]
+        shown[smallest] = None
+    return shown
 
 
 def _statistics(cells: pd.Series, min_cell: int) -> Answer | None:
@@ -389,8 +397,9 @@ def _cells_and_keys(cells: pd.Series, listed: list[str]) -> tuple[pd.Series, dic
 
 
 def _rows_of_levels(cells: pd.Series, listed: list[str], min_cell: int) -> Answer:
-    """The rows of each level of ``listed``, a level no cell holds answering 0, and how many other
-    levels the cells hold. A count between 1 and ``min_cell - 1`` is None; when the rows left
+    """The rows of each level of ``listed`` and how many other levels the cells hold. A count
+    below ``min_cell`` is None, zero included, so the answer never tells whether a listed value
+    (an identifier, say) is in the table; when the rows left
     without a count are fewer than ``min_cell``, the smallest count goes too, so none of them is
     the filled rows less the counts shown."""
     held, keys = _cells_and_keys(cells, listed)
@@ -403,7 +412,7 @@ def _rows_of_levels(cells: pd.Series, listed: list[str], min_cell: int) -> Answe
         smallest = min(shown, key=lambda v: shown[v])
         hidden += shown.pop(smallest)
     return {
-        "counts": {v: shown.get(v, None if n else 0) for v, n in rows.items()},
+        "counts": {v: shown.get(v) for v in rows},
         "unlisted": len(others),
     }
 

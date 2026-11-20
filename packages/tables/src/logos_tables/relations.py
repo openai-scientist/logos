@@ -224,13 +224,14 @@ def _numeric(values: pd.Series, min_cell: int) -> Answer:
 
 
 def _level_order(counts: pd.Series, given: list[str], min_cell: int, max_levels: int) -> list[str]:
-    """The labels that may show, in order: the given levels that no row holds or at least
-    ``min_cell`` rows hold, then the others by descending count (ties by label); at most
-    ``max_levels``."""
+    """The labels that may show, in order: the given levels that at least ``min_cell`` rows hold,
+    then the others by descending count (ties by label); at most ``max_levels``. A given level
+    that fewer rows hold, none included, does not show, so the answer never tells whether a
+    given value is in the table."""
     shown: list[str] = []
     for level in given:
         n = int(counts.get(level, 0))
-        if (n == 0 or n >= min_cell) and level not in shown:
+        if n >= min_cell and level not in shown:
             shown.append(level)
     rest = sorted(
         (str(k) for k, n in counts.items() if n >= min_cell and k not in shown),
