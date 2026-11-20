@@ -402,6 +402,8 @@ def adjustment_words(result: Mapping[str, Any] | None) -> str:
     there is none or no removal moves the estimate out of its interval."""
     estimate = (result or {}).get("estimate") or {}
     fits = (((result or {}).get("unmeasured_confounding") or {}).get("without") or {}).get("fits")
+    # a reduced model that does not fit leaves a gap and no value
+    fits = [fit for fit in fits or [] if fit.get("value") is not None]
     if not fits or estimate.get("value") is None or estimate.get("ci_low") is None:
         return ""
     most = max(fits, key=lambda fit: abs(fit["value"] - estimate["value"]))
