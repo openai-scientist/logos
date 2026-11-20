@@ -240,6 +240,10 @@ def test_the_runner_check_refuses_an_answer_the_seal_should_have_refused():
     # the refusal itself passes, and so does the same answer when nothing is sealed
     check_sealed([{"error": NOT_BLIND}], sealed_ask(icc))
     check_sealed(leaked, TableAsk(filename="t.csv", calls=[icc]))
+    # a leaked answer one place off is not read as the answer of the open call before it
+    open_call = TableCall(op="marginals", args={"columns": ["x"], "outcomes": OUT, "min_cell": 5})
+    with pytest.raises(FirewallError):
+        check_sealed(leaked, sealed_ask(open_call, icc))
 
 
 SEED = "ab" * 32

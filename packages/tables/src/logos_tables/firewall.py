@@ -615,7 +615,12 @@ def check_sealed(answers: list[dict[str, Any]], ask: TableAsk) -> None:
     """``FirewallError`` when an answer to a call the seal refuses is anything but a refusal of
     the gate: the runner checks again, apart from the computation, that nothing else left."""
     refusals = [{"error": text} for text in _GATE_REFUSALS]
-    for answer, refused in zip(answers, blind_refused(ask), strict=False):
+    if not answers:
+        return  # a job that failed answers nothing
+    if len(answers) != len(ask.calls):
+        # an answer out of place could be read as the answer of another call
+        raise FirewallError("the answers do not match the calls one to one")
+    for answer, refused in zip(answers, blind_refused(ask), strict=True):
         if refused and answer not in refusals:
             raise FirewallError("a call that is not outcome-blind answered while sealed")
 
