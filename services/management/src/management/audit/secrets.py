@@ -80,18 +80,24 @@ def find_secret_in(value: object) -> tuple[str, str] | None:
 
 
 async def refuse_secrets(request: Request) -> None:
-    """Refuse a JSON body that carries a secret before any route stores it."""
+    """Refuse a JSON body, or the text fields of a form, that carry a secret before any route
+    stores it. Uploaded files are data, not fields, and are not scanned here."""
     if request.method not in SCANNED_METHODS or EXEMPT_PATHS.search(request.url.path):
         return
-    if "json" not in request.headers.get("content-type", "").lower():
+    content_type = request.headers.get("content-type", "").lower()
+    if "multipart/form-data" in content_type or "x-www-form-urlencoded" in content_type:
+        form = await request.form()  # parsed once: the route reads the same parsed form
+        body = {key: value for key, value in form.multi_items() if isinstance(value, str)}
+    elif "json" in content_type:
+        raw = await request.body()
+        if not raw:
+            return
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return  # the route's own validation answers
+    else:
         return
-    raw = await request.body()
-    if not raw:
-        return
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        return  # the route's own validation answers
     found = find_secret_in(body)
     if found is None:
         return

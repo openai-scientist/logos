@@ -66,6 +66,14 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
             ).all()
         assert incident.details["field"] == "body"
         assert key not in json.dumps(incident.details)
+        # The text fields of a form are scanned too; the uploaded file is not.
+        from tests.helpers.datasets import upload_dataset
+
+        named = await upload_dataset(manager_client, manager, project["id"], name=f"scores {key}")
+        assert named.json()["error"]["reason"] == "M12.SECRET_DETECTED"
+        assert key not in named.text
+        plain = await upload_dataset(manager_client, manager, project["id"], name="Scores again")
+        assert plain.status_code == 201, plain.text  # positive control
         assert (await post(outsider_client, outsider, body="hello")).status_code == 404
         assert (await outsider_client.get(comments)).status_code == 404
 
