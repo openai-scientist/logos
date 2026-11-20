@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from typing import Any, Literal, Self
 
 from pydantic import model_validator
@@ -11,9 +12,21 @@ from .base import ContractModel
 __all__ = ["EnvelopeEntry", "EnvelopeReceipt", "UnsealRequest", "UnsealResult", "result_sha256"]
 
 
+def as_sent(value: Any) -> Any:
+    """``value`` as JSON carries it: a number that is not finite (NaN, infinity) becomes null,
+    as pydantic writes it, so a digest taken before sending is the one taken after receiving."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: as_sent(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [as_sent(item) for item in value]
+    return value
+
+
 def result_sha256(result: dict[str, Any]) -> str:
-    """SHA-256 of the canonical JSON of a result (sorted keys, no spaces)."""
-    canonical = json.dumps(result, sort_keys=True, separators=(",", ":"))
+    """SHA-256 of the canonical JSON of a result (sorted keys, no spaces), as it is sent."""
+    canonical = json.dumps(as_sent(result), sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 

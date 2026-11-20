@@ -6,6 +6,7 @@ from typing import Any, Literal, Self
 from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
+from .envelope import as_sent
 from .handoff_dataset import (
     Confirmation,
     Finding,
@@ -110,7 +111,7 @@ def content_hash(obj: ContractModel) -> str:
     if isinstance(obj, DatasetSnapshot) and not obj.sensitive_columns:
         # a snapshot with no sensitive column keeps the hash it had before the field existed
         data.pop("sensitive_columns")
-    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(as_sent(data), sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
