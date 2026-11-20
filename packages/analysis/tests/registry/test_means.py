@@ -85,3 +85,16 @@ def test_the_welch_estimate_carries_the_standard_error_and_degrees_of_freedom_of
     half = stats.t.ppf(0.975, got.df) * got.se
     assert got.ci_low == pytest.approx(got.value - half)
     assert got.ci_high == pytest.approx(got.value + half)
+
+
+@pytest.mark.parametrize(
+    ("s", "p_value"),
+    [
+        ([1.0, 2.0, 3.0, 5.0, 4.0], 10 / 120),  # rho 0.9: 5 of 120 orders at least as far, twice
+        ([1.0, 2.0, 3.0, 4.0, 5.0], 2 / 120),  # rho 1: one order each way, not p = 0
+    ],
+)
+def test_spearman_on_few_rows_gives_the_exact_p_of_r(s, p_value):
+    # R: cor.test(x, s, method = "spearman") is exact for few rows without ties
+    frame = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0, 5.0], "s": s})
+    assert estimate(case("spearman", frame=frame)).p_value == pytest.approx(p_value, abs=1e-12)

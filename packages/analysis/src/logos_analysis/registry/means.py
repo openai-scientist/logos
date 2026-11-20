@@ -5,6 +5,7 @@ Two-level exposures follow one sign rule: the estimate is the level other than t
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -310,6 +311,25 @@ def kruskal(analysis: Analysis) -> Estimate:
     )
 
 
+#: Up to this many rows without ties, the p of Spearman's rho counts every order of the ranks,
+#: as R's ``cor.test`` does; the t approximation is far off on so few rows.
+_EXACT_SPEARMAN_ROWS = 9
+
+
+def _exact_spearman_p(x: np.ndarray, y: np.ndarray, r: float) -> float | None:
+    """The two-sided exact p of Spearman's rho ``r``: twice the share of the orders of the ranks
+    whose rho is at least as far on the side of ``r``, at most 1. None with ties or too many
+    rows."""
+    n = len(x)
+    if n > _EXACT_SPEARMAN_ROWS or len(set(x)) < n or len(set(y)) < n:
+        return None
+    ranks = np.array(list(itertools.permutations(range(n))), dtype=float)
+    rhos = 1 - 6 * ((ranks - np.arange(n)) ** 2).sum(axis=1) / (n * (n**2 - 1))
+    gap = 1e-9  # rho takes few values; compare up to the rounding of the sum
+    side = (rhos >= r - gap).mean() if r >= 0 else (rhos <= r + gap).mean()
+    return float(min(1.0, 2 * side))
+
+
 def _correlation(analysis: Analysis, method: str) -> Estimate:
     x = _numbers(analysis, _column(analysis, analysis.row.exposure))
     y = _numbers(analysis, _column(analysis, analysis.row.outcome))
@@ -333,6 +353,8 @@ def _correlation(analysis: Analysis, method: str) -> Estimate:
             return math.tanh(math.atanh(r) - half), math.tanh(math.atanh(r) + half)
 
         ci, ci90 = interval(CI_LEVEL), interval(_equivalence_level(analysis))
+    exact = None if method == "pearson_r" else _exact_spearman_p(x, y, r)
+    p_value = p_value if exact is None else exact
     return _named(_estimate(r, ci, ci90, p_value, n, residual_df=n - 2), method)
 
 
