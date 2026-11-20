@@ -112,7 +112,11 @@ async def get_project(db: AsyncSession, project_id: UUID, *, lock: bool = False)
         select(Project).where(Project.id == project_id).execution_options(populate_existing=True)
     )
     if lock:
-        query = query.with_for_update()
+        # FOR NO KEY UPDATE: serializes project mutations without blocking the key-share lock
+        # each insert of a row that references the project takes. With FOR UPDATE, an engine
+        # callback holding its run and inserting such a row deadlocks with a stop holding the
+        # project and waiting for that run.
+        query = query.with_for_update(key_share=True)
     project = await db.scalar(query)
     if project is None:
         raise APIError(404, "NOT_FOUND", "Project was not found")
