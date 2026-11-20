@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -166,8 +167,20 @@ class Platform:
             transport=transport,
         )
         self.csrf: str | None = None
+        #: Gets a fresh confirmation code when a sensitive action asks for one (lock, accept).
+        self.confirmation_code: Callable[[], str] | None = None
 
     def call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        try:
+            return self._call(method, path, **kwargs)
+        except PlatformError as exc:
+            if exc.code != "REAUTH_REQUIRED" or self.confirmation_code is None:
+                raise
+        self._call("POST", "/auth/reauth/start")
+        self._call("POST", "/auth/reauth/verify", json={"code": self.confirmation_code()})
+        return self._call(method, path, **kwargs)
+
+    def _call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         headers = {"X-CSRF-Token": self.csrf} if self.csrf and method != "GET" else {}
         try:
             response = self.http.request(method, path, headers=headers, **kwargs)
@@ -690,6 +703,8 @@ def drive(
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
                 body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
+                if gate.get("digest"):  # the answer is bound to the gate the researcher read
+                    body = {**body, "gate_digest": gate["digest"]}
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -762,6 +777,29 @@ def drive(
                 print(f"the run could not be abandoned: {error}", file=sys.stderr)
             return
         sleep(config.poll_seconds)
+
+
+def read_code(container: str | None, email: str, label: str) -> str:
+    """The newest code of this label emailed to this address: from the container's log, where a
+    developer Platform writes its mail, or typed by the person running the driver."""
+    if container:
+        for _ in range(30):
+            log = subprocess.run(
+                ["docker", "logs", "--since", "3m", container],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            lines = [x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x]
+            found = re.findall(rf"{label}: (\d{{6}})", lines[-1]) if lines else []
+            if found:
+                return found[0]
+            time.sleep(1)
+        raise PlatformError(0, "CODE_REQUIRED", f"no {label.lower()} for {email} in {container}")
+    if not sys.stdin.isatty():
+        raise PlatformError(0, "CODE_REQUIRED", f"a {label.lower()} was sent: pass --log-container")
+    return input(f"{label} for {email} (from the Platform log): ").strip()
 
 
 def sign_in(platform: Platform, email: str, code: str | None) -> None:
@@ -847,6 +885,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
     parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
     parser.add_argument("--code", help="the sign-in code from the Platform log")
+    parser.add_argument(
+        "--log-container",
+        help="the Platform's docker container: the sign-in and confirmation codes are read from "
+        "its log instead of asked for (a developer machine only)",
+    )
     parser.add_argument("--problem", default=DEFAULT_PROBLEM)
     parser.add_argument("--domain", action="append", default=[], help="a research domain")
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
@@ -947,7 +990,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     record = Record()
     platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
+    platform.confirmation_code = lambda: read_code(
+        args.log_container, config.email, "Confirmation code"
+    )
     try:
+        if args.code is None and args.log_container:
+            platform.start_sign_in(config.email)
+            args.code = read_code(args.log_container, config.email, "Sign-in code")
         sign_in(platform, config.email, args.code)
         for engine, overrides in args.engine_setting:
             platform.set_engine_settings(engine, json.loads(overrides))
