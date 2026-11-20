@@ -35,12 +35,17 @@ class Part:
 async def _write(db: AsyncSession, rows: list[dict]) -> None:
     if not rows:
         return
-    # Valued once, under the rate card in force now; a later rate never revalues a row.
+    # Valued once, under the rate card in force now; a later rate never revalues a row. A row
+    # is charged the rounded-up total of its source and role minus the rounded-up total before
+    # it, so many small reports cost what one report of their sum would, not one credit each.
     rate = (await load_platform_settings(db)).credits_per_million_tokens
     version = await platform_version(db)
+    before = {source: await _recorded(db, source) for source in {r["source_id"] for r in rows}}
     for row in rows:
+        done = sum(before[row["source_id"]].get(row["role"], (0, 0)))
         tokens = row["input_tokens"] + row["output_tokens"]
-        row.update(credits=credits_for(tokens, rate), rate_card_version=version)
+        credits = credits_for(done + tokens, rate) - credits_for(done, rate)
+        row.update(credits=credits, rate_card_version=version)
     insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
     await db.execute(
         insert(CostEntry).values(rows).on_conflict_do_nothing(index_elements=["source_key"])

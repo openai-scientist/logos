@@ -112,6 +112,9 @@ def _lost_or(item: RunItem, lost: bool, message: str) -> ApiResponse[RunItem]:
 
 
 KEEP_ALIVE_SECONDS = 15
+#: Events read per query of a run stream: a long history is sent in pages, not loaded whole.
+STREAM_PAGE = 500
+ENDED_RUN_STATES = ("completed", "failed", "budget_exceeded", "stopped")
 
 
 class StopIn(BaseModel):
@@ -599,22 +602,31 @@ async def stream_run_events(
             query = select(RunEvent).where(RunEvent.run_id == run_id, RunEvent.seq > current_seq)
             if stage_run_id is not None:
                 query = query.where(RunEvent.stage_run_id == stage_run_id)
-            return query.order_by(RunEvent.seq.asc())
+            return query.order_by(RunEvent.seq.asc()).limit(STREAM_PAGE)
 
-        # Historical events stream without pacing
-        # Read the status first: a terminal status then means the query saw every event.
+        async def next_page(db) -> list[tuple[int, str]]:
+            """One page of events as SSE frames, built while the session is open. The caller
+            closes the session before sending them, so a slow client holds no connection."""
+            return [
+                (evt.seq, event_item(evt).model_dump_json(by_alias=True))
+                for evt in (await db.execute(event_query())).scalars().all()
+            ]
+
+        # History streams without pacing, a page at a time. The status is read before the
+        # first page: a terminal status then means the pages saw every event.
         async with factory() as db:
             run_status = await db.scalar(select(ResearchRun.status).where(ResearchRun.id == run_id))
-            historical = (await db.execute(event_query())).scalars().all()
-            for evt in historical:
-                current_seq = evt.seq
-                item = event_item(evt)
-                data = item.model_dump_json(by_alias=True)
-                yield f"event: run-event\nid: {evt.seq}\ndata: {data}\n\n"
-
-            if run_status in ("completed", "failed", "budget_exceeded", "stopped"):
-                yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
-                return
+        while True:
+            async with factory() as db:
+                page = await next_page(db)
+            for seq, data in page:
+                current_seq = seq
+                yield f"event: run-event\nid: {seq}\ndata: {data}\n\n"
+            if len(page) < STREAM_PAGE:
+                break
+        if run_status in ENDED_RUN_STATES:
+            yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
+            return
 
         queue = None
         queue_ctx = None
@@ -627,7 +639,6 @@ async def stream_run_events(
 
         try:
             while True:
-                had_new_events = False
                 try:
                     async with factory() as db:
                         # Access is checked again on every turn: a member removed from the
@@ -637,19 +648,18 @@ async def stream_run_events(
                         run_status = await db.scalar(
                             select(ResearchRun.status).where(ResearchRun.id == run_id)
                         )
-                        new_events = (await db.execute(event_query())).scalars().all()
-                        for evt in new_events:
-                            current_seq = evt.seq
-                            had_new_events = True
-                            item = event_item(evt)
-                            data = item.model_dump_json(by_alias=True)
-                            yield f"event: run-event\nid: {evt.seq}\ndata: {data}\n\n"
-
-                        if run_status in ("completed", "failed", "budget_exceeded", "stopped"):
-                            yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
-                            return
+                        page = await next_page(db)
                 except APIError as exc:
                     yield f'event: session-ended\ndata: {{"code":"{exc.code}"}}\n\n'
+                    return
+                had_new_events = bool(page)
+                for seq, data in page:
+                    current_seq = seq
+                    yield f"event: run-event\nid: {seq}\ndata: {data}\n\n"
+                if len(page) == STREAM_PAGE:
+                    continue  # more are waiting: read them before the status counts
+                if run_status in ENDED_RUN_STATES:
+                    yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
                     return
 
                 if not had_new_events:

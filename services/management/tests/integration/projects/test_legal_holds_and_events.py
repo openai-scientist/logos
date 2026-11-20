@@ -72,3 +72,26 @@ async def test_a_membership_change_and_its_event_are_committed_together(harness:
             if e["type"] == "MembershipChanged" and e["aggregate_id"] == member["id"]
         ]
         assert changes == [("invited", "researcher"), ("active", "researcher")]
+
+        # A gap in seq may be a transaction still committing: the reader waits at a young gap and
+        # passes one older than the wait (a rollback), so no committed event is skipped.
+        from datetime import UTC, datetime, timedelta
+
+        from management.db.outbox import GAP_WAIT, DomainEvent, newest_seq
+
+        async def place(seq: int, age: timedelta) -> None:
+            async with harness.factory() as db:
+                db.add(DomainEvent(seq=seq, type="Test", aggregate_type="t", aggregate_id="x",
+                                   occurred_at=datetime.now(UTC) - age))  # fmt: skip
+                await db.commit()
+
+        async def seqs_after(after: int) -> list[int]:
+            listed = await admin_client.get(EVENTS, params={"after": after})
+            return [e["seq"] for e in listed.json()["data"]]
+
+        async with harness.factory() as db:
+            last = await newest_seq(db)
+        await place(last + 2, GAP_WAIT * 2)
+        assert await seqs_after(last) == [last + 2]
+        await place(last + 4, timedelta(0))
+        assert await seqs_after(last + 2) == []

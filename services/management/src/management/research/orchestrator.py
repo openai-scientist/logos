@@ -783,14 +783,11 @@ async def start_stage(
     # answers, so a crash or a lost answer after this commit leaves a row the sweep sends again
     # with the same stage run id, never a row nobody picks up.
     row.create_unconfirmed_since = row.create_unconfirmed_since or datetime.now(UTC)
+    await sync_run_status(db, run, stage=row)  # `awaiting_review` is over; the sweeps need it
     await db.commit()
     try:
         response = await gateway.create_run(app_state, stage.engine, req)
     except EngineUnavailable:
-        await sync_run_status(
-            db, run, stage=row
-        )  # `awaiting_review` is over; the sweeps need `running`
-        await db.flush()
         return row
     # Callbacks can still be committing when create returns. Lock the rows as callbacks do and
     # re-read them, so the seq and status below come from committed state.

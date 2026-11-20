@@ -12,6 +12,11 @@ from management.core.security import csrf_matches, csrf_token, token_digest
 from management.db.session import get_db
 from management.identity.models import AuthSession, User, UserStatus
 
+#: A session's last-seen time and idle expiry are written at most this often. Writing them on
+#: every request would hold the session row until each request commits, so one browser's
+#: parallel requests would wait on each other.
+TOUCH_EVERY = timedelta(minutes=1)
+
 
 @dataclass(slots=True)
 class Principal:
@@ -105,7 +110,9 @@ async def _get_principal(
         raise APIError(
             401, "USER_SUSPENDED", "This account is suspended", clear_session_cookie=True
         )
-    if touch_session:
+    if touch_session and (
+        session.last_seen_at is None or now - as_utc(session.last_seen_at) >= TOUCH_EVERY
+    ):
         session.last_seen_at = now
         idle_expiry = now + timedelta(minutes=settings.session_idle_minutes)
         session.idle_expires_at = min(idle_expiry, as_utc(session.absolute_expires_at))

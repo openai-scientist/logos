@@ -23,7 +23,13 @@ from management.core.sessions import (
 )
 from management.db.outbox import emit
 from management.db.session import get_db
-from management.identity.models import DEFAULT_TENANT_ID, Tenant, TenantMembership, User
+from management.identity.models import (
+    DEFAULT_TENANT_ID,
+    Tenant,
+    TenantMembership,
+    User,
+    UserStatus,
+)
 from management.projects.models import ProjectMembership
 
 router = APIRouter(prefix="/admin/tenants", tags=["tenants"])
@@ -171,10 +177,14 @@ async def _active(db: AsyncSession, tenant_id: UUID, user_id: UUID) -> TenantMem
 async def _admin_count(db: AsyncSession, tenant_id: UUID) -> int:
     return int(
         await db.scalar(
-            select(func.count()).where(
+            select(func.count())
+            .select_from(TenantMembership)
+            .join(User, User.id == TenantMembership.user_id)
+            .where(
                 TenantMembership.tenant_id == tenant_id,
                 TenantMembership.role == "admin",
                 TenantMembership.status == "active",
+                User.status == UserStatus.ACTIVE,
             )
         )
         or 0

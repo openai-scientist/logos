@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, update
 
 from management.projects.models import LegalHold
+from management.research import credits
 from management.research.models import CostEntry, ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -21,6 +22,7 @@ def _entry(project_id: UUID, run_id: UUID, occurred_at: datetime) -> CostEntry:
         source_key=f"test:{uuid4()}",
         input_tokens=10,
         output_tokens=5,
+        credits=7,
         occurred_at=occurred_at,
     )
 
@@ -56,6 +58,8 @@ async def test_spend_outlives_its_project_and_only_expired_unheld_rows_are_purge
             }
         assert {(pid, old), (hid, old), (pid, now)} <= kept
 
+        async with harness.factory() as db:
+            spent = await credits.charged(db, pid)
         purged = await admin_client.post(
             "/api/v1/admin/ledger/purge", headers=mutation_headers(admin["csrf_token"])
         )
@@ -66,4 +70,6 @@ async def test_spend_outlives_its_project_and_only_expired_unheld_rows_are_purge
                 for e in await db.scalars(select(CostEntry))
             }
         assert (pid, old) not in left
+        async with harness.factory() as db:  # a purge gives no credits back under the cap
+            assert await credits.charged(db, pid) == spent == 14
         assert {(hid, old), (pid, now)} <= left

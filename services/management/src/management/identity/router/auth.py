@@ -34,6 +34,7 @@ from management.identity.avatars import (
 from management.identity.models import (
     AuthSession,
     EmailOtp,
+    TenantMembership,
     User,
     UserPlatformRole,
     UserStatus,
@@ -469,6 +470,9 @@ async def delete_my_account(
         delete(UserPlatformRole).where(UserPlatformRole.user_id == user.id),
         delete(GoogleConnectionGrant).where(GoogleConnectionGrant.user_id == user.id),
         delete(ProjectMembership).where(ProjectMembership.user_id == user.id),
+        update(TenantMembership)
+        .where(TenantMembership.user_id == user.id, TenantMembership.status == "active")
+        .values(status="ended", ended_at=datetime.now(UTC)),
         delete(Notification).where(Notification.recipient_user_id == user.id),
         delete(NotificationEmail).where(NotificationEmail.recipient_user_id == user.id),
         delete(NotificationPreference).where(NotificationPreference.user_id == user.id),

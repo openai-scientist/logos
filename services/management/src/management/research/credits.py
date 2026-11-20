@@ -77,7 +77,9 @@ async def in_force(db: AsyncSession, project_id: UUID) -> list[BudgetAllocation]
 
 
 async def _charged_before(db: AsyncSession, project_id: UUID, moments: list) -> list[int]:
-    """The credits charged before each moment, in one query."""
+    """The credits charged before each moment, in one query. Purged credits count for a moment
+    after the purge's cutoff only: before it, when they were spent is no longer known, so the
+    spend is taken low (a smaller cap), never high."""
     if not moments:
         return []
     sums = [
@@ -85,14 +87,30 @@ async def _charged_before(db: AsyncSession, project_id: UUID, moments: list) -> 
         for moment in moments
     ]
     row = (await db.execute(select(*sums).where(CostEntry.project_id == project_id))).one()
-    return [int(value or 0) for value in row]
+    purged, before = await _purged(db, project_id)
+    return [
+        int(value or 0) + (purged if before and as_utc(moment) >= as_utc(before) else 0)
+        for value, moment in zip(row, moments, strict=True)
+    ]
+
+
+async def _purged(db: AsyncSession, project_id: UUID) -> tuple[int, datetime | None]:
+    row = (
+        await db.execute(
+            select(BudgetAccount.purged_credits, BudgetAccount.purged_before).where(
+                BudgetAccount.project_id == project_id
+            )
+        )
+    ).one_or_none()
+    return (int(row[0] or 0), row[1]) if row else (0, None)
 
 
 async def charged(db: AsyncSession, project_id: UUID) -> int:
+    """Everything the project was charged, the rows a retention purge removed included."""
     query = select(func.coalesce(func.sum(CostEntry.credits), 0)).where(
         CostEntry.project_id == project_id
     )
-    return int(await db.scalar(query) or 0)
+    return int(await db.scalar(query) or 0) + (await _purged(db, project_id))[0]
 
 
 async def freeze_if_over(db: AsyncSession, project_id: UUID) -> None:

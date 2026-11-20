@@ -152,7 +152,7 @@ class RunEvent(Base):
     __tablename__ = "run_events"
     __table_args__ = (
         CheckConstraint("seq >= 1", name="ck_run_events_seq"),
-        Index("ix_run_events_run_id_seq", "run_id", "seq"),
+        Index("ix_run_events_stage_created", "stage_run_id", "created_at"),
         Index(
             "run_events_source_seq",
             "stage_run_id",
@@ -200,6 +200,8 @@ class RunGate(Base):
             postgresql_where=text("answer IS NULL"),
             sqlite_where=text("answer IS NULL"),
         ),
+        Index("ix_run_gates_run", "run_id"),
+        Index("ix_run_gates_stage_run", "stage_run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -232,6 +234,7 @@ class RunArtifact(Base):
         UniqueConstraint(
             "stage_run_id", "schema", "version", name="uq_run_artifacts_stage_schema_version"
         ),
+        Index("ix_run_artifacts_run", "run_id"),
         CheckConstraint(
             "kind IN ('paper_pdf', 'paper_tex', 'figure', 'results', 'other')",
             name="ck_run_artifacts_kind",
@@ -272,6 +275,12 @@ class StageRun(Base):
             name="ck_stage_runs_status",
         ),
         Index("ix_stage_runs_run_iteration_stage", "research_run_id", "iteration", "stage_key"),
+        Index(
+            "ix_stage_runs_open",
+            "status",
+            postgresql_where=text("status IN ('PENDING', 'RUNNING')"),
+            sqlite_where=text("status IN ('PENDING', 'RUNNING')"),
+        ),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     research_run_id: Mapped[UUID] = mapped_column(
@@ -509,6 +518,7 @@ class CostEntry(Base):
         CheckConstraint("source IN ('stage','consultation')", name="ck_cost_entries_source"),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
         Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
+        Index("ix_cost_entries_occurred", "occurred_at"),
         Index("ix_cost_entries_source_id", "source_id"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -544,6 +554,12 @@ class BudgetAccount(Base):
     project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     state: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Credits of cost rows deleted past retention: still charged, so a purge gives none back.
+    purged_credits: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    #: The newest cutoff a purge used: every purged row occurred before it.
+    purged_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -683,6 +699,12 @@ class EngineCommand(Base):
             name="ck_engine_commands_state",
         ),
         Index("ix_engine_commands_stage", "stage_run_id", "kind"),
+        Index(
+            "ix_engine_commands_unsettled",
+            "first_sent_at",
+            postgresql_where=text("settled_at IS NULL"),
+            sqlite_where=text("settled_at IS NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(200), primary_key=True)
@@ -740,6 +762,7 @@ class ModelLease(Base):
     __table_args__ = (
         UniqueConstraint("token_sha256", name="uq_model_leases_token"),
         Index("ix_model_leases_stage_run", "stage_run_id"),
+        Index("ix_model_leases_consultation", "consultation_id"),
         CheckConstraint(
             "(stage_run_id IS NULL) <> (consultation_id IS NULL)", name="ck_model_leases_owner"
         ),
@@ -780,6 +803,15 @@ class ReviewAssignment(Base):
             name="ck_review_assignments_state",
         ),
         Index("ix_review_assignments_reviewer", "reviewer_user_id", "state"),
+        Index("ix_review_assignments_run", "run_id"),
+        Index(
+            "uq_review_assignments_assigned",
+            "run_id",
+            "reviewer_user_id",
+            unique=True,
+            postgresql_where=text("state = 'assigned'"),
+            sqlite_where=text("state = 'assigned'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)

@@ -143,6 +143,8 @@ class Notification(Base):
     __table_args__ = (
         CheckConstraint(f"kind IN ({NOTICE_KINDS})", name="ck_notifications_kind"),
         Index("ix_notifications_recipient", "recipient_user_id", "read_at", "created_at"),
+        Index("ix_notifications_project", "project_id"),
+        Index("ix_notifications_run", "run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)

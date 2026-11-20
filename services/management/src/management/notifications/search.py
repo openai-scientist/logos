@@ -61,7 +61,7 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
     members = _member_projects(user_id, tenant_id)
     readers = _member_projects(user_id, tenant_id, {ProjectRole.MANAGER, ProjectRole.RESEARCHER})
     reviewers = _member_projects(user_id, tenant_id, {ProjectRole.REVIEWER})
-    problem = ResearchRun.research_case["problem"].as_string()
+    problem = ResearchRun.research_case[("problem", "text")].as_string()
     narrow = select(DatasetClassification.dataset_id).where(
         DatasetClassification.level.in_(NARROW_LEVELS)
     )

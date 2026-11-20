@@ -125,6 +125,9 @@ class ApprovalPolicy(Base):
     """
 
     __tablename__ = "approval_policies"
+    __table_args__ = (
+        Index("uq_approval_policies_project_version", "project_id", "version", unique=True),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     config_version_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, unique=True)

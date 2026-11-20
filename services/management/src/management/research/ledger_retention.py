@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import require_platform_admin
@@ -18,6 +18,7 @@ from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
 from management.projects.legal_holds import hold_state
 from management.projects.models import LegalHold
+from management.research import credits
 from management.research.models import CostEntry
 
 
@@ -30,12 +31,24 @@ async def held_projects(db: AsyncSession) -> set:
 
 
 async def purge_expired(db: AsyncSession, retention_days: int) -> int:
-    """Delete rows older than retention outside held projects; returns how many."""
+    """Delete rows older than retention outside held projects; returns how many. Their credits
+    move to the project's budget account first, so the account stays charged with them."""
     cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    query = delete(CostEntry).where(CostEntry.occurred_at < cutoff)
+    scope = [CostEntry.occurred_at < cutoff]
     held = await held_projects(db)
     if held:
-        query = query.where(CostEntry.project_id.not_in(held))
+        scope.append(CostEntry.project_id.not_in(held))
+    totals = await db.execute(
+        select(CostEntry.project_id, func.sum(CostEntry.credits))
+        .where(*scope)
+        .group_by(CostEntry.project_id)
+        .order_by(CostEntry.project_id)
+    )
+    for project_id, total in totals.all():
+        row = await credits.account(db, project_id, lock=True)
+        row.purged_credits = (row.purged_credits or 0) + int(total or 0)
+        row.purged_before = cutoff
+    query = delete(CostEntry).where(*scope)
     if db.bind.dialect.name == "postgresql":
         await db.execute(text("SET LOCAL logos.ledger_purge = 'on'"))
     result = await db.execute(query.execution_options(synchronize_session=False))

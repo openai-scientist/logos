@@ -6,7 +6,7 @@ take events in `seq` order after the last one they acknowledged (at least once);
 place in `domain_event_cursors`, and the gap between the newest event and that place is its lag.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -67,8 +67,15 @@ def emit(
     )
 
 
+#: How long a reader waits at a gap in `seq` before taking it for a rolled-back transaction.
+GAP_WAIT = timedelta(minutes=2)
+
+
 async def read_after(db: AsyncSession, after: int, limit: int = 100) -> list[DomainEvent]:
-    return list(
+    """The events after `after`, in order, up to the first young gap. A sequence number is taken
+    at insert, not at commit, so a later event can be visible before an earlier one commits;
+    reading past that gap would skip the earlier event for good."""
+    rows = list(
         await db.scalars(
             select(DomainEvent)
             .where(DomainEvent.seq > after)
@@ -76,6 +83,17 @@ async def read_after(db: AsyncSession, after: int, limit: int = 100) -> list[Dom
             .limit(limit)
         )
     )
+    settled = datetime.now(UTC) - GAP_WAIT
+    taken, expected = [], after + 1
+    for row in rows:
+        occurred = row.occurred_at
+        if occurred.tzinfo is None:
+            occurred = occurred.replace(tzinfo=UTC)
+        if row.seq != expected and occurred > settled:
+            break
+        taken.append(row)
+        expected = row.seq + 1
+    return taken
 
 
 async def newest_seq(db: AsyncSession) -> int:

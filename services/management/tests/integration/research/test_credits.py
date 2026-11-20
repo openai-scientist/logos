@@ -140,3 +140,22 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
         await res_client.post(f"{account}/allocations", json={"amount": 100}, headers=res_headers)
         await approve_last()
         assert (await pm_client.get(account)).json()["data"]["cap"] == 3100
+
+        # Running totals reported in small steps cost what their sum costs, rounded up once:
+        # 2000 tokens at 10 credits per million is 1 credit, not 1 per report.
+        from sqlalchemy import select
+
+        from management.research import credits
+        from management.research.cost_ledger import record_stage_usage
+        from management.research.models import StageRun
+        from management.research.platform_settings import CACHE_KEY, PlatformSettings
+
+        async with harness.factory() as db:
+            db.info[CACHE_KEY] = PlatformSettings(credits_per_million_tokens=10)
+            row = await db.get(ResearchRun, UUID(run["id"]))
+            stage = await db.scalar(select(StageRun).where(StageRun.research_run_id == row.id))
+            for seq, total in ((1, 500), (2, 1000)):
+                await record_stage_usage(
+                    db, row, stage, source_seq=seq, usage={"review": (total, total)}
+                )
+            assert await credits.charged(db, UUID(project["id"])) == 3000 + 1

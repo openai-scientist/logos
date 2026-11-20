@@ -35832,7 +35832,7 @@
         ]
       },
       "post": {
-        "description": "A person of another tenant cannot be added. Someone of the default tenant joins only\nwhile they belong to no project and hold no tenant role there: they move with nothing.",
+        "description": "A Tenant Admin adds people of their tenant. The operator may also move someone of the\ndefault tenant, only while they belong to no project and hold no tenant role there.",
         "operationId": "add_member_api_v1_tenants__tenant_id__members_post",
         "parameters": [
           {
