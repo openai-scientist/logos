@@ -308,6 +308,18 @@
           "title": "Scramble Within",
           "type": "array"
         },
+        "split_mask_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split Mask Sha256"
+        },
         "unsealed": {
           "default": false,
           "title": "Unsealed",

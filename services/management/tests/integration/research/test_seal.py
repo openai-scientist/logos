@@ -387,3 +387,32 @@ async def test_a_review_before_lock_policy_holds_the_lock_and_tightens_open_requ
     accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
     assert accepted.status_code == 200, accepted.text  # the reviewed plan locks
     assert len(await _seals(harness)) == 1
+
+
+async def test_a_table_job_is_bound_to_the_runs_split_and_to_the_platforms_unseal_record(env):
+    from management.research.jobs.models import RunnerJob
+
+    harness, *_ = env
+    run = await _sealed_run(env)
+    stage = await _stage(harness, run["id"], "execution")
+    rows = {"seed_sha256": "0" * 64, "fractions": {"exploration": 1.0}, "parts": ["exploration"]}
+    body = {
+        "kind": "table",
+        "dataset_version_id": env[4]["id"],
+        "snapshot_sha256": "a" * 64,
+        "table": {
+            "filename": "d.csv",
+            "calls": [{"op": "relations", "args": {"rows": rows}}],
+            "unsealed": True,  # the stage's word; no unseal was recorded
+        },
+    }
+    path = f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs"
+    async with harness.client() as engine:
+        sent = await engine.post(path, json=body, headers={"X-Service-Key": "test-service-key"})
+    assert sent.status_code == 201, sent.text
+    async with harness.factory() as db:
+        job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
+    assert (job.request["table"]["split_mask_sha256"], job.request["table"]["unsealed"]) == (
+        MASK,
+        False,
+    )

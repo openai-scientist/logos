@@ -164,6 +164,11 @@ class TableAsk(ContractModel):
     # is outcome-blind and declares every one of them, and an answer that changes when their
     # values are shuffled among their rows is withheld.
     blind_outcomes: list[str] = []
+    # The digest of the part labels of the run's split (the data card's ``split.mask_sha256``),
+    # set by the Platform, never by the stage. While it is set, a call whose ``rows`` or ``split``
+    # labels the rows otherwise is not computed, so no call reads confirmation rows by naming
+    # its own fractions.
+    split_mask_sha256: str | None = None
 
 
 class JobRequest(ContractModel):

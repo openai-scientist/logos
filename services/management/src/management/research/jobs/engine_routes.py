@@ -18,7 +18,9 @@ from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.research.jobs import envelope, scan_rules, service
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import ResearchRun, StageRun
+from management.research.seal import run_split_digest
 
 # A stage run in one of these states is over: it takes no new work.
 CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
@@ -32,7 +34,11 @@ router = APIRouter(
 
 @router.post("", status_code=201)
 async def submit(
-    engine_key: str, stage_run_id: UUID, body: JobRequest, db=Depends(get_db, scope="function")
+    engine_key: str,
+    stage_run_id: UUID,
+    body: JobRequest,
+    request: Request,
+    db=Depends(get_db, scope="function"),
 ) -> dict[str, str]:
     stage = await db.scalar(
         select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
@@ -54,9 +60,34 @@ async def submit(
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
     await ensure_data_use(db, run.project_id, version.dataset_id)
     body = body.model_copy(update={"disclosure": version.disclosure})
+    if body.table is not None:
+        bound = await _bound_to_run(db, request, engine_key, run, body.table)
+        body = body.model_copy(update={"table": bound})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=body)
     await db.flush()
     return {"job_id": str(job.id)}
+
+
+#: The stage that draws the split: its calls name the split they are making, not the run's.
+SPLIT_AUTHOR = "dataset"
+
+
+async def _bound_to_run(db, request: Request, engine_key: str, run: ResearchRun, table):
+    """The table ask with what only the Platform knows: the run's split (that of the data card
+    the case names), which every split a call names must match, and whether the run was
+    unsealed, read from the Platform's unseal records. A stage can say it is sealed when it is
+    not, never the reverse."""
+    unsealed = await db.scalar(
+        select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
+    )
+    return table.model_copy(
+        update={
+            "split_mask_sha256": None
+            if engine_key == SPLIT_AUTHOR
+            else await run_split_digest(db, request.app.state, run),
+            "unsealed": table.unsealed and unsealed is not None,
+        }
+    )
 
 
 @router.get("/{job_id}")

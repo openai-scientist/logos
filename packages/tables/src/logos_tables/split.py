@@ -186,6 +186,8 @@ def _part_draw(count: int, seed: int, fractions: Mapping[str, float]) -> np.ndar
     labels = np.full(count, CONFIRMATION, dtype=np.int8)
     explore = fractions.get("exploration", 0.0)
     reserve = fractions.get("reserve", 0.0)
+    if not (0 <= explore <= 1 and 0 <= reserve <= 1 and explore + reserve <= 1):
+        raise ValueError("each fraction of a split is in [0, 1] and together they are at most 1")
     if explore:
         is_exploration = np.random.default_rng(seed).random(count) < explore
         labels[is_exploration] = EXPLORATION
@@ -241,3 +243,10 @@ def parts_shared(
 def mask_digest(labels: np.ndarray) -> str:
     """The digest of a part-label array: sha256 of its int8 bytes."""
     return hashlib.sha256(np.ascontiguousarray(labels, dtype=np.int8).tobytes()).hexdigest()
+
+
+def split_digests(labels: np.ndarray) -> set[str]:
+    """The digests a run may record for these part labels: of the labels (``mask_digest``), and,
+    for a split that only sets the exploration rows apart, of its exploration mask
+    (``mask_sha256``)."""
+    return {mask_digest(labels), mask_sha256(labels == EXPLORATION)}

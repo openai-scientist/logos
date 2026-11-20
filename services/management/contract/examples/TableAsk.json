@@ -21,5 +21,6 @@
   "scramble_exposure": false,
   "scramble_seed": 0,
   "scramble_within": [],
+  "split_mask_sha256": null,
   "unsealed": false
 }

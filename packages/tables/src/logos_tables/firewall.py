@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from logos_tables.ops import (
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, TOO_FEW_VALUES, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
+from logos_tables.split import split_digests, split_labels
 from logos_tables.tiers import (
     OUTCOME_BEFORE_UNSEAL,
     REFUSED_BEFORE_UNSEAL,
@@ -68,6 +70,11 @@ NOT_BLIND = (
 JOINT_READ = (
     "outcome_read_jointly: the answer changed when the values of an outcome were shuffled among "
     "its rows, so it reads the outcome together with another column; it was withheld"
+)
+
+SPLIT_MISMATCH = (
+    "split_mismatch: the split the call names labels the rows otherwise than the run's split, "
+    "so it was not computed; name the run's fractions, unit column and outcomes"
 )
 #: The seed of the shuffle the blind guard compares an answer with.
 GUARD_SEED = 20261113
@@ -183,6 +190,7 @@ _RELATIONS_ERRORS = frozenset(
         OUTCOME_JOINT,
         NOT_BLIND,
         JOINT_READ,
+        SPLIT_MISMATCH,
     }
 )
 
@@ -400,24 +408,63 @@ def answer_screened(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     return screened(answer_gated(frame, ask), ask, names_of(frame, ask))
 
 
+#: The arguments of a call that name a split: ``rows`` (the parts it reads) and ``split``.
+SPLIT_ARGS = ("rows", "split")
+
+
 def anchored(ask: TableAsk, file_sha256: str) -> TableAsk:
-    """``ask`` with the split of each ``estimate`` call seeded by the digest of the file that holds
-    the rows, so that the exploration rows are those of the file in hand and not of a split the
-    caller made up. The other calls are as they were."""
-    calls = [
-        call.model_copy(
-            update={
-                "args": {
-                    **call.args,
-                    "split": {**(call.args.get("split") or {}), "seed_sha256": file_sha256},
-                }
-            }
-        )
-        if call.op == "estimate"
-        else call
+    """``ask`` with every split its calls name seeded by the digest of the file that holds the
+    rows, so that the parts are those of the file in hand and not of a seed the caller made up.
+    An ``estimate`` call always gets a split. The fractions, unit and outcomes the calls name
+    are checked against the run's split by ``answer_gated``."""
+
+    def seeded(call: TableCall) -> TableCall:
+        args = dict(call.args)
+        for key in SPLIT_ARGS:
+            if isinstance(args.get(key), dict) or (key == "split" and call.op == "estimate"):
+                args[key] = {**(args.get(key) or {}), "seed_sha256": file_sha256}
+        return call.model_copy(update={"args": args})
+
+    return ask.model_copy(update={"calls": [seeded(call) for call in ask.calls]})
+
+
+def canonical_spec(spec: dict[str, Any]) -> str:
+    """One text for the split a call names, the parts it reads left out."""
+    return json.dumps({k: v for k, v in spec.items() if k != "parts"}, sort_keys=True, default=str)
+
+
+def split_mismatches(frame: pd.DataFrame, ask: TableAsk) -> list[bool]:
+    """For each call of ``ask``, whether a split it names labels the rows of ``frame`` otherwise
+    than the run's split (``TableAsk.split_mask_sha256``): its digest differs, or it cannot be
+    drawn. None differ while the ask states no digest."""
+    wanted = ask.split_mask_sha256
+    if wanted is None:
+        return [False] * len(ask.calls)
+    drawn: dict[str, bool] = {}
+
+    def differs(spec: dict[str, Any]) -> bool:
+        key = canonical_spec(spec)
+        if key not in drawn:
+            try:
+                unit = spec.get("unit_column")
+                labels = split_labels(
+                    len(frame),
+                    str(spec["seed_sha256"]),
+                    spec["fractions"],
+                    None if unit is None else frame[unit],
+                    frame,
+                    list(spec.get("outcomes") or []),
+                )
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                drawn[key] = True
+            else:
+                drawn[key] = wanted not in split_digests(labels)
+        return drawn[key]
+
+    return [
+        any(differs(call.args[key]) for key in SPLIT_ARGS if isinstance(call.args.get(key), dict))
         for call in ask.calls
     ]
-    return ask.model_copy(update={"calls": calls})
 
 
 def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
@@ -440,7 +487,11 @@ def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
         except RecipeError as exc:
             answers = [{"error": f"the recipe cannot be applied ({exc})"} for _ in allowed]
         else:
-            answers = answer_calls(read, allowed)
+            mismatched = split_mismatches(read, ask.model_copy(update={"calls": allowed}))
+            drawn = iter(
+                answer_calls(read, [c for c, m in zip(allowed, mismatched, strict=True) if not m])
+            )
+            answers = [{"error": SPLIT_MISMATCH} if m else next(drawn) for m in mismatched]
             if sealed(ask):
                 answers = [
                     {"error": JOINT_READ}

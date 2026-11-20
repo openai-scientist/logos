@@ -240,3 +240,37 @@ def test_the_runner_check_refuses_an_answer_the_seal_should_have_refused():
     # the refusal itself passes, and so does the same answer when nothing is sealed
     check_sealed([{"error": NOT_BLIND}], sealed_ask(icc))
     check_sealed(leaked, TableAsk(filename="t.csv", calls=[icc]))
+
+
+SEED = "ab" * 32
+
+
+def test_a_call_cannot_name_its_own_split_to_read_sealed_rows_as_exploration():
+    from logos_tables.firewall import SPLIT_MISMATCH, anchored
+    from logos_tables.split import mask_digest, split_labels
+
+    frame = table()
+    fractions = {"exploration": 0.3, "confirmation": 0.7}
+    run_split = mask_digest(split_labels(len(frame), SEED, fractions, None, frame, OUT))
+
+    def read(fractions: dict[str, float]) -> TableCall:
+        rows = {"seed_sha256": "0" * 64, "fractions": fractions, "outcomes": OUT}
+        args = {
+            "columns": [{"name": "y", "kind": "numeric"}],
+            "min_cell": 5,
+            "max_levels": 10,
+            "rows": {**rows, "parts": ["exploration"]},
+        }
+        return TableCall(op="relations", args=args)
+
+    honest, forged = read(fractions), read({"exploration": 1.0})
+    # Positive control: with no run split to hold it to, the forged split reads every row as
+    # exploration, sealed rows included.
+    (leaked,) = answer_gated(frame, anchored(sealed_ask(forged), SEED))
+    assert leaked["n"] == len(frame)
+    bound = anchored(sealed_ask(honest, forged, split_mask_sha256=run_split), SEED)
+    answered, refused = answer_gated(frame, bound)
+    assert answered["n"] == int(
+        (split_labels(len(frame), SEED, fractions, None, frame, OUT) == 0).sum()
+    )
+    assert refused == {"error": SPLIT_MISMATCH}

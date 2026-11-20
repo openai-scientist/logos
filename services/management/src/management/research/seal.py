@@ -74,6 +74,14 @@ async def _split_digest(db, app_state, run, card_sha256: str) -> str | None:
     return await card_split_digest(app_state, card) if card is not None else None
 
 
+async def run_split_digest(db, app_state, run) -> str | None:
+    """The split digest of the data card the run's case names; None before the run has one."""
+    case = load(run)
+    if case.dataset is None:
+        return None
+    return await _split_digest(db, app_state, run, case.dataset.card_sha256)
+
+
 async def seals_on_accept(db, run, stage_run) -> bool:
     """Whether accepting this stage locks the plan: the run has a dataset block and the stage
     published an experiment index."""
