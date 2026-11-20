@@ -290,11 +290,11 @@ def judge_claim(
     comparison designs that move columns whose order with the exposure a premise holds, each with
     its ``verdict``, the ``columns`` it moves and ``second_path`` (``agree`` when a second
     computation agrees with it; a comparison that leads without one allows no claim);
-    ``premises`` maps each such column to its state (``CONFIRMED``, ``STANDING``, ``OPEN``; a column it does not name is open). What only the
-    confirmation rows can say comes in as inputs: ``status`` is layer 1 of the program (its
-    ``state``, ``code`` and ``reason``; when None, read from the verdict), ``unproven`` and
-    ``differs`` the state of the second computation,
-    ``graded`` the flags that bear on the claim, ``not_fresh`` an earlier unseal of the claim on
+    ``premises`` maps each such column to its state (``CONFIRMED``, ``STANDING``, ``OPEN``; a
+    column it does not name is open). What only the confirmation rows can say comes in as
+    inputs: ``status`` is layer 1 of the program (its ``state``, ``code`` and ``reason``; when
+    None, read from the verdict), ``unproven`` and ``differs`` the state of the second
+    computation of the main program, ``graded`` the flags that bear on the claim, ``not_fresh`` an earlier unseal of the claim on
     these rows, ``open_rivals`` the rival explanations the design does not tell apart, in words.
     ``planned_step`` is the next step of the table row of the verdict, ``flag_steps`` the
     ``(flag, step, why)`` of each flag the verdict carries that changes a paper into another
