@@ -21,6 +21,7 @@ from management.research.model_profiles import role_config
 from management.research.models import (
     FINISHED_RUN_STATUSES,
     ModelLease,
+    PiConsultation,
     ResearchRun,
     StageRun,
 )
@@ -30,6 +31,8 @@ GATEWAY_PATH = "/model-gateway"
 ROLES = ("stage", "review", "vision")
 #: A stage in one of these states makes no more model calls.
 CLOSED_STAGES = frozenset({"ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED"})
+#: The PI calls a model only while its consultation waits for its answer.
+PI_THINKING = frozenset({"queued", "sent"})
 
 
 def token_hash(token: str) -> str:
@@ -45,26 +48,38 @@ async def lease_models(db: AsyncSession, settings, stage: StageRun, run, models:
     """The run request's models with the gateway and a fresh lease token in place of each key.
 
     The provider, model and extra stay, so what the engine records and checks is unchanged."""
+    return await _lease(db, settings, run, models, ROLES, stage_run_id=stage.id)
+
+
+async def lease_pi_models(db: AsyncSession, settings, consultation, run, models):
+    """The PI's models (``lead`` is the review model) with a lease of one consultation."""
+    return await _lease(
+        db, settings, run, models, ("lead",), consultation_id=consultation.id, as_role="review"
+    )
+
+
+async def _lease(db, settings, run, models, roles, *, as_role=None, **owner):
     if not settings.model_gateway_enabled:
         return models
     expires = datetime.now(UTC) + timedelta(seconds=settings.model_gateway_lease_ttl_seconds)
     leased = {}
-    for role in ROLES:
-        config = getattr(models, role, None)
+    for field in roles:
+        role = as_role or field
+        config = getattr(models, field, None)
         if config is None:
             continue
         token = secrets.token_urlsafe(32)
         db.add(
             ModelLease(
                 token_sha256=token_hash(token),
-                stage_run_id=stage.id,
+                **owner,
                 research_run_id=run.id,
                 project_id=run.project_id,
                 role=role,
                 expires_at=expires,
             )
         )
-        leased[role] = config.model_copy(
+        leased[field] = config.model_copy(
             update={"base_url": f"{gateway_base(settings)}/{role}", "api_key": SecretStr(token)}
         )
     await db.flush()
@@ -81,8 +96,37 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _inflight(app_state) -> dict[str, set]:
+    found = getattr(app_state, "model_gateway_inflight", None)
+    if found is None:
+        found = app_state.model_gateway_inflight = {}
+    return found
+
+
+def track_call(app_state, key: str, task) -> None:
+    _inflight(app_state).setdefault(key, set()).add(task)
+
+
+def untrack_call(app_state, key: str, task) -> None:
+    calls = _inflight(app_state).get(key)
+    if calls is not None:
+        calls.discard(task)
+        if not calls:
+            _inflight(app_state).pop(key, None)
+
+
+def cancel_calls(app_state, engine_run_id: str | None) -> int:
+    """Cancel the provider calls in flight for an engine run that is pausing or ending. In this
+    process only: each management worker cancels the calls it carries."""
+    tasks = _inflight(app_state).pop(engine_run_id, set()) if engine_run_id else set()
+    for task in tasks:
+        task.cancel()
+    return len(tasks)
+
+
 async def admit_call(db: AsyncSession, app_state, token: str, role: str):
-    """The lease and the role's real model config for one call, or ``LeaseRefused``."""
+    """The lease, the role's real model config and the key its call is tracked under (the stage's
+    engine run, or the consultation), or ``LeaseRefused``."""
     lease = await db.scalar(
         select(ModelLease).where(ModelLease.token_sha256 == token_hash(token)).with_for_update()
     )
@@ -91,12 +135,26 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         raise LeaseRefused(401, "invalid_api_key", "This model lease is not known")
     if lease.revoked_at is not None or _aware(lease.expires_at) <= now:
         raise LeaseRefused(401, "invalid_api_key", "This model lease has ended")
-    stage = await db.get(StageRun, lease.stage_run_id)
     run = await db.get(ResearchRun, lease.research_run_id)
-    if stage is None or run is None or stage.status in CLOSED_STAGES:
-        raise LeaseRefused(403, "stage_closed", "The stage of this lease has ended", revoke=True)
-    if run.status in FINISHED_RUN_STATUSES or run.status in ("paused", "stopped"):
-        raise LeaseRefused(403, "run_not_active", f"The run is {run.status}")
+    if lease.consultation_id is not None:
+        # The PI also answers on a finished run (the close consultation): its consultation rules.
+        consultation = await db.get(PiConsultation, lease.consultation_id)
+        if run is None or consultation is None or consultation.status not in PI_THINKING:
+            raise LeaseRefused(
+                403, "consultation_closed", "The consultation of this lease has ended", revoke=True
+            )
+        if run.status == "stopped":
+            raise LeaseRefused(403, "run_not_active", "The run is stopped")
+        tracked = f"pi:{consultation.id}"
+    else:
+        stage = await db.get(StageRun, lease.stage_run_id)
+        if stage is None or run is None or stage.status in CLOSED_STAGES:
+            raise LeaseRefused(
+                403, "stage_closed", "The stage of this lease has ended", revoke=True
+            )
+        if run.status in FINISHED_RUN_STATUSES or run.status in ("paused", "stopped"):
+            raise LeaseRefused(403, "run_not_active", f"The run is {run.status}")
+        tracked = stage.engine_run_id or f"stage:{stage.id}"
     used = (run.dataset_version_id, run.validation_dataset_version_id)
     if not await versions_allowed(db, run.project_id, used):
         raise LeaseRefused(403, "data_use_denied", "The run's data has no data-use grant in force")
@@ -106,7 +164,7 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
     ttl = timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
     lease.expires_at, lease.last_used_at = now + ttl, now
-    return lease, config
+    return lease, config, tracked
 
 
 async def book_call(db: AsyncSession, lease_id, usage: dict | None):
@@ -114,6 +172,15 @@ async def book_call(db: AsyncSession, lease_id, usage: dict | None):
     counts. Returns the stage to pause when the run went past its budget, else None."""
     lease = await db.get(ModelLease, lease_id)
     if lease is None:
+        return None
+    if lease.stage_run_id is None:
+        # A PI lease: counted here, charged from the PI's own report of the consultation.
+        lease = await db.get(ModelLease, lease_id, with_for_update=True, populate_existing=True)
+        lease.calls += 1
+        if isinstance(usage, dict):
+            lease.input_tokens += max(int(usage.get("prompt_tokens") or 0), 0)
+            lease.output_tokens += max(int(usage.get("completion_tokens") or 0), 0)
+        await db.flush()
         return None
     # Lock as the engine callbacks do: the run, then the stage, then the lease.
     run = await db.get(ResearchRun, lease.research_run_id, with_for_update=True)

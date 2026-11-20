@@ -5,6 +5,7 @@ call, forwards it and returns the provider's answer unchanged. Errors are shaped
 API shapes them, so the engine's client reads them as it reads a provider's.
 """
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -21,6 +22,8 @@ from management.research.model_gateway import (
     admit_call,
     book_call,
     token_hash,
+    track_call,
+    untrack_call,
 )
 from management.research.models import ModelLease
 from management.research.orchestrator import engine_action_safely
@@ -74,7 +77,7 @@ async def chat_completions(role: str, request: Request) -> Response:
 
     async with app_state.session_factory() as db:
         try:
-            lease, config = await admit_call(db, app_state, token, role)
+            lease, config, tracked = await admit_call(db, app_state, token, role)
         except LeaseRefused as refused:
             if refused.revoke:
                 await _revoke(app_state, token, refused.code)
@@ -82,16 +85,34 @@ async def chat_completions(role: str, request: Request) -> Response:
         lease_id = lease.id
         await db.commit()
 
+    if not config.base_url:
+        return _error(503, "provider_not_configured", "The model profile names no provider URL")
     body["model"] = config.model  # the profile's model, whatever the engine named
     key = config.api_key.get_secret_value() if config.api_key else ""
-    url = (config.base_url or "").rstrip("/") + "/chat/completions"
+    url = config.base_url.rstrip("/") + "/chat/completions"
     settings = app_state.settings
     try:
         async with httpx.AsyncClient(
             timeout=settings.model_gateway_timeout_seconds,
             transport=getattr(app_state, "model_gateway_transport", None),
         ) as client:
-            upstream = await client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+            call = asyncio.ensure_future(
+                client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+            )
+            track_call(app_state, tracked, call)
+            try:
+                upstream = await call
+            except asyncio.CancelledError:
+                if not call.cancelled():
+                    raise  # the request itself was cancelled
+                async with app_state.session_factory() as db:
+                    await book_call(db, lease_id, None)
+                    await db.commit()
+                return _error(
+                    409, "run_not_active", "The run was paused or stopped during the call"
+                )
+            finally:
+                untrack_call(app_state, tracked, call)
     except httpx.TimeoutException:
         return _error(504, "provider_timeout", "The model provider did not answer in time")
     except httpx.RequestError as exc:

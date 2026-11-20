@@ -13,6 +13,7 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
 from management.research.cost_ledger import Part
+from management.research.model_gateway import lease_pi_models
 from management.research.model_profiles import load_models
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
@@ -365,9 +366,17 @@ async def _send(db, app_state, client, rows) -> None:
         if models is not None:
             try:
                 run = await db.get(ResearchRun, row.research_run_id)
+                leased = await lease_pi_models(
+                    db,
+                    app_state.settings,
+                    row,
+                    run,
+                    await pi_models(db, app_state, row.kind, models),
+                )
+                await db.commit()  # the PI calls the gateway with this lease in its own request
                 request = ConsultationRequest.model_validate(row.request).model_copy(
                     update={
-                        "models": await pi_models(db, app_state, row.kind, models),
+                        "models": leased,
                         # The run spent tokens since the request was built.
                         "token_budget": max(1, run.token_budget - run.tokens_used),
                     }

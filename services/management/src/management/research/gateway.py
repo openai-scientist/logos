@@ -30,6 +30,7 @@ from management.research.engines.client import (
     EngineRejected,
     EngineUnavailable,
 )
+from management.research.model_gateway import cancel_calls
 from management.research.models import EngineCommand
 
 
@@ -159,6 +160,7 @@ async def answer_gate(
 
 
 async def pause(app_state, engine_key: str, engine_run_id: str) -> RunState:
+    cancel_calls(app_state, engine_run_id)  # no model answer outlives the order
     return await _command(
         app_state,
         command_id=f"pause:{uuid4()}",
@@ -185,6 +187,7 @@ async def resume(
 
 
 async def finish(app_state, engine_key: str, engine_run_id: str, gap: str) -> RunState:
+    cancel_calls(app_state, engine_run_id)  # no model answer outlives the order
     return await _command(
         app_state,
         command_id=f"finish:{engine_key}:{engine_run_id}",
@@ -197,6 +200,7 @@ async def finish(app_state, engine_key: str, engine_run_id: str, gap: str) -> Ru
 
 
 async def cancel(app_state, engine_key: str, engine_run_id: str) -> RunState:
+    cancel_calls(app_state, engine_run_id)  # no model answer outlives the order
     return await _command(
         app_state,
         command_id=f"cancel:{engine_key}:{engine_run_id}",
@@ -209,6 +213,7 @@ async def cancel(app_state, engine_key: str, engine_run_id: str) -> RunState:
 
 
 async def delete_run(app_state, engine_key: str, engine_run_id: str) -> RunState:
+    cancel_calls(app_state, engine_run_id)  # no model answer outlives the order
     return await _command(
         app_state,
         command_id=f"delete:{engine_key}:{engine_run_id}",

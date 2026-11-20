@@ -1,5 +1,6 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
+import json
 
 import pytest
 from logos_contract import TokenUsage
@@ -225,16 +226,55 @@ async def test_result_needs_pi_service_key(tmp_path):
         assert response.json()["code"] == "SERVICE_KEY_INVALID"
 
 
-async def test_secret_not_stored_in_consultation_request(tmp_path):
+async def test_the_pi_calls_its_model_through_the_gateway_and_never_holds_the_key(tmp_path):
+    import httpx
+    from sqlalchemy import update
+
+    from management.research.models import ModelLease, ModelProfile
+
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
-        assert request.models.lead.api_key.get_secret_value() == "model-test-secret"
-        assert env.pi.wire[0]["models"]["lead"]["api_key"] == "model-test-secret"
+        lead = request.models.lead
+        lease = lead.api_key.get_secret_value()
+        assert lease != "model-test-secret"
+        assert lead.base_url.endswith("/model-gateway/review")
+        assert "model-test-secret" not in json.dumps(env.pi.wire)
         (row,) = await env.consultations()
         assert "model-test-secret" not in str(row.request)
         assert row.request["models"]["lead"]["api_key"] is None
         listing = await env.client.get(env.url("/pi/consultations"))
         assert "model-test-secret" not in listing.text
+
+        seen = []
+
+        def provider(sent: httpx.Request) -> httpx.Response:
+            seen.append(sent.headers["authorization"])
+            usage = {"prompt_tokens": 5, "completion_tokens": 2}
+            return httpx.Response(200, json={"choices": [], "usage": usage})
+
+        env.harness.app.state.model_gateway_transport = httpx.MockTransport(provider)
+        async with env.harness.factory() as db:
+            await db.execute(update(ModelProfile).values(base_url="https://provider.test/v1"))
+            await db.commit()
+
+        async def call():
+            return await env.client.post(
+                "/api/v1/model-gateway/review/chat/completions",
+                json={"messages": [{"role": "user", "content": "hi"}]},
+                headers={"Authorization": f"Bearer {lease}"},
+            )
+
+        assert (await call()).status_code == 200
+        assert seen == ["Bearer model-test-secret"]
+        leases = await env.rows(ModelLease, ModelLease.consultation_id == row.id)
+        assert [(x.role, x.calls, x.input_tokens, x.output_tokens) for x in leases] == [
+            ("review", 1, 5, 2)
+        ]
+        # A decided consultation ends its lease.
+        await env.pi.respond(request, decided(request, {"action": "charter", "charter": CHARTER}))
+        refused = await call()
+        assert refused.status_code == 403, refused.text
+        assert seen == ["Bearer model-test-secret"]
 
 
 async def test_consultation_tokens_count_against_the_run(tmp_path):

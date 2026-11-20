@@ -311,15 +311,34 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
     assert (await call(token="not-a-lease")).status_code == 401
     assert (await call(role="review")).status_code == 401  # a stage lease is not a review lease
 
+    # A call still waiting on the provider when the run pauses is cancelled, not answered.
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def slow_provider(sent: httpx.Request) -> httpx.Response:
+        seen.append(sent)
+        await release.wait()
+        return httpx.Response(200, json={"choices": [], "usage": {"prompt_tokens": 99}})
+
+    harness.app.state.model_gateway_transport = httpx.MockTransport(slow_provider)
+    waiting = asyncio.ensure_future(call())
+    while len(seen) < 2:
+        await asyncio.sleep(0.01)
     paused = await client.post(run_url(project, run, "/pause"), headers=headers)
     assert paused.status_code == 200, paused.text
+    cut = await asyncio.wait_for(waiting, timeout=5)
+    release.set()
+    assert cut.status_code == 409 and cut.json()["error"]["code"] == "run_not_active"
+    assert await booked() == (15, 15)  # an answer that never came is not charged
+    harness.app.state.model_gateway_transport = httpx.MockTransport(provider)
     refused = await call()
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "run_not_active"
-    assert len(seen) == 1  # nothing reached the provider
+    assert len(seen) == 2  # nothing more reached the provider
 
     stopped = await client.post(run_url(project, run, "/stop"), headers=headers)
     assert stopped.status_code == 200, stopped.text
     assert (await call()).status_code == 403  # the stage ended: the lease is revoked
     assert (await call()).status_code == 401
-    assert len(seen) == 1
+    assert len(seen) == 2

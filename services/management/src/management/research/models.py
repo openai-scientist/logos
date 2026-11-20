@@ -725,20 +725,28 @@ class BudgetHold(Base):
 
 
 class ModelLease(Base):
-    """A short-lived token an engine holds instead of a provider key, for one role of one stage
-    run. Only its SHA-256 is stored. The model gateway checks the run, the stage, the data use and
-    the key on every call, so a pause, a revoked key or a withdrawn grant stops the next call."""
+    """A short-lived token an engine or the PI holds instead of a provider key, for one role of
+    one stage run or one PI consultation. Only its SHA-256 is stored. The model gateway checks the
+    stage or the consultation, the run, the data use and the key on every call, so a pause, a
+    revoked key or a withdrawn grant stops the next call."""
 
     __tablename__ = "model_leases"
     __table_args__ = (
         UniqueConstraint("token_sha256", name="uq_model_leases_token"),
         Index("ix_model_leases_stage_run", "stage_run_id"),
+        CheckConstraint(
+            "(stage_run_id IS NULL) <> (consultation_id IS NULL)", name="ck_model_leases_owner"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    stage_run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE"), nullable=False
+    #: Exactly one of these two: the stage run, or the PI consultation, the lease serves.
+    stage_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE")
+    )
+    consultation_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("pi_consultations.id", ondelete="CASCADE")
     )
     research_run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
