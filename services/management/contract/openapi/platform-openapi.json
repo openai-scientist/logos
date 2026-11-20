@@ -829,6 +829,33 @@
         "title": "ApiResponse[ClassificationOut]",
         "type": "object"
       },
+      "ApiResponse_CommandItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CommandItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[CommandItem]",
+        "type": "object"
+      },
       "ApiResponse_CommentItem_": {
         "properties": {
           "data": {
@@ -5008,6 +5035,18 @@
             "title": "Id",
             "type": "string"
           },
+          "intervention_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervention Since"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -5077,6 +5116,7 @@
           "run_id",
           "stage_key",
           "create_unconfirmed_since",
+          "intervention_since",
           "first_sent_at",
           "last_sent_at"
         ],
@@ -5240,6 +5280,24 @@
           "to"
         ],
         "title": "ComparisonWindow",
+        "type": "object"
+      },
+      "Conclusion": {
+        "properties": {
+          "evidence": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Evidence",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "title": "Conclusion",
         "type": "object"
       },
       "ConfigSnapshotItem": {
@@ -13917,6 +13975,7 @@
             "enum": [
               "healing",
               "needs_you",
+              "needs_intervention",
               "none"
             ],
             "title": "State",
@@ -18790,6 +18849,102 @@
           }
         },
         "summary": "Open Commands",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/admin/engine-commands/{command_id}/conclude": {
+      "post": {
+        "description": "Conclude that the engine never received the create: the stage fails with the evidence\nnamed and its hold ends. Needs a sign-in or a fresh code from the last few minutes.",
+        "operationId": "conclude_command_api_v1_admin_engine_commands__command_id__conclude_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "title": "Command Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Conclusion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CommandItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Conclude Command",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/admin/engine-commands/{command_id}/retry": {
+      "post": {
+        "description": "Send the create again with the same command id: the retry window opens again.",
+        "operationId": "retry_command_api_v1_admin_engine_commands__command_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "title": "Command Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CommandItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Retry Command",
         "tags": [
           "monitoring"
         ]

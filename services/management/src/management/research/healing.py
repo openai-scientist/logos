@@ -573,6 +573,13 @@ async def _stage_recovery(db, run, stage) -> Recovery:
                 reason=f"The {stage.stage_key} stage waits for your answer.",
                 action="answer_gate",
             )
+        if not stage.engine_run_id and stage.intervention_since:
+            return Recovery(
+                state="needs_intervention",
+                reason=f"The engine did not confirm the start of the {stage.stage_key} stage. An "
+                "operator sends it again or concludes it; nothing is charged meanwhile.",
+                action="wait",
+            )
         if not stage.engine_run_id and stage.create_unconfirmed_since:
             # The create was sent and its outcome is not known yet: never shown as started or
             # failed. The sweep sends it again with the same id until the engine answers.

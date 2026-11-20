@@ -25,7 +25,7 @@ from management.core.engine_settings import EngineSettings
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.healing import MAX_HEALS
-from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.models import EngineCommand, ResearchRun, RunEvent, StageRun
 from management.research.orchestrator import ENGINE_UNREACHABLE_LIMIT
 from management.research.pi.service import sweep
 from tests.fakes.engines import seed_models
@@ -305,19 +305,60 @@ async def unreachable_arm(ctx, key):
 async def unreachable(ctx, key):
     row = await newest(ctx, key)
     assert row.status == "PENDING" and row.create_unconfirmed_since is not None
+
+    async def past_the_limit():
+        async with ctx.harness.factory() as db:
+            waiting = await db.get(StageRun, row.id)
+            waiting.create_unconfirmed_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
+            await db.commit()
+        await sweep(ctx.harness.app.state)
+
     async with ctx.harness.client() as admin_client:  # the operator sees the waiting create
-        await login_admin(ctx.harness, admin_client)
-        answer = await admin_client.get("/api/v1/admin/engine-commands")
+        admin = await login_admin(ctx.harness, admin_client)
+        commands = "/api/v1/admin/engine-commands"
+        answer = await admin_client.get(commands)
         assert answer.status_code == 200, answer.text
-        listed = answer.json()["data"]
-    waiting_create = [c for c in listed if c["stage_run_id"] == str(row.id)]
-    assert [(c["kind"], c["stage_key"]) for c in waiting_create] == [("create", key)]
-    assert waiting_create[0]["create_unconfirmed_since"] is not None
-    async with ctx.harness.factory() as db:
-        waiting = await db.get(StageRun, row.id)
-        waiting.create_unconfirmed_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
-        await db.commit()
-    await sweep(ctx.harness.app.state)  # still unreachable: the stage fails and a rerun waits
+        waiting_create = [c for c in answer.json()["data"] if c["stage_run_id"] == str(row.id)]
+        assert [(c["kind"], c["stage_key"]) for c in waiting_create] == [("create", key)]
+        assert waiting_create[0]["create_unconfirmed_since"] is not None
+        command = f"{commands}/{waiting_create[0]['id']}"
+        headers = mutation_headers(admin["csrf_token"])
+
+        # Past the retry limit nothing is guessed: the stage waits for an operator, not failed.
+        await past_the_limit()
+        held = await newest(ctx, key)
+        assert (held.status, held.intervention_since is not None) == ("PENDING", True)
+        assert (await run_data(ctx))["recovery"]["state"] == "needs_intervention"
+
+        async def act(tail, **body):
+            return await admin_client.post(f"{command}/{tail}", json=body, headers=headers)
+
+        bare = await act("conclude", evidence="", reason="lost")
+        assert (bare.status_code, bare.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
+        assert (await newest(ctx, key)).status == "PENDING"
+        retried = await act("retry")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["data"]["intervention_since"] is None
+        await sweep(ctx.harness.app.state)
+        async with ctx.harness.factory() as db:  # every resend kept the one command id
+            creates = (
+                await db.scalars(
+                    select(EngineCommand.id).where(
+                        EngineCommand.stage_run_id == row.id, EngineCommand.kind == "create"
+                    )
+                )
+            ).all()
+        assert creates == [waiting_create[0]["id"]]
+
+        await past_the_limit()
+        concluded = await act(
+            "conclude",
+            evidence="The engine's run list has no run for this stage id.",
+            reason="engine restarted without its state",
+        )
+        assert concluded.status_code == 200, concluded.text
+        assert concluded.json()["data"]["outcome_code"] == "concluded_not_received"
+        assert concluded.json()["data"]["intervention_since"] is None
     failed = [r for r in await rows(ctx, key) if r.status == "FAILED"]
     status = (await run_data(ctx))["status"]
     assert failed and failed[0].failure["code"] == "ENGINE_UNREACHABLE", status

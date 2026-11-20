@@ -59,7 +59,6 @@ from management.infra.secret_box import SecretBox
 from management.integrations.router import router as integrations_router
 from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
-from management.monitoring.engine_commands_router import router as engine_commands_router
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.outbox_router import router as outbox_router
@@ -94,6 +93,7 @@ from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.credits import router as credits_router
+from management.research.router.engine_commands import router as engine_commands_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.model_gateway import router as model_gateway_router

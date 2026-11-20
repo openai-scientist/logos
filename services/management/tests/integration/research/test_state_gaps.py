@@ -3,7 +3,6 @@
 A failing test here is a reproduced defect.
 """
 
-from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -13,7 +12,6 @@ from sqlalchemy import select
 from management.research.models import ResearchRun, StageRun
 from management.research.orchestrator import (
     detect_lost_engine_runs,
-    restart_unreached_stages,
 )
 from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS
@@ -91,31 +89,6 @@ async def test_engine_run_ended_without_its_event_fails_the_stage(api, ended):
 
 
 # --- a stopped run -----------------------------------------------------------------------
-
-
-# --- a stage whose engine stays unreachable ----------------------------------------------
-
-
-async def test_a_stage_unreached_for_days_ends_failed_with_a_code(api):
-    harness, _, _, _, run, fakes = api
-    stage = await stage_row(harness, run)
-    await harness.engines.get("hypothesis").capabilities()  # warm the cache
-    async with harness.factory() as db:
-        row = await db.get(StageRun, stage.id)
-        row.status, row.engine_run_id, row.phase = "PENDING", None, None
-        row.create_unconfirmed_since = datetime.now(UTC) - timedelta(days=3)
-        await db.commit()
-    fakes["hypothesis"].set_unreachable(True)
-
-    for _ in range(5):
-        await restart_unreached_stages(harness.app.state)
-
-    async with harness.factory() as db:
-        after = await db.get(StageRun, stage.id)
-    assert after.status == "FAILED", f"stage is {after.status} after 3 days without its engine"
-    assert (after.failure or {}).get("code")
-    # An unreachable engine is transient: the Platform schedules a rerun, so the run goes on.
-    assert (await run_row(harness, run)).status == "running"
 
 
 # --- an engine restart while a gate is open ----------------------------------------------

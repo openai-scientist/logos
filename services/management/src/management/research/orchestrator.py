@@ -3309,12 +3309,15 @@ async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> Non
                     ):
                         continue  # not time for the next try yet
                     if waited > ENGINE_UNREACHABLE_LIMIT:
-                        failure = {
-                            "code": FAILURE_ENGINE_UNREACHABLE,
-                            "message": "The engine could not be reached for too long. "
-                            "Start the stage again with rerun.",
-                        }
-                        await mark_engine_run_lost(db, app_state, run.id, stage_id, failure=failure)
+                        # No new command id and no guess: a person decides, the hold stays.
+                        stage.intervention_since = datetime.now(UTC)
+                        append_run_event(
+                            db,
+                            run,
+                            stage,
+                            "attention.required",
+                            {"kind": "needs_intervention", "reason": FAILURE_ENGINE_UNREACHABLE},
+                        )
                         await db.commit()
                         continue
                 config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
@@ -3432,11 +3435,27 @@ async def restart_unreached_stages(app_state) -> None:
                     StageRun.status.in_(("PENDING", "RUNNING")),
                     StageRun.engine_run_id.is_(None),
                     StageRun.create_unconfirmed_since.is_not(None),
+                    StageRun.intervention_since.is_(None),
                     ResearchRun.status == "running",
                 )
             )
         )
     await _start_pending_stages(app_state, ids, scheduled=False)
+
+
+async def conclude_unconfirmed_create(db, app_state, stage_id, *, evidence: str, reason: str):
+    """An operator's conclusion that the engine never received a create: the stage fails with
+    the evidence named, so its hold ends and a rerun can start it again."""
+    stage = await db.get(StageRun, stage_id)
+    failure = {
+        "code": FAILURE_ENGINE_UNREACHABLE,
+        "message": "An operator concluded that the engine never received this stage. "
+        "Start it again with rerun.",
+        "evidence": evidence,
+        "reason": reason,
+    }
+    await mark_engine_run_lost(db, app_state, stage.research_run_id, stage_id, failure=failure)
+    stage.intervention_since = None
 
 
 async def resume_interrupted_runs(app_state) -> None:

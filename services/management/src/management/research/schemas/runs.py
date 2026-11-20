@@ -187,7 +187,7 @@ class CurrentStage(BaseModel):
 class Recovery(BaseModel):
     """Whether the Platform repairs the run by itself, or needs the researcher to act."""
 
-    state: Literal["healing", "needs_you", "none"]
+    state: Literal["healing", "needs_you", "needs_intervention", "none"]
     reason: str
     attempt: int | None = None
     max_attempts: int | None = None
