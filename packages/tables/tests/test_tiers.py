@@ -105,3 +105,40 @@ def test_the_engine_held_path_refuses_as_the_runner_does():
     assert answer_gated(frame, ask) == found
     after = answer_screened(frame, ask.model_copy(update={"unsealed": True}))
     assert after[0] != {"error": REFUSED_BEFORE_UNSEAL} and "covariate_screen" in after[0]
+
+
+def _outcome_within(population: list[str], parts: list[str] | None = None) -> TableCall:
+    args = {
+        "columns": [{"name": "y", "kind": "numeric"}],
+        "population": [{"variable": v, "min": 60} for v in population],
+        "min_cell": 5,
+        "max_levels": 5,
+    }
+    if parts is not None:
+        args["rows"] = {"seed_sha256": "0" * 64, "fractions": {}, "parts": parts}
+    return TableCall(op="relations", args=args)
+
+
+@pytest.mark.parametrize(
+    ("population", "parts", "tier"),
+    [
+        ([], None, InfoTier.I2),  # the outcome alone
+        (["age"], None, InfoTier.I3),  # within a population another column picks, every row
+        (["age"], ["confirmation"], InfoTier.I3),
+        (["age"], ["exploration", "reserve"], InfoTier.I2),  # rows set aside to be read
+        (["x"], ["exploration"], InfoTier.I4),  # picked by the exposure, whatever the rows
+    ],
+)
+def test_the_outcome_within_a_population_is_its_relation_with_the_filter(population, parts, tier):
+    assert tier_of(_outcome_within(population, parts), outcome="y", exposure="x") == tier
+
+
+def test_every_sealed_outcome_counts_not_only_the_one_the_ask_names():
+    second = TableCall(
+        op="relations",
+        args={"columns": [], "related": ["y2", "x"], "min_cell": 5, "max_levels": 5},
+    )
+    named = TableAsk(filename="t.csv", calls=[second], outcome="y", exposure="x")
+    assert refused_before_unseal(named) == [False]  # positive control: y2 is not known
+    sealed = named.model_copy(update={"blind_outcomes": ["y", "y2"]})
+    assert refused_before_unseal(sealed) == [True]

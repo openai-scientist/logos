@@ -16,10 +16,12 @@ I3 is refused before unseal unless the ask reads a table whose exposure is scram
 is a call of ``EXPLORATION_READS`` over the exploration rows alone: those rows are set aside to be
 read, and no confirmation or reserve row is among them.
 
-A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a population filter
-picks rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between units
-is the structure of the outcome's own variance (I2). Such a column raises the tier only when it is
-the exposure."""
+A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a completeness filter
+only counts rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between
+units is the structure of the outcome's own variance (I2). Such a column raises the tier when it is
+the exposure (I4), and a population filter on any other column raises a read of the outcome over
+rows that hold the confirmation part to I3: two such answers subtract into the relation of the
+outcome with that column."""
 
 from __future__ import annotations
 
@@ -132,6 +134,10 @@ def _items(args: dict[str, Any]) -> list[list[str]]:
 
 def _relation_filters(args: dict[str, Any]) -> list[str]:
     return [f["variable"] for key in ("population", "complete_within") for f in args.get(key, [])]
+
+
+def _population_filters(args: dict[str, Any]) -> list[str]:
+    return [f["variable"] for f in args.get("population", [])]
 
 
 def _unit(args: dict[str, Any]) -> list[str]:
@@ -285,17 +291,28 @@ def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = 
     if call.op in FLAG_ONLY:
         return InfoTier.I2 if outcome is not None else tier
     selectors = OP_SELECTS[call.op](args) if call.op in OP_SELECTS else []
+    parts = (args.get("rows") or {}).get("parts", [])
+    # The outcome within a population another column picks, against it within another, is the
+    # relation of the outcome with that column: on rows that hold the confirmation part it is I3.
+    picked = (
+        [c for c in _population_filters(args) if c != outcome] if call.op == "relations" else []
+    )
+    on_confirmation = not parts or "confirmation" in parts
     for group in groups:
         if outcome is None or outcome not in group:
             continue
         if len(group) == 1:
-            found = InfoTier.I4 if exposure is not None and exposure in selectors else InfoTier.I2
+            if exposure is not None and exposure in selectors:
+                found = InfoTier.I4
+            elif picked and on_confirmation:
+                found = InfoTier.I3
+            else:
+                found = InfoTier.I2
         elif exposure is not None and exposure not in group and ALL_COLUMNS not in group:
             found = InfoTier.I3
         else:
             found = InfoTier.I4
         tier = max(tier, found)
-    parts = (args.get("rows") or {}).get("parts", [])
     if tier == InfoTier.I4 and "confirmation" in parts:
         tier = InfoTier.I5
     return tier
@@ -308,7 +325,11 @@ def refused_before_unseal(ask: TableAsk, scrambled: bool = False) -> list[bool]:
     if ask.unsealed:
         return [False] * len(ask.calls)
     ceiling = InfoTier.I3 if scrambled and ask.exposure is not None else MAX_BEFORE_UNSEAL
+    # every outcome of the run counts, not only the one the ask names: a sealed analysis of a
+    # second outcome is as closed as that of the first
+    outcomes = list(dict.fromkeys([*([ask.outcome] if ask.outcome else []), *ask.blind_outcomes]))
     return [
-        tier_of(c, ask.outcome, ask.exposure) > ceiling and not _scans_exploration(c)
+        max(tier_of(c, o, ask.exposure) for o in outcomes or [None]) > ceiling
+        and not _scans_exploration(c)
         for c in ask.calls
     ]
