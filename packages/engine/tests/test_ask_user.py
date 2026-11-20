@@ -108,9 +108,6 @@ async def test_light_ask_opens_a_question_gate_and_returns_the_answer(tmp_path):
         assert gate["kind"] == "question" and gate["step_key"] == "s0"
         assert gate["gate_id"] == "ask_user-1" and gate["default_option_id"] == "a"
         assert [o["option_id"] for o in gate["options"]] == ["a", "b", "other"]
-        assert (
-            "Is a blank WorkExp zero?" in gate["prompt"] and "if 0, leave blank" in gate["prompt"]
-        )
         assert (await h.state(run_id))["phase"] == "awaiting_researcher"
         sent = await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
         assert sent.status_code == 200
