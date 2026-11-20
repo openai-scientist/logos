@@ -11,7 +11,7 @@ from management.audit.service import record_audit
 from management.core.config import Settings
 from management.core.roles import PlatformRole
 from management.core.sessions import normalize_email
-from management.identity.models import User, UserPlatformRole, UserStatus
+from management.identity.models import TenantMembership, User, UserPlatformRole, UserStatus
 
 logger = logging.getLogger("management.default_admin")
 
@@ -49,6 +49,8 @@ async def ensure_default_admin(
             if await db.get(UserPlatformRole, user.id) is not None:
                 return
             db.add(UserPlatformRole(user_id=user.id, role_code=PlatformRole.PLATFORM_ADMIN))
+            # The first admin of a deployment also runs its own organisation as Tenant Admin.
+            db.add(TenantMembership(tenant_id=user.tenant_id, user_id=user.id, role="admin"))
             record_audit(
                 db,
                 actor_user_id=user.id,

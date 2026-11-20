@@ -5,7 +5,7 @@ from fastapi import Depends, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.pdp import Action, Decision, decide
+from management.access.pdp import Action, Decision, decide, is_tenant_admin
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_principal
@@ -182,6 +182,18 @@ async def require_project_access(
         )
     role = "Project Manager" if manage else "Project Manager or Researcher"
     raise APIError(403, "ROLE_REQUIRED", f"{role} role is required", denied=denied)
+
+
+async def require_tenant_admin(
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Principal:
+    """The Tenant Admin of the caller's own tenant; the routes behind it act on that tenant."""
+    if not await is_tenant_admin(db, principal.user.id, principal.user.tenant_id):
+        raise APIError(403, "ROLE_REQUIRED", "Tenant Admin role is required")
+    request.state.actor_user_id = str(principal.user.id)
+    return principal
 
 
 async def require_platform_admin(

@@ -1450,6 +1450,33 @@
         "title": "ApiResponse[MarkedRead]",
         "type": "object"
       },
+      "ApiResponse_MemberItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MemberItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[MemberItem]",
+        "type": "object"
+      },
       "ApiResponse_MonitoringAlertOut_": {
         "properties": {
           "data": {
@@ -2991,6 +3018,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[ManifestItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_MemberItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/MemberItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[MemberItem]]",
         "type": "object"
       },
       "ApiResponse_list_MonitoringServiceOut__": {
@@ -10796,6 +10854,83 @@
         "title": "MarkedRead",
         "type": "object"
       },
+      "MemberIn": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "role": {
+            "default": "member",
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "MemberIn",
+        "type": "object"
+      },
+      "MemberItem": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "display_name",
+          "role",
+          "since"
+        ],
+        "title": "MemberItem",
+        "type": "object"
+      },
       "MembershipSummary": {
         "properties": {
           "archived": {
@@ -14815,6 +14950,24 @@
           "sessions"
         ],
         "title": "Revoked",
+        "type": "object"
+      },
+      "RoleIn": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "RoleIn",
         "type": "object"
       },
       "RolePart": {
@@ -35036,6 +35189,166 @@
         ]
       }
     },
+    "/api/v1/tenants/{tenant_id}/members": {
+      "get": {
+        "description": "The people of the tenant with their tenant role. Tenant Admin of this tenant only.",
+        "operationId": "list_members_api_v1_tenants__tenant_id__members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_MemberItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Members",
+        "tags": [
+          "tenants"
+        ]
+      },
+      "post": {
+        "description": "A person of another tenant cannot be added. Someone of the default tenant joins only\nwhile they belong to no project and hold no tenant role there: they move with nothing.",
+        "operationId": "add_member_api_v1_tenants__tenant_id__members_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MemberItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Add a person with an account to the tenant, with a tenant role",
+        "tags": [
+          "tenants"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant_id}/members/{user_id}/role": {
+      "put": {
+        "description": "The tenant keeps at least one Tenant Admin. The old row ends and a new one starts, so the\nhistory of who held the role stays.",
+        "operationId": "set_member_role_api_v1_tenants__tenant_id__members__user_id__role_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MemberItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Grant or remove the Tenant Admin role of a person of the tenant",
+        "tags": [
+          "tenants"
+        ]
+      }
+    },
     "/api/v1/users": {
       "get": {
         "operationId": "list_users_api_v1_users_get",
@@ -35160,7 +35473,7 @@
         ]
       },
       "post": {
-        "description": "A Platform Admin creates an active account from an email alone, always with the `user` role. Nobody is signed in, and the email is not verified until the user signs in with an emailed code. With `send_email` the user is also told by email how to sign in; `invite_email_sent` says whether that worked. An address that started signing in but never verified is taken over and stays unverified.",
+        "description": "A Tenant Admin creates an active account in their tenant from an email alone, with the `user` role. Nobody is signed in, and the email is not verified until the user signs in with an emailed code. With `send_email` the user is also told by email how to sign in; `invite_email_sent` says whether that worked. An address that started signing in but never verified is taken over and stays unverified.",
         "operationId": "create_user_api_v1_users_post",
         "requestBody": {
           "content": {
@@ -35212,7 +35525,7 @@
     },
     "/api/v1/users/{user_id}": {
       "patch": {
-        "description": "A Platform Admin changes a user's display name. The email cannot be changed.",
+        "description": "A Tenant Admin changes a user's display name. The email cannot be changed.",
         "operationId": "update_user_profile_api_v1_users__user_id__patch",
         "parameters": [
           {
@@ -35265,7 +35578,7 @@
     },
     "/api/v1/users/{user_id}/avatar": {
       "delete": {
-        "description": "Platform Admin only.",
+        "description": "Tenant Admin only.",
         "operationId": "delete_user_avatar_api_v1_users__user_id__avatar_delete",
         "parameters": [
           {
@@ -35374,7 +35687,7 @@
         ]
       },
       "post": {
-        "description": "Platform Admin only. A multipart form with one `file`: PNG, JPEG or WebP.",
+        "description": "Tenant Admin only. A multipart form with one `file`: PNG, JPEG or WebP.",
         "operationId": "upload_user_avatar_api_v1_users__user_id__avatar_post",
         "parameters": [
           {

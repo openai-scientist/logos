@@ -51,6 +51,7 @@ from management.identity.google_oauth import build_google_oauth
 from management.identity.router.auth import router as auth_router
 from management.identity.router.auth_google import router as auth_google_router
 from management.identity.router.session_revocation import router as session_revocation_router
+from management.identity.router.tenants import members_router as tenant_members_router
 from management.identity.router.tenants import router as tenants_router
 from management.identity.router.users import router as users_router
 from management.infra.email_sender import build_email_sender
@@ -123,6 +124,7 @@ v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
 v1_router.include_router(tenants_router)
+v1_router.include_router(tenant_members_router)
 v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)

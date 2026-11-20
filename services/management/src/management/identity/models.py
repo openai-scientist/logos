@@ -6,10 +6,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -159,3 +161,39 @@ class UserPlatformRole(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class TenantMembership(Base):
+    """A person's membership of a tenant with a tenant role: `admin` (Tenant Admin: users,
+    tenant members, sign-outs in the tenant) or `member`. Ending one keeps the row; joining
+    again is a new row, so at most one is active per person and tenant."""
+
+    __tablename__ = "tenant_memberships"
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'member')", name="ck_tenant_memberships_role"),
+        CheckConstraint("status IN ('active', 'ended')", name="ck_tenant_memberships_status"),
+        Index(
+            "uq_tenant_memberships_active",
+            "tenant_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    #: Who granted it: a Tenant Admin, or the Platform Operator naming the first one.
+    granted_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

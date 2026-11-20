@@ -1,22 +1,30 @@
-"""Tenants: the Platform Operator creates organisations and suspends or reactivates them."""
+"""Tenants: the Platform Operator creates organisations and suspends or reactivates them; a
+Tenant Admin manages the members of their own."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import require_platform_admin
+from management.access.pdp import is_platform_admin, is_tenant_admin
+from management.access.service import lock_user, require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import (
+    Principal,
+    normalize_email,
+    require_active_csrf,
+    require_active_principal,
+)
 from management.db.outbox import emit
 from management.db.session import get_db
-from management.identity.models import Tenant
+from management.identity.models import DEFAULT_TENANT_ID, Tenant, TenantMembership, User
+from management.projects.models import ProjectMembership
 
 router = APIRouter(prefix="/admin/tenants", tags=["tenants"])
 
@@ -118,3 +126,219 @@ async def change_tenant(
     emit(db, "TenantChanged", "tenant", tenant.id, state=state)
     await db.flush()
     return ok(_item(tenant))
+
+
+# Tenant members: the people of one organisation and their tenant role. A Tenant Admin manages
+# them in their own tenant; the Platform Operator only names the first Tenant Admin of a tenant
+# that has none. Reading research content never follows from either role.
+members_router = APIRouter(prefix="/tenants/{tenant_id}/members", tags=["tenants"])
+
+TenantRole = Literal["admin", "member"]
+
+
+class MemberIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=320)
+    role: TenantRole = "member"
+
+
+class RoleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: TenantRole
+
+
+class MemberItem(BaseModel):
+    user_id: str
+    email: str
+    display_name: str | None
+    role: TenantRole
+    #: When the person got their current tenant role; empty for a member never granted one.
+    since: datetime | None
+
+
+async def _active(db: AsyncSession, tenant_id: UUID, user_id: UUID) -> TenantMembership | None:
+    return await db.scalar(
+        select(TenantMembership).where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.user_id == user_id,
+            TenantMembership.status == "active",
+        )
+    )
+
+
+async def _admin_count(db: AsyncSession, tenant_id: UUID) -> int:
+    return int(
+        await db.scalar(
+            select(func.count()).where(
+                TenantMembership.tenant_id == tenant_id,
+                TenantMembership.role == "admin",
+                TenantMembership.status == "active",
+            )
+        )
+        or 0
+    )
+
+
+async def _tenant_for(
+    db: AsyncSession, principal: Principal, tenant_id: UUID, *, naming_admin: bool = False
+) -> Tenant:
+    """The tenant, locked, when the caller manages its members: its Tenant Admin, or the
+    Platform Operator naming the first Tenant Admin of a tenant that has none."""
+    if tenant_id == principal.user.tenant_id and await is_tenant_admin(
+        db, principal.user.id, tenant_id
+    ):
+        return await db.get(Tenant, tenant_id, with_for_update=True)
+    if await is_platform_admin(db, principal.user.id):
+        tenant = await db.get(Tenant, tenant_id, with_for_update=True)
+        if tenant is None:
+            raise APIError(404, "NOT_FOUND", "Tenant was not found")
+        if naming_admin and await _admin_count(db, tenant_id) == 0:
+            return tenant
+    raise APIError(403, "ROLE_REQUIRED", "Tenant Admin role is required")
+
+
+def _member(user: User, row: TenantMembership | None) -> MemberItem:
+    return MemberItem(
+        user_id=str(user.id),
+        email=user.email,
+        display_name=user.display_name,
+        role=row.role if row else "member",
+        since=row.created_at if row else None,
+    )
+
+
+def _changed(db, request, principal, row: TenantMembership, action: str, **details) -> None:
+    emit(
+        db,
+        "MembershipChanged",
+        "tenant_membership",
+        row.id,
+        tenant_id=row.tenant_id,
+        user_id=row.user_id,
+        role=row.role,
+        status=row.status,
+    )
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action=action,
+        resource_type="tenant_membership",
+        resource_id=row.id,
+        request_id=getattr(request.state, "request_id", None),
+        details={"tenant_id": str(row.tenant_id), "user_id": str(row.user_id), **details},
+    )
+
+
+@members_router.get("", response_model=ApiResponse[list[MemberItem]])
+async def list_members(
+    tenant_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[MemberItem]]:
+    """The people of the tenant with their tenant role. Tenant Admin of this tenant only."""
+    if tenant_id != principal.user.tenant_id or not await is_tenant_admin(
+        db, principal.user.id, tenant_id
+    ):
+        raise APIError(403, "ROLE_REQUIRED", "Tenant Admin role is required")
+    rows = await db.execute(
+        select(User, TenantMembership)
+        .outerjoin(
+            TenantMembership,
+            and_(TenantMembership.user_id == User.id, TenantMembership.status == "active"),
+        )
+        .where(User.tenant_id == tenant_id)
+        .order_by(User.email_normalized)
+    )
+    return ok([_member(user, row) for user, row in rows.all()])
+
+
+@members_router.post(
+    "",
+    response_model=ApiResponse[MemberItem],
+    status_code=201,
+    dependencies=[Depends(require_active_csrf)],
+    summary="Add a person with an account to the tenant, with a tenant role",
+)
+async def add_member(
+    tenant_id: UUID,
+    body: MemberIn,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[MemberItem]:
+    """A person of another tenant cannot be added. Someone of the default tenant joins only
+    while they belong to no project and hold no tenant role there: they move with nothing."""
+    await _tenant_for(db, principal, tenant_id, naming_admin=body.role == "admin")
+    user_id = await db.scalar(
+        select(User.id).where(User.email_normalized == normalize_email(body.email))
+    )
+    if user_id is None:
+        raise APIError(404, "NOT_FOUND", "No account has this email; create the user first")
+    user = await lock_user(db, user_id)
+    if user.tenant_id != tenant_id:
+        attached = await db.scalar(
+            select(ProjectMembership.id)
+            .where(
+                ProjectMembership.user_id == user.id,
+                ProjectMembership.status.in_(("active", "invited")),
+            )
+            .limit(1)
+        )
+        if (
+            user.tenant_id != DEFAULT_TENANT_ID
+            or attached is not None
+            or await _active(db, user.tenant_id, user.id) is not None
+            or await is_platform_admin(db, user.id)
+        ):
+            raise APIError(
+                409, "CONFLICT", "This person belongs to another organisation or its projects"
+            )
+        user.tenant_id = tenant_id
+    if await _active(db, tenant_id, user.id) is not None:
+        raise APIError(409, "CONFLICT", "This person is a member already; change their role")
+    row = TenantMembership(
+        tenant_id=tenant_id, user_id=user.id, role=body.role, granted_by_user_id=principal.user.id
+    )
+    db.add(row)
+    await db.flush()
+    _changed(db, request, principal, row, "tenant_member.added", role=body.role)
+    return ok(_member(user, row), "Member added")
+
+
+@members_router.put(
+    "/{user_id}/role",
+    response_model=ApiResponse[MemberItem],
+    dependencies=[Depends(require_active_csrf)],
+    summary="Grant or remove the Tenant Admin role of a person of the tenant",
+)
+async def set_member_role(
+    tenant_id: UUID,
+    user_id: UUID,
+    body: RoleIn,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[MemberItem]:
+    """The tenant keeps at least one Tenant Admin. The old row ends and a new one starts, so the
+    history of who held the role stays."""
+    await _tenant_for(db, principal, tenant_id)
+    user = await lock_user(db, user_id)
+    if user.tenant_id != tenant_id:
+        raise APIError(404, "NOT_FOUND", "User was not found")
+    current = await _active(db, tenant_id, user.id)
+    if (current.role if current else "member") == body.role:
+        return ok(_member(user, current))
+    if current is not None and current.role == "admin" and await _admin_count(db, tenant_id) <= 1:
+        raise APIError(409, "CONFLICT", "The tenant must keep a Tenant Admin")
+    if current is not None:
+        current.status, current.ended_at = "ended", datetime.now(UTC)
+        await db.flush()
+    row = TenantMembership(
+        tenant_id=tenant_id, user_id=user.id, role=body.role, granted_by_user_id=principal.user.id
+    )
+    db.add(row)
+    await db.flush()
+    _changed(db, request, principal, row, "tenant_member.role_changed", role=body.role)
+    return ok(_member(user, row))

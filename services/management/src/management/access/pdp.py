@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
-from management.identity.models import Tenant, User, UserPlatformRole
+from management.identity.models import Tenant, TenantMembership, User, UserPlatformRole
 from management.projects.models import Project, ProjectMembership
 
 POLICY_VERSION = "1"
@@ -47,6 +47,24 @@ class Decision:
 
 async def is_platform_admin(db: AsyncSession, user_id: UUID) -> bool:
     return await db.get(UserPlatformRole, user_id) is not None
+
+
+async def is_tenant_admin(db: AsyncSession, user_id: UUID, tenant_id: UUID) -> bool:
+    """An active `admin` membership of an active tenant. The Platform Admin role gives none."""
+    return (
+        await db.scalar(
+            select(TenantMembership.id)
+            .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+            .where(
+                TenantMembership.tenant_id == tenant_id,
+                TenantMembership.user_id == user_id,
+                TenantMembership.role == "admin",
+                TenantMembership.status == "active",
+                Tenant.state == "active",
+            )
+        )
+        is not None
+    )
 
 
 async def active_membership(

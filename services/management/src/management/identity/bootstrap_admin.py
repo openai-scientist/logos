@@ -8,7 +8,7 @@ from management.core.config import Settings, get_settings
 from management.core.errors import APIError
 from management.core.roles import PlatformRole
 from management.core.sessions import normalize_email
-from management.identity.models import User, UserPlatformRole, UserStatus
+from management.identity.models import TenantMembership, User, UserPlatformRole, UserStatus
 
 
 async def bootstrap_admin(
@@ -49,6 +49,8 @@ async def bootstrap_admin(
             if user.email_verified_at is None:
                 raise APIError(409, "EMAIL_NOT_VERIFIED", "Sign in with an emailed code first")
             db.add(UserPlatformRole(user_id=user.id, role_code=PlatformRole.PLATFORM_ADMIN))
+            # The first admin of a deployment also runs its own organisation as Tenant Admin.
+            db.add(TenantMembership(tenant_id=user.tenant_id, user_id=user.id, role="admin"))
             record_audit(
                 db,
                 actor_user_id=user.id,

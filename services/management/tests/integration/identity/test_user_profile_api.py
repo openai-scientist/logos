@@ -3,6 +3,7 @@ from sqlalchemy import select
 
 from management.audit.models import AuditEvent
 from management.identity.bootstrap_admin import bootstrap_admin
+from management.identity.models import DEFAULT_TENANT_ID
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 
@@ -81,6 +82,13 @@ async def test_platform_role_is_granted_and_removed_by_name(harness: Harness) ->
 
         forbidden = await member.get(USERS)
         granted = await admin.put(role_url, json={"role": "platform_admin"}, headers=headers)
+        # The operator role manages no users (M01 §9); the tenant's Tenant Admin role does.
+        operator_only = await member.get(USERS)
+        named = await admin.put(
+            f"/api/v1/tenants/{DEFAULT_TENANT_ID}/members/{session['user']['id']}/role",
+            json={"role": "admin"},
+            headers=headers,
+        )
         allowed = await member.get(USERS)
         removed = await admin.put(role_url, json={"role": "user"}, headers=headers)
         null_role = await admin.put(role_url, json={"role": None}, headers=headers)
@@ -90,6 +98,8 @@ async def test_platform_role_is_granted_and_removed_by_name(harness: Harness) ->
 
     assert forbidden.status_code == 403
     assert granted.json()["data"]["platform_role"] == "platform_admin"
+    assert operator_only.status_code == 403
+    assert named.status_code == 200, named.text
     assert allowed.status_code == 200
     assert removed.json()["data"]["platform_role"] == "user"
     assert null_role.status_code == 422

@@ -13,6 +13,7 @@ from management.access.service import (
     lock_user,
     lock_user_project_scopes,
     require_platform_admin,
+    require_tenant_admin,
 )
 from management.audit.service import record_audit
 from management.core.config import Settings
@@ -63,6 +64,14 @@ from management.infra.file_store import FileStore, get_file_store
 router = APIRouter(prefix="/users", tags=["users"])
 
 
+async def _tenant_user(db: AsyncSession, admin: Principal, user_id: UUID) -> User:
+    """A user of the Tenant Admin's own tenant, locked; another tenant's user is not found."""
+    target = await lock_user(db, user_id)
+    if target.tenant_id != admin.user.tenant_id:
+        raise APIError(404, "NOT_FOUND", "User was not found")
+    return target
+
+
 @router.get("", response_model=ApiResponse[list[UserAdminItem]])
 async def list_users(
     q: SearchTerm = None,
@@ -71,11 +80,11 @@ async def list_users(
     email_verified: bool | None = None,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[UserAdminItem]]:
-    filters = []
+    filters = [User.tenant_id == admin.user.tenant_id]
     if q:
         filters.append(matches(q, User.email, User.display_name))
     if status is not None:
@@ -108,7 +117,7 @@ async def list_users(
     response_model=ApiResponse[UserCreated],
     summary="Create an account for someone else",
     description=(
-        "A Platform Admin creates an active account from an email alone, always with the "
+        "A Tenant Admin creates an active account in their tenant from an email alone, with the "
         "`user` role. Nobody is signed in, and the email is not verified until the user "
         "signs in with an emailed code. With `send_email` the user is also told by email "
         "how to sign in; `invite_email_sent` says whether that worked. An address that "
@@ -122,7 +131,7 @@ async def create_user(
     body: UserCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    _: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
@@ -137,7 +146,11 @@ async def create_user(
         # Someone registered this address and never verified it. The admin's account
         # replaces theirs; whoever owns the inbox still has to verify.
         user = await lock_user(db, existing_id)
-        if user.email_verified_at is not None or user.status == UserStatus.SUSPENDED:
+        if (
+            user.email_verified_at is not None
+            or user.status == UserStatus.SUSPENDED
+            or user.tenant_id != principal.user.tenant_id
+        ):
             raise taken
         user.display_name = display_name
         if body.display_name:
@@ -148,6 +161,7 @@ async def create_user(
             await clear_code(db, user, purpose)
     else:
         user = User(
+            tenant_id=principal.user.tenant_id,
             email=body.email,
             email_normalized=normalized,
             display_name=display_name,
@@ -212,13 +226,13 @@ async def resend_account_invite(
     user_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
     sender: EmailSender = Depends(get_email_sender),
 ) -> ApiResponse[UserCreated]:
     settings: Settings = request.app.state.settings
-    target = await lock_user(db, user_id)
+    target = await _tenant_user(db, admin, user_id)
     if target.status == UserStatus.SUSPENDED:
         raise APIError(409, "USER_SUSPENDED", "This account is suspended")
     if target.email_verified_at is not None:
@@ -253,18 +267,18 @@ async def resend_account_invite(
     "/{user_id}",
     response_model=ApiResponse[UserAdminItem],
     summary="Edit a user's profile",
-    description="A Platform Admin changes a user's display name. The email cannot be changed.",
+    description="A Tenant Admin changes a user's display name. The email cannot be changed.",
 )
 async def update_user_profile(
     user_id: str,
     body: ProfileUpdate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
-    target = await lock_user(db, require_user_id(user_id))
+    target = await _tenant_user(db, admin, require_user_id(user_id))
     record_profile_update(
         db, request, actor_user_id=principal.user.id, user=target, display_name=body.display_name
     )
@@ -276,7 +290,7 @@ async def update_user_profile(
     "/{user_id}/avatar",
     response_model=ApiResponse[UserAdminItem],
     summary="Upload or replace a user's picture",
-    description="Platform Admin only. A multipart form with one `file`: PNG, JPEG or WebP.",
+    description="Tenant Admin only. A multipart form with one `file`: PNG, JPEG or WebP.",
     responses=AVATAR_UPLOAD_ERRORS,
 )
 async def upload_user_avatar(
@@ -284,11 +298,12 @@ async def upload_user_avatar(
     request: Request,
     file: UploadFile = File(description="A PNG, JPEG or WebP image"),
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
+    await _tenant_user(db, admin, user_id)
     target = await replace_avatar(
         db, store, request, actor_user_id=principal.user.id, user_id=user_id, upload=file
     )
@@ -299,17 +314,18 @@ async def upload_user_avatar(
     "/{user_id}/avatar",
     response_model=ApiResponse[UserAdminItem],
     summary="Remove a user's picture",
-    description="Platform Admin only.",
+    description="Tenant Admin only.",
 )
 async def delete_user_avatar(
     user_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
+    await _tenant_user(db, admin, user_id)
     target = await remove_avatar(
         db, store, request, actor_user_id=principal.user.id, user_id=user_id
     )
@@ -348,12 +364,13 @@ async def update_user_status(
     body: UserStatusUpdate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    _: Principal = Depends(require_platform_admin),
+    admin: Principal = Depends(require_tenant_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[UserAdminItem]:
     target_id = require_user_id(user_id)
     await _lock_platform_admin_set(db)
+    await _tenant_user(db, admin, target_id)
     if body.status == UserStatus.SUSPENDED:
         await lock_user_project_scopes(db, target_id)
     target = await lock_user(db, target_id)

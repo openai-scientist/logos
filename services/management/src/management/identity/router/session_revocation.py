@@ -8,11 +8,11 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import require_platform_admin
+from management.access.pdp import is_platform_admin, is_tenant_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.outbox import emit
 from management.db.session import get_db
 from management.identity.models import AuthSession, Tenant, User
@@ -22,6 +22,17 @@ router = APIRouter(prefix="/admin", tags=["sessions"])
 
 class Revoked(BaseModel):
     sessions: int
+
+
+async def _may_revoke(db: AsyncSession, principal: Principal, tenant_id: UUID | None) -> None:
+    """The Platform Operator signs anyone out; a Tenant Admin only the people of their tenant,
+    for whom another tenant does not exist. Checked before anything is looked up."""
+    if await is_platform_admin(db, principal.user.id):
+        return
+    if not await is_tenant_admin(db, principal.user.id, principal.user.tenant_id):
+        raise APIError(403, "ROLE_REQUIRED", "Platform Admin or Tenant Admin role is required")
+    if tenant_id != principal.user.tenant_id:
+        raise APIError(404, "NOT_FOUND", "Not found")
 
 
 async def _revoke(db: AsyncSession, users) -> int:
@@ -49,10 +60,12 @@ async def _revoke(db: AsyncSession, users) -> int:
 async def revoke_user_sessions(
     user_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_platform_admin),
+    principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[Revoked]:
-    if await db.get(User, user_id) is None:
+    target = await db.get(User, user_id)
+    await _may_revoke(db, principal, target.tenant_id if target else None)
+    if target is None:
         raise APIError(404, "NOT_FOUND", "User was not found")
     count = await _revoke(db, [user_id])
     record_audit(
@@ -76,9 +89,10 @@ async def revoke_user_sessions(
 async def revoke_tenant_sessions(
     tenant_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_platform_admin),
+    principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[Revoked]:
+    await _may_revoke(db, principal, tenant_id)
     if await db.get(Tenant, tenant_id) is None:
         raise APIError(404, "NOT_FOUND", "Tenant was not found")
     users = select(User.id).where(User.tenant_id == tenant_id, User.id != principal.user.id)
