@@ -61,6 +61,19 @@ def _usage(response: httpx.Response) -> dict | None:
     return body.get("usage") if isinstance(body, dict) else None
 
 
+def _provider_client(app_state, settings) -> httpx.AsyncClient:
+    """One client for every provider call, so its connections are pooled instead of a new TLS
+    handshake per call. A transport set on the app (a test's provider) gets its own client."""
+    transport = getattr(app_state, "model_gateway_transport", None)
+    cached = getattr(app_state, "model_gateway_client", None)
+    if cached is None or cached[0] is not transport:
+        client = httpx.AsyncClient(
+            timeout=settings.model_gateway_timeout_seconds, transport=transport
+        )
+        cached = app_state.model_gateway_client = (transport, client)
+    return cached[1]
+
+
 @router.post("/{role}/chat/completions")
 async def chat_completions(role: str, request: Request) -> Response:
     app_state = request.app.state
@@ -90,29 +103,23 @@ async def chat_completions(role: str, request: Request) -> Response:
     body["model"] = config.model  # the profile's model, whatever the engine named
     key = config.api_key.get_secret_value() if config.api_key else ""
     url = config.base_url.rstrip("/") + "/chat/completions"
-    settings = app_state.settings
+    client = _provider_client(app_state, app_state.settings)
     try:
-        async with httpx.AsyncClient(
-            timeout=settings.model_gateway_timeout_seconds,
-            transport=getattr(app_state, "model_gateway_transport", None),
-        ) as client:
-            call = asyncio.ensure_future(
-                client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
-            )
-            track_call(app_state, tracked, call)
-            try:
-                upstream = await call
-            except asyncio.CancelledError:
-                if not call.cancelled():
-                    raise  # the request itself was cancelled
-                async with app_state.session_factory() as db:
-                    await book_call(db, lease_id, None)
-                    await db.commit()
-                return _error(
-                    409, "run_not_active", "The run was paused or stopped during the call"
-                )
-            finally:
-                untrack_call(app_state, tracked, call)
+        call = asyncio.ensure_future(
+            client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+        )
+        track_call(app_state, tracked, call)
+        try:
+            upstream = await call
+        except asyncio.CancelledError:
+            if not call.cancelled():
+                raise  # the request itself was cancelled
+            async with app_state.session_factory() as db:
+                await book_call(db, lease_id, None)
+                await db.commit()
+            return _error(409, "run_not_active", "The run was paused or stopped during the call")
+        finally:
+            untrack_call(app_state, tracked, call)
     except httpx.TimeoutException:
         return _error(504, "provider_timeout", "The model provider did not answer in time")
     except httpx.RequestError as exc:

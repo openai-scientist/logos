@@ -45,7 +45,7 @@ from logos_contract.artifacts import (
     SignalSeverity,
     signal_id,
 )
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
 from management.audit.service import record_audit
@@ -83,6 +83,7 @@ from management.research.engines.client import (
 from management.research.healing import (
     FAILURE_ENGINE_EVENTS_LOST,
     FAILURE_ENGINE_UNREACHABLE,
+    FAILURE_EVENT_REFUSED,
     after_stage_failed,
     aware,
 )
@@ -101,6 +102,7 @@ from management.research.model_gateway import lease_models
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     FINISHED_RUN_STATUSES,
+    EngineCommand,
     ResearchRun,
     RunArtifact,
     RunEvent,
@@ -2597,13 +2599,16 @@ async def stop_research_run(
     # The engine calls back while it cancels; commit first to release the row locks.
     await db.commit()
     if running and engine_run_id:
+        # The stop holds whatever the engine answers: a closed stage gets no model call (its
+        # leases are refused), so it spends nothing more. A cancel the engine did not get stays
+        # an `unknown` command, which the sweep sends again (`resend_lost_cancels`).
         try:
             await gateway.cancel(app_state, engine_key, engine_run_id)
         except EngineUnavailable:
-            raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
+            logger.warning("Stopping stage run %s: its engine is not reachable", stage_id)
         except EngineRejected as exc:
-            if exc.status_code not in {404, 409}:  # gone or already ended: stop it here anyway
-                raise APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request") from None
+            if exc.status_code not in {404, 409}:  # gone or already ended: nothing to say
+                logger.warning("Stopping stage run %s: the engine refused the cancel", stage_id)
     run = await _relock(db, ResearchRun, run_id)
     stage = await _relock(db, StageRun, stage_id)
     # A callback may already have stopped the stage; do not stop it twice.
@@ -2709,6 +2714,8 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
             return
         run.token_budget, run.status = previous, "budget_exceeded"
         await db.commit()
+        if isinstance(exc, EngineRejected):
+            raise APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the resume") from None
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     run = await _relock(db, ResearchRun, run_id)
     stage = await _relock(db, StageRun, stage_id)
@@ -2865,6 +2872,42 @@ async def _dataset_runner_online(app_state, run_id) -> bool:
     return runner is not None and is_online(runner, app_state.settings.runner_offline_after_seconds)
 
 
+#: Times a cancel the engine never answered is sent; each wait doubles from a minute.
+CANCEL_TRIES = 6
+
+
+async def resend_lost_cancels(app_state) -> None:
+    """Send again, with the same command id, each cancel whose answer was lost (the engine was
+    down when a run stopped), so the engine ends its copy too. The stop itself never waited."""
+    now = datetime.now(UTC)
+    async with app_state.session_factory() as db:
+        lost = (
+            await db.execute(
+                select(
+                    EngineCommand.engine_key,
+                    EngineCommand.engine_run_id,
+                    EngineCommand.attempts,
+                    EngineCommand.last_sent_at,
+                )
+                .where(
+                    EngineCommand.kind == "cancel",
+                    EngineCommand.state == "unknown",
+                    EngineCommand.settled_at.is_(None),
+                    EngineCommand.attempts < CANCEL_TRIES,
+                )
+                .order_by(EngineCommand.first_sent_at)
+                .limit(100)
+            )
+        ).all()
+    for engine_key, engine_run_id, attempts, last_sent_at in lost:
+        if aware(last_sent_at) + timedelta(minutes=2 ** (attempts - 1)) > now:
+            continue
+        try:
+            await gateway.cancel(app_state, engine_key, engine_run_id)
+        except (EngineUnavailable, EngineRejected, EngineContractMismatch):
+            continue  # recorded on the command: sent again later, or settled as rejected
+
+
 async def detect_lost_engine_runs(app_state) -> None:
     """Sweep watchdog: ask the engine about each running stage run.
 
@@ -2944,9 +2987,22 @@ async def _check_stage_on_engine(app_state, stage_id, run_id, engine_key, engine
             async with app_state.session_factory() as db:
                 app_state.notification_hub.bind(db)
                 app_state.run_event_hub.bind(db)
-                resume = await replay_lost_events(
-                    db, app_state, run_id, stage_id, events, state.phase
-                )
+                try:
+                    resume = await replay_lost_events(
+                        db, app_state, run_id, stage_id, events, state.phase
+                    )
+                except APIError as exc:
+                    # Refused now as on its callback, so on every later pass too: fail the stage
+                    # with the reason rather than leave it RUNNING with only a log line.
+                    await db.rollback()
+                    failure = {
+                        "code": FAILURE_EVENT_REFUSED,
+                        "message": f"The Platform refused an event of the engine ({exc.code}: "
+                        f"{exc.message}). Start the stage again with rerun.",
+                    }
+                    await mark_engine_run_lost(db, app_state, run_id, stage_id, failure=failure)
+                    await db.commit()
+                    return
                 run = await db.get(ResearchRun, run_id)
                 if pi_active(app_state, run):  # as the event endpoint does: the PI reviews it
                     await flush_consultations(db, app_state, run_id)
@@ -3261,21 +3317,38 @@ def _waits_for_start(config_snapshot) -> bool:
     return bool(raw) and aware(datetime.fromisoformat(raw)) > datetime.now(UTC)
 
 
+async def _slots_taken(db, engine_key: str, row=None) -> int:
+    """Stages that hold a slot of the engine: started, or with a create sent and not yet
+    confirmed (`row` itself left out). A stage at a researcher gate holds none."""
+    query = (
+        select(func.count())
+        .select_from(StageRun)
+        .where(
+            StageRun.engine_key == engine_key,
+            or_(
+                StageRun.engine_run_id.is_not(None), StageRun.create_unconfirmed_since.is_not(None)
+            ),
+            StageRun.status.in_(("PENDING", "RUNNING")),
+            StageRun.waiting_input.is_(False),
+        )
+    )
+    if row is not None:
+        query = query.where(StageRun.id != row.id)
+    return int(await db.scalar(query) or 0)
+
+
 async def _engine_is_full(db, engine_key: str, row) -> bool:
     """True when ``engine_key`` already runs `max_active_runs_per_engine` stages, or older queued
     stages will take the free slots first. A stage at a researcher gate holds no slot. ``row``
     is the stage that asks (None: a new one, behind every queued stage)."""
     limit = (await load_platform_settings(db)).max_active_runs_per_engine
-    active = await db.scalar(
-        select(func.count())
-        .select_from(StageRun)
-        .where(
-            StageRun.engine_key == engine_key,
-            StageRun.engine_run_id.is_not(None),
-            StageRun.status.in_(("PENDING", "RUNNING")),
-            StageRun.waiting_input.is_(False),
+    if db.bind.dialect.name == "postgresql":
+        # Two starts on one engine count in turn: the lock lasts until the start commits its
+        # create, which then counts as a slot taken.
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(1809, hashtext(:key))"), {"key": engine_key}
         )
-    )
+    active = await _slots_taken(db, engine_key, row)
     if active >= limit:
         return True
     # only a stage the sweep can start is ahead: one of a run that is not running takes no slot
@@ -3365,7 +3438,7 @@ async def start_scheduled_stages(app_state) -> None:
     """
     async with app_state.session_factory() as db:
         rows = await db.execute(
-            select(StageRun.id, StageRun.config_snapshot)
+            select(StageRun.id, StageRun.engine_key, StageRun.config_snapshot)
             .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
             .where(
                 StageRun.status == "PENDING",
@@ -3375,11 +3448,21 @@ async def start_scheduled_stages(app_state) -> None:
             )
             .order_by(StageRun.created_at, StageRun.id)
         )
-        ids = [
-            stage_id
-            for stage_id, snapshot in rows
-            if (snapshot or {}).get("start_after") and not _waits_for_start(snapshot)
-        ]
+        limit = (await load_platform_settings(db)).max_active_runs_per_engine
+        free: dict[str, int] = {}
+        ids = []
+        for stage_id, engine_key, snapshot in rows:
+            if not (snapshot or {}).get("start_after") or _waits_for_start(snapshot):
+                continue
+            if (snapshot or {}).get(QUEUED):
+                # Only as many queued stages as the engine has free slots are tried, oldest
+                # first; the rest would only be queued again.
+                if engine_key not in free:
+                    free[engine_key] = limit - await _slots_taken(db, engine_key)
+                if free[engine_key] <= 0:
+                    continue
+                free[engine_key] -= 1
+            ids.append(stage_id)
     await _start_pending_stages(app_state, ids, scheduled=True)
 
 
@@ -3390,7 +3473,10 @@ _UNSETTLED: set = set()
 async def settle_migrated_cases(app_state) -> None:
     """Sweep: settle the case of a run that accepted its dataset stage before research cases
     existed (migration 20261022_0048 left it a draft because it could not read the brief).
-    New runs never match: accepting the dataset stage settles them, or the charter does."""
+    New runs never match: accepting the dataset stage settles them, or the charter does. So once
+    a pass finds none left, this process stops looking."""
+    if getattr(app_state, "migrated_cases_settled", False):
+        return
     async with app_state.session_factory() as db:
         ids = await db.scalars(
             select(ResearchRun.id)
@@ -3404,6 +3490,9 @@ async def settle_migrated_cases(app_state) -> None:
             .distinct()
         )
         ids = [run_id for run_id in ids if run_id not in _UNSETTLED]
+    if not ids:
+        app_state.migrated_cases_settled = True
+        return
     for run_id in ids:
         async with app_state.session_factory() as db:
             run = await _relock(db, ResearchRun, run_id)

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from logos_contract import JobRequest, JobResult, JobState
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
@@ -61,6 +61,10 @@ def _stale(job: RunnerJob, now: datetime, margin_seconds: int) -> bool:
     return claimed + timedelta(seconds=limit + margin_seconds) < now
 
 
+#: Jobs one claim locks and reads at most.
+CLAIM_SCAN = 100
+
+
 async def claim_next(
     db: AsyncSession, margin_seconds: int, max_claims: int, runner_id: UUID | None = None
 ) -> RunnerJob | None:
@@ -74,22 +78,28 @@ async def claim_next(
         if runner_id is None
         else DatasetVersion.runner_id == runner_id
     )
-    candidates = await db.scalars(
-        select(RunnerJob)
-        .join(DatasetVersion, DatasetVersion.id == RunnerJob.dataset_version_id)
-        .where(
-            mine,
-            or_(
-                RunnerJob.state == "queued",
-                and_(
-                    RunnerJob.state == "running",
-                    RunnerJob.claimed_at < now - timedelta(seconds=margin_seconds),
-                ),
-            ),
+
+    def pick(*where, limit: int):
+        return (
+            select(RunnerJob)
+            .join(DatasetVersion, DatasetVersion.id == RunnerJob.dataset_version_id)
+            .where(mine, *where)
+            .order_by(RunnerJob.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True, of=RunnerJob)
         )
-        .order_by(RunnerJob.created_at)
-        .with_for_update(skip_locked=True, of=RunnerJob)
+
+    # The oldest queued job, and the running ones past the margin that may be stale: a bounded
+    # number is locked and read on each poll, not every job waiting.
+    queued = list(await db.scalars(pick(RunnerJob.state == "queued", limit=1)))
+    late = await db.scalars(
+        pick(
+            RunnerJob.state == "running",
+            RunnerJob.claimed_at < now - timedelta(seconds=margin_seconds),
+            limit=CLAIM_SCAN,
+        )
     )
+    candidates = sorted([*queued, *late], key=lambda job: job.created_at)
     for job in candidates:
         if job.state == "running":
             if not _stale(job, now, margin_seconds):

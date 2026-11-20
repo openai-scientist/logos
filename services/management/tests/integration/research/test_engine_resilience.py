@@ -342,3 +342,30 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
     assert (await call()).status_code == 403  # the stage ended: the lease is revoked
     assert (await call()).status_code == 401
     assert len(seen) == 2
+
+
+async def test_a_stop_while_the_engine_is_down_stops_the_run_and_the_cancel_is_sent_later(api):
+    from management.research.models import EngineCommand
+    from management.research.orchestrator import resend_lost_cancels
+
+    harness, client, session, project, run, fakes = api
+    engine = fakes["hypothesis"]
+    stage = await stage_row(harness, run)
+    engine.set_unreachable(True)
+    stopped = await client.post(
+        run_url(project, run, "/stop"), headers=mutation_headers(session["csrf_token"])
+    )
+    assert stopped.status_code == 200, stopped.text
+    assert (await run_row(harness, run)).status == "stopped"
+    assert engine.states[stage.engine_run_id].phase != Phase.cancelled
+
+    engine.set_unreachable(False)
+    async with harness.factory() as db:
+        await db.execute(
+            update(EngineCommand)
+            .where(EngineCommand.kind == "cancel")
+            .values(last_sent_at=datetime.now(UTC) - timedelta(minutes=5))
+        )
+        await db.commit()
+    await resend_lost_cancels(harness.app.state)
+    assert engine.states[stage.engine_run_id].phase == Phase.cancelled

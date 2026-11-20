@@ -42,6 +42,9 @@ FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
 #: The engine sent an event number again with other content: its record of the stage is not
 #: trusted. Not transient: a person decides whether to rerun.
 FAILURE_EVENT_CONFLICT = "ENGINE_EVENT_CONFLICT"
+#: The Platform cannot apply an event the engine sent (for example, it publishes an artifact the
+#: engine never uploaded): the same event is refused on every replay. A person decides.
+FAILURE_EVENT_REFUSED = "ENGINE_EVENT_REFUSED"
 FAILURE_ABANDONED = "ABANDONED"
 #: A stage ended because an earlier accepted stage never made an object it needs.
 FAILURE_STAGE_INPUT_MISSING = "STAGE_INPUT_MISSING"
