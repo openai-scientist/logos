@@ -49,7 +49,7 @@ from sqlalchemy import func, or_, select, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
 from management.audit.service import record_audit
-from management.authority.service import digest_of
+from management.authority.service import digest_of, lock_needs_review
 from management.authority.service import record_decision as record_authority
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
@@ -1223,13 +1223,22 @@ async def accept_stage(
     )
     if missing is not None:
         raise missing.error()
-    if actor != "user" and await seals_on_accept(db, run, stage_run):
+    locks = await seals_on_accept(db, run, stage_run)
+    if locks and actor != "user":
         # S4: the lock of a plan is the researcher's own act, in every interaction mode.
         raise APIError(
             403,
             "FORBIDDEN",
             "Locking the plan is the researcher's decision; it waits for them",
             reason="M05.LOCK_BY_PERSON",
+        )
+    if locks and (policy := await lock_needs_review(db, run.project_id, run.id)):
+        raise APIError(
+            409,
+            "INVALID_STATE",
+            f"The project's approval policy ({policy}) asks for an approved independent review "
+            "of this run before its plan is locked",
+            reason="M05.REVIEW_REQUIRED",
         )
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the

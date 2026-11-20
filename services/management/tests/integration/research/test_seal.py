@@ -320,3 +320,70 @@ async def test_only_a_person_locks_the_plan_whatever_the_interaction_mode(env):
     accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
     assert accepted.status_code == 200, accepted.text  # the researcher locks it
     assert len(await _seals(harness)) == 1
+
+
+async def test_a_review_before_lock_policy_holds_the_lock_and_tightens_open_requests(env):
+    from tests.helpers.projects import add_member
+
+    harness, client, session, project, version, fakes = env
+    body = {
+        "domains": ["education"],
+        "intent": {"kind": "test", "text": "Check whether the school explains exam scores"},
+        "problem": "Does the school explain exam scores?",
+        "dataset_version_id": version["id"],
+    }
+    headers = mutation_headers(session["csrf_token"])
+    pid = project["id"]
+    started = await client.post(f"{PROJECTS}/{pid}/runs", json=body, headers=headers)
+    run = started.json()["data"]
+    await _accept(harness, client, session, project, run, fakes, "dataset")
+    stage = await _stage(harness, run["id"], "experiment_design")
+    await fakes["experiment_design"].open_review_gate(stage.engine_run_id)
+    base = f"{PROJECTS}/{pid}/runs/{run['id']}"
+    current = (await client.get(base)).json()["data"]["current_stage"]
+    stage_url = f"{base}/stages/{current['stage_run_id']}"
+    gate = current["open_gate"]["gate_id"]
+    approved = await client.post(
+        f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=headers
+    )
+    assert approved.status_code == 200, approved.text
+
+    async with harness.client() as rc:
+        reviewer = await login(harness, rc, uid="rev", email="rev@example.com")
+        await add_member(client, session, pid, "rev@example.com", "reviewer")
+        assigned = await client.post(
+            f"{base}/review-assignments",
+            json={"reviewer_user_id": reviewer["user"]["id"]},
+            headers=headers,
+        )
+        assert assigned.status_code == 201, assigned.text
+        review = assigned.json()["data"]
+
+        async def open_policies():
+            listed = (await client.get(f"{PROJECTS}/{pid}/approvals?state=open")).json()["data"]
+            return [r["policy_version"] for r in listed]
+
+        assert await open_policies() == ["approval-1"]
+        settings = f"{PROJECTS}/{pid}/settings/review"
+        read = (await client.get(f"{PROJECTS}/{pid}/settings")).json()["data"]["version"]
+        saved = await client.patch(
+            settings, json={"version": read, "values": {"before_lock": True}}, headers=headers
+        )
+        assert saved.status_code == 200, saved.text
+        # Stricter while the review waits: the open request now answers to the new version.
+        tightened = f"project-v{read + 1}"
+        assert await open_policies() == [tightened]
+
+        held = await client.post(f"{stage_url}/accept", json={}, headers=headers)
+        assert (held.status_code, held.json()["error"]["reason"]) == (409, "M05.REVIEW_REQUIRED")
+        assert await _seals(harness) == []
+
+        voted = await rc.post(
+            f"{PROJECTS}/{pid}/approvals/{review['approval_request_id']}/votes",
+            json={"outcome": "approve", "subject_digest": review["subject_digest"], "version": 2},
+            headers=mutation_headers(reviewer["csrf_token"]),
+        )
+        assert voted.status_code == 200, voted.text
+    accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
+    assert accepted.status_code == 200, accepted.text  # the reviewed plan locks
+    assert len(await _seals(harness)) == 1

@@ -116,6 +116,27 @@ class ApprovalVote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ApprovalPolicy(Base):
+    """A read-only copy of the approval policy a project's configuration version published.
+
+    The configuration pushes it once per version (the unique key makes a second push a no-op);
+    the source of truth stays the configuration version. `rules` holds what the policy asks:
+    `review_before_lock` (an approved independent review of the run before the plan is locked).
+    """
+
+    __tablename__ = "approval_policies"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    config_version_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, unique=True)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    #: The configuration version number, newest in force.
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The name written on each request and receipt made under it: `project-v<version>`.
+    policy_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class AuthorityReceipt(Base):
     """Proof that a person with the authority decided, on one object version. Written once.
 

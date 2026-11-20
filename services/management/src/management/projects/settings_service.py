@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.authority.service import apply_policy
 from management.configuration import store
 from management.configuration.models import ConfigVersion
 from management.core.config import Settings
@@ -43,6 +44,7 @@ SUPPORTED_FIELDS = frozenset(
         "notifications.members",
         "notifications.budget",
         "notifications.integrations",
+        "review.before_lock",
     }
 )
 
@@ -184,6 +186,16 @@ async def patch_section(
             },
         },
     )
+    if section == "review" and "before_lock" in changed:
+        # The approval policy is the configuration's; the authority module holds a copy.
+        await apply_policy(
+            db,
+            project_id=project_id,
+            config_version_id=row.id,
+            version=row.version,
+            rules={"review_before_lock": after["before_lock"]},
+            actor_user_id=actor_user_id,
+        )
     await db.flush()
     return _snapshot(row)
 

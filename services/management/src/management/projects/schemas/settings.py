@@ -117,6 +117,8 @@ class ReviewSettings(_Section):
     approvals: Literal["1", "2", "3"] = "1"
     approvers: Literal["reviewers", "reviewers-managers", "anyone"] = "reviewers"
     self_approval: bool = False
+    #: An approved independent review of the run is needed before its plan is locked.
+    before_lock: bool = False
     format: Literal["latex", "markdown", "docx"] = "latex"
     citation: Literal["apa", "ieee", "chicago", "harvard", "vancouver"] = "apa"
     language: Literal["en", "vi", "ja", "fr", "de"] = "en"

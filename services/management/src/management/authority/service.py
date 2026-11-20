@@ -18,6 +18,7 @@ from management.access.pdp import active_membership
 from management.audit.service import record_audit
 from management.authority.models import (
     OPEN_STATES,
+    ApprovalPolicy,
     ApprovalRequest,
     ApprovalVote,
     AuthorityReceipt,
@@ -28,7 +29,8 @@ from management.db.outbox import emit
 from management.notifications.service import notify_project_members
 from management.research.models import ConflictDeclaration, ReviewAssignment
 
-#: Who may approve each kind until approval policies are versioned settings.
+#: The policy of a project whose settings never published one: the safest rule, one approver
+#: who is not the requester, with the roles below.
 POLICY_VERSION = "approval-1"
 APPROVER_ROLES = {
     "scientific_commitment": [ProjectRole.MANAGER],
@@ -103,12 +105,15 @@ async def request_approval(
     required_votes: int = 1,
     notify_user_id: UUID | None = None,
 ) -> ApprovalRequest:
-    """Open a request, or return the one already opened with this key."""
+    """Open a request, or return the one already opened with this key. The request carries the
+    version of the project's approval policy in force now."""
     existing = await db.scalar(
         select(ApprovalRequest).where(ApprovalRequest.idempotency_key == idempotency_key)
     )
     if existing is not None:
         return existing
+    policy = await policy_in_force(db, project_id)
+    policy_version = policy.policy_version if policy else POLICY_VERSION
     request = ApprovalRequest(
         project_id=project_id,
         kind=kind,
@@ -121,7 +126,7 @@ async def request_approval(
         idempotency_key=idempotency_key,
         approver_roles=[str(role) for role in APPROVER_ROLES[kind]],
         required_votes=required_votes,
-        policy_version=POLICY_VERSION,
+        policy_version=policy_version,
     )
     db.add(request)
     await db.flush()
@@ -132,7 +137,7 @@ async def request_approval(
         resource_type="approval_request",
         resource_id=request.id,
         project_id=project_id,
-        policy_version=POLICY_VERSION,
+        policy_version=policy_version,
         details={"kind": kind, "subject_type": subject_type, "subject_id": subject_id},
     )
     await notify_project_members(
@@ -413,3 +418,89 @@ async def verify_receipt(
         "subject_digest": subject_digest,
     }
     return [key for key, value in wanted.items() if getattr(receipt, key) != value]
+
+
+async def policy_in_force(db: AsyncSession, project_id: UUID) -> ApprovalPolicy | None:
+    """The newest approval policy the project's settings pushed; None until one was pushed."""
+    return await db.scalar(
+        select(ApprovalPolicy)
+        .where(ApprovalPolicy.project_id == project_id)
+        .order_by(ApprovalPolicy.version.desc())
+        .limit(1)
+    )
+
+
+async def apply_policy(
+    db: AsyncSession,
+    *,
+    project_id: UUID,
+    config_version_id: UUID,
+    version: int,
+    rules: dict,
+    actor_user_id: UUID | None,
+) -> ApprovalPolicy:
+    """Take the approval policy a configuration version published. One copy per version: a
+    second push of it returns the copy already held. A stricter policy applies to the requests
+    still open in the project, which then carry its version; a looser one is not retroactive."""
+    held = await db.scalar(
+        select(ApprovalPolicy).where(ApprovalPolicy.config_version_id == config_version_id)
+    )
+    if held is not None:
+        return held
+    previous = await policy_in_force(db, project_id)
+    stricter = bool(rules.get("review_before_lock")) and not (
+        previous is not None and previous.rules.get("review_before_lock")
+    )
+    policy = ApprovalPolicy(
+        config_version_id=config_version_id,
+        project_id=project_id,
+        version=version,
+        policy_version=f"project-v{version}",
+        rules=rules,
+    )
+    db.add(policy)
+    await db.flush()
+    applied = []
+    if stricter:
+        for request in await db.scalars(
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.project_id == project_id,
+                ApprovalRequest.state.in_(OPEN_STATES),
+            )
+            .with_for_update()
+        ):
+            request.policy_version, request.version = policy.policy_version, request.version + 1
+            applied.append(str(request.id))
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="approval.policy_applied",
+        resource_type="approval_policy",
+        resource_id=policy.id,
+        project_id=project_id,
+        policy_version=policy.policy_version,
+        details={"rules": rules, "stricter": stricter, "open_requests": applied},
+    )
+    return policy
+
+
+async def lock_needs_review(db: AsyncSession, project_id: UUID, run_id: UUID) -> str | None:
+    """The policy version that asks for an independent review before the plan of this run is
+    locked, while no approved review of the run proves it; None when the lock may go ahead."""
+    policy = await policy_in_force(db, project_id)
+    if policy is None or not policy.rules.get("review_before_lock"):
+        return None
+    reviews = await db.scalars(
+        select(ApprovalRequest.id).where(
+            ApprovalRequest.project_id == project_id,
+            ApprovalRequest.kind == "independent_review",
+            ApprovalRequest.subject_type == "research_run",
+            ApprovalRequest.subject_id == str(run_id),
+            ApprovalRequest.state == "approved",
+        )
+    )
+    for request_id in reviews.all():
+        if await approved(db, request_id):
+            return None
+    return policy.policy_version
