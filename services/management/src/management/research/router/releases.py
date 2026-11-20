@@ -32,6 +32,7 @@ from management.db.outbox import emit
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
+from management.notifications.service import notify_user
 from management.research.models import ReviewAssignment
 from management.research.package_build import ensure_labelled, package_now
 from management.research.release.models import ReleaseManifest, ShareGrant
@@ -299,6 +300,9 @@ async def create_grant(
         details={"manifest_id": str(manifest.id), "recipient_user_id": str(recipient.id)},
     )
     emit(db, "ShareChanged", "share_grant", grant.id, project_id=project_id, state="active")
+    notify_user(
+        db, recipient.id, "release_shared", project_id=project_id, actor_user_id=principal.user.id
+    )
     return ok(_grant_item(grant), "Shared")
 
 

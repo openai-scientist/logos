@@ -11646,7 +11646,8 @@
               "integration_failed",
               "budget_warning",
               "budget_exceeded",
-              "approval_requested"
+              "approval_requested",
+              "release_shared"
             ],
             "title": "Kind",
             "type": "string"
@@ -23682,7 +23683,8 @@
                     "integration_failed",
                     "budget_warning",
                     "budget_exceeded",
-                    "approval_requested"
+                    "approval_requested",
+                    "release_shared"
                   ],
                   "type": "string"
                 },

@@ -47,6 +47,8 @@ NotificationKind = Literal[
     "budget_exceeded",
     # A request for authority waits for the recipient's vote; the inbox lists it.
     "approval_requested",
+    # A release of a project was shared with the recipient, who may not be a member.
+    "release_shared",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -83,8 +85,8 @@ class MarkedRead(BaseModel):
 def _mine(user_id: UUID) -> list:
     """The user's notifications that still concern them.
 
-    Those of projects they are a member of, an invitation while it is open, and the
-    notice that they were removed from a project.
+    Those of projects they are a member of, an invitation while it is open, the notice that
+    they were removed from a project, and the notice of a release shared with them.
     """
 
     def has_row(status: str):
@@ -100,7 +102,7 @@ def _mine(user_id: UUID) -> list:
         or_(
             and_(has_row("active"), ~is_invitation),
             and_(has_row("invited"), is_invitation),
-            Notification.kind == "removed_from_project",
+            Notification.kind.in_(("removed_from_project", "release_shared")),
         ),
     ]
 

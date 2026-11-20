@@ -132,7 +132,7 @@ NOTICE_KINDS = (
     "'run_awaiting_review', 'run_finished', 'added_to_project', "
     "'run_commented', 'project_invited', 'invite_accepted', 'invite_declined', "
     "'member_role_changed', 'removed_from_project', 'integration_failed', "
-    "'budget_warning', 'budget_exceeded', 'approval_requested'"
+    "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared'"
 )
 
 

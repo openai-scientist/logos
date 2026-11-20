@@ -81,6 +81,8 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
         granted = await res_client.post(grants, json=share, headers=res_headers)
         assert granted.status_code == 201, granted.text
         grant = granted.json()["data"]
+        notices = (await guest_client.get("/api/v1/notifications")).json()["data"]
+        assert [n["kind"] for n in notices] == ["release_shared"]  # not a member, still told
 
         url = f"/api/v1/shares/{grant['id']}/assets"
         got = await guest_client.get(f"{url}/files/results.md")
