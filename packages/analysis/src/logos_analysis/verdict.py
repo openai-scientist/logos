@@ -294,8 +294,9 @@ def judge_claim(
     column it does not name is open). What only the confirmation rows can say comes in as
     inputs: ``status`` is layer 1 of the program (its ``state``, ``code`` and ``reason``; when
     None, read from the verdict), ``unproven`` and ``differs`` the state of the second
-    computation of the main program, ``graded`` the flags that bear on the claim, ``not_fresh`` an earlier unseal of the claim on
-    these rows, ``open_rivals`` the rival explanations the design does not tell apart, in words.
+    computation of the main program, ``graded`` the flags that bear on the claim, ``not_fresh``
+    an earlier unseal of the claim on these rows, ``open_rivals`` the rival explanations the
+    design does not tell apart, in words.
     ``planned_step`` is the next step of the table row of the verdict, ``flag_steps`` the
     ``(flag, step, why)`` of each flag the verdict carries that changes a paper into another
     step, strongest first, ``failed`` the ``(kind, step, why)`` of each requirement of an earlier
