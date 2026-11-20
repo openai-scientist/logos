@@ -40,7 +40,6 @@ from logos_experiment_design.tools.tiers import tiers_pending
 from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workbench.build import program_problems as workbench_program_problems
 from logos_experiment_design.workbench.task import lock_task
 from logos_experiment_design.workspace import (
     digest,
@@ -486,7 +485,10 @@ def workbench_problems(ws: Workspace) -> dict[str, list[str]]:
         if program is None:
             found["programs"].append(f"{hid}: it has no program")
             continue
-        invalid, _ = workbench_program_problems(ws, hid, program)
+        # the workbench builds on the tools, which import this module: read it at call time
+        from logos_experiment_design.workbench.build import program_problems
+
+        invalid, _ = program_problems(ws, hid, program)
         found["programs"] += invalid
         diagnosis = current_diagnosis(ws, hid)
         if diagnosis is None or not (diagnosis.get("golden") or {}).get("sha256"):
