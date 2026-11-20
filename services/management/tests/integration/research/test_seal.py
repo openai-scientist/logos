@@ -279,3 +279,44 @@ async def test_a_seal_is_handed_on_only_while_its_accept_receipt_matches_it(env)
         row.plan_sha256 = "f" * 64  # a seal changed after its accept
         await db.flush()
         assert await _with_run_seal(db, harness.app.state, stored, execution, inputs) is inputs
+
+
+async def test_only_a_person_locks_the_plan_whatever_the_interaction_mode(env):
+    from management.core.errors import APIError
+    from management.research.orchestrator import accept_stage
+
+    harness, client, session, project, version, fakes = env
+    body = {
+        "domains": ["education"],
+        "intent": {"kind": "test", "text": "Check whether the school explains exam scores"},
+        "problem": "Does the school explain exam scores?",
+        "dataset_version_id": version["id"],
+    }
+    headers = mutation_headers(session["csrf_token"])
+    started = await client.post(f"{PROJECTS}/{project['id']}/runs", json=body, headers=headers)
+    run = started.json()["data"]
+    await _accept(harness, client, session, project, run, fakes, "dataset")
+    stage = await _stage(harness, run["id"], "experiment_design")
+    await fakes["experiment_design"].open_review_gate(stage.engine_run_id)
+    base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
+    current = (await client.get(base)).json()["data"]["current_stage"]
+    stage_url = f"{base}/stages/{current['stage_run_id']}"
+    gate = current["open_gate"]["gate_id"]
+    approved = await client.post(
+        f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=headers
+    )
+    assert approved.status_code == 200, approved.text
+
+    for actor in ("pi", "system"):  # the PI in auto mode, and its fallback
+        async with harness.factory() as db:
+            row = await db.get(StageRun, stage.id)
+            with pytest.raises(APIError) as refused:
+                await accept_stage(
+                    db, harness.app.state, row, selection={}, note=None, actor=actor, user_id=None
+                )
+            await db.rollback()
+        assert (refused.value.status_code, refused.value.reason) == (403, "M05.LOCK_BY_PERSON")
+    assert await _seals(harness) == []
+    accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
+    assert accepted.status_code == 200, accepted.text  # the researcher locks it
+    assert len(await _seals(harness)) == 1

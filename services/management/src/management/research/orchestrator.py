@@ -150,7 +150,13 @@ from management.research.sample_input import (
     sample_charter,
     sample_refs,
 )
-from management.research.seal import data_card, latest_seal, to_contract, write_seal
+from management.research.seal import (
+    data_card,
+    latest_seal,
+    seals_on_accept,
+    to_contract,
+    write_seal,
+)
 from management.research.signal_loops import (
     accepted_blind_end_reason,
     close_on_accept,
@@ -1217,6 +1223,14 @@ async def accept_stage(
     )
     if missing is not None:
         raise missing.error()
+    if actor != "user" and await seals_on_accept(db, run, stage_run):
+        # S4: the lock of a plan is the researcher's own act, in every interaction mode.
+        raise APIError(
+            403,
+            "FORBIDDEN",
+            "Locking the plan is the researcher's decision; it waits for them",
+            reason="M05.LOCK_BY_PERSON",
+        )
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the
     # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
