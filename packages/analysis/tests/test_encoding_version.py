@@ -20,6 +20,8 @@ ENCODED = {
     # the logistic estimate leaves out the rows of a covariate level with one outcome level; the
     # encoding of the card is the same
     (3, 4): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
+    # only the slopes, not the intercept, say whether a logistic fit separates; same encoding
+    (3, 5): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
 }
 
 

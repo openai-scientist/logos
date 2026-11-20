@@ -134,6 +134,15 @@ def test_a_perfectly_separated_outcome_is_not_computed_and_flagged():
     assert check.bad
 
 
+def test_an_uncentred_covariate_is_no_separation_and_keeps_the_r_estimate():
+    # a covariate counted in years puts the intercept far from zero; only the slopes say whether
+    # the outcome separates
+    analysis = _analysis("logistic_numeric")
+    frame = analysis.frame.assign(c1=analysis.frame["c1"] + 2000.0)
+    expected = REFERENCE["expected"]["logistic_numeric"]["estimate"]
+    assert estimate(_with_frame(analysis, frame)).value == pytest.approx(expected, abs=1e-6)
+
+
 def test_a_positive_effect_gives_a_positive_estimate_in_every_family():
     for name in ("linear_binary", "logistic_binary", "ordinal_binary"):
         assert estimate(_analysis(name)).value > 0, name

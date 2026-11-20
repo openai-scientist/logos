@@ -127,7 +127,7 @@ def _logistic_irls(x: np.ndarray, y: np.ndarray, w: np.ndarray):
         z = eta + (y - mu) / variance
         weights = w * variance
         updated = np.linalg.solve(x.T @ (x * weights[:, None]), x.T @ (weights * z))
-        if np.max(np.abs(updated)) > _SEPARATION_COEF:
+        if np.max(np.abs(updated[1:])) > _SEPARATION_COEF:
             raise NotComputedError("separation")
         done = np.max(np.abs(updated - beta)) < _TOLERANCE
         beta = updated
@@ -187,7 +187,7 @@ def _fit(analysis: Analysis, metric: str, *, logistic: bool, event: bool) -> Est
     if df < 1:
         raise NotComputedError("design_invalid")
     se = math.sqrt(max(float(covariance[1, 1]), 0.0))
-    if logistic and float(np.sqrt(np.max(np.diag(covariance)))) > _SEPARATION_SE:
+    if logistic and float(np.sqrt(np.max(np.diag(covariance)[1:]))) > _SEPARATION_SE:
         raise NotComputedError("separation")
     if not math.isfinite(se) or se <= 0:
         raise NotComputedError("error")

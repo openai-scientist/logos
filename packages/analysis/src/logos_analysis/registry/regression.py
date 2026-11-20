@@ -503,8 +503,9 @@ def _fit_logit(analysis: Analysis):
             method="newton", maxiter=_MAX_ITER, disp=0, **cov
         )
     )
-    largest_coefficient = float(np.max(np.abs(result.params)))
-    if float(np.max(result.bse)) > _SEPARATION_SE or largest_coefficient > _SEPARATION_COEF:
+    # the slopes only: the intercept of an uncentred covariate (a year) is far from zero
+    largest_coefficient = float(np.max(np.abs(result.params[1:])))
+    if float(np.max(result.bse[1:])) > _SEPARATION_SE or largest_coefficient > _SEPARATION_COEF:
         raise NotComputedError("separation")
     if not _converged(result):
         raise NotComputedError("not_converged")

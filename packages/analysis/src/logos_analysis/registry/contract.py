@@ -81,7 +81,7 @@ CONTRACTS: dict[AnalysisFamily, MethodContract] = {
         reference=_REGRESSION_REFERENCE,
     ),
     AnalysisFamily.logistic_regression: MethodContract(
-        version=4,
+        version=5,
         outcome_levels=("nominal",),
         exposure=Exposure(scale=True, two_level=True, many_level=False),
         adjusts=True,
