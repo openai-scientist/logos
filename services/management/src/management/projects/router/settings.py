@@ -1,8 +1,12 @@
-"""Project settings: one GET for every section, one PATCH per section."""
+"""Project settings: one GET for every section, one PATCH per section, and the versions
+they published: read, compare, roll back."""
 
+from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -18,7 +22,15 @@ from management.projects.schemas.settings import (
     ProjectSettingsPatch,
 )
 from management.projects.service import _manage_project, project_access
-from management.projects.settings_service import get_snapshot, invite_ttl_hours, patch_section
+from management.projects.settings_service import (
+    compare_versions,
+    get_snapshot,
+    invite_ttl_hours,
+    list_versions,
+    patch_section,
+    rollback,
+    version_snapshot,
+)
 
 router = APIRouter(prefix="/projects", tags=["project-settings"])
 
@@ -139,3 +151,117 @@ async def update_project_settings(
         request_id=getattr(request.state, "request_id", None),
     )
     return ok(data, "Settings saved")
+
+
+class SettingsVersionItem(BaseModel):
+    version: int
+    digest: str
+    published_by_user_id: str | None
+    created_at: datetime
+
+
+class SettingsChange(BaseModel):
+    section: str
+    field: str
+    #: Empty for a free-text field: a change is named, its values are not.
+    from_value: Any = Field(alias="from", serialization_alias="from")
+    to_value: Any = Field(alias="to", serialization_alias="to")
+
+
+class RollbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=0, description="The version the client read.")
+    to_version: int = Field(ge=0, description="The version whose values to publish again.")
+
+
+@router.get(
+    "/{project_id}/settings/versions",
+    response_model=ApiResponse[list[SettingsVersionItem]],
+    summary="Every published version of the project's settings, newest first",
+    responses=SETTINGS_ERRORS,
+)
+async def list_settings_versions(
+    project_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[SettingsVersionItem]]:
+    await require_project_access(db, principal, project_id, manage=True)
+    return ok(
+        [
+            SettingsVersionItem(
+                version=row.version,
+                digest=row.digest,
+                published_by_user_id=(
+                    str(row.published_by_user_id) if row.published_by_user_id else None
+                ),
+                created_at=row.created_at,
+            )
+            for row in await list_versions(db, project_id)
+        ]
+    )
+
+
+@router.get(
+    "/{project_id}/settings/versions/{version}",
+    response_model=ApiResponse[ProjectSettingsData],
+    summary="One past version of the settings, defaults filled in (0 is the defaults)",
+    responses=SETTINGS_ERRORS,
+)
+async def read_settings_version(
+    project_id: UUID,
+    version: int,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ProjectSettingsData]:
+    await require_project_access(db, principal, project_id, manage=True)
+    return ok(await version_snapshot(db, project_id, version))
+
+
+@router.get(
+    "/{project_id}/settings/compare",
+    response_model=ApiResponse[list[SettingsChange]],
+    summary="The fields whose values differ between two versions",
+    responses=SETTINGS_ERRORS,
+)
+async def compare_settings(
+    project_id: UUID,
+    from_version: int = Query(alias="from", ge=0),
+    to_version: int = Query(alias="to", ge=0),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[SettingsChange]]:
+    await require_project_access(db, principal, project_id, manage=True)
+    changes = await compare_versions(db, project_id, from_version, to_version)
+    return ok([SettingsChange.model_validate(change) for change in changes])
+
+
+@router.post(
+    "/{project_id}/settings/rollback",
+    response_model=ApiResponse[ProjectSettingsData],
+    summary="Publish the values of an earlier version as a new version",
+    description=(
+        "Rolling back from version 5 to 3 publishes version 6 with the values of version 3; "
+        "versions 3, 4 and 5 stay readable. A stale `version` answers 409 "
+        "SETTINGS_VERSION_CONFLICT."
+    ),
+    responses=SETTINGS_ERRORS,
+)
+async def rollback_settings(
+    project_id: UUID,
+    body: RollbackIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ProjectSettingsData]:
+    project, _ = await _manage_project(db, principal, project_id)
+    ensure_writable_project(project)
+    data = await rollback(
+        db,
+        project_id=project_id,
+        to_version=body.to_version,
+        version=body.version,
+        actor_user_id=principal.user.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    return ok(data, "Settings rolled back")

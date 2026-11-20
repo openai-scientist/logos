@@ -72,6 +72,7 @@ from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
+from management.notifications.search import router as search_router
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
@@ -125,6 +126,7 @@ v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
 v1_router.include_router(tenants_router)
 v1_router.include_router(tenant_members_router)
+v1_router.include_router(search_router)
 v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)

@@ -3511,6 +3511,99 @@
         "title": "ApiResponse[list[RunnerItem]]",
         "type": "object"
       },
+      "ApiResponse_list_SearchHit__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[SearchHit]]",
+        "type": "object"
+      },
+      "ApiResponse_list_SettingsChange__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsChange"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[SettingsChange]]",
+        "type": "object"
+      },
+      "ApiResponse_list_SettingsVersionItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsVersionItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[SettingsVersionItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_StageItem__": {
         "properties": {
           "data": {
@@ -15103,6 +15196,29 @@
         "title": "RoleReading",
         "type": "object"
       },
+      "RollbackIn": {
+        "additionalProperties": false,
+        "properties": {
+          "to_version": {
+            "description": "The version whose values to publish again.",
+            "minimum": 0.0,
+            "title": "To Version",
+            "type": "integer"
+          },
+          "version": {
+            "description": "The version the client read.",
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "to_version"
+        ],
+        "title": "RollbackIn",
+        "type": "object"
+      },
       "RunArtifactItem": {
         "properties": {
           "content_type": {
@@ -15930,6 +16046,39 @@
         "title": "RunnerItem",
         "type": "object"
       },
+      "SearchHit": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "project",
+              "dataset",
+              "run"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "project_id",
+          "title"
+        ],
+        "title": "SearchHit",
+        "type": "object"
+      },
       "SelectionIn": {
         "additionalProperties": false,
         "properties": {
@@ -16384,6 +16533,68 @@
           "csrf_token"
         ],
         "title": "SessionResult",
+        "type": "object"
+      },
+      "SettingsChange": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "from": {
+            "title": "From"
+          },
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "to": {
+            "title": "To"
+          }
+        },
+        "required": [
+          "section",
+          "field",
+          "from",
+          "to"
+        ],
+        "title": "SettingsChange",
+        "type": "object"
+      },
+      "SettingsVersionItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "published_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published By User Id"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "digest",
+          "published_by_user_id",
+          "created_at"
+        ],
+        "title": "SettingsVersionItem",
         "type": "object"
       },
       "Severity": {
@@ -34816,6 +35027,298 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/settings/compare": {
+      "get": {
+        "operationId": "compare_settings_api_v1_projects__project_id__settings_compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "From",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "To",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_SettingsChange__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours (NOT_FOUND), or the section does not exist (SETTINGS_SECTION_NOT_FOUND)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The fields whose values differ between two versions",
+        "tags": [
+          "project-settings"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/settings/rollback": {
+      "post": {
+        "description": "Rolling back from version 5 to 3 publishes version 6 with the values of version 3; versions 3, 4 and 5 stay readable. A stale `version` answers 409 SETTINGS_VERSION_CONFLICT.",
+        "operationId": "rollback_settings_api_v1_projects__project_id__settings_rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ProjectSettingsData_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours (NOT_FOUND), or the section does not exist (SETTINGS_SECTION_NOT_FOUND)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Publish the values of an earlier version as a new version",
+        "tags": [
+          "project-settings"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/settings/versions": {
+      "get": {
+        "operationId": "list_settings_versions_api_v1_projects__project_id__settings_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_SettingsVersionItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours (NOT_FOUND), or the section does not exist (SETTINGS_SECTION_NOT_FOUND)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Every published version of the project's settings, newest first",
+        "tags": [
+          "project-settings"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/settings/versions/{version}": {
+      "get": {
+        "operationId": "read_settings_version_api_v1_projects__project_id__settings_versions__version__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ProjectSettingsData_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours (NOT_FOUND), or the section does not exist (SETTINGS_SECTION_NOT_FOUND)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "One past version of the settings, defaults filled in (0 is the defaults)",
+        "tags": [
+          "project-settings"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/settings/{section}": {
       "patch": {
         "description": "Send the `version` you read and only the fields to change. A stale version answers 409 SETTINGS_VERSION_CONFLICT; an archived project answers 409 PROJECT_ARCHIVED; an invalid value answers 422 VALIDATION_ERROR naming the field.",
@@ -35105,6 +35608,76 @@
         "summary": "My Assignments",
         "tags": [
           "review"
+        ]
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "description": "Projects first, then datasets, then runs; the total counts only what the caller may\nread. A suspended tenant finds nothing.",
+        "operationId": "search_api_v1_search_get",
+        "parameters": [
+          {
+            "description": "Every word must appear.",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "description": "Every word must appear.",
+              "maxLength": 120,
+              "minLength": 3,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_SearchHit__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Search",
+        "tags": [
+          "search"
         ]
       }
     },

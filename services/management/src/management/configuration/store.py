@@ -28,6 +28,29 @@ async def head(db: AsyncSession, scope_type: str, scope_id: str) -> ConfigVersio
     )
 
 
+async def at(
+    db: AsyncSession, scope_type: str, scope_id: str, version: int
+) -> ConfigVersion | None:
+    return await db.scalar(
+        select(ConfigVersion).where(
+            ConfigVersion.scope_type == scope_type,
+            ConfigVersion.scope_id == scope_id,
+            ConfigVersion.version == version,
+        )
+    )
+
+
+async def history(db: AsyncSession, scope_type: str, scope_id: str) -> list[ConfigVersion]:
+    """Every published version of a scope, newest first."""
+    return list(
+        await db.scalars(
+            select(ConfigVersion)
+            .where(ConfigVersion.scope_type == scope_type, ConfigVersion.scope_id == scope_id)
+            .order_by(ConfigVersion.version.desc())
+        )
+    )
+
+
 async def publish(
     db: AsyncSession,
     scope_type: str,

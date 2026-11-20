@@ -186,16 +186,123 @@ async def patch_section(
             },
         },
     )
-    if section == "review" and "before_lock" in changed:
-        # The approval policy is the configuration's; the authority module holds a copy.
+    await _push_policy(db, project_id, stored, row, actor_user_id)
+    await db.flush()
+    return _snapshot(row)
+
+
+async def _push_policy(
+    db: AsyncSession, project_id: UUID, before: dict, row: ConfigVersion, actor_user_id: UUID
+) -> None:
+    """The approval policy is the configuration's; the authority module holds a copy of each
+    version that changes it."""
+    asks = _section_values(row.values, "review")["before_lock"]
+    if asks != _section_values(before, "review")["before_lock"]:
         await apply_policy(
             db,
             project_id=project_id,
             config_version_id=row.id,
             version=row.version,
-            rules={"review_before_lock": after["before_lock"]},
+            rules={"review_before_lock": asks},
             actor_user_id=actor_user_id,
         )
+
+
+async def _version_values(db: AsyncSession, project_id: UUID, version: int) -> dict[str, Any]:
+    """The stored values of one published version; version 0 is the defaults."""
+    if version == 0:
+        return {}
+    row = await store.at(db, "project", str(project_id), version)
+    if row is None:
+        raise APIError(404, "NOT_FOUND", "This settings version does not exist")
+    return row.values
+
+
+async def list_versions(db: AsyncSession, project_id: UUID) -> list[ConfigVersion]:
+    return await store.history(db, "project", str(project_id))
+
+
+async def version_snapshot(db: AsyncSession, project_id: UUID, version: int) -> ProjectSettingsData:
+    """One past version as it applied then, defaults filled in; every version stays readable."""
+    if version == 0:
+        return _snapshot(None)
+    row = await store.at(db, "project", str(project_id), version)
+    if row is None:
+        raise APIError(404, "NOT_FOUND", "This settings version does not exist")
+    return _snapshot(row)
+
+
+def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each field whose effective value differs; private free-text fields name no values."""
+    changes = []
+    for section in SECTIONS:
+        old, new = _section_values(before, section), _section_values(after, section)
+        for field in old:
+            if old[field] != new[field]:
+                private = field in PRIVATE_FIELDS
+                changes.append(
+                    {
+                        "section": section,
+                        "field": field,
+                        "from": None if private else old[field],
+                        "to": None if private else new[field],
+                    }
+                )
+    return changes
+
+
+async def compare_versions(
+    db: AsyncSession, project_id: UUID, from_version: int, to_version: int
+) -> list[dict[str, Any]]:
+    return _differences(
+        await _version_values(db, project_id, from_version),
+        await _version_values(db, project_id, to_version),
+    )
+
+
+async def rollback(
+    db: AsyncSession,
+    *,
+    project_id: UUID,
+    to_version: int,
+    version: int,
+    actor_user_id: UUID,
+    request_id: str | None,
+) -> ProjectSettingsData:
+    """Publish the values of an earlier version as the next version; nothing is rewritten, so
+    every version stays readable. The caller holds the project lock (`_manage_project`)."""
+    row = await _row(db, project_id)
+    current_version = row.version if row else 0
+    if version != current_version:
+        raise APIError(
+            409,
+            "SETTINGS_VERSION_CONFLICT",
+            "Someone else saved these settings. Reload the page to see their changes.",
+        )
+    stored = row.values if row else {}
+    target = await _version_values(db, project_id, to_version)
+    changes = _differences(stored, target)
+    if not changes:
+        return _snapshot(row)
+    row = await store.publish(
+        db,
+        "project",
+        str(project_id),
+        target,
+        parent_version=current_version,
+        user_id=actor_user_id,
+    )
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="project.settings_rolled_back",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        request_id=request_id,
+        details={"from_version": current_version, "to_values_of": to_version, "changes": changes},
+    )
+    await _push_policy(db, project_id, stored, row, actor_user_id)
     await db.flush()
     return _snapshot(row)
 
