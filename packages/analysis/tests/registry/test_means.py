@@ -98,3 +98,10 @@ def test_spearman_on_few_rows_gives_the_exact_p_of_r(s, p_value):
     # R: cor.test(x, s, method = "spearman") is exact for few rows without ties
     frame = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0, 5.0], "s": s})
     assert estimate(case("spearman", frame=frame)).p_value == pytest.approx(p_value, abs=1e-12)
+
+
+def test_a_rank_difference_with_every_pair_one_way_has_an_interval_with_width():
+    frame = pd.DataFrame({"r": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0], "g2": ["a"] * 3 + ["b"] * 3})
+    got = estimate(case("rank_difference", frame=frame))
+    assert got.value == 0.5
+    assert got.ci_low < 0.5 and got.ci_high == 0.5  # 3 rows a side say little, not "exactly 1"

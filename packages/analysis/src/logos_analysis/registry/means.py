@@ -162,11 +162,15 @@ def rank_difference(analysis: Analysis) -> Estimate:
         raise NotComputedError("too_few_rows")
     ranks = stats.rankdata(np.concatenate([other, reference]))
     a12 = (ranks[:n1].sum() - n1 * (n1 + 1) / 2) / (n1 * n2)
+    value = float(a12 - 0.5)
+    # When every pair falls one way the Hanley-McNeil variance is 0 and the interval would have
+    # no width; the variance is then taken half a pair inside, so few rows give a wide interval.
+    edge = 0.5 / (n1 * n2)
+    a12 = min(max(a12, edge), 1 - edge)
     q1 = a12 / (2 - a12)
     q2 = 2 * a12**2 / (1 + a12)
     variance = (a12 * (1 - a12) + (n1 - 1) * (q1 - a12**2) + (n2 - 1) * (q2 - a12**2)) / (n1 * n2)
     se = math.sqrt(max(variance, 0.0))
-    value = float(a12 - 0.5)
 
     def interval(level: float) -> tuple[float, float]:
         half = stats.norm.ppf(1 - (1 - level) / 2) * se
