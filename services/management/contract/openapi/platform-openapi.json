@@ -2470,6 +2470,37 @@
         "title": "ApiResponse[list[ColumnItem]]",
         "type": "object"
       },
+      "ApiResponse_list_CommandItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CommandItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[CommandItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_CommentItem__": {
         "properties": {
           "data": {
@@ -4944,6 +4975,112 @@
           "question"
         ],
         "title": "ColumnQuestion",
+        "type": "object"
+      },
+      "CommandItem": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "create_unconfirmed_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Create Unconfirmed Since"
+          },
+          "engine_key": {
+            "title": "Engine Key",
+            "type": "string"
+          },
+          "first_sent_at": {
+            "format": "date-time",
+            "title": "First Sent At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_sent_at": {
+            "format": "date-time",
+            "title": "Last Sent At",
+            "type": "string"
+          },
+          "outcome_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Code"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "stage_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage Key"
+          },
+          "stage_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage Run Id"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "engine_key",
+          "state",
+          "attempts",
+          "outcome_code",
+          "stage_run_id",
+          "run_id",
+          "stage_key",
+          "create_unconfirmed_since",
+          "first_sent_at",
+          "last_sent_at"
+        ],
+        "title": "CommandItem",
         "type": "object"
       },
       "CommentBody": {
@@ -18612,6 +18749,52 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/engine-commands": {
+      "get": {
+        "description": "Commands not settled yet (sent, or outcome unknown), oldest first.",
+        "operationId": "open_commands_api_v1_admin_engine_commands_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_CommandItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Open Commands",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
     "/api/v1/admin/engines/{engine_key}/settings": {
       "delete": {
         "operationId": "reset_engine_settings_api_v1_admin_engines__engine_key__settings_delete",

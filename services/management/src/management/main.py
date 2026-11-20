@@ -59,6 +59,7 @@ from management.infra.secret_box import SecretBox
 from management.integrations.router import router as integrations_router
 from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
+from management.monitoring.engine_commands_router import router as engine_commands_router
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.outbox_router import router as outbox_router
@@ -154,6 +155,7 @@ v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(outbox_router)
+v1_router.include_router(engine_commands_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)

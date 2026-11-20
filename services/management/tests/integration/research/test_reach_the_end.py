@@ -33,6 +33,7 @@ from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
+from tests.helpers.monitoring import login_admin
 from tests.helpers.projects import PROJECTS, create_project
 from tests.helpers.research import RUN_BUDGET, make_scheduled_stages_due
 
@@ -304,6 +305,14 @@ async def unreachable_arm(ctx, key):
 async def unreachable(ctx, key):
     row = await newest(ctx, key)
     assert row.status == "PENDING" and row.create_unconfirmed_since is not None
+    async with ctx.harness.client() as admin_client:  # the operator sees the waiting create
+        await login_admin(ctx.harness, admin_client)
+        answer = await admin_client.get("/api/v1/admin/engine-commands")
+        assert answer.status_code == 200, answer.text
+        listed = answer.json()["data"]
+    waiting_create = [c for c in listed if c["stage_run_id"] == str(row.id)]
+    assert [(c["kind"], c["stage_key"]) for c in waiting_create] == [("create", key)]
+    assert waiting_create[0]["create_unconfirmed_since"] is not None
     async with ctx.harness.factory() as db:
         waiting = await db.get(StageRun, row.id)
         waiting.create_unconfirmed_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
