@@ -212,3 +212,32 @@ async def test_review_history_lists_rounds(interaction):
     assert [a["schema_id"] for a in rounds[1]["artifacts"]] == ["review.findings/v1"] * 2
     ids = {a["artifact_id"] for item in rounds for a in item["artifacts"]}
     assert len(ids) == 3
+
+
+async def test_a_gate_answered_after_the_leases_ran_out_gives_the_stage_its_leases_again(
+    interaction,
+):
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from management.core.sessions import as_utc
+    from management.research.models import ModelLease
+
+    row = await stage(interaction)
+    gate = await question(interaction)
+    async with interaction[0].factory() as db:
+        expired = await db.execute(
+            update(ModelLease)
+            .where(ModelLease.stage_run_id == row.id)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        assert expired.rowcount >= 1  # the stage was started with leases
+        await db.commit()
+    response = await answer(interaction, gate, {"action": "answer", "option_id": "b"})
+    assert response.status_code == 200, response.text
+    async with interaction[0].factory() as db:
+        ends = await db.scalars(
+            select(ModelLease.expires_at).where(ModelLease.stage_run_id == row.id)
+        )
+        assert all(as_utc(end) > datetime.now(UTC) for end in ends)

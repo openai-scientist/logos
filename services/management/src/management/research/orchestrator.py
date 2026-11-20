@@ -103,6 +103,7 @@ from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     FINISHED_RUN_STATUSES,
     EngineCommand,
+    ModelLease,
     ResearchRun,
     RunArtifact,
     RunEvent,
@@ -2041,6 +2042,16 @@ async def answer_stage_gate(
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not started on the engine")
     decision_id, run_id, stage_id = decision.id, stage_run.research_run_id, stage_run.id
     engine_key, engine_run_id = stage_run.engine_key, stage_run.engine_run_id
+    # The engine goes on with the model leases it was given at start: a gate answered after
+    # they ran out would leave its agents only refusals. Give them their time again.
+    await db.execute(
+        update(ModelLease)
+        .where(ModelLease.stage_run_id == stage_id, ModelLease.revoked_at.is_(None))
+        .values(
+            expires_at=datetime.now(UTC)
+            + timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
+        )
+    )
     # The engine calls back while it answers; commit first so the callback sees the stage.
     await db.commit()
     # A resend of the same answer after a lost reply is applied once: the engine answers it with
