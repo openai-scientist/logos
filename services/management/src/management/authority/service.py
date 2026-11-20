@@ -46,31 +46,33 @@ def digest_of(value) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+RECEIPT_FIELDS = (
+    "project_id",
+    "kind",
+    "subject_type",
+    "subject_id",
+    "subject_version",
+    "subject_digest",
+    "outcome",
+    "decided_by_user_id",
+    "on_behalf_of_user_id",
+    "approval_request_id",
+    "decision_ref",
+    "vote_ids",
+    "policy_version",
+    "previous_receipt_id",
+)
+
+
+def _receipt_sha(receipt: AuthorityReceipt) -> str:
+    return digest_of({key: getattr(receipt, key) for key in RECEIPT_FIELDS})
+
+
 def _receipt(db: AsyncSession, **fields) -> AuthorityReceipt:
     fields.setdefault("policy_version", POLICY_VERSION)
     fields.setdefault("id", uuid4())
     receipt = AuthorityReceipt(**fields)
-    receipt.receipt_sha256 = digest_of(
-        {
-            key: getattr(receipt, key)
-            for key in (
-                "project_id",
-                "kind",
-                "subject_type",
-                "subject_id",
-                "subject_version",
-                "subject_digest",
-                "outcome",
-                "decided_by_user_id",
-                "on_behalf_of_user_id",
-                "approval_request_id",
-                "decision_ref",
-                "vote_ids",
-                "policy_version",
-                "previous_receipt_id",
-            )
-        }
-    )
+    receipt.receipt_sha256 = _receipt_sha(receipt)
     db.add(receipt)
     emit(
         db,
@@ -359,6 +361,34 @@ async def record_decision(
     )
     await db.flush()
     return receipt
+
+
+async def approved(db: AsyncSession, request_id: UUID) -> bool:
+    """Whether an approval request was approved, as its receipt proves: a receipt of the request,
+    bound to its kind, subject and digest, whose own hash still holds. The request's state alone
+    proves nothing."""
+    request = await db.get(ApprovalRequest, request_id)
+    if request is None or request.state != "approved":
+        return False
+    receipt = await db.scalar(
+        select(AuthorityReceipt)
+        .where(
+            AuthorityReceipt.approval_request_id == request.id,
+            AuthorityReceipt.outcome == "approved",
+        )
+        .limit(1)
+    )
+    if receipt is None or receipt.receipt_sha256 != _receipt_sha(receipt):
+        return False
+    return not await verify_receipt(
+        db,
+        project_id=request.project_id,
+        receipt_id=receipt.id,
+        kind=request.kind,
+        subject_type=request.subject_type,
+        subject_id=request.subject_id,
+        subject_digest=request.subject_digest,
+    )
 
 
 async def verify_receipt(

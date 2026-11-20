@@ -14,12 +14,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import is_assigned
 from management.access.service import lock_project_scope, require_project_access
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
-from management.authority.service import digest_of, request_approval
+from management.authority.service import approved, digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
+from management.core.roles import ProjectRole
 from management.core.sessions import (
     Principal,
     require_active_principal,
@@ -30,6 +32,7 @@ from management.db.outbox import emit
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
+from management.research.models import ReviewAssignment
 from management.research.package_build import ensure_labelled, package_now
 from management.research.release.models import ReleaseManifest, ShareGrant
 from management.research.service import get_run
@@ -226,15 +229,22 @@ async def list_manifests(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ManifestItem]]:
-    await require_project_access(db, principal, project_id)
-    rows = (
-        await db.execute(
-            select(ReleaseManifest, ApprovalRequest)
-            .join(ApprovalRequest, ApprovalRequest.id == ReleaseManifest.approval_request_id)
-            .where(ReleaseManifest.project_id == project_id)
-            .order_by(ReleaseManifest.created_at.desc())
+    _, membership = await require_project_access(db, principal, project_id)
+    query = (
+        select(ReleaseManifest, ApprovalRequest)
+        .join(ApprovalRequest, ApprovalRequest.id == ReleaseManifest.approval_request_id)
+        .where(ReleaseManifest.project_id == project_id)
+        .order_by(ReleaseManifest.created_at.desc())
+    )
+    if membership is not None and membership.role_code == ProjectRole.REVIEWER:
+        query = query.where(
+            ReleaseManifest.run_id.in_(
+                select(ReviewAssignment.run_id).where(
+                    ReviewAssignment.reviewer_user_id == principal.user.id
+                )
+            )
         )
-    ).all()
+    rows = (await db.execute(query)).all()
     return ok([_manifest_item(m, r) for m, r in rows])
 
 
@@ -253,7 +263,7 @@ async def create_grant(
 ) -> ApiResponse[GrantItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     manifest, approval = await _manifest(db, project_id, manifest_id)
-    if approval.state != "approved":
+    if not await approved(db, approval.id):
         raise APIError(
             409,
             "RELEASE_BLOCKED",
@@ -303,8 +313,14 @@ async def list_grants(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[GrantItem]]:
-    await require_project_access(db, principal, project_id)
+    _, membership = await require_project_access(db, principal, project_id)
     manifest, _ = await _manifest(db, project_id, manifest_id)
+    if (
+        membership is not None
+        and membership.role_code == ProjectRole.REVIEWER
+        and not await is_assigned(db, manifest.run_id, principal.user.id)
+    ):
+        raise APIError(404, "NOT_FOUND", "Release manifest not found")
     grants = await db.scalars(
         select(ShareGrant)
         .where(ShareGrant.manifest_id == manifest.id)
@@ -388,8 +404,7 @@ async def download(
             reason="M07.SHARE_REVOKED" if state == "revoked" else "M07.SHARE_EXPIRED",
         )
     manifest = await db.get(ReleaseManifest, grant.manifest_id)
-    approval = await db.get(ApprovalRequest, manifest.approval_request_id)
-    if approval.state != "approved":
+    if not await approved(db, manifest.approval_request_id):
         raise APIError(
             409, "RELEASE_BLOCKED", "This release is no longer approved.", reason="M07.NOT_APPROVED"
         )

@@ -61,6 +61,27 @@ async def test_a_confidential_dataset_is_used_only_under_an_approved_grant_in_fo
         )
         grant = asked.json()["data"]
         assert grant["state"] == "requested"
+        # A request marked approved with no receipt to prove it puts nothing in force.
+        from uuid import UUID
+
+        from sqlalchemy import update
+
+        from management.authority.models import ApprovalRequest
+
+        async def mark(state):
+            async with harness.factory() as db:
+                await db.execute(
+                    update(ApprovalRequest)
+                    .where(ApprovalRequest.id == UUID(grant["approval_request_id"]))
+                    .values(state=state)
+                )
+                await db.commit()
+
+        await mark("approved")
+        assert (await preview())["blocked"]["code"] == "DATA_USE_DENIED"
+        grants = (await res_client.get(f"{base}/data-use-grants")).json()["data"]
+        assert [g["state"] for g in grants] == ["unverified"]
+        await mark("requested")
         vote = await pm_client.post(
             f"{base}/approvals/{grant['approval_request_id']}/votes",
             json={"outcome": "approve", "subject_digest": grant["digest"], "version": 1},

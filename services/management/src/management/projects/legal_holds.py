@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.access.service import get_project, require_platform_admin
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
-from management.authority.service import digest_of, request_approval
+from management.authority.service import approved, digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_recent_auth
@@ -27,9 +27,9 @@ async def hold_state(db: AsyncSession, hold: LegalHold) -> str:
     """`active`, `release_requested` (still in force) or `released`."""
     if hold.release_request_id is None:
         return "active"
-    request = await db.get(ApprovalRequest, hold.release_request_id)
-    if request is not None and request.state == "approved":
+    if await approved(db, hold.release_request_id):
         return "released"
+    request = await db.get(ApprovalRequest, hold.release_request_id)
     if request is not None and request.state in ("requested", "in_review"):
         return "release_requested"
     return "active"

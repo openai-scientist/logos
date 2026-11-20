@@ -29,12 +29,15 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
         harness.client() as pm_client,
         harness.client() as res_client,
         harness.client() as guest_client,
+        harness.client() as rv_client,
     ):
         pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
+        await login(harness, rv_client, uid="rv", email="rv@example.com")
         res = await login(harness, res_client, uid="res", email="res@example.com")
         guest = await login(harness, guest_client, uid="guest", email="guest@example.com")
         project, version = await ready_project(pm_client, pm)
         await add_member(pm_client, pm, project["id"], "res@example.com", "researcher")
+        await add_member(pm_client, pm, project["id"], "rv@example.com", "reviewer")
         run = (await start_run(pm_client, pm, project["id"], version["id"])).json()["data"]
         await _package(harness, run["id"])
         base = f"{PROJECTS}/{project['id']}"
@@ -59,6 +62,11 @@ async def test_only_an_approved_manifest_is_shared_and_a_revoked_share_gives_not
         assert manifest["state"] == "in_review"
         assert [a["path"] for a in manifest["assets"]] == ["files/results.md"]
         grants = f"{base}/releases/{manifest['id']}/grants"
+        # A Reviewer not asked to review the run sees neither its manifest nor its shares.
+        assert (await rv_client.get(f"{base}/releases")).json()["data"] == []
+        assert code(await rv_client.get(grants)) == (404, "NOT_FOUND")
+        listed = (await res_client.get(f"{base}/releases")).json()["data"]
+        assert [m["id"] for m in listed] == [manifest["id"]]  # positive control
         later = (datetime.now(UTC) + timedelta(days=7)).isoformat()
         share = {"recipient_user_id": guest["user"]["id"], "expires_at": later}
         early = await res_client.post(grants, json=share, headers=res_headers)

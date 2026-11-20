@@ -152,7 +152,25 @@ async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_with
         assert code(await b.get(run_url)) == (404, "NOT_FOUND")
         assert (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
         assert (await pm.get(run_url)).status_code == 200  # positive control
+        from uuid import UUID
+
+        from management.notifications.service import notify_project_members
+
+        async def finished_notice():
+            async with harness.factory() as db:
+                await notify_project_members(db, UUID(pid), "run_finished", run_id=UUID(run["id"]))
+                await db.commit()
+
+        async def run_notices(client):
+            listed = (await client.get("/api/v1/notifications")).json()["data"]
+            return [n["kind"] for n in listed if n["run_id"] == run["id"]]
+
+        await finished_notice()
+        assert await run_notices(b) == []
+        assert "run_finished" in await run_notices(pm)  # positive control
         second = (await assign(rev_b)).json()["data"]
+        await finished_notice()
+        assert "run_finished" in await run_notices(b)
         assert (await b.get(run_url)).status_code == 200
         assert [r["id"] for r in (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"]] == [
             run["id"]

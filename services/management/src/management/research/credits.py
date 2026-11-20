@@ -14,7 +14,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.authority.models import ApprovalRequest
+from management.authority.service import approved
 from management.core.errors import APIError
 from management.db.outbox import emit
 from management.research.models import BudgetAccount, BudgetAllocation, CostEntry
@@ -45,8 +45,7 @@ async def cap(db: AsyncSession, project_id: UUID) -> int | None:
     total, any_in_force = 0, False
     for row in rows:
         if row.approval_request_id is not None:
-            request = await db.get(ApprovalRequest, row.approval_request_id)
-            if request is None or request.state != "approved":
+            if not await approved(db, row.approval_request_id):
                 continue
         total, any_in_force = total + row.amount, True
     return total if any_in_force else None

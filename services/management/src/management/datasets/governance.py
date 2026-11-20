@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.authority.models import ApprovalRequest
+from management.authority.service import approved
 from management.core.errors import APIError
 from management.datasets.models import (
     CLASSIFICATIONS,
@@ -30,8 +31,7 @@ def rank(level: str) -> int:
 async def _approved(db: AsyncSession, request_id: UUID | None) -> bool:
     if request_id is None:
         return True
-    request = await db.get(ApprovalRequest, request_id)
-    return request is not None and request.state == "approved"
+    return await approved(db, request_id)
 
 
 async def classification(
@@ -63,13 +63,14 @@ def _aware(moment: datetime) -> datetime:
 async def grant_state(db: AsyncSession, grant: DataUseGrant) -> str:
     if grant.revoked_at is not None:
         return "revoked"
-    request = await db.get(ApprovalRequest, grant.approval_request_id)
-    if request is None or request.state != "approved":
-        return (
-            "requested"
-            if request and request.state in ("requested", "in_review")
-            else (request.state if request else "rejected")
-        )
+    if not await approved(db, grant.approval_request_id):
+        request = await db.get(ApprovalRequest, grant.approval_request_id)
+        if request is None:
+            return "rejected"
+        if request.state in ("requested", "in_review"):
+            return "requested"
+        # Approved without a receipt that proves it: not in force, and said so.
+        return "unverified" if request.state == "approved" else request.state
     return "expired" if _aware(grant.expires_at) <= datetime.now(UTC) else "active"
 
 
