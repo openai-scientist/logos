@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     auth_code_rate_limit: int = Field(default=20, ge=1, le=1000)
     # One-time sign-in codes and links emailed to sign in.
     otp_ttl_minutes: int = Field(default=10, ge=1, le=60)
+    # How long a sign-in or a re-authentication lets a person take a sensitive action.
+    reauth_window_seconds: int = Field(default=300, ge=60, le=3600)
     otp_max_attempts: int = Field(default=5, ge=1, le=10)
     otp_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     otp_max_sends_per_hour: int = Field(default=5, ge=1, le=20)

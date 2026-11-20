@@ -162,3 +162,56 @@ async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_with
         assert approved.json()["data"]["state"] == "approved"
         closed = (await b.get("/api/v1/review-assignments")).json()["data"]
         assert [(c["id"], c["state"]) for c in closed] == [(second["id"], "closed")]
+
+
+async def test_a_vote_needs_a_sign_in_or_a_fresh_code_from_the_last_five_minutes(
+    harness: Harness,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from management.authority.models import ApprovalVote
+    from management.identity.models import AuthSession, User
+    from tests.helpers.identity import emailed_code, wrong
+
+    async with harness.client() as pm, harness.client() as researcher:
+        manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        res = await login(harness, researcher, uid="res", email="res@example.com")
+        pid = (await create_project(pm, manager))["id"]
+        await add_member(pm, manager, pid, "res@example.com", "researcher")
+        async with harness.factory() as db:
+            request = await request_approval(
+                db,
+                project_id=UUID(pid),
+                kind="resource",
+                subject_type="budget_exception",
+                subject_id="x2",
+                subject_digest=DIGEST,
+                requested_by_user_id=UUID(res["user"]["id"]),
+                idempotency_key="x2",
+            )
+            sessions = await db.scalars(
+                select(AuthSession).join(User).where(User.email_normalized == "pm@example.com")
+            )
+            for row in sessions:  # the manager signed in ten minutes ago
+                row.created_at = datetime.now(UTC) - timedelta(minutes=10)
+            await db.commit()
+        headers = mutation_headers(manager["csrf_token"])
+        url = f"{PROJECTS}/{pid}/approvals/{request.id}/votes"
+        body = {"outcome": "approve", "subject_digest": DIGEST, "version": 1}
+
+        stale = await pm.post(url, json=body, headers=headers)
+        assert code(stale) == (403, "REAUTH_REQUIRED")
+        assert stale.json()["error"]["reason"] == "M01.REAUTH_REQUIRED"
+        async with harness.factory() as db:
+            assert (await db.scalars(select(ApprovalVote))).all() == []
+
+        assert (await pm.post("/api/v1/auth/reauth/start", headers=headers)).status_code == 200
+        sent = emailed_code(harness, "pm@example.com")
+        verify = "/api/v1/auth/reauth/verify"
+        bad = await pm.post(verify, json={"code": wrong(sent)}, headers=headers)
+        assert code(bad) == (400, "OTP_INVALID")
+        assert code(await pm.post(url, json=body, headers=headers)) == (403, "REAUTH_REQUIRED")
+        good = await pm.post(verify, json={"code": sent}, headers=headers)
+        assert good.status_code == 200, good.text
+        voted = await pm.post(url, json=body, headers=headers)
+        assert voted.status_code == 200 and voted.json()["data"]["state"] == "approved"

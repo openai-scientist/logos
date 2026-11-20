@@ -25,7 +25,12 @@ from management.authority.service import (
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    require_active_csrf,
+    require_active_principal,
+    require_recent_auth,
+)
 from management.db.session import get_db
 from management.projects.models import Project, ProjectMembership
 from management.research.models import ResearchRun
@@ -218,7 +223,7 @@ async def vote_on_approval(
     approval_id: UUID,
     body: VoteIn,
     request: Request,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ApprovalItem]:
     await require_project_access(db, principal, project_id)

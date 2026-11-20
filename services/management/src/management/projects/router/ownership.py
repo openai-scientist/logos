@@ -12,7 +12,7 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import Principal, require_active_csrf, require_recent_auth
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, get_file_store
@@ -122,7 +122,7 @@ async def transfer_project_ownership(
 async def delete_project(
     project_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:

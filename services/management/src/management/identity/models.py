@@ -101,6 +101,8 @@ class AuthSession(Base):
     idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The last time the person entered a re-authentication code in this session.
+    reauthenticated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class EmailOtp(Base):
@@ -112,7 +114,7 @@ class EmailOtp(Base):
     __tablename__ = "email_otps"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('sign_in')",
+            "purpose IN ('sign_in', 'reauth')",
             name="ck_email_otps_purpose",
         ),
         UniqueConstraint("user_id", "purpose", name="uq_email_otps_user_purpose"),

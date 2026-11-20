@@ -17,6 +17,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
     Principal,
+    ensure_recent_auth,
     require_active_csrf,
     require_active_principal,
 )
@@ -35,6 +36,7 @@ from management.research.quality import stage_quality
 from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
 from management.research.schemas.runs import RUN_ERRORS, CurrentStage, Quality
+from management.research.seal import seals_on_accept
 from management.research.service import current_stage_item, get_run
 from management.research.stage_runs import previous_published_artifact
 
@@ -218,6 +220,8 @@ async def answer_stage_gate(
             "Send gate_digest, the open_gate.digest you read, to answer the lock of a plan",
             reason="M05.GATE_DIGEST_REQUIRED",
         )
+    if gate.get("gate_id") == gate_id and "records" in (gate.get("data") or {}):
+        ensure_recent_auth(request, principal)
     payload = await normalize_comment(
         db, stage, body.model_dump(mode="json", exclude={"reason", "gate_digest"})
     )
@@ -274,6 +278,8 @@ async def accept(
     stage = await _stage(db, run, stage_run_id, lock=True)
     if stage.status != "COMPLETED":
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
+    if await seals_on_accept(db, run, stage):
+        ensure_recent_auth(request, principal)  # the accept locks the plan
     validate_selection(stage, body.selection)
     next_stage = await accept_stage(
         db,

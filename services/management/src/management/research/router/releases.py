@@ -20,7 +20,11 @@ from management.authority.models import ApprovalRequest
 from management.authority.service import digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    require_active_principal,
+    require_recent_auth,
+)
 from management.datasets.governance import versions_allowed
 from management.db.outbox import emit
 from management.db.session import get_db
@@ -141,7 +145,7 @@ async def _manifest(db: AsyncSession, project_id: UUID, manifest_id: UUID):
 async def create_manifest(
     project_id: UUID,
     body: ManifestIn,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[ManifestItem]:
@@ -244,7 +248,7 @@ async def create_grant(
     project_id: UUID,
     manifest_id: UUID,
     body: GrantIn,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -318,7 +322,7 @@ async def revoke_grant(
     project_id: UUID,
     manifest_id: UUID,
     grant_id: UUID,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantItem]:
     await require_project_access(db, principal, project_id, contribute=True)

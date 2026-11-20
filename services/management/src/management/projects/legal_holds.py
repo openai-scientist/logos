@@ -18,7 +18,7 @@ from management.authority.models import ApprovalRequest
 from management.authority.service import digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import Principal, require_recent_auth
 from management.db.session import get_db
 from management.projects.models import LegalHold
 
@@ -100,7 +100,7 @@ async def list_holds(
     "",
     response_model=ApiResponse[HoldItem],
     status_code=201,
-    dependencies=[Depends(require_active_csrf)],
+    dependencies=[Depends(require_recent_auth)],
 )
 async def place_hold(
     body: HoldIn,
@@ -133,7 +133,7 @@ async def place_hold(
 @router.post(
     "/{hold_id}/release",
     response_model=ApiResponse[HoldItem],
-    dependencies=[Depends(require_active_csrf)],
+    dependencies=[Depends(require_recent_auth)],
     summary="Ask to lift a hold: a Project Manager approves the governance_change request",
 )
 async def request_release(

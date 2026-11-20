@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Request, Response, UploadFile
 from sqlalchemy import delete, select, update
@@ -18,7 +18,9 @@ from management.core.sessions import (
     csrf_for_principal,
     email_local_part,
     get_principal,
+    last_authenticated_at,
     normalize_email,
+    require_active_csrf,
     require_csrf,
     require_origin,
 )
@@ -40,6 +42,7 @@ from management.identity.one_time_codes import (
     OtpPurpose,
     check_code,
     consume_sign_in_link,
+    issue_code,
     issue_sign_in,
     sign_in_link_owner,
 )
@@ -50,6 +53,8 @@ from management.identity.schemas.auth import (
     EmailRequest,
     MembershipSummary,
     ProfileUpdate,
+    ReauthCode,
+    ReauthResult,
     SessionResult,
     SignInLink,
     SignInLinkInfo,
@@ -537,6 +542,61 @@ async def logout(
     clear_session_cookie(response, request.app.state.settings)
     await db.flush()
     return ok(None, "Signed out")
+
+
+@router.post(
+    "/reauth/start",
+    response_model=ApiResponse[VerificationPending],
+    summary="Ask for a code to confirm it is you before a sensitive action",
+    description="Emails a code to the signed-in person. Send it to `reauth/verify`.",
+)
+async def start_reauth(
+    request: Request,
+    background: BackgroundTasks,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    sender: EmailSender = Depends(get_email_sender),
+) -> ApiResponse[VerificationPending]:
+    settings: Settings = request.app.state.settings
+    user = await lock_user(db, principal.user.id)
+    answer = ok(_pending(settings, user.email), "A code is on its way")
+    code = await issue_code(db, settings, user, OtpPurpose.REAUTH)
+    if code is not None:
+        await _send_code(db, background, sender, settings, user, OtpPurpose.REAUTH, code)
+    return answer
+
+
+@router.post(
+    "/reauth/verify",
+    response_model=ApiResponse[ReauthResult],
+    summary="Confirm it is you with the emailed code",
+    description="Sensitive actions then need no new code until `valid_until`.",
+    responses=CODE_ERRORS,
+)
+async def verify_reauth(
+    body: ReauthCode,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ReauthResult]:
+    settings: Settings = request.app.state.settings
+    user = await lock_user(db, principal.user.id)
+    if not await check_code(db, settings, user, OtpPurpose.REAUTH, body.code):
+        await _fail_after_commit(db, _invalid_code())
+    principal.session.reauthenticated_at = datetime.now(UTC)
+    record_audit(
+        db,
+        actor_user_id=user.id,
+        action="session.reauthenticated",
+        resource_type="session",
+        resource_id=principal.session.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await db.flush()
+    until = last_authenticated_at(principal.session) + timedelta(
+        seconds=settings.reauth_window_seconds
+    )
+    return ok(ReauthResult(valid_until=until), "Confirmed")
 
 
 @router.post(

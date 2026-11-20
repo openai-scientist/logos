@@ -19,25 +19,50 @@ def _until(expires_at: datetime, minutes: int) -> str:
 
 
 def sign_in_code(
-    email: str, code: str, link: str | None, expires_at: datetime, minutes: int
+    email: str,
+    code: str,
+    link: str | None,
+    expires_at: datetime,
+    minutes: int,
+    *,
+    confirming: bool = False,
 ) -> tuple[str, str, str]:
     """A short, centred message: a heading, a sign-in button, then the code to type.
 
     It does not use the shared layout: the reader wants one action, so the button and
-    the code are the whole message.
+    the code are the whole message. With `confirming`, the code confirms a sensitive action
+    of a session already signed in, and no link is offered.
     """
     until = _until(expires_at, minutes)
-    reason = (
-        f"You received this email because someone asked to sign in as {email}. "
-        "If that was not you, ignore this email: nobody can sign in without it."
-    )
+    if confirming:
+        link = None
+        heading, label, subject = (
+            "Confirm it is you",
+            "Confirmation code",
+            f"Your {PRODUCT} confirmation code",
+        )
+        reason = (
+            f"You received this email because someone signed in as {email} asked to confirm a "
+            "sensitive action. If that was not you, sign out of every session and tell your "
+            "Project Manager."
+        )
+    else:
+        heading, label, subject = (
+            f"Sign in to the {PRODUCT}",
+            "Sign-in code",
+            f"Your {PRODUCT} sign-in code",
+        )
+        reason = (
+            f"You received this email because someone asked to sign in as {email}. "
+            "If that was not you, ignore this email: nobody can sign in without it."
+        )
 
-    lines = [f"Sign in to the {PRODUCT}", "", f"Hello {email},", ""]
+    lines = [heading, "", f"Hello {email},", ""]
     if link:
         lines += ["Open this link to sign in:", f"Sign-in link: {link}", "", "Or enter this code:"]
     else:
         lines += ["Enter this code on the page that asked for it:"]
-    lines += [f"Sign-in code: {code}", "", f"Valid until: {until}", "", DO_NOT_SHARE_ANY]
+    lines += [f"{label}: {code}", "", f"Valid until: {until}", "", DO_NOT_SHARE_ANY]
     lines += ["", "--", reason, PRODUCT]
     text = "\n".join(lines) + "\n"
 
@@ -70,7 +95,7 @@ def sign_in_code(
         f'<tr><td align="center" style="font-size:14px;font-weight:600;letter-spacing:.02em;'
         f'color:#6b6b6b;padding-bottom:24px">{PRODUCT}</td></tr>'
         '<tr><td align="center" style="font-size:24px;font-weight:600;line-height:1.3;'
-        f'padding-bottom:28px">Sign in to the {PRODUCT}</td></tr>'
+        f'padding-bottom:28px">{escape(heading)}</td></tr>'
         f"{button}"
         '<tr><td align="center" style="padding-bottom:12px">'
         '<span style="display:inline-block;background:#f5f4ef;border-radius:8px;'
@@ -84,7 +109,7 @@ def sign_in_code(
         f'<p style="{muted};text-align:center;margin:20px 0 0">{PRODUCT}</p>'
         "</div>"
     )
-    return f"Your {PRODUCT} sign-in code", text, html
+    return subject, text, html
 
 
 def google_linked(email: str, linked_at: datetime) -> tuple[str, str, str]:

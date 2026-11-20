@@ -174,7 +174,14 @@ async def _send_code(
         if settings.app_url and link_token
         else None
     )
-    message = auth_emails.sign_in_code(user.email, code, link, expires_at, settings.otp_ttl_minutes)
+    message = auth_emails.sign_in_code(
+        user.email,
+        code,
+        link,
+        expires_at,
+        settings.otp_ttl_minutes,
+        confirming=purpose == OtpPurpose.REAUTH,
+    )
 
     await _commit_then_send(db, background, sender, user.email, message)
 

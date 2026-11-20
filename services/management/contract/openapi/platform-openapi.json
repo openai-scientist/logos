@@ -1775,6 +1775,33 @@
         "title": "ApiResponse[PurgeOut]",
         "type": "object"
       },
+      "ApiResponse_ReauthResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReauthResult"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ReauthResult]",
+        "type": "object"
+      },
       "ApiResponse_ResearchFinding_": {
         "properties": {
           "data": {
@@ -13407,6 +13434,36 @@
         "title": "ReasonIn",
         "type": "object"
       },
+      "ReauthCode": {
+        "properties": {
+          "code": {
+            "description": "The 6 digits from the email.",
+            "pattern": "^\\d{6}$",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "ReauthCode",
+        "type": "object"
+      },
+      "ReauthResult": {
+        "properties": {
+          "valid_until": {
+            "description": "Until when sensitive actions need no new code.",
+            "format": "date-time",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid_until"
+        ],
+        "title": "ReauthResult",
+        "type": "object"
+      },
       "ReauthorizeConnection": {
         "additionalProperties": false,
         "properties": {
@@ -21863,6 +21920,128 @@
           }
         },
         "summary": "Upload or replace your picture",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/reauth/start": {
+      "post": {
+        "description": "Emails a code to the signed-in person. Send it to `reauth/verify`.",
+        "operationId": "start_reauth_api_v1_auth_reauth_start_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VerificationPending_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask for a code to confirm it is you before a sensitive action",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/reauth/verify": {
+      "post": {
+        "description": "Sensitive actions then need no new code until `valid_until`.",
+        "operationId": "verify_reauth_api_v1_auth_reauth_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ReauthResult_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "`OTP_INVALID`: the code or link is wrong, expired, used, spent after too many checks or locked, or the account is suspended. One answer for all of them."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Origin is not allowed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request body exceeds the configured maximum size"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The per-instance code rate limit was exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Confirm it is you with the emailed code",
         "tags": [
           "authentication"
         ]

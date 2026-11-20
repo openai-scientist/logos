@@ -13,7 +13,11 @@ from management.audit.service import record_audit
 from management.authority.service import digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    require_active_principal,
+    require_recent_auth,
+)
 from management.datasets.governance import classification, grant_state, rank
 from management.datasets.models import Dataset, DatasetClassification, DataUseGrant
 from management.db.outbox import emit
@@ -116,7 +120,7 @@ async def set_classification(
     project_id: UUID,
     dataset_id: UUID,
     body: ClassificationIn,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ClassificationOut]:
     await lock_project_scope(db, project_id)
@@ -188,7 +192,7 @@ async def set_classification(
 async def request_grant(
     project_id: UUID,
     body: GrantIn,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantOut]:
     await lock_project_scope(db, project_id)
@@ -273,7 +277,7 @@ async def list_grants(
 async def revoke_grant(
     project_id: UUID,
     grant_id: UUID,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[GrantOut]:
     await lock_project_scope(db, project_id)

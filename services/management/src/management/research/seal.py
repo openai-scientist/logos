@@ -74,16 +74,25 @@ async def _split_digest(db, app_state, run, card_sha256: str) -> str | None:
     return await card_split_digest(app_state, card) if card is not None else None
 
 
+async def seals_on_accept(db, run, stage_run) -> bool:
+    """Whether accepting this stage locks the plan: the run has a dataset block and the stage
+    published an experiment index."""
+    return (
+        load(run).dataset is not None
+        and await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXPERIMENT_INDEX) is not None
+    )
+
+
 async def write_seal(
     db, app_state, run, stage_run, plan: RunArtifact, *, decided_by_user_id
 ) -> ResearchSeal | None:
     """Seal the plan a run just accepted, with the authority receipt of that accept bound to the
     seal's digest. None when the run has no dataset block or the stage published no experiment
     index (the stage is not an experiment design)."""
+    if not await seals_on_accept(db, run, stage_run):
+        return None
     case = load(run)
     index = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXPERIMENT_INDEX)
-    if case.dataset is None or index is None:
-        return None
     version = await db.get(DatasetVersion, UUID(case.dataset.dataset_version_id))
     seal = ResearchSeal(
         id=uuid4(),

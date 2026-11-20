@@ -144,6 +144,33 @@ async def require_active_csrf(
     return _validate_csrf(request, principal)
 
 
+def last_authenticated_at(session: AuthSession) -> datetime:
+    """When the person last proved who they are in this session: sign-in or re-authentication."""
+    times = [as_utc(session.created_at)]
+    if session.reauthenticated_at is not None:
+        times.append(as_utc(session.reauthenticated_at))
+    return max(times)
+
+
+def ensure_recent_auth(request: Request, principal: Principal) -> None:
+    """A sensitive action needs a sign-in or a re-authentication inside the window."""
+    window = timedelta(seconds=request.app.state.settings.reauth_window_seconds)
+    if datetime.now(UTC) - last_authenticated_at(principal.session) > window:
+        raise APIError(
+            403,
+            "REAUTH_REQUIRED",
+            "Confirm it is you: ask for a code with POST /auth/reauth/start, then send it.",
+            reason="M01.REAUTH_REQUIRED",
+        )
+
+
+async def require_recent_auth(
+    request: Request, principal: Principal = Depends(require_active_csrf)
+) -> Principal:
+    ensure_recent_auth(request, principal)
+    return principal
+
+
 def csrf_for_principal(principal: Principal, settings: Settings) -> str:
     return csrf_token(principal.raw_secret, settings.session_signing_secret.get_secret_value())
 

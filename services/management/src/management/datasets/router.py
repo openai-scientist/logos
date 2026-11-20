@@ -27,7 +27,12 @@ from management.core.responses import (
     request_id_context,
 )
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    require_active_csrf,
+    require_active_principal,
+    require_recent_auth,
+)
 from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
@@ -378,7 +383,7 @@ async def delete_dataset(
     project_id: UUID,
     dataset_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_active_csrf),
+    principal: Principal = Depends(require_recent_auth),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
