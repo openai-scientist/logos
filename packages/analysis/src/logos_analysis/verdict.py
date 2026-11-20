@@ -198,7 +198,9 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/5"
+RULE_ID = "assessment/6"
+#: The state of a second computation that agrees with the first.
+AGREED = "agree"
 #: The side of the exposure each stated order puts a column on: one fixed before it belongs in
 #: the adjustment set; one fixed at the same time or after it may carry its effect and does not.
 SIDE_OF_ORDER = {"before": "in", "concurrent": "out", "after": "out"}
@@ -286,8 +288,9 @@ def judge_claim(
 
     ``verdict`` is the word the locked table gives the main estimate. ``comparisons`` are the
     comparison designs that move columns whose order with the exposure a premise holds, each with
-    its ``verdict`` and the ``columns`` it moves; ``premises`` maps each such column to its state
-    (``CONFIRMED``, ``STANDING``, ``OPEN``; a column it does not name is open). What only the
+    its ``verdict``, the ``columns`` it moves and ``second_path`` (``agree`` when a second
+    computation agrees with it; a comparison that leads without one allows no claim);
+    ``premises`` maps each such column to its state (``CONFIRMED``, ``STANDING``, ``OPEN``; a column it does not name is open). What only the
     confirmation rows can say comes in as inputs: ``status`` is layer 1 of the program (its
     ``state``, ``code`` and ``reason``; when None, read from the verdict), ``unproven`` and
     ``differs`` the state of the second computation,
@@ -386,6 +389,16 @@ def judge_claim(
     led_words = ""
     if led is not None:
         lead, comparisons, against = led
+        if lead.get("second_path") != AGREED:
+            # The rule of two computations holds for the answer that leads, not only for the
+            # main program: a comparison computed once allows no claim.
+            found["led_by"] = lead.get("experiment_id")
+            return done(
+                "inconclusive",
+                ["not_computed"],
+                f"computed once: the locked answer {lead.get('experiment_id')} leads, since its "
+                "set follows the stated orders, and it has no second computation that agrees",
+            )
         main_verdict = verdict
         verdict, estimate = lead["verdict"], lead.get("estimate")
         premise = lead.get("premise") or premise

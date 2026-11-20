@@ -61,7 +61,7 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/5")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/6")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -84,6 +84,7 @@ def test_the_answer_whose_set_follows_a_stated_order_leads_over_the_planned_set(
         "verdict": "equivalent",
         "experiment_id": "H1-fork-soil",
         "covariates": ["soil"],
+        "second_path": "agree",
     }
     claim = {
         "comparisons": [comparison],
@@ -94,6 +95,15 @@ def test_the_answer_whose_set_follows_a_stated_order_leads_over_the_planned_set(
     }
     found = assess(COMPUTED, "supported", claim=claim)
     assert (found["value"], found["led_by"]) == ("unsupported", "H1-fork-soil")
+    # the answer that leads needs two computations as the main program does: computed once, it
+    # allows no claim
+    once = {**claim, "comparisons": [{**comparison, "second_path": "unproven"}]}
+    found = assess(COMPUTED, "supported", claim=once)
+    assert (found["value"], found["codes"], found["led_by"]) == (
+        "inconclusive",
+        ["not_computed"],
+        "H1-fork-soil",
+    )
     # positive control: a planned set that already holds soil keeps its own verdict
     held = assess(COMPUTED, "supported", claim={**claim, "main_covariates": ["soil"]})
     assert held["value"] == "supported" and "led_by" not in held

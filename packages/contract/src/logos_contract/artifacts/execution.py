@@ -114,7 +114,12 @@ class ClaimAssessment(ContractModel):
     codes: list[AssessmentCode | Flag] = []
     reason: str
     rule_id: Literal[
-        "assessment/1", "assessment/2", "assessment/3", "assessment/4", "assessment/5"
+        "assessment/1",
+        "assessment/2",
+        "assessment/3",
+        "assessment/4",
+        "assessment/5",
+        "assessment/6",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.
