@@ -1,5 +1,6 @@
 """What every source client shares: the normalized hit, the source protocol and file formats."""
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -136,8 +137,20 @@ def plain_query(query: str) -> str:
     return _SPACE.sub(" ", _QUERY_NOISE.sub(" ", query)).strip()
 
 
+#: The largest JSON document a source may send; a search answer is far smaller.
+MAX_JSON_BYTES = 16 * 1024 * 1024
+
+
 def get_json(client: httpx.Client, url: str, **kwargs: Any) -> Any:
-    """GET a JSON document; raise ``httpx.HTTPError`` on a transport or status error."""
-    response = client.get(url, timeout=TIMEOUT, follow_redirects=True, **kwargs)
-    response.raise_for_status()
-    return response.json()
+    """GET a JSON document; raise ``httpx.HTTPError`` on a transport or status error, or on a
+    document larger than ``MAX_JSON_BYTES``, which is not read to its end."""
+    with client.stream("GET", url, timeout=TIMEOUT, follow_redirects=True, **kwargs) as response:
+        response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_bytes():
+            body += chunk
+            if len(body) > MAX_JSON_BYTES:
+                raise httpx.DecodingError(
+                    "the JSON document is too large", request=response.request
+                )
+    return json.loads(body)
