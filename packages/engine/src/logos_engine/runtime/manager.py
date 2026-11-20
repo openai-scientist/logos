@@ -561,6 +561,10 @@ class RunManager:
         if handle.alive and handle.runner is not None:
             handle.runner.budget.close()
         handle.wake.set()
+        if store.record.phase == Phase.awaiting_researcher and not handle.alive:
+            # a restart left the gate with no runner to read the request: pause, so the
+            # resume below or the Platform's resume runs the stage to its end
+            set_phase(store, Phase.paused, PauseReason.interrupted)
         if store.record.phase == Phase.paused and handle.secrets is not None:
             return await self.resume(engine_run_id, None)
         return self.state(engine_run_id)

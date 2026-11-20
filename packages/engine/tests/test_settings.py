@@ -21,3 +21,11 @@ def test_registered_secrets_are_removed_from_text_and_log_records(caplog):
     with caplog.at_level(logging.WARNING):
         logging.getLogger("anything").warning("leak %s", "super-secret-value")
     assert "super-secret-value" not in caplog.text and "leak ***" in caplog.text
+    # a key in an exception message is scrubbed from the logged traceback too
+    with caplog.at_level(logging.ERROR):
+        try:
+            raise RuntimeError("bad key super-secret-value")
+        except RuntimeError:
+            logging.getLogger("anything").exception("failed")
+    assert "RuntimeError: bad key ***" in caplog.text
+    assert "super-secret-value" not in caplog.text

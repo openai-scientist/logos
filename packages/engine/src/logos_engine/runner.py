@@ -205,6 +205,7 @@ class Runner:
             if self.control.cancelled:
                 self._end(Phase.cancelled)
                 return
+            self._flush_usage()  # the tokens spent so far count against the budget on restart
             raise  # the process is stopping: leave the run as it is, recovery handles it
         except ServiceUnavailable as exc:
             await self._provider_pause(exc)
