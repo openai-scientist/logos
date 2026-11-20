@@ -25,6 +25,7 @@ import json
 import math
 import sys
 import warnings
+from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -1337,6 +1338,8 @@ class Recomputation:
         self.checks: list[dict[str, Any]] = []
         source = _primary_source(snapshot)
         stated_sha = source.get("sha256")
+        if not stated_sha:
+            raise Unproven("the snapshot states no digest of the file, which seeds the split")
         self.checks.append(_check("file_sha256", stated_sha, file_sha256(csv)))
         raw = read_table(csv)
         self.checks.append(_check("file_rows", source.get("rows"), len(raw)))
@@ -1387,9 +1390,23 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
     """The report of one recomputation. Raises ``Unproven`` only when no program can be tried."""
     recomputation = Recomputation(csv, snapshot, plan, lock)
     checks = recomputation.checks
-    records = {r.get("experiment_id"): r for r in bundle.get("confirmatory_results") or []}
+    published = bundle.get("confirmatory_results") or []
+    records = {r.get("experiment_id"): r for r in published}
+    times = Counter(r.get("experiment_id") for r in published)
     programs = [h["program"] for h in plan.get("hypotheses") or []]
-    entries = [recomputation.program(p, records.get(p["experiment_id"])) for p in programs]
+    # two results for one program cannot both be the one the lock sealed; neither is checked
+    entries = [
+        {
+            "experiment_id": p["experiment_id"],
+            "hypothesis_id": records[p["experiment_id"]].get("hypothesis_id"),
+            "family": p.get("family"),
+            "status": UNPROVEN,
+            "reason": f"the bundle publishes {times[p['experiment_id']]} results for this program",
+        }
+        if times[p["experiment_id"]] > 1
+        else recomputation.program(p, records.get(p["experiment_id"]))
+        for p in programs
+    ]
     planned = {p["experiment_id"] for p in programs}
     entries += [
         {

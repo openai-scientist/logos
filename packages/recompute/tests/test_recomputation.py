@@ -56,3 +56,27 @@ def test_an_input_the_snapshot_does_not_state_is_unproven_and_blocks_nothing(tmp
     assert statuses["file_rows"] == UNPROVEN and statuses["file_sha256"] == MATCH
     assert found.failed_checks() == []
     assert MISMATCH not in statuses.values()
+
+
+def test_a_snapshot_without_the_digest_that_seeds_the_split_is_unproven(tmp_path):
+    import pytest
+
+    from logos_recompute import Unproven
+
+    with pytest.raises(Unproven):
+        recompute(tmp_path, None, 3)
+
+
+def test_two_published_results_for_one_program_are_unproven(tmp_path):
+    from logos_recompute import run
+
+    path = tmp_path / "t.csv"
+    path.write_bytes(CSV)
+    source = {"id": "primary", "role": "primary", "sha256": hashlib.sha256(CSV).hexdigest()}
+    snapshot = {"sources": [source], "split": {"fractions": {"confirmation": 1.0}}}
+    plan = {"hypotheses": [{"program": {"experiment_id": "A1", "family": "pearson"}}]}
+    result = {"experiment_id": "A1", "hypothesis_id": "H1"}
+    bundle = {"confirmatory_results": [result, {**result}]}
+    found = run(path, snapshot, plan, {}, bundle)
+    assert [(e["experiment_id"], e["status"]) for e in found["programs"]] == [("A1", UNPROVEN)]
+    assert found["summary"][UNPROVEN] == 1 and not found["ok"]
