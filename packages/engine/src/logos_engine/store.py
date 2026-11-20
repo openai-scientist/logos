@@ -172,6 +172,7 @@ class RunStore:
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
         self._last_seq: int | None = None  # read from the event log on first use
+        self._log_mended = False  # a torn last line is cut before the first append
         self._read_mark = (0, 0)  # (highest source_seq read, byte offset after it)
 
     # -- creation -----------------------------------------------------------------------
@@ -341,6 +342,9 @@ class RunStore:
                 occurred_at=now(),
             )
             line = json.dumps(event.model_dump(mode="json", by_alias=True)) + "\n"
+            if not self._log_mended:
+                _cut_torn_line(self.path / "events.jsonl")
+                self._log_mended = True
             with open(self.path / "events.jsonl", "ab") as handle:
                 handle.write(line.encode())
                 handle.flush()
@@ -439,6 +443,25 @@ class RunStore:
 
 
 _SEQ_PREFIX = b'{"source_seq": '
+
+
+def _cut_torn_line(log: Path) -> None:
+    """Cut a last line a crash left without its end, so the next event starts a line of its own
+    instead of joining the torn bytes into one line that no reader can parse."""
+    try:
+        with open(log, "r+b") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size == 0:
+                return
+            handle.seek(size - 1)
+            if handle.read(1) == b"\n":
+                return
+            handle.seek(0)
+            handle.truncate(handle.read().rfind(b"\n") + 1)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileNotFoundError:
+        return
 
 
 def _line_seq(line: bytes) -> int | None:

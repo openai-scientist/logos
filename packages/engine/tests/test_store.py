@@ -69,5 +69,9 @@ def test_a_torn_last_event_line_is_ignored(tmp_path):
     store.append_event("run.cost", payload={})
     with open(store.path / "events.jsonl", "ab") as f:
         f.write(b'{"source_seq": 2, "ty')
-    assert [e.source_seq for e in RunStore(store.path, STEPS).events(0, 10)] == [1]
+    reopened = RunStore(store.path, STEPS)
+    assert [e.source_seq for e in reopened.events(0, 10)] == [1]
     assert json.loads((store.path / "run.json").read_text())["engine_run_id"] == "run-1"
+    # the next event after the crash starts its own line and is read, so no gap stays
+    assert reopened.append_event("run.cost", payload={}).source_seq == 2
+    assert [e.source_seq for e in RunStore(store.path, STEPS).events(0, 10)] == [1, 2]
