@@ -252,12 +252,22 @@ class RunManager:
             store = RunStore.create(
                 self.settings.runs_root, request, record, [s.key for s in self.spec.steps]
             )
-            handle = self._handle(store)
-            handle.secrets = self._secrets_of(request.models, request.integrations)
-            store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
-            # The copy runs off the event loop. The run is not listed yet, so no route can touch
-            # it half-copied; the lock keeps a second create of the same stage run waiting.
-            await self._reuse_prior(store)
+            try:
+                handle = self._handle(store)
+                handle.secrets = self._secrets_of(request.models, request.integrations)
+                store.append_event(
+                    "run.phase_changed", payload={"from": None}, phase=Phase.drafting
+                )
+                # The copy runs off the event loop. The run is not listed yet, so no route can
+                # touch it half-copied; the lock keeps a second create of the same stage run
+                # waiting.
+                await self._reuse_prior(store)
+            except BaseException:
+                # a directory left behind would come back at the next start as a second run of
+                # the same stage run, beside the one the Platform's retry makes
+                await self.outbox.forget(run_id)
+                await asyncio.to_thread(shutil.rmtree, store.path, True)
+                raise
             self.runs[run_id] = handle
             self.by_stage_run[request.stage_run_id] = run_id
             self._spawn(handle)
@@ -587,6 +597,7 @@ class RunManager:
         except OSError:
             self.runs[engine_run_id] = handle
             self.by_stage_run[store.record.stage_run_id] = engine_run_id
+            self.outbox.remember(store, handle.platform)
             logger.exception("cannot delete run %s", engine_run_id)
             raise ApiError(500, RUN_DELETE_FAILED, "the run directory is not removed") from None
         await handle.platform.aclose()

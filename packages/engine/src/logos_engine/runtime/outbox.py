@@ -37,6 +37,11 @@ class Outbox:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    def remember(self, store: RunStore, platform: PlatformClient) -> None:
+        """Deliver a run again after a delete that did not remove it."""
+        self._forgotten.discard(store.record.engine_run_id)
+        self._ensure(store, platform)
+
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
