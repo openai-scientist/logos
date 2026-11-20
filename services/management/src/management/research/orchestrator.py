@@ -1225,14 +1225,16 @@ async def accept_stage(
         raise missing.error()
     locks = await seals_on_accept(db, run, stage_run)
     if locks and actor != "user":
-        # S4: the lock of a plan is the researcher's own act, in every interaction mode.
+        # Locking the plan is the researcher's own act, in every interaction mode.
         raise APIError(
             403,
             "FORBIDDEN",
             "Locking the plan is the researcher's decision; it waits for them",
             reason="M05.LOCK_BY_PERSON",
         )
-    if locks and (policy := await lock_needs_review(db, run.project_id, run.id)):
+    if locks and (
+        policy := await lock_needs_review(db, run.project_id, run.id, stage_run.finished_at)
+    ):
         raise APIError(
             409,
             "INVALID_STATE",

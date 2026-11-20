@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.run_scope import is_assigned
+from management.access.run_scope import assigned_runs, is_assigned
 from management.access.service import lock_project_scope, require_project_access
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
@@ -33,7 +33,6 @@ from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, attachment_headers, get_file_store
 from management.notifications.service import notify_user
-from management.research.models import ReviewAssignment
 from management.research.package_build import ensure_labelled, package_now
 from management.research.release.models import ReleaseManifest, ShareGrant
 from management.research.service import get_run
@@ -238,13 +237,7 @@ async def list_manifests(
         .order_by(ReleaseManifest.created_at.desc())
     )
     if membership is not None and membership.role_code == ProjectRole.REVIEWER:
-        query = query.where(
-            ReleaseManifest.run_id.in_(
-                select(ReviewAssignment.run_id).where(
-                    ReviewAssignment.reviewer_user_id == principal.user.id
-                )
-            )
-        )
+        query = query.where(ReleaseManifest.run_id.in_(assigned_runs(principal.user.id)))
     rows = (await db.execute(query)).all()
     return ok([_manifest_item(m, r) for m, r in rows])
 

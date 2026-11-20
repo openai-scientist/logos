@@ -134,3 +134,9 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
         # 1000 lasting + the 2000 spent under the exception; its unused 3000 are gone.
         assert (data["cap"], data["charged"]) == (3000, 3000)
         assert sorted(a["state"] for a in data["allocations"]) == ["expired", "in_force"]
+
+        # A lasting raise approved after the end adds its whole amount: it does not shrink what
+        # the ended exception kept.
+        await res_client.post(f"{account}/allocations", json={"amount": 100}, headers=res_headers)
+        await approve_last()
+        assert (await pm_client.get(account)).json()["data"]["cap"] == 3100

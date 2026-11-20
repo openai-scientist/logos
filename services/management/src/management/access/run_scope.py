@@ -19,14 +19,22 @@ from management.db.session import get_db
 from management.identity.models import AuthSession
 from management.research.models import ReviewAssignment
 
+#: The assignment states that let a Reviewer read the run: under review, or reviewed. A
+#: withdrawn, replaced or declined reviewer reads it no more.
+READING_STATES = ("assigned", "closed")
+
+
+def assigned_runs(user_id):
+    """The runs a Reviewer may read, as a subquery."""
+    return select(ReviewAssignment.run_id).where(
+        ReviewAssignment.reviewer_user_id == user_id,
+        ReviewAssignment.state.in_(READING_STATES),
+    )
+
 
 async def is_assigned(db: AsyncSession, run_id: UUID, user_id: UUID) -> bool:
     return (
-        await db.scalar(
-            select(ReviewAssignment.id)
-            .where(ReviewAssignment.run_id == run_id, ReviewAssignment.reviewer_user_id == user_id)
-            .limit(1)
-        )
+        await db.scalar(assigned_runs(user_id).where(ReviewAssignment.run_id == run_id).limit(1))
         is not None
     )
 

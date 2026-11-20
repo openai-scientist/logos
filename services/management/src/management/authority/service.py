@@ -396,6 +396,30 @@ async def approved(db: AsyncSession, request_id: UUID) -> bool:
     )
 
 
+async def approved_many(db: AsyncSession, request_ids) -> set[UUID]:
+    """`approved` for many requests in one query: the ids whose approval a receipt proves."""
+    ids = {request_id for request_id in request_ids if request_id is not None}
+    if not ids:
+        return set()
+    rows = await db.execute(
+        select(ApprovalRequest, AuthorityReceipt)
+        .join(AuthorityReceipt, AuthorityReceipt.approval_request_id == ApprovalRequest.id)
+        .where(
+            ApprovalRequest.id.in_(ids),
+            ApprovalRequest.state == "approved",
+            AuthorityReceipt.outcome == "approved",
+        )
+    )
+    return {
+        request.id
+        for request, receipt in rows.all()
+        if receipt.receipt_sha256 == _receipt_sha(receipt)
+        and receipt.project_id == request.project_id
+        and (receipt.kind, receipt.subject_type, receipt.subject_id, receipt.subject_digest)
+        == (request.kind, request.subject_type, request.subject_id, request.subject_digest)
+    }
+
+
 async def verify_receipt(
     db: AsyncSession,
     *,
@@ -485,9 +509,12 @@ async def apply_policy(
     return policy
 
 
-async def lock_needs_review(db: AsyncSession, project_id: UUID, run_id: UUID) -> str | None:
+async def lock_needs_review(
+    db: AsyncSession, project_id: UUID, run_id: UUID, since: datetime | None
+) -> str | None:
     """The policy version that asks for an independent review before the plan of this run is
-    locked, while no approved review of the run proves it; None when the lock may go ahead."""
+    locked, while no approved review of the run opened since the plan was finished (`since`)
+    proves it; None when the lock may go ahead. A review of an earlier state does not count."""
     policy = await policy_in_force(db, project_id)
     if policy is None or not policy.rules.get("review_before_lock"):
         return None
@@ -498,6 +525,7 @@ async def lock_needs_review(db: AsyncSession, project_id: UUID, run_id: UUID) ->
             ApprovalRequest.subject_type == "research_run",
             ApprovalRequest.subject_id == str(run_id),
             ApprovalRequest.state == "approved",
+            *([ApprovalRequest.created_at >= since] if since else []),
         )
     )
     for request_id in reviews.all():

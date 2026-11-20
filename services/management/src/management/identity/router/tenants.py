@@ -105,7 +105,7 @@ async def change_tenant(
     principal: Principal = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TenantItem]:
-    tenant = await db.get(Tenant, tenant_id, with_for_update=True)
+    tenant = await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
     if tenant is None:
         raise APIError(404, "NOT_FOUND", "Tenant was not found")
     state = "suspended" if change == "suspend" else "active"
@@ -189,9 +189,9 @@ async def _tenant_for(
     if tenant_id == principal.user.tenant_id and await is_tenant_admin(
         db, principal.user.id, tenant_id
     ):
-        return await db.get(Tenant, tenant_id, with_for_update=True)
+        return await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
     if await is_platform_admin(db, principal.user.id):
-        tenant = await db.get(Tenant, tenant_id, with_for_update=True)
+        tenant = await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
         if tenant is None:
             raise APIError(404, "NOT_FOUND", "Tenant was not found")
         if naming_admin and await _admin_count(db, tenant_id) == 0:
@@ -268,15 +268,18 @@ async def add_member(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MemberItem]:
-    """A person of another tenant cannot be added. Someone of the default tenant joins only
-    while they belong to no project and hold no tenant role there: they move with nothing."""
+    """A Tenant Admin adds people of their tenant. The operator may also move someone of the
+    default tenant, only while they belong to no project and hold no tenant role there."""
     await _tenant_for(db, principal, tenant_id, naming_admin=body.role == "admin")
     user_id = await db.scalar(
         select(User.id).where(User.email_normalized == normalize_email(body.email))
     )
-    if user_id is None:
-        raise APIError(404, "NOT_FOUND", "No account has this email; create the user first")
-    user = await lock_user(db, user_id)
+    user = await lock_user(db, user_id) if user_id is not None else None
+    operator = await is_platform_admin(db, principal.user.id)
+    # A Tenant Admin sees only their tenant: an account elsewhere answers as one that does not
+    # exist. Only the operator moves a person out of the default tenant.
+    if user is None or (user.tenant_id != tenant_id and not operator):
+        raise APIError(404, "NOT_FOUND", "No account of this tenant has this email")
     if user.tenant_id != tenant_id:
         attached = await db.scalar(
             select(ProjectMembership.id)

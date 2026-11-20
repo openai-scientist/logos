@@ -32,7 +32,7 @@ from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
-from tests.helpers.identity import login, mutation_headers
+from tests.helpers.identity import ORIGIN, login, mutation_headers
 from tests.helpers.monitoring import login_admin
 from tests.helpers.projects import PROJECTS, create_project
 from tests.helpers.research import RUN_BUDGET, make_scheduled_stages_due
@@ -333,6 +333,8 @@ async def unreachable(ctx, key):
         async def act(tail, **body):
             return await admin_client.post(f"{command}/{tail}", json=body, headers=headers)
 
+        forged = await admin_client.post(f"{command}/retry", headers={"Origin": ORIGIN})
+        assert (forged.status_code, forged.json()["error"]["code"]) == (403, "CSRF_INVALID")
         bare = await act("conclude", evidence="", reason="lost")
         assert (bare.status_code, bare.json()["error"]["code"]) == (409, "INVALID_STATE")
         assert (await newest(ctx, key)).status == "PENDING"

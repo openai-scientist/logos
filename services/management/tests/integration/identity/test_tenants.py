@@ -73,7 +73,7 @@ async def test_a_tenant_admin_manages_only_their_tenant_and_the_operator_only_na
     ):
         admin = await login_admin(harness, admin_client)
         carol = await login(harness, carol_client, uid="carol", email="carol@example.com")
-        dave = await login(harness, dave_client, uid="dave", email="dave@example.com")
+        await login(harness, dave_client, uid="dave", email="dave@example.com")
         pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
         await create_project(pm_client, pm)
         admin_headers = mutation_headers(admin["csrf_token"])
@@ -91,21 +91,23 @@ async def test_a_tenant_admin_manages_only_their_tenant_and_the_operator_only_na
             members, json={"email": "dave@example.com", "role": "admin"}, headers=admin_headers
         )
         assert code(again) == (403, "ROLE_REQUIRED")  # Acme has its Tenant Admin now
-        added = await carol_client.post(
+        # A Tenant Admin cannot pull an account of another tenant in, and cannot tell it exists.
+        pulled = await carol_client.post(
             members, json={"email": "dave@example.com"}, headers=carol_headers
         )
-        assert added.status_code == 201, added.text
-        busy = await carol_client.post(
-            members, json={"email": "pm@example.com"}, headers=carol_headers
+        assert code(pulled) == (404, "NOT_FOUND")
+        created = await carol_client.post(
+            "/api/v1/users", json={"email": "erin@example.com"}, headers=carol_headers
         )
-        assert code(busy) == (409, "CONFLICT")  # in a project of the default tenant
+        assert created.status_code == 201, created.text
+        erin_id = created.json()["data"]["id"]
 
         listed = (await carol_client.get("/api/v1/users")).json()["data"]
-        assert sorted(u["email"] for u in listed) == ["carol@example.com", "dave@example.com"]
+        assert sorted(u["email"] for u in listed) == ["carol@example.com", "erin@example.com"]
         roles = (await carol_client.get(members)).json()["data"]
         assert [(m["email"], m["role"]) for m in roles] == [
             ("carol@example.com", "admin"),
-            ("dave@example.com", "member"),
+            ("erin@example.com", "member"),
         ]
         rename = {"display_name": "Renamed"}
         outside = await carol_client.patch(
@@ -113,7 +115,7 @@ async def test_a_tenant_admin_manages_only_their_tenant_and_the_operator_only_na
         )
         assert code(outside) == (404, "NOT_FOUND")
         inside = await carol_client.patch(
-            f"/api/v1/users/{dave['user']['id']}", json=rename, headers=carol_headers
+            f"/api/v1/users/{erin_id}", json=rename, headers=carol_headers
         )
         assert inside.status_code == 200, inside.text
         last = await carol_client.put(

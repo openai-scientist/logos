@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import READING_STATES
 from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
 from management.notifications.notification_stream import notifications_changed
@@ -129,6 +130,7 @@ async def notify_project_members(
         assigned = select(ReviewAssignment.id).where(
             ReviewAssignment.run_id == run_id,
             ReviewAssignment.reviewer_user_id == ProjectMembership.user_id,
+            ReviewAssignment.state.in_(READING_STATES),
         )
         query = query.where(
             or_(ProjectMembership.role_code != ProjectRole.REVIEWER, assigned.exists())

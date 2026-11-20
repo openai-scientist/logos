@@ -11,10 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.access.service import lock_project_scope, require_project_access
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
-from management.authority.service import digest_of, request_approval
+from management.authority.service import approved_many, digest_of, request_approval
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    as_utc,
+    require_active_csrf,
+    require_active_principal,
+)
 from management.db.outbox import emit
 from management.db.session import get_db
 from management.research import credits
@@ -61,19 +66,15 @@ class AccountOut(BaseModel):
     allocations: list[AllocationItem]
 
 
-async def _allocation_state(db: AsyncSession, row: BudgetAllocation) -> str:
+def _allocation_state(row: BudgetAllocation, states: dict, proven: set) -> str:
     if row.approval_request_id is None:
         return "in_force"
-    request = await db.get(ApprovalRequest, row.approval_request_id)
-    state = request.state if request else "rejected"
-    if state == "approved":
-        ended = row.expires_at is not None and _aware(row.expires_at) <= datetime.now(UTC)
+    if row.approval_request_id in proven:
+        ended = row.expires_at is not None and as_utc(row.expires_at) <= datetime.now(UTC)
         return "expired" if ended else "in_force"
-    return "requested" if state == "in_review" else state
-
-
-def _aware(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    state = states.get(row.approval_request_id, "rejected")
+    # An approved request without a receipt that proves it is not in force.
+    return "requested" if state in ("in_review", "approved") else state
 
 
 async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
@@ -84,11 +85,24 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
     charged = await credits.charged(db, project_id)
     held = credits.credits_for(await open_hold_tokens(db, project_id), rate)
     spent = charged + held
-    rows = await db.scalars(
-        select(BudgetAllocation)
-        .where(BudgetAllocation.project_id == project_id)
-        .order_by(BudgetAllocation.created_at.desc())
+    rows = list(
+        await db.scalars(
+            select(BudgetAllocation)
+            .where(BudgetAllocation.project_id == project_id)
+            .order_by(BudgetAllocation.created_at.desc())
+        )
     )
+    request_ids = [r.approval_request_id for r in rows if r.approval_request_id]
+    states = dict(
+        (
+            await db.execute(
+                select(ApprovalRequest.id, ApprovalRequest.state).where(
+                    ApprovalRequest.id.in_(request_ids)
+                )
+            )
+        ).all()
+    )
+    proven = await approved_many(db, request_ids)
     return AccountOut(
         state=account.state,
         cap=cap,
@@ -102,7 +116,7 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
             AllocationItem(
                 id=str(r.id),
                 amount=r.amount,
-                state=await _allocation_state(db, r),
+                state=_allocation_state(r, states, proven),
                 expires_at=r.expires_at,
                 reason=r.reason,
                 approval_request_id=str(r.approval_request_id) if r.approval_request_id else None,
@@ -146,7 +160,7 @@ async def allocate(
     if body.amount == 0:
         raise APIError(422, "VALIDATION_FAILED", "Give a non-zero amount")
     if body.expires_at is not None and (
-        body.amount < 0 or _aware(body.expires_at) <= datetime.now(UTC)
+        body.amount < 0 or as_utc(body.expires_at) <= datetime.now(UTC)
     ):
         raise APIError(
             422, "VALIDATION_FAILED", "A budget exception is a raise that ends in the future"
@@ -169,7 +183,7 @@ async def allocate(
         # The receipt covers this amount and, for an exception, this end: nothing wider.
         scope = {"project_id": str(project_id), "amount": body.amount}
         if body.expires_at is not None:
-            scope["expires_at"] = _aware(body.expires_at).isoformat()
+            scope["expires_at"] = as_utc(body.expires_at).isoformat()
         approval = await request_approval(
             db,
             project_id=project_id,
@@ -188,7 +202,7 @@ async def allocate(
             project_id=project_id,
             amount=body.amount,
             reason=body.reason,
-            expires_at=body.expires_at,
+            expires_at=as_utc(body.expires_at) if body.expires_at else None,
             approval_request_id=approval_id,
             created_by_user_id=principal.user.id,
         )

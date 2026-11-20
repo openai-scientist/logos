@@ -64,11 +64,19 @@ from management.infra.file_store import FileStore, get_file_store
 router = APIRouter(prefix="/users", tags=["users"])
 
 
-async def _tenant_user(db: AsyncSession, admin: Principal, user_id: UUID) -> User:
-    """A user of the Tenant Admin's own tenant, locked; another tenant's user is not found."""
-    target = await lock_user(db, user_id)
-    if target.tenant_id != admin.user.tenant_id:
+async def _tenant_user(
+    db: AsyncSession, admin: Principal, user_id: UUID, *, lock: bool = True
+) -> User:
+    """A user of the Tenant Admin's own tenant, locked unless `lock` is false (a caller that
+    must take project scopes first); another tenant's user is not found. A Platform Admin is
+    managed only by a Platform Admin: a lower role never acts on a higher one."""
+    target = await lock_user(db, user_id) if lock else await db.get(User, user_id)
+    if target is None or target.tenant_id != admin.user.tenant_id:
         raise APIError(404, "NOT_FOUND", "User was not found")
+    if await db.get(UserPlatformRole, target.id) and not await db.get(
+        UserPlatformRole, admin.user.id
+    ):
+        raise APIError(403, "ROLE_REQUIRED", "Only a Platform Admin manages a Platform Admin")
     return target
 
 
@@ -370,7 +378,8 @@ async def update_user_status(
 ) -> ApiResponse[UserAdminItem]:
     target_id = require_user_id(user_id)
     await _lock_platform_admin_set(db)
-    await _tenant_user(db, admin, target_id)
+    # Unlocked here: project scopes are taken before the user row, as everywhere else.
+    await _tenant_user(db, admin, target_id, lock=False)
     if body.status == UserStatus.SUSPENDED:
         await lock_user_project_scopes(db, target_id)
     target = await lock_user(db, target_id)

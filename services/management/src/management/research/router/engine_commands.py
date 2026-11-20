@@ -17,7 +17,7 @@ from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, ensure_recent_auth
+from management.core.sessions import Principal, ensure_recent_auth, require_active_csrf
 from management.db.session import get_db
 from management.research.models import EngineCommand, StageRun
 from management.research.orchestrator import conclude_unconfirmed_create
@@ -105,7 +105,11 @@ async def _waiting_create(db, command_id: str) -> tuple[EngineCommand, StageRun]
     return command, stage
 
 
-@router.post("/{command_id}/retry", response_model=ApiResponse[CommandItem])
+@router.post(
+    "/{command_id}/retry",
+    response_model=ApiResponse[CommandItem],
+    dependencies=[Depends(require_active_csrf)],
+)
 async def retry_command(
     command_id: str,
     principal: Principal = Depends(require_platform_admin),
@@ -127,7 +131,11 @@ async def retry_command(
     return ok(_item(command, stage))
 
 
-@router.post("/{command_id}/conclude", response_model=ApiResponse[CommandItem])
+@router.post(
+    "/{command_id}/conclude",
+    response_model=ApiResponse[CommandItem],
+    dependencies=[Depends(require_active_csrf)],
+)
 async def conclude_command(
     command_id: str,
     body: Conclusion,

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import assigned_runs
 from management.access.service import (
     ensure_writable_project,
     lock_project_scope,
@@ -45,7 +46,6 @@ from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
     ResearchRun,
-    ReviewAssignment,
     RunEvent,
     RunGate,
     StageRun,
@@ -143,13 +143,7 @@ async def list_runs(
     _, membership = await require_project_access(db, principal, project_id)
     filters = [ResearchRun.project_id == project_id]
     if membership.role_code == ProjectRole.REVIEWER:  # a Reviewer sees only assigned runs
-        filters.append(
-            ResearchRun.id.in_(
-                select(ReviewAssignment.run_id).where(
-                    ReviewAssignment.reviewer_user_id == principal.user.id
-                )
-            )
-        )
+        filters.append(ResearchRun.id.in_(assigned_runs(principal.user.id)))
     if status is not None:
         filters.append(ResearchRun.status == status)
     total = int(await db.scalar(select(func.count()).select_from(ResearchRun).where(*filters)) or 0)

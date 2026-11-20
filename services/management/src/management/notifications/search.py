@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import assigned_runs
 from management.core.responses import ApiResponse, paginated
 from management.core.roles import ProjectRole
 from management.core.search import matches
@@ -24,7 +25,7 @@ from management.datasets.models import Dataset, DatasetClassification
 from management.db.session import get_db
 from management.identity.models import Tenant
 from management.projects.models import Project, ProjectMembership
-from management.research.models import ResearchRun, ReviewAssignment
+from management.research.models import ResearchRun
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -64,7 +65,7 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
     narrow = select(DatasetClassification.dataset_id).where(
         DatasetClassification.level.in_(NARROW_LEVELS)
     )
-    assigned = select(ReviewAssignment.run_id).where(ReviewAssignment.reviewer_user_id == user_id)
+    assigned = assigned_runs(user_id)
     return [
         (
             "project",
@@ -77,7 +78,7 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
             select(Dataset.id, Dataset.project_id, Dataset.name)
             .where(
                 Dataset.project_id.in_(readers),
-                Dataset.id.not_in(narrow),
+                ~narrow.where(DatasetClassification.dataset_id == Dataset.id).exists(),
                 matches(q, Dataset.name, Dataset.description),
             )
             .order_by(Dataset.name, Dataset.id),

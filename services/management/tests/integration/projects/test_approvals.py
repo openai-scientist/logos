@@ -150,6 +150,9 @@ async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_with
         # A Reviewer sees only the runs they were asked to review.
         run_url = f"{PROJECTS}/{pid}/runs/{run['id']}"
         assert code(await b.get(run_url)) == (404, "NOT_FOUND")
+        # A withdrawn reviewer reads the run no more, alone or in the list.
+        assert code(await a.get(run_url)) == (404, "NOT_FOUND")
+        assert (await a.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
         assert (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
         assert (await pm.get(run_url)).status_code == 200  # positive control
         from uuid import UUID
