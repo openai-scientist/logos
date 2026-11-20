@@ -9,7 +9,7 @@ from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import NOTIFICATIONS, kinds, team, unread
 from tests.helpers.projects import PROJECTS
-from tests.helpers.research import report, seed_artifact, start_run
+from tests.helpers.research import assign_review, report, seed_artifact, start_run
 
 
 @pytest.mark.asyncio
@@ -29,6 +29,9 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
         run = (await start_run(researcher_client, researcher, project["id"], version["id"])).json()[
             "data"
         ]
+        await assign_review(
+            manager_client, manager, project["id"], run["id"], reviewer["user"]["id"]
+        )
         comments = f"{PROJECTS}/{project['id']}/runs/{run['id']}/comments"
         artifact = await seed_artifact(harness, run["id"], kind="results")
 
@@ -165,6 +168,9 @@ async def test_notifications_reach_the_right_people(harness: Harness) -> None:
         assert await kinds(researcher_client) == ["run_awaiting_review"]
         assert await kinds(reviewer_client) == []
 
+        await assign_review(
+            manager_client, manager, project["id"], run["id"], reviewer["user"]["id"]
+        )
         comments = f"{PROJECTS}/{project['id']}/runs/{run['id']}/comments"
         for client, session in ((reviewer_client, reviewer), (researcher_client, researcher)):
             posted = await client.post(

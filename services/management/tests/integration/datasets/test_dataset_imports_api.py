@@ -21,6 +21,7 @@ from tests.helpers.datasets import (
     TABLE,
     import_dataset,
     import_version,
+    save,
     stored_files,
 )
 from tests.helpers.harness import ORIGIN, Harness
@@ -280,6 +281,7 @@ async def test_importing_follows_project_roles_and_stays_inside_the_project(
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
+        await save(manager_client, manager, project["id"], "access", reviewers_see_data=True)
         base = f"{PROJECTS}/{project['id']}/datasets"
 
         created = await import_dataset(researcher_client, researcher, project["id"], connection_id)

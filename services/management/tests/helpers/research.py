@@ -247,3 +247,13 @@ async def publish(db, run, stage, schema="hypothesis.hypotheses/v2"):
         lifecycle("run.published", phase="published", payload={"artifact_id": str(artifact.id)}),
     )
     return artifact
+
+
+async def assign_review(client: AsyncClient, session: dict, project_id: str, run_id: str, user_id):
+    """The Project Manager asks this Reviewer to review the run, so the Reviewer can open it."""
+    response = await client.post(
+        f"{PROJECTS}/{project_id}/runs/{run_id}/review-assignments",
+        json={"reviewer_user_id": user_id},
+        headers=mutation_headers(session["csrf_token"]),
+    )
+    assert response.status_code == 201, response.text

@@ -59,6 +59,10 @@ async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness
             f"{item}/versions/{newer.json()['data']['id']}/download",
         ]
 
+        # Off by default: a Reviewer reads no raw data until the Project Manager allows it.
+        for url in reads:
+            assert code(await reviewer.get(url)) == (403, "DATASET_ACCESS_DENIED"), url
+        await save(pm, manager, pid, "access", reviewers_see_data=True)
         assert [(await reviewer.get(url)).status_code for url in reads] == [200] * len(reads)
         await save(pm, manager, pid, "access", reviewers_see_data=False)
         for url in reads:

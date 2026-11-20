@@ -65,7 +65,7 @@ class AccessSettings(_Section):
     ] = []
     join_link: bool = False
     join_approval: bool = True
-    reviewers_see_data: bool = True
+    reviewers_see_data: bool = False
 
 
 class RunsSettings(_Section):

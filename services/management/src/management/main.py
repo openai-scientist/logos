@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
+from management.access.run_scope import reviewer_run_scope
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.secrets import refuse_secrets
@@ -113,7 +114,7 @@ logger = logging.getLogger("management.http")
 # Every failure uses the same envelope; replace FastAPI's default 422 schema with it.
 v1_router = APIRouter(
     responses={422: {"model": ErrorResponse, "description": "Request validation failed"}},
-    dependencies=[Depends(refuse_secrets)],
+    dependencies=[Depends(refuse_secrets), Depends(reviewer_run_scope)],
 )
 v1_router.include_router(health_router)
 v1_router.include_router(privacy_router)

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from management.identity.models import User
 from management.research.models import ResearchRun
-from tests.helpers.datasets import CSV, upload_dataset
+from tests.helpers.datasets import CSV, save, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -130,6 +130,7 @@ async def test_dataset_access_follows_project_roles(harness: Harness) -> None:
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
+        await save(manager_client, manager, project["id"], "access", reviewers_see_data=True)
         base = f"{PROJECTS}/{project['id']}/datasets"
 
         uploaded = await upload_dataset(researcher_client, researcher, project["id"])

@@ -147,7 +147,16 @@ async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_with
         assert conflict.json()["data"]["state"] == "withdrawn"
         assert code(await assign(rev_a)) == (403, "FORBIDDEN")
 
+        # A Reviewer sees only the runs they were asked to review.
+        run_url = f"{PROJECTS}/{pid}/runs/{run['id']}"
+        assert code(await b.get(run_url)) == (404, "NOT_FOUND")
+        assert (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
+        assert (await pm.get(run_url)).status_code == 200  # positive control
         second = (await assign(rev_b)).json()["data"]
+        assert (await b.get(run_url)).status_code == 200
+        assert [r["id"] for r in (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"]] == [
+            run["id"]
+        ]
         approved = await vote(b, rev_b, second["approval_request_id"], second["subject_digest"])
         assert approved.status_code == 200, approved.text
         assert approved.json()["data"]["state"] == "approved"

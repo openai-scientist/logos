@@ -21,6 +21,7 @@ from management.configuration.store import head, snapshot_of
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
+from management.core.roles import ProjectRole
 from management.core.sessions import (
     Principal,
     get_principal,
@@ -44,6 +45,7 @@ from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
     ResearchRun,
+    ReviewAssignment,
     RunEvent,
     RunGate,
     StageRun,
@@ -138,8 +140,16 @@ async def list_runs(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunItem]]:
-    await require_project_access(db, principal, project_id)
+    _, membership = await require_project_access(db, principal, project_id)
     filters = [ResearchRun.project_id == project_id]
+    if membership.role_code == ProjectRole.REVIEWER:  # a Reviewer sees only assigned runs
+        filters.append(
+            ResearchRun.id.in_(
+                select(ReviewAssignment.run_id).where(
+                    ReviewAssignment.reviewer_user_id == principal.user.id
+                )
+            )
+        )
     if status is not None:
         filters.append(ResearchRun.status == status)
     total = int(await db.scalar(select(func.count()).select_from(ResearchRun).where(*filters)) or 0)

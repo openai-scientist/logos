@@ -8,6 +8,7 @@ from tests.fakes.engines import engine_overrides, install_fake_engines, seed_mod
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.research import assign_review
 
 
 @pytest.fixture
@@ -98,6 +99,7 @@ async def test_viewer_cannot_accept(api):
     async with harness.client() as viewer_client:
         viewer = await login(harness, viewer_client, uid="viewer", email="viewer@example.com")
         await add_member(client, session, project["id"], "viewer@example.com", "reviewer")
+        await assign_review(client, session, project["id"], run["id"], viewer["user"]["id"])
         assert (await viewer_client.get(stage_url(project, run))).status_code == 200
         assert (await approve(viewer_client, viewer, project, run, stage)).status_code == 403
         accept = await viewer_client.post(
