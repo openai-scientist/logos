@@ -11,5 +11,5 @@ from logos_analysis.registry.contract import version_of
 
 
 def test_the_version_of_the_regression_families_records_the_changed_method():
-    assert version_of(AnalysisFamily.linear_regression) == 3
-    assert version_of(AnalysisFamily.logistic_regression) == 5
+    assert version_of(AnalysisFamily.linear_regression) == 4
+    assert version_of(AnalysisFamily.logistic_regression) == 6

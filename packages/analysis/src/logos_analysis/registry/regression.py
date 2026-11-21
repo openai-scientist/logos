@@ -229,11 +229,13 @@ def _vif(design: _Design) -> list[DiagnosticResult]:
                 worst = float(np.max(np.diag(np.linalg.inv(gram))))
             except np.linalg.LinAlgError:
                 worst = _VIF_CAP
-            # A factor below one is not a result, it is lost precision: by its definition the
-            # smallest possible inflation is one, reached when a predictor shares nothing with
-            # the others.
-            if not math.isfinite(worst) or worst < 1.0:
+            if not math.isfinite(worst):
                 worst = _VIF_CAP
+            # By its definition the smallest inflation is one, reached when a predictor shares
+            # nothing with the others, as in a balanced factorial design. Rounding puts such an
+            # inverse a hair below one; the rank check above already caught a matrix too near
+            # singular to invert, so what is left below one is one.
+            worst = max(worst, 1.0)
     worst = min(worst, _VIF_CAP)
     return [DiagnosticResult(check="vif_above_10", value=worst, bad=worst > _VIF_LIMIT)]
 
