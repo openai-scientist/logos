@@ -1,10 +1,14 @@
-"""The connector core: one interface every data source implements.
+"""What every reader of outside data shares, so that two readers cannot answer differently.
 
-A source answers three verbs. ``check`` says whether it can be reached and read. ``describe``
-returns a ``DescribeCard``: what the source holds, in named fields only, with no cell value.
-``fetch`` stores the data and writes a ``SnapshotManifest`` beside it, so what was stored can be
-traced to where it came from and compared with what the source published.
+- ``errors``: the stable refusal reasons and the fixed text a researcher may see for each.
+- ``types``: a column, a table and a stream of rows, as every connection kind hands them back.
+- ``checksum``: the digests of a download taken while it streams, held to what the source
+  published.
+- ``licence``: the four classes of terms, and the one rule for what may reach shared storage.
+- ``files``: a file's format from its name and the digests a repository publishes for it.
 
-Searching is deliberately not a verb here. Only a repository can be searched, and a search
-returns candidates to rank rather than a source to read.
+The Platform's connections, its public import and the discovery package read through these, and
+the dataset engine classifies a licence with the same function the Platform's import gate uses.
+Searching a repository stays in ``logos_discovery``; reading a connection stays in the Platform,
+which owns its credentials.
 """

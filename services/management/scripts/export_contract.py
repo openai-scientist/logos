@@ -116,13 +116,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "domains": ["information retrieval"],
         "charter": charter,
     }
-    describe_column = {
-        "name": "age_years",
-        "type": "integer",
-        "nullable": True,
-        "n_missing": 12,
-        "n_distinct": 64,
-    }
     case_dataset = {
         "dataset_version_id": "d1",
         "snapshot_sha256": "1" * 64,
@@ -372,86 +365,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "approved_by": "auto",
             "entries": [envelope_entry],
         },
-        "SourceKind": {
-            "key": "zenodo",
-            "family": "repository",
-            "runs_on": "platform",
-            "needs_credential": False,
-            "checksum": "md5",
-        },
-        "DescribeColumn": {
-            "name": "age_years",
-            "type": "integer",
-            "nullable": True,
-            "n_missing": 12,
-            "n_distinct": 64,
-        },
-        "DescribeTable": {
-            "name": "responses",
-            "schema_name": "public",
-            "columns": [describe_column],
-            "n_rows": 2400,
-            "size_bytes": 184_320,
-        },
-        "DescribeFile": {
-            "filename": "survey.csv",
-            "format": "csv",
-            "url": "https://zenodo.org/records/1234567/files/survey.csv",
-            "size_bytes": 184_320,
-            "published_sha256": "a" * 64,
-            "published_md5": "b" * 32,
-        },
-        "DescribeCard": {
-            "source_kind": "zenodo",
-            "record_id": "1234567",
-            "title": "Workplace survey 2024",
-            "description": "One row per respondent, collected in 2024.",
-            "licence": "CC-BY-4.0",
-            "licence_class": "attribution",
-            "tables": [{"name": "responses", "columns": [describe_column]}],
-            "files": [
-                {
-                    "filename": "survey.csv",
-                    "format": "csv",
-                    "published_sha256": "a" * 64,
-                }
-            ],
-            "n_rows": 2400,
-            "size_bytes": 184_320,
-            "as_of": now,
-        },
-        "ManifestResource": {
-            "name": "survey",
-            "path": "survey.csv",
-            "format": "csv",
-            "bytes": 184_320,
-            "hash": "sha256:" + "a" * 64,
-        },
-        "ManifestLicence": {"name": "CC-BY-4.0", "title": "Creative Commons Attribution 4.0"},
-        "ManifestSource": {
-            "title": "Workplace survey 2024",
-            "path": "https://zenodo.org/records/1234567",
-        },
-        "SnapshotManifest": {
-            "name": "workplace-survey-2024",
-            "resources": [
-                {
-                    "name": "survey",
-                    "path": "survey.csv",
-                    "format": "csv",
-                    "bytes": 184_320,
-                    "hash": "sha256:" + "a" * 64,
-                }
-            ],
-            "licenses": [{"name": "CC-BY-4.0"}],
-            "sources": [{"title": "Workplace survey 2024"}],
-            "source_kind": "zenodo",
-            "record_id": "1234567",
-            "licence_class": "attribution",
-            "checksum_state": "verified",
-            "published_sha256": "a" * 64,
-            "as_of": now,
-        },
         "DatasetImport": {
             "source": "zenodo",
             "record_id": "1234567",
@@ -462,7 +375,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "license": "CC-BY-4.0",
             "citation": "Author (2024). Workplace survey 2024. Zenodo.",
             "source_url": "https://zenodo.org/records/1234567",
-            "published_sha256": "a" * 64,
             "licence_confirmed": False,
         },
         "ExtraSource": {

@@ -1,7 +1,0 @@
-{
-  "checksum": "md5",
-  "family": "repository",
-  "key": "zenodo",
-  "needs_credential": false,
-  "runs_on": "platform"
-}

@@ -1,12 +1,10 @@
 [project]
 name = "logos-connectors"
 version = "0.1.0"
-description = "The connector core: one check, describe and fetch interface for every data source"
+description = "What reading outside data shares: refusal reasons, row shapes, digests, licence classes"
 requires-python = ">=3.12"
 dependencies = [
-    "httpx>=0.27",
     "logos-contract",
-    "pydantic>=2.6",
 ]
 
 [build-system]
@@ -18,9 +16,7 @@ packages = ["src/logos_connectors"]
 
 [dependency-groups]
 dev = [
-    "frictionless>=5.17",
     "pytest>=8",
-    "pytest-asyncio>=0.24",
     "ruff>=0.5",
 ]
 
