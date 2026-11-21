@@ -126,13 +126,15 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
 
 _PROSE = """\
 You rewrite a question that a research system puts to a university student who reads {name}. \
-Write it in natural, plain {name}, as a patient supervisor would say it to the student.
+Write it in natural, plain {name}, as a patient supervisor would say it to the student. Call the \
+student "{address}" everywhere, and nothing else.
 - Say the same thing: the same decision, the same facts, the same consequences of each option. \
 Leave nothing out that changes what picking an option means.
 - Speak from the student's side. Replace the name of a tool, a field, a status value, a file or an \
-internal id with what it means for their study ("fit_with_limits" becomes "it fits, with \
-limits", in {name}). Keep the names of the data's columns as written, and keep citations, licence \
-names and dataset titles as written.
+internal id (a candidate "C1", a hypothesis "H2") with what it means for their study \
+("fit_with_limits" becomes "it fits, with limits", in {name}). Put every other word in {name}, \
+a note in brackets too; keep as written only the names of the data's columns, citations, licence \
+names and dataset titles.
 - Explain a statistical term in a few words the first time it appears.
 - Write "why" as one or two sentences on why the decision is the student's.
 - Give a topic label of a few words.
@@ -153,8 +155,8 @@ class Rewriting:
     def __init__(self, catalog: Catalog) -> None:
         self.catalog = catalog
         self.rules = _rules(catalog)
-        self.system = f"{describe(_PROSE.format(name=NAMES[catalog.language]), self.rules)}"
-        self.system += f"\n\n{OUTSIDE}"
+        prose = _PROSE.format(name=NAMES[catalog.language], address=catalog.address)
+        self.system = f"{describe(prose, self.rules)}\n\n{OUTSIDE}"
 
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str

@@ -29,6 +29,7 @@ __all__ = ["CATALOGS", "Catalog", "bind_sentence"]
 @dataclass
 class Catalog:
     language: str
+    address: str  # how every question calls the student, so the fixed words and a rewrite agree
     why_label: str
     recommended_mark: str
     phrases: dict[str, str]  # a sentence or label code writes -> its words in ``language``
@@ -114,7 +115,7 @@ def _vietnamese() -> Catalog:
         "Plan": "Kế hoạch",
         "Lock": "Khóa",
     }
-    return Catalog("vi", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers)
+    return Catalog("vi", "bạn", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers)
 
 
 #: The catalog of each language other than English, which code writes.

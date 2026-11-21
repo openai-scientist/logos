@@ -16,13 +16,15 @@ DEFAULT_LANGUAGE: Language = "en"
 #: The name of each language as a prompt writes it.
 NAMES: dict[str, str] = {"en": "English", "vi": "Vietnamese"}
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+#: A digit right after a letter belongs to a name ("C1", "H2"), not to a number.
+_NUMBER = re.compile(r"\b\d+(?:[.,]\d+)*")
 _CODE = re.compile(r"`[^`\n]+`")
-_NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]))\w{3,}\b")
+_NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]|[^\W\d_]\d))\w{2,}\b")
 
 
 def numbers(*texts: str) -> Counter[str]:
-    """Every number of ``texts``, as written, with how often it appears."""
+    """Every number of ``texts``, as written, with how often it appears. A name such as ``C1``
+    holds no number: a question may say what it names instead."""
     return Counter(n.rstrip(".,") for text in texts for n in _NUMBER.findall(text))
 
 
