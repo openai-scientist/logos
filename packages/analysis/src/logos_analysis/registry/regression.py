@@ -215,12 +215,25 @@ def _vif(design: _Design) -> list[DiagnosticResult]:
         worst = _VIF_CAP
     else:
         scaled = centered[:, varying] / norms[varying]
-        try:
-            worst = float(np.max(np.diag(np.linalg.inv(scaled.T @ scaled))))
-        except np.linalg.LinAlgError:
+        gram = scaled.T @ scaled
+        # A predictor that is an exact combination of the others makes this matrix singular, and
+        # inverting a singular matrix does not fail: it returns large numbers of either sign
+        # instead. The smallest singular value says how close to singular the matrix is, so the
+        # rank is read from it first and the inverse is only taken when it means something.
+        singular = np.linalg.svd(gram, compute_uv=False)
+        tolerance = float(singular[0]) * gram.shape[0] * np.finfo(float).eps
+        if float(singular[-1]) <= tolerance:
             worst = _VIF_CAP
-        if not math.isfinite(worst):
-            worst = _VIF_CAP
+        else:
+            try:
+                worst = float(np.max(np.diag(np.linalg.inv(gram))))
+            except np.linalg.LinAlgError:
+                worst = _VIF_CAP
+            # A factor below one is not a result, it is lost precision: by its definition the
+            # smallest possible inflation is one, reached when a predictor shares nothing with
+            # the others.
+            if not math.isfinite(worst) or worst < 1.0:
+                worst = _VIF_CAP
     worst = min(worst, _VIF_CAP)
     return [DiagnosticResult(check="vif_above_10", value=worst, bad=worst > _VIF_LIMIT)]
 

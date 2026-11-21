@@ -92,6 +92,9 @@ async def test_a_job_sets_its_disclosure_from_the_version_and_only_its_runner_cl
 async def test_a_platform_job_is_claimed_by_the_cloud_worker_and_not_by_a_local_runner(local):
     version = await local.db.get(DatasetVersion, local.version_id)
     version.storage, version.runner_id, version.storage_key = "platform", None, "k/original.csv"
+    # A file the Platform holds is one nothing limits the disclosure of, so a version cannot be
+    # platform-stored and still claim the strict level the local fixture registered it with.
+    version.disclosure = "standard"
     await local.db.commit()
     async with local.harness.client() as client:
         assert (await submit(local, client)).status_code == 201

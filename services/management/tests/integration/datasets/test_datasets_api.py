@@ -236,3 +236,35 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
 
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         assert "dataset.deleted" in {item["action"] for item in audit.json()["data"]}
+
+
+@pytest.mark.asyncio
+async def test_a_researcher_deletes_only_their_own_dataset(harness: Harness) -> None:
+    async with harness.client() as client, harness.client() as other_client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        other = await login(harness, other_client, uid="other", email="other@example.com")
+        project = await create_project(client, session)
+        await add_member(client, session, project["id"], "other@example.com", "researcher")
+        base = f"{PROJECTS}/{project['id']}/datasets"
+
+        mine = (await upload_dataset(client, session, project["id"], name="Mine")).json()["data"]
+        theirs = (
+            await upload_dataset(other_client, other, project["id"], name="Theirs")
+        ).json()["data"]
+
+        denied = await other_client.delete(
+            f"{base}/{mine['id']}", headers=mutation_headers(other["csrf_token"])
+        )
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["error"]["code"] == "DATASET_OWNER_ONLY"
+
+        own = await other_client.delete(
+            f"{base}/{theirs['id']}", headers=mutation_headers(other["csrf_token"])
+        )
+        assert own.status_code == 200, own.text
+
+        again = (await upload_dataset(other_client, other, project["id"], name="Theirs")).json()
+        manager = await client.delete(
+            f"{base}/{again['data']['id']}", headers=mutation_headers(session["csrf_token"])
+        )
+        assert manager.status_code == 200, manager.text

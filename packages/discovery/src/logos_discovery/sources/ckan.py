@@ -15,6 +15,7 @@ from logos_discovery.sources.base import (
     host_of,
     named_with_format,
     plain_query,
+    published_digests,
 )
 
 __all__ = ["Ckan", "portals"]
@@ -67,6 +68,8 @@ class Ckan:
                 filename=named_with_format(url, fmt, resource.get("name") or package["name"]),
                 format=fmt,
                 size_bytes=_size(resource.get("size")),
+                published_sha256=_digests(resource)[0],
+                published_md5=_digests(resource)[1],
             )
             for resource, url, fmt in readable
             if host_of(url) in IMPORT_HOSTS["ckan"]
@@ -141,6 +144,10 @@ def portals() -> tuple[Ckan, ...]:
     return tuple(
         Ckan(host, *_PORTALS[host]) for host in sorted(IMPORT_HOSTS["ckan"]) if host in _PORTALS
     )
+
+
+def _digests(resource: dict) -> tuple[str | None, str | None]:
+    return published_digests(resource.get("hash"), resource.get("hash_algorithm") or "md5")
 
 
 def _size(value: object) -> int | None:

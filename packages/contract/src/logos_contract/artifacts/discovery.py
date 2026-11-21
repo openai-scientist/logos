@@ -71,6 +71,12 @@ class CandidateFile(ContractModel):
     size_bytes: int | None = Field(default=None, ge=0)
     member: str | None = None  # for a zip: the data file the Platform will read from it
     member_size_bytes: int | None = Field(default=None, ge=0)  # its unpacked size
+    # What the repository says the file is, so a download can be checked against it. Named for
+    # whose value it is: the version's own ``sha256`` is of the bytes as stored and its
+    # ``content_sha256`` is of the data, and neither is this. None when the repository publishes
+    # no digest, which is a state to record rather than a failure.
+    published_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    published_md5: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class Candidate(ContractModel):

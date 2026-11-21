@@ -1,0 +1,45 @@
+{
+  "$id": "urn:research-contract:ManifestResource",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One stored file of a snapshot, in the Data Package resource shape.",
+  "properties": {
+    "bytes": {
+      "minimum": 0,
+      "title": "Bytes",
+      "type": "integer"
+    },
+    "format": {
+      "maxLength": 32,
+      "minLength": 1,
+      "title": "Format",
+      "type": "string"
+    },
+    "hash": {
+      "pattern": "^(sha256|md5):[0-9a-f]{32,64}$",
+      "title": "Hash",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "path": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "path",
+    "format",
+    "bytes",
+    "hash"
+  ],
+  "title": "ManifestResource",
+  "type": "object"
+}

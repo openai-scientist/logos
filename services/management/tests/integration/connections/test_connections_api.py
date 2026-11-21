@@ -34,8 +34,9 @@ async def test_create_read_rename_test_and_delete(harness: Harness) -> None:
         assert response.status_code == 201, response.text
         created = response.json()["data"]
         assert created["name"] == "Warehouse"
-        assert created["kind"] == "postgres"
+        assert created["kind"] == "database"
         assert created["config"] == {
+            "engine": "postgres",
             "host": "db.example.com",
             "port": 5432,
             "database": "analytics",
@@ -114,9 +115,10 @@ async def test_create_read_rename_test_and_delete(harness: Harness) -> None:
     ]
     failed = next(event for event in events if event.action == "connection.test_failed")
     assert failed.details == {
-        "kind": "postgres",
+        "kind": "database",
         "host": "db.example.com",
         "port": 5432,
+        "engine": "postgres",
         "reason": "auth_failed",
     }
     assert SECRET not in json.dumps([event.details for event in every_event])
@@ -142,7 +144,13 @@ async def test_a_failed_first_test_saves_nothing_but_is_audited(harness: Harness
 
     failures = await audit_events(harness, "connection.test_failed")
     assert [event.details for event in failures] == [
-        {"kind": "postgres", "host": "db.example.com", "port": 5432, "reason": "auth_failed"}
+        {
+            "kind": "database",
+            "host": "db.example.com",
+            "port": 5432,
+            "engine": "postgres",
+            "reason": "auth_failed",
+        }
     ]
     assert str(failures[0].project_id) == project["id"]
     assert await audit_events(harness, "connection.created") == []

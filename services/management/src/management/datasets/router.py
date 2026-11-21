@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.access.service import (
     ensure_writable_project,
     lock_project_scope,
+    manages,
     require_project_access,
 )
 from management.audit.service import record_audit
@@ -374,8 +375,10 @@ async def update_dataset(
     response_model=ApiResponse[None],
     summary="Delete a dataset and all its versions",
     description=(
-        "Only a dataset no research run has used: a run must always be traceable to its input, "
-        "so `DATASET_IN_USE` (409) names how many runs use it instead."
+        "Only the member who uploaded the dataset, or a Project Manager: anyone else gets "
+        "`DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must "
+        "always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use "
+        "it instead."
     ),
     responses=DATASET_ERRORS,
 )
@@ -388,10 +391,19 @@ async def delete_dataset(
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    project, membership = await require_project_access(
+        db, principal, project_id, contribute=True, lock=True
+    )
     ensure_writable_project(project)
     await ensure_no_legal_hold(db, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
+    # Deleting data somebody else brought in is not a Researcher's call to make.
+    if dataset.created_by_user_id != principal.user.id and not manages(membership):
+        raise APIError(
+            403,
+            "DATASET_OWNER_ONLY",
+            "Only the member who uploaded this dataset or a Project Manager can delete it.",
+        )
     versions = (
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
     ).all()

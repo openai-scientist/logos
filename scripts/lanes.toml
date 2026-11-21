@@ -103,6 +103,9 @@ shards = 2
 [projects.logos-discovery]
 dir = "packages/discovery"
 
+[projects.logos-connectors]
+dir = "packages/connectors"
+
 [projects.logos-analysis]
 dir = "packages/analysis"
 

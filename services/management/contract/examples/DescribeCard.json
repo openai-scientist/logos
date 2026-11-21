@@ -1,0 +1,40 @@
+{
+  "as_of": "2026-10-14T00:00:00Z",
+  "description": "One row per respondent, collected in 2024.",
+  "files": [
+    {
+      "filename": "survey.csv",
+      "format": "csv",
+      "member": null,
+      "member_size_bytes": null,
+      "published_md5": null,
+      "published_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": null,
+      "url": null
+    }
+  ],
+  "licence": "CC-BY-4.0",
+  "licence_class": "attribution",
+  "n_rows": 2400,
+  "record_id": "1234567",
+  "size_bytes": 184320,
+  "source_kind": "zenodo",
+  "tables": [
+    {
+      "columns": [
+        {
+          "n_distinct": 64,
+          "n_missing": 12,
+          "name": "age_years",
+          "nullable": true,
+          "type": "integer"
+        }
+      ],
+      "n_rows": null,
+      "name": "responses",
+      "schema_name": null,
+      "size_bytes": null
+    }
+  ],
+  "title": "Workplace survey 2024"
+}
