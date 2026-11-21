@@ -618,6 +618,16 @@ def replayed_verdicts(
 _PROSE_KEYS = frozenset({"next_step_note"})
 
 
+def _decision(key: str, value: Any) -> Any:
+    """A verdict value as the stage decides it: a next step as the step an action follows
+    (``collect_more_data`` is a replication), so a bundle and the judge name one step."""
+    if key == "next_step" and value:
+        from logos_analysis.finding import live_step
+
+        return live_step(value) or value
+    return value
+
+
 def check_verdicts(objects: Mapping[str, Any]) -> Check:
     title = "Each verdict equals the judge recomputed on the saved plan and results"
     plan, e_plan = _load(objects, AnalysisPlan)
@@ -649,7 +659,7 @@ def check_verdicts(objects: Mapping[str, Any]) -> Check:
         differences.extend(
             f"{verdict['experiment_id']}.{key}: bundle {saved.get(key)!r}, judge {value!r}"
             for key, value in verdict.items()
-            if key not in _PROSE_KEYS and saved.get(key) != value
+            if key not in _PROSE_KEYS and _decision(key, saved.get(key)) != _decision(key, value)
         )
     detail = {"recomputed": len(recomputed), "bundle_verdicts": len(bundle.verdicts)}
     if not recomputed:
