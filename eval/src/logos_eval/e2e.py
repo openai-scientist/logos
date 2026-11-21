@@ -751,9 +751,8 @@ def drive(
                     return
                 accepted.add(sid)
                 print(f"accepted {key}")
-        if any(
-            s["stage_key"] == LAST_STAGE and s["stage_run_id"] in accepted for s in record.stages
-        ):
+        last = "execution" if config.pipeline == RESEARCH_PIPELINE else LAST_STAGE
+        if any(s["stage_key"] == last and s["stage_run_id"] in accepted for s in record.stages):
             await_close(platform, record, config, out, sleep=sleep, clock=clock)
             record.stages = platform.stages(project_id, run_id)
             record.events.extend(platform.events(project_id, run_id, seq))
