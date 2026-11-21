@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from logos_contract.language import DEFAULT_LANGUAGE, Language
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.networks import validate_email
 from pydantic_core import PydanticCustomError
@@ -37,7 +38,8 @@ class _Section(BaseModel):
 class GeneralSettings(_Section):
     visibility: Literal["members", "organization"] = "members"
     timezone: str = Field(default="Asia/Ho_Chi_Minh", max_length=64)
-    language: Literal["en", "vi"] = "en"
+    #: The language the researcher reads; every engine of a run speaks it (``logos_contract``).
+    language: Language = DEFAULT_LANGUAGE
 
     @field_validator("timezone")
     @classmethod

@@ -13,7 +13,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from logos_contract import (
     REVIEW_FINDINGS,
@@ -340,6 +340,37 @@ OTHER_OPTION = AskOption(
     label="None of these: type the answer",
     description="Write your own answer in your own words.",
 )
+WHY_LABEL = "Why you are asked"
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A question as the gate shows it: the prompt (the question and why it is asked), every
+    option with ``other`` last, and the topic label. The option ids are those of code."""
+
+    prompt: str
+    options: list[AskOption]
+    header: str
+
+
+class Presenter(Protocol):
+    """How a question reads at the gate in the researcher's language. What the run stores keeps
+    the words of code: only the words shown change, never an option id."""
+
+    async def present(
+        self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
+    ) -> Shown: ...
+
+
+class AsWritten:
+    """The question as code wrote it, in English."""
+
+    async def present(
+        self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
+    ) -> Shown:
+        return Shown(f"{question}\n\n{WHY_LABEL}: {why}", [*options, OTHER_OPTION], header)
+
+
 # (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
 # Bound by the runner, together with a call that closes the gate once the answer is stored.
 Asker = Callable[[str, list[AskOption], str, str, dict[str, Any] | None], Awaitable[GateAnswer]]
@@ -389,6 +420,7 @@ class RunContext:
         self._deliverer: Deliverer | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
+        self._presenter: Presenter = AsWritten()
         self._ask_close: Callable[[], None] | None = None
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
@@ -426,6 +458,10 @@ class RunContext:
         """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
         self._asker = asker
         self._ask_close = close
+
+    def bind_presenter(self, presenter: Presenter) -> None:
+        """Runner only: how a question reads at the gate in the run's language."""
+        self._presenter = presenter
 
     def bind_answer_log(self, log: AnswerLog | None) -> None:
         """Harness steps: a call that records each newly settled answer in the step's decision log.
@@ -1003,22 +1039,8 @@ class RunContext:
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
         default = OTHER_OPTION.id if sealed else recommended
-        shown, other = options, OTHER_OPTION
-        if self.language == "vi":
-            # the words at the gate are Vietnamese; the answer is bound to the option ids
-            from .vietnamese import FRAME, WHY_LABEL, localize
-
-            question, worded, why, header = await localize(self, question, options, why, header)
-            shown = [AskOption.model_validate(o) for o in worded]
-            other = AskOption(
-                id=OTHER_OPTION.id,
-                label=FRAME[OTHER_OPTION.label],
-                description=FRAME[OTHER_OPTION.description],
-            )
-            prompt = f"{question}\n\n{WHY_LABEL['vi']}: {why}"
-        else:
-            prompt = f"{question}\n\nWhy you are asked: {why}"
-        given = await self._asker(prompt, [*shown, other], default, header, data)
+        shown = await self._presenter.present(self, question, options, why, header)
+        given = await self._asker(shown.prompt, shown.options, default, shown.header, data)
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(

@@ -52,6 +52,7 @@ from .context import (
     UsageMeter,
 )
 from .harness.timing import emit_span
+from .i18n import presenter_for
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
@@ -186,6 +187,7 @@ class Runner:
             history=history,
             max_loops=dict(spec.max_loops),
         )
+        self.ctx.bind_presenter(presenter_for(request.language))
 
     # -- entry --------------------------------------------------------------------------
 

@@ -16,16 +16,16 @@ import hashlib
 import json
 import logging
 import re
-from collections import Counter
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
+from logos_contract.language import DEFAULT_LANGUAGE, NAMES, facts
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.research.admission import run_settings
+from management.research.admission import run_language
 from management.research.cost_ledger import Part, record_translation_usage
 from management.research.model_gateway import provider_client, response_usage
 from management.research.model_profiles import role_config
@@ -34,14 +34,9 @@ from management.research.stage_runs import recompute_run_tokens
 
 logger = logging.getLogger(__name__)
 
-LANGUAGES = {"vi": "Vietnamese"}
 #: The most characters sent in one call; a longer document goes in several.
 CALL_CHARS = 6000
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-_CODE = re.compile(r"`[^`\n]+`")
-#: A name as code or a table writes it: an underscore or an inner capital ("RemoteWork").
-_NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]))\w{3,}\b")
 _BLANK = re.compile(r"(\n[ \t]*\n+)")
 
 SYSTEM = """\
@@ -53,17 +48,9 @@ The paragraphs are a JSON list. Answer with only a JSON object {{"paragraphs": [
 the translations in the same order, one for each paragraph."""
 
 
-def held(text: str) -> Counter[str]:
-    """What a translation must keep: numbers, names in backticks and column-like names."""
-    found = Counter(n.rstrip(".,") for n in _NUMBER.findall(text))
-    found.update(_CODE.findall(text))
-    found.update(_NAME.findall(_CODE.sub(" ", text)))
-    return found
-
-
 def faithful(source: str, translation: str) -> bool:
-    """Whether ``translation`` keeps what ``source`` holds, no more and no less."""
-    return bool(translation.strip()) and held(source) == held(translation)
+    """Whether ``translation`` keeps what ``source`` holds, no more and no less (S1)."""
+    return bool(translation.strip()) and facts(source) == facts(translation)
 
 
 def _digest(text: str) -> str:
@@ -95,17 +82,11 @@ def blocks(text: str) -> list[tuple[str, bool]]:
     return parts
 
 
-async def run_language(db: AsyncSession, run: ResearchRun) -> str:
-    """The language the run's project is read in, as the run was admitted with it."""
-    _, sections = await run_settings(db, run.id, run.project_id)
-    return (sections.get("general") or {}).get("language", "en")
-
-
 async def translate(db: AsyncSession, app_state, run: ResearchRun, text: str) -> str:
     """``text`` in the run's language, paragraph by paragraph; as written in English when the
     project is read in English, the run has no tokens left or no model can be reached."""
     language = await run_language(db, run)
-    if language not in LANGUAGES:
+    if language == DEFAULT_LANGUAGE or language not in NAMES:
         return text
     parts = blocks(text)
     wanted = {_digest(p) for p, sent in parts if sent}
@@ -155,7 +136,7 @@ async def _translate_batch(db, app_state, run, language, batch) -> dict[str, str
     body = {
         "model": config.model,
         "messages": [
-            {"role": "system", "content": SYSTEM.format(language=LANGUAGES[language])},
+            {"role": "system", "content": SYSTEM.format(language=NAMES[language])},
             {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
         ],
     }

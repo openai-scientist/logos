@@ -11,10 +11,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+from logos_contract.language import DEFAULT_LANGUAGE
 from logos_engine import Finish, RunContext
 from logos_engine.context import AskOption
 from logos_engine.harness.calls import CallSpec, call
 from logos_engine.harness.tool_rules import ToolRule, violations
+from logos_engine.i18n import bind_sentence
 from pydantic import BaseModel
 
 from logos_dataset import framing
@@ -35,6 +37,13 @@ CONFIRMS_TERMS = (
 )
 #: Sentences a rewrite keeps word for word: what approving means is in their exact words.
 VERBATIM = (CONFIRMS_TERMS,)
+# the same statement, word for word, when the researcher reads Vietnamese
+bind_sentence(
+    "vi",
+    CONFIRMS_TERMS,
+    "Khi chọn Đồng ý, bạn xác nhận rằng mình đã đọc các điều khoản này và chúng cho phép Platform "
+    "giữ một bản sao của tệp.",
+)
 
 
 class PlainAnswer(BaseModel):
@@ -240,7 +249,7 @@ async def reword(
     setting is off, no model answers or the rewrite changes what is said."""
     if not getattr(ctx.settings, "plain_questions", False):
         return question, options
-    if getattr(ctx, "language", "en") != "en":  # the gate puts it in the researcher's language
+    if ctx.language != DEFAULT_LANGUAGE:  # the gate puts it in the researcher's language
         return question, options
     template = load("plain")
 

@@ -8,6 +8,7 @@ reads its limits from its snapshot, so a later settings change does not change a
 from typing import Any
 from uuid import UUID
 
+from logos_contract.language import DEFAULT_LANGUAGE
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,6 +89,12 @@ async def run_settings(db: AsyncSession, run_id: UUID, project_id: UUID):
         {k: v for k, v in snapshot.values["platform"].items() if k in PlatformSettings.model_fields}
     )
     return platform, snapshot.values["project"]
+
+
+async def run_language(db: AsyncSession, run) -> str:
+    """The language the researcher reads, as the run was admitted with it."""
+    _, sections = await run_settings(db, run.id, run.project_id)
+    return (sections.get("general") or {}).get("language", DEFAULT_LANGUAGE)
 
 
 async def engine_overrides_of_run(db: AsyncSession, run_id: UUID, engine_key: str):

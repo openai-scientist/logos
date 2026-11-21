@@ -1,0 +1,196 @@
+"""A question rewritten in the researcher's language, from the student's side, in one call.
+
+Code shows the rewrite only when it keeps the option ids and their order, every number of the
+question (S1), the recommended mark and each sentence the researcher is bound to (S4). Otherwise
+the gate shows the catalog's frame and the stage's words as written. A rerun shows the words shown
+the first time: the call replays by the digest of the question.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from logos_contract.language import NAMES, difference, numbers
+from pydantic import BaseModel
+
+from logos_engine.agent import Finish
+from logos_engine.context import OTHER_OPTION as OTHER
+from logos_engine.context import AskOption, Shown
+from logos_engine.framing import RULE as OUTSIDE
+from logos_engine.harness.calls import CallSpec, call
+from logos_engine.harness.questions import HEADER_MAX
+from logos_engine.harness.stage_review import RECOMMENDED_MARK
+from logos_engine.harness.tool_rules import ToolRule, describe
+
+from .catalog import Catalog
+
+__all__ = ["Rewriting"]
+
+
+class _Option(BaseModel):
+    id: str
+    label: str
+    description: str = ""
+
+
+class _Said(BaseModel):
+    header: str
+    question: str
+    why: str
+    options: list[_Option]
+
+
+class _Pair:
+    """A rewrite beside the question it rewrites, for the rules to read."""
+
+    def __init__(self, source: dict[str, Any], said: _Said, catalog: Catalog) -> None:
+        self.source, self.said, self.catalog = source, said, catalog
+
+    def texts(self) -> tuple[list[str], list[str]]:
+        s, r = self.source, self.said
+        options = [f"{o['label']} {o['description']}" for o in s["options"]]
+        before = [s["question"], s["why"], *options]
+        after = [r.question, r.why, *(f"{o.label} {o.description}" for o in r.options)]
+        return before, after
+
+    def options(self) -> list[tuple[dict[str, Any], _Option]]:
+        return list(zip(self.source["options"], self.said.options, strict=False))
+
+
+def _ids(p: _Pair) -> str | None:
+    if [o.id for o in p.said.options] == [o["id"] for o in p.source["options"]]:
+        return None
+    return "the options must keep their ids, in the order given"
+
+
+def _numbers(p: _Pair) -> str | None:
+    before, after = p.texts()
+    lost, added = difference(numbers(*before), numbers(*after))
+    if not lost and not added:
+        return None
+    return f"the numbers must be the ones of the original (missing {lost}, not in it {added})"
+
+
+def _filled(p: _Pair) -> str | None:
+    if not p.said.question.strip():
+        return "the question has no words"
+    if any(not said.label.strip() for _, said in p.options()):
+        return "an option has no label"
+    if any(o["description"].strip() and not s.description.strip() for o, s in p.options()):
+        return "an option lost the words that say what picking it does"
+    return None
+
+
+def _header(p: _Pair) -> str | None:
+    if 1 <= len(p.said.header.strip()) <= HEADER_MAX:
+        return None
+    return f"the topic label must have 1 to {HEADER_MAX} characters"
+
+
+def _binding(p: _Pair) -> str | None:
+    before, after = p.texts()
+    said = "\n".join(after)
+    for source, shown in p.catalog.binding.items():
+        if any(source in text for text in before) and shown not in said:
+            return f"this sentence must stand word for word: {shown}"
+    return None
+
+
+def _marked(p: _Pair) -> str | None:
+    mark = p.catalog.recommended_mark
+    for source, said in p.options():
+        if source["label"].endswith(RECOMMENDED_MARK) != said.label.endswith(mark):
+            return f'only the option marked recommended ends with "{mark}"'
+    return None
+
+
+def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
+    mark = catalog.recommended_mark
+    return (
+        ToolRule("Keep the ids of the options and their order exactly as given.", _ids,
+                 "copy the ids in the order given"),
+        ToolRule("Keep every number exactly as written, with the same decimal point; add none and "
+                 "drop none.", _numbers, "write the same numbers as the original"),
+        ToolRule("Every option keeps a label, and a description when it had one.", _filled,
+                 "give each option its label and description"),
+        ToolRule(f"The topic label has 1 to {HEADER_MAX} characters.", _header,
+                 "shorten the topic label"),
+        ToolRule('Keep word for word each sentence given in "binding".', _binding,
+                 "copy the binding sentence exactly"),
+        ToolRule(f'The label of the recommended option, and only that one, ends with "{mark}".',
+                 _marked, "mark only the recommended option"),
+    )  # fmt: skip
+
+
+_PROSE = """\
+You rewrite a question that a research system puts to a university student who reads {name}. \
+Write it in natural, plain {name}, as a patient supervisor would say it to the student.
+- Say the same thing: the same decision, the same facts, the same consequences of each option. \
+Leave nothing out that changes what picking an option means.
+- Speak from the student's side. Replace the name of a tool, a field, a status value, a file or an \
+internal id with what it means for their study ("fit_with_limits" becomes "it fits, with \
+limits", in {name}). Keep the names of the data's columns as written, and keep citations, licence \
+names and dataset titles as written.
+- Explain a statistical term in a few words the first time it appears.
+- Write "why" as one or two sentences on why the decision is the student's.
+- Give a topic label of a few words.
+A sentence the student is bound to by approving, when the question has one, is in "binding" with \
+its {name}."""
+
+CALL = CallSpec(
+    "localized_question",
+    (),  # the rules read the rewrite beside its source, so ``check`` applies them
+    "the question goes out with the harness's frame translated, the rest as code wrote it",
+    timeout_s=60,
+)
+
+
+class Rewriting:
+    """A ``Presenter`` that rewrites every question in the catalog's language."""
+
+    def __init__(self, catalog: Catalog) -> None:
+        self.catalog = catalog
+        self.rules = _rules(catalog)
+        self.system = f"{describe(_PROSE.format(name=NAMES[catalog.language]), self.rules)}"
+        self.system += f"\n\n{OUTSIDE}"
+
+    async def present(
+        self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
+    ) -> Shown:
+        source: dict[str, Any] = {
+            "header": header,
+            "question": question,
+            "why": why,
+            "options": [o.model_dump() for o in options],
+        }
+        binding = {s: t for s, t in self.catalog.binding.items() if s in question}
+        if binding:
+            source["binding"] = binding
+        digest = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()[:16]
+
+        def check(said: _Said, trace: Any) -> list[str]:
+            pair = _Pair(source, said, self.catalog)
+            found = ((rule, rule.check(pair)) for rule in self.rules)
+            return [f"{problem} ({rule.fix})" for rule, problem in found if problem]
+
+        result = await call(
+            ctx,
+            CALL,
+            system=self.system,
+            role="stage",
+            task=source,
+            finish=Finish(_Said, check),
+            repairs=2,
+            key=f"ask-{self.catalog.language}:{digest}",
+        )
+        said = None if result is None else result.output
+        if said is None:
+            return self.catalog.shown(question, options, why, header)
+        other = self.catalog.option(OTHER)
+        return Shown(
+            f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
+            [*(AskOption.model_validate(o.model_dump()) for o in said.options), other],
+            said.header.strip(),
+        )

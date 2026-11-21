@@ -1,0 +1,41 @@
+"""The languages a researcher can read LOGOS in, and what a rewording must keep (S1).
+
+The Platform and every engine read these: a project's ``general.language``, the run request's
+``language``, the words at a gate and a translated document. A rewording into another language
+says the same thing only when it holds the same numbers, as many times each, with the same
+decimal point; a document must also keep every name in backticks and every name written as code
+writes one (an underscore or an inner capital, ``RemoteWork``).
+"""
+
+import re
+from collections import Counter
+from typing import Literal
+
+Language = Literal["en", "vi"]
+DEFAULT_LANGUAGE: Language = "en"
+#: The name of each language as a prompt writes it.
+NAMES: dict[str, str] = {"en": "English", "vi": "Vietnamese"}
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_CODE = re.compile(r"`[^`\n]+`")
+_NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]))\w{3,}\b")
+
+
+def numbers(*texts: str) -> Counter[str]:
+    """Every number of ``texts``, as written, with how often it appears."""
+    return Counter(n.rstrip(".,") for text in texts for n in _NUMBER.findall(text))
+
+
+def facts(*texts: str) -> Counter[str]:
+    """What a translated document keeps: its numbers, its names in backticks and its names as
+    code writes them."""
+    found = numbers(*texts)
+    for text in texts:
+        found.update(_CODE.findall(text))
+        found.update(_NAME.findall(_CODE.sub(" ", text)))
+    return found
+
+
+def difference(before: Counter[str], after: Counter[str]) -> tuple[list[str], list[str]]:
+    """What a rewording lost and what it added; two empty lists when it kept everything."""
+    return sorted((before - after).elements()), sorted((after - before).elements())

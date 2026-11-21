@@ -896,7 +896,7 @@ class _Agent[T: BaseModel]:
         self.result_nonce = nonce_for(host, f"{name}.tool-result") if frame_results else None
         if frame_results and OUTSIDE_RULE not in system:
             system = f"{system}\n\n{OUTSIDE_RULE}"
-        # the researcher reads Vietnamese: the agent writes to them in it (``vietnamese``)
+        # the agent writes to the researcher in the language they read (``language``)
         if (rule := language_rule(getattr(host, "language", "en"))) and rule not in system:
             system = f"{system}\n\n{rule}"
         self.finish, self.limits, self.finish_name = finish, limits, finish_name

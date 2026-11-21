@@ -60,7 +60,12 @@ from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
 from management.research import credits, gateway
-from management.research.admission import admit, engine_overrides_of_run, run_settings
+from management.research.admission import (
+    admit,
+    engine_overrides_of_run,
+    run_language,
+    run_settings,
+)
 from management.research.case import (
     connection_provenance,
     explores_dataset,
@@ -686,8 +691,7 @@ async def start_stage(
         **stage.settings,
     }
     profile = _engine_profile(run, caps)
-    _, sections = await run_settings(db, run.id, run.project_id)
-    language = (sections.get("general") or {}).get("language", "en")
+    language = await run_language(db, run)
     snapshot = {
         "models": {
             role: {

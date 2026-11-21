@@ -13,6 +13,7 @@ from .base import (
     is_compatible,
     parse_schema_id,
 )
+from .language import DEFAULT_LANGUAGE, Language
 from .review import Finding, GateSelection, PipelineFeedback, ResearchProfile
 
 
@@ -198,7 +199,7 @@ class RunCreateRequest(ContractModel):
     permission_policy: PermissionPolicy | None = None
     #: The language the researcher reads and writes (the project's ``general.language``). What the
     #: code reads back (tool arguments, record fields, search terms) stays English in every case.
-    language: Literal["en", "vi"] = "en"
+    language: Language = DEFAULT_LANGUAGE
 
     @field_validator("contract_version")
     @classmethod
