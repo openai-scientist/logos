@@ -6629,6 +6629,11 @@
             "title": "Filename",
             "type": "string"
           },
+          "licence_confirmed": {
+            "default": false,
+            "title": "Licence Confirmed",
+            "type": "boolean"
+          },
           "license": {
             "anyOf": [
               {
@@ -6639,6 +6644,30 @@
               }
             ],
             "title": "License"
+          },
+          "published_md5": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Md5"
+          },
+          "published_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Sha256"
           },
           "record_id": {
             "title": "Record Id",
@@ -17296,6 +17325,17 @@
             "title": "Scramble Within",
             "type": "array"
           },
+          "split_mask_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Mask Sha256"
+          },
           "unsealed": {
             "default": false,
             "title": "Unsealed",
@@ -27645,7 +27685,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}": {
       "delete": {
-        "description": "Only a dataset no research run has used: a run must always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use it instead.",
+        "description": "Only the member who uploaded the dataset, or a Project Manager: anyone else gets `DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use it instead.",
         "operationId": "delete_dataset_api_v1_projects__project_id__datasets__dataset_id__delete",
         "parameters": [
           {
@@ -31670,7 +31710,7 @@
     },
     "/api/v1/projects/{project_id}/runs/{run_id}/artifacts/{artifact_id}/download": {
       "get": {
-        "description": "Always served as a download, never rendered in the browser.",
+        "description": "Always served as a download, never rendered in the browser. A Markdown file of a run whose project is read in Vietnamese comes in Vietnamese, paragraph by paragraph where every number is kept; `original=true` returns the stored bytes.",
         "operationId": "download_run_artifact_api_v1_projects__project_id__runs__run_id__artifacts__artifact_id__download_get",
         "parameters": [
           {
@@ -31701,6 +31741,18 @@
               "format": "uuid",
               "title": "Artifact Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "The stored bytes, never translated.",
+            "in": "query",
+            "name": "original",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "The stored bytes, never translated.",
+              "title": "Original",
+              "type": "boolean"
             }
           }
         ],
@@ -33559,7 +33611,7 @@
     },
     "/api/v1/projects/{project_id}/runs/{run_id}/research-package/report": {
       "get": {
-        "description": "Markdown by default; `format=html` returns one self-contained page with the figures inline.",
+        "description": "Markdown by default; `format=html` returns one self-contained page with the figures inline. The Markdown of a run whose project is read in Vietnamese comes in Vietnamese where every number is kept; `original=true` returns it as built.",
         "operationId": "get_report_api_v1_projects__project_id__runs__run_id__research_package_report_get",
         "parameters": [
           {
@@ -33594,6 +33646,18 @@
               ],
               "title": "Format",
               "type": "string"
+            }
+          },
+          {
+            "description": "The report as built, never translated.",
+            "in": "query",
+            "name": "original",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "The report as built, never translated.",
+              "title": "Original",
+              "type": "boolean"
             }
           }
         ],
