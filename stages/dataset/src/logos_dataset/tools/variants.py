@@ -12,6 +12,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel
 
 from logos_dataset import variants
+from logos_dataset.tools.common import enum_of
 from logos_dataset.workspace import complete_columns
 
 PROPOSE_VARIANT = ActionType(name="dataset.propose_variant", group=ActionGroup.content_judgment)
@@ -33,7 +34,12 @@ class ProposeVariantArgs(BaseModel):
 
 
 def _schema(ws: Workspace) -> dict[str, Any]:
-    """The columns of both arguments are enums built from the table."""
+    """The columns of both arguments are enums built from the table; before there is a table they
+    stay open, because a provider answers nothing to a tool with an empty choice."""
+    replace: dict[str, Any] = {"type": "string"}
+    with_: dict[str, Any] = {"type": "string"}
+    enum_of(replace, complete_columns(ws))
+    enum_of(with_, variants.usable(ws))
     return {
         "type": "object",
         "properties": {
@@ -43,8 +49,8 @@ def _schema(ws: Workspace) -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "properties": {
-                        "replace": {"type": "string", "enum": complete_columns(ws)},
-                        "with": {"type": "string", "enum": variants.usable(ws)},
+                        "replace": replace,
+                        "with": with_,
                         "why": {"type": "string"},
                     },
                     "required": ["replace", "with", "why"],

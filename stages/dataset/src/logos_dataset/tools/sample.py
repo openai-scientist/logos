@@ -13,6 +13,7 @@ from logos_engine.harness.tool_rules import describe, observation, violations
 from pydantic import BaseModel
 
 from logos_dataset import sample
+from logos_dataset.tools.common import enum_of
 from logos_dataset.workspace import limits_of
 
 READ_SAMPLE = ActionType(name="dataset.read_sample", group=ActionGroup.read_compute)
@@ -32,14 +33,12 @@ class ReadSampleArgs(BaseModel):
 
 
 def _schema(ws: Workspace) -> dict[str, Any]:
+    columns: dict[str, Any] = {"type": "string"}
+    enum_of(columns, sample.readable_columns(ws))
     return {
         "type": "object",
         "properties": {
-            "columns": {
-                "type": "array",
-                "items": {"type": "string", "enum": sample.readable_columns(ws)},
-                "minItems": 1,
-            },
+            "columns": {"type": "array", "items": columns, "minItems": 1},
             "rows": {
                 "type": "integer",
                 "minimum": 1,
