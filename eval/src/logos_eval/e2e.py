@@ -167,8 +167,9 @@ class Platform:
             transport=transport,
         )
         self.csrf: str | None = None
-        #: Gets a fresh confirmation code when a sensitive action asks for one (lock, accept).
-        self.confirmation_code: Callable[[], str] | None = None
+        #: Asks for a confirmation code (the callable it is given) and returns the code it mailed,
+        #: when a sensitive action asks for one (lock, accept).
+        self.confirmation_code: Callable[[Callable[[], Any]], str] | None = None
 
     def call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
@@ -176,8 +177,8 @@ class Platform:
         except PlatformError as exc:
             if exc.code != "REAUTH_REQUIRED" or self.confirmation_code is None:
                 raise
-        self._call("POST", "/auth/reauth/start")
-        self._call("POST", "/auth/reauth/verify", json={"code": self.confirmation_code()})
+        code = self.confirmation_code(lambda: self._call("POST", "/auth/reauth/start"))
+        self._call("POST", "/auth/reauth/verify", json={"code": code})
         return self._call(method, path, **kwargs)
 
     def _call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -779,24 +780,34 @@ def drive(
         sleep(config.poll_seconds)
 
 
-def read_code(container: str | None, email: str, label: str) -> str:
-    """The newest code of this label emailed to this address: from the container's log, where a
-    developer Platform writes its mail, or typed by the person running the driver."""
+def _logged_code(container: str, email: str, label: str) -> str | None:
+    """The newest code of this label mailed to this address in the container's last minutes."""
+    log = subprocess.run(
+        ["docker", "logs", "--since", "3m", container],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    lines = [x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x]
+    found = re.findall(rf"{label}: (\d{{6}})", lines[-1]) if lines else []
+    return found[0] if found else None
+
+
+def read_code(container: str | None, email: str, label: str, ask: Callable[[], Any]) -> str:
+    """Ask for a code (``ask``) and read the one it mailed to this address: from the container's
+    log, where a developer Platform writes its mail, or typed by the person running the driver.
+    A code logged before the ask is stale (an earlier sign-in, maybe of another driver), so the
+    read waits for a different one."""
     if container:
+        stale = _logged_code(container, email, label)
+        ask()
         for _ in range(30):
-            log = subprocess.run(
-                ["docker", "logs", "--since", "3m", container],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            lines = [x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x]
-            found = re.findall(rf"{label}: (\d{{6}})", lines[-1]) if lines else []
-            if found:
-                return found[0]
+            if (found := _logged_code(container, email, label)) not in (None, stale):
+                return found
             time.sleep(1)
         raise PlatformError(0, "CODE_REQUIRED", f"no {label.lower()} for {email} in {container}")
+    ask()
     if not sys.stdin.isatty():
         raise PlatformError(0, "CODE_REQUIRED", f"a {label.lower()} was sent: pass --log-container")
     return input(f"{label} for {email} (from the Platform log): ").strip()
@@ -990,13 +1001,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     record = Record()
     platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
-    platform.confirmation_code = lambda: read_code(
-        args.log_container, config.email, "Confirmation code"
+    platform.confirmation_code = lambda ask: read_code(
+        args.log_container, config.email, "Confirmation code", ask
     )
     try:
         if args.code is None and args.log_container:
-            platform.start_sign_in(config.email)
-            args.code = read_code(args.log_container, config.email, "Sign-in code")
+            args.code = read_code(
+                args.log_container,
+                config.email,
+                "Sign-in code",
+                lambda: platform.start_sign_in(config.email),
+            )
         sign_in(platform, config.email, args.code)
         for engine, overrides in args.engine_setting:
             platform.set_engine_settings(engine, json.loads(overrides))
