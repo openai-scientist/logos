@@ -108,6 +108,71 @@ def _spdx(licence: str) -> str:
     return exact.get(hyphenated, exact.get(text, licence.strip()))
 
 
+_TOKEN = re.compile(r"[a-z0-9]+(?:\.[0-9]+)*")
+_VERSION = re.compile(r"v?[0-9]+(?:\.[0-9]+)*")
+#: Words a licence's long name holds besides its family: "Creative Commons Attribution 4.0
+#: International", "Open Government Licence - Canada". Nothing else may be left over.
+_NAME_WORDS = frozenset(
+    {
+        "alike", "and", "attribution", "by", "canada", "cc", "cc0", "commons", "content",
+        "contents", "creative", "database", "dbcl", "de", "dedication", "deed", "dl", "domain",
+        "etalab", "generic", "government", "international", "licence", "licences", "license",
+        "licenses", "nlod", "odbl", "of", "ogl", "open", "ouverte", "pddl", "ported", "public",
+        "sa", "share", "sharealike", "the", "uk", "universal", "unported", "v", "version",
+        "waiver", "zero",
+    }
+)  # fmt: skip
+_NO_COPY_WORDS = frozenset({"nc", "nd", "noncommercial", "noderivatives", "noderivs"})
+
+
+def _has(tokens: list[str], *words: str) -> bool:
+    """Whether ``words`` appear one after the other."""
+    n = len(words)
+    return any(tuple(tokens[i : i + n]) == words for i in range(len(tokens) - n + 1))
+
+
+def _family(licence: str) -> LicenceClass:
+    """The class of a licence written out in full rather than by its identifier.
+
+    Repositories write the same licence many ways ("CC BY 4.0 Attribution 4.0 International",
+    "Open Government Licence - Canada"), so a family is read from its words. The text must be the
+    name of one licence and nothing more: a word that belongs to no licence name ("scientific
+    use", "for data", "no resale") leaves the terms ``unknown``, because terms that only mention
+    a licence are not that licence, and reading them is the researcher's.
+    """
+    tokens = _TOKEN.findall(licence.lower())
+    creative = "cc" in tokens or _has(tokens, "creative", "commons")
+    # A Creative Commons clause against commerce or derivatives forbids the copy, whether or not
+    # the name says "Creative Commons": "Attribution-NonCommercial 4.0 International" is one.
+    if (creative or "attribution" in tokens) and (
+        _NO_COPY_WORDS & set(tokens)
+        or _has(tokens, "non", "commercial")
+        or _has(tokens, "no", "derivatives")
+    ):
+        return "no_redistribution"
+    left = [t for t in tokens if t not in _NAME_WORDS and not _VERSION.fullmatch(t)]
+    if left:
+        return "unknown"
+    licence_word = bool({"licence", "license", "licences", "licenses"} & set(tokens))
+    versioned = any(_VERSION.fullmatch(t) for t in tokens)
+    if (
+        _has(tokens, "cc", "by")
+        or (creative and "attribution" in tokens)
+        or ("attribution" in tokens and versioned)
+        or {"odbl", "ogl", "etalab", "nlod"} & set(tokens)
+        or _has(tokens, "dl", "de", "by")
+        or _has(tokens, "licence", "ouverte")
+        or (
+            licence_word
+            and (_has(tokens, "open", "government") or _has(tokens, "open", "database"))
+        )
+    ):
+        return "attribution"
+    if {"cc0", "pddl"} & set(tokens):
+        return "open"
+    return "unknown"
+
+
 def classify(licence: str | None) -> LicenceClass:
     """Which of the four classes a licence falls in. Anything unrecognised is ``unknown``."""
     if not licence or not licence.strip():
@@ -119,7 +184,7 @@ def classify(licence: str | None) -> LicenceClass:
         return "attribution"
     if name in _NO_REDISTRIBUTION:
         return "no_redistribution"
-    return "unknown"
+    return _family(licence)
 
 
 def refuse_unless_redistributable(licence_class: LicenceClass, *, confirmed: bool) -> None:

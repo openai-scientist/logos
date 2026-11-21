@@ -32,6 +32,22 @@ from logos_connectors.licence import classify, refuse_unless_redistributable
         ("", "unknown"),
         ("   ", "unknown"),
         ("Licence of the Institute of Things", "unknown"),
+        # As the live repositories write them (CKAN, Dataverse, DataCite, OpenML, 2026-11-21).
+        ("Open Government Licence - Canada", "attribution"),
+        ("CC BY 4.0 Attribution 4.0 International", "attribution"),
+        ("Attribution 4.0 International (CC BY 4.0)", "attribution"),
+        ("CC0: Public Domain", "open"),
+        ("Open Database License (ODbL) + Database Content License(DbCL)", "attribution"),
+        ("CC BY-SA 4.0", "attribution"),
+        ("Creative Commons Attribution-NonCommercial 4.0 International", "no_redistribution"),
+        ("CC BY-NC-ND 4.0", "no_redistribution"),
+        ("Attribution-NonCommercial-ShareAlike 4.0 International", "no_redistribution"),
+        # A licence name inside other terms is not those terms: the researcher reads them.
+        ("AUSSDA Scientific Use Licence for data and CC BY for documentation", "unknown"),
+        ("Public", "unknown"),
+        ("other-open", "unknown"),
+        ("Attribution required, no resale", "unknown"),
+        ("Database: Open Database, Contents: Database Contents", "unknown"),
     ],
 )
 def test_terms_fall_in_one_of_four_classes(text, expected):
