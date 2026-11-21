@@ -26,6 +26,9 @@ from management.projects.schemas.settings import (
 SUPPORTED_FIELDS = frozenset(
     {
         "general.language",
+        "general.timezone",  # the month of the spending report
+        "runs.token_budget",  # a new run's budget when it names none
+        "runs.stage_limit",  # a stage that works longer is asked to finish
         "access.inviters",
         "access.default_role",
         "access.expiry_days",
