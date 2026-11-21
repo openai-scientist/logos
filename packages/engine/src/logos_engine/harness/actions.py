@@ -319,15 +319,15 @@ class ActionPipeline:
                     action, level, args, actor, Outcome.refused, reason, proposal=proposal
                 )
         if level is Level.must_ask and actor is not Actor.user:
-            if self._refusals(action) > MAX_REFUSALS:
+            if self._refusals(action, args) > MAX_REFUSALS:
                 return self._finish(
                     action,
                     level,
                     args,
                     actor,
                     Outcome.refused,
-                    f"the researcher refused this {MAX_REFUSALS + 1} times, so it is not asked "
-                    "again; call finish",
+                    f"the researcher refused this same proposal {MAX_REFUSALS + 1} times, so it "
+                    "is not asked again; propose something else or call finish",
                     proposal=proposal,
                 )
             if answer is not None:  # answered later: not asked again
@@ -490,12 +490,15 @@ class ActionPipeline:
         found = self._checkpoints.get(action.name)
         return found.header if found is not None else ""
 
-    def _refusals(self, action: ActionType) -> int:
-        """How many times the researcher has refused this action."""
+    def _refusals(self, action: ActionType, args: Any) -> int:
+        """How many times the researcher has refused this very proposal: the action with these
+        arguments. A changed proposal is asked again; the agent's own limits bound how often."""
+        digest = _digest(args)
         return sum(
             1
             for e in self._entries
             if e.action == action.name
+            and e.args_digest == digest
             and e.outcome is Outcome.refused
             and e.reason.startswith(NOT_APPROVED)
         )

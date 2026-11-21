@@ -27,6 +27,7 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.harness.review import Revision
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
@@ -129,9 +130,9 @@ async def _verify(ctx: Any, finding: HarnessFinding) -> Verification:
     return Verification.confirmed
 
 
-async def _fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def _fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     ws.put("greeting", {"text": "Hello again"}, Actor.agent)
-    return {"text"}
+    return Revision(frozenset({"text"}))
 
 
 TOY_WITH_REVIEW = replace(
@@ -154,9 +155,9 @@ async def _review_from_workspace(ctx: Any, obj: Any) -> list[HarnessFinding]:
     return await _review(ctx, current_workspace().get("greeting"))
 
 
-async def _fail_to_fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def _fail_to_fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     ws.put("greeting", {"text": "Hello world"}, Actor.agent)
-    return {"text"}
+    return Revision(frozenset({"text"}))
 
 
 def judged_review(fix: Any) -> HarnessSpec:

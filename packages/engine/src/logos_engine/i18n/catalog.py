@@ -19,7 +19,11 @@ from dataclasses import dataclass, field
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
-from logos_engine.harness.checkpoint import FRAME_LABELS, NOT_APPROVED_DEFAULT
+from logos_engine.harness.checkpoint import (
+    FRAME_LABELS,
+    NOT_APPROVED_DEFAULT,
+    REVIEWED_OTHERWISE,
+)
 from logos_engine.harness.questions import WHY
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
 
@@ -82,6 +86,10 @@ def _vietnamese() -> Catalog:
         NOT_APPROVED_DEFAULT: (
             "Không có gì được lưu hay chạy. Hãy gõ điều bạn muốn đổi, agent sẽ cân nhắc lại."
         ),
+        REVIEWED_OTHERWISE: (
+            "Việc này đã được làm và được giữ nguyên. Muốn đổi, hãy gửi stage lại kèm ghi chú ở "
+            "cuối stage."
+        ),
         WHY: "Đây là quyết định của bạn, nên hệ thống không quyết thay.",
         WHY[0].lower() + WHY[1:]: "đây là quyết định của bạn, nên hệ thống không quyết thay.",
         accept.label: "Chấp nhận stage như hiện tại (khuyến nghị)",
@@ -97,6 +105,7 @@ def _vietnamese() -> Catalog:
         "Approve if you accept what is shown above.": (
             "Chọn Đồng ý nếu bạn chấp nhận những gì ở trên."
         ),
+        stage_review.REPLY_LABEL: "Agent trả lời ghi chú của bạn:",
         "Review: ": "Xem lại: ",
         " The idea: ": " Ý tưởng: ",
     }

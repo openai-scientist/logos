@@ -14,6 +14,7 @@ from logos_engine.harness import (
     HarnessTool,
     to_engine_spec,
 )
+from logos_engine.harness.review import Revision
 from logos_engine.harness.stage_review import SEND_BACK
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 from logos_engine.testing.backoff import Backoff
@@ -27,11 +28,11 @@ NOTE = "Hello and welcome, friend"
 
 
 def _seen_notes(log: list[str], changes: bool = True):
-    async def fix(ctx, ws, findings: list[HarnessFinding]) -> set[str]:
+    async def fix(ctx, ws, findings: list[HarnessFinding]) -> Revision:
         log.extend(f.evidence for f in findings)
         if changes:
             ws.put("greeting", {"text": findings[0].evidence}, Actor.agent)
-        return {"text"} if changes else set()
+        return Revision(frozenset({"text"} if changes else ()))
 
     return fix
 
@@ -149,6 +150,14 @@ async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
     assert seen == ["Hello first"] and body == {"greeting": "Hello first"}
     assert "A note you write now is kept as an open gap" in prompts[1]
     assert gaps == ["researcher's note not acted on, no revision is left: Hello second"]
+
+
+async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_decides(tmp_path):
+    seen: list[str] = []
+    prompts, gaps, _ = await _run(
+        tmp_path, _spec(seen, changes=False), [(SEND_BACK, NOTE), ("approve", None)]
+    )
+    assert seen == [NOTE] and len(prompts) == 2 and gaps == []
 
 
 @pytest.mark.parametrize(

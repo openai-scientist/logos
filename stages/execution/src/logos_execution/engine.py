@@ -77,9 +77,9 @@ Order of work:
   propose_amendment proposes, for a limitation, one change of the hypothesis's main program:
   drop_covariate or trim_to_overlap, on a covariate of that program, with a reason under the same
   number rule; a hypothesis is amended once. The researcher approves it; code computes the amended
-  analysis and seals it beside the locked result, which stays final. After the unseal the amended
-  result leads and the locked one is a sensitivity analysis. You never change the plan yourself or
-  run a confirmatory analysis. request_unseal closes the investigation with a hash; the
+  analysis and seals it beside the locked result, which is never overwritten. After the unseal the
+  amended result leads and the locked one is a sensitivity analysis. You never change the plan
+  yourself or run a confirmatory analysis. request_unseal closes the investigation with a hash; the
   investigation never holds the run back.
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A lock or rehearsal problem, or a program that does not build, ends

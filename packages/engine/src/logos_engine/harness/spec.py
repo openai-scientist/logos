@@ -45,6 +45,7 @@ from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
     Reviewer,
+    Revision,
     outcome_of,
     return_blocking,
     review_before,
@@ -790,7 +791,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # with repair off a blocking finding is not repaired: it stays a known risk
         fix = h.fix if ctx.settings.repair_enabled else no_fix
 
-        async def repair(findings: list[HarnessFinding]) -> set[str]:
+        async def repair(findings: list[HarnessFinding]) -> Revision:
             assert fix is not None  # only called when a fix exists
             return await fix(ctx, ws, findings)
 
@@ -844,7 +845,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     ws,
                     h.checkpoints,
                     review_object=h.review_object,
-                    revise=repair if fix is not None else None,
+                    revise=repair if fix not in (None, no_fix) else None,
                     after_revise=lambda: _recheck(ctx, journal, ws),
                     max_rounds=ctx.settings.stage_review_max_rounds,
                     policy_chosen=ctx.request.permission_policy is not None,

@@ -638,7 +638,10 @@ def _builtins(
         gave_up.append((target.key if target else "", args.reason))
         if target is not None:
             add_signal(ws, gap_signal(ctx.engine_key, target, ws))
-        return {"recorded": "the researcher will be asked", "next": "call finish"}
+        return {
+            "recorded": "the item goes to the researcher, or stays a gap when its limit is reached",
+            "next": "call finish",
+        }
 
     return [
         Tool(
@@ -662,7 +665,8 @@ def _builtins(
         Tool(
             "cannot_repair",
             "Say that your tools cannot repair an item, and why. In a task for an outcome, name "
-            "the item. The researcher is asked instead; call finish after it.",
+            "the item. The item goes to the researcher instead, or stays a gap when its limit "
+            "is reached; call finish after it.",
             _GiveUpArgs,
             cannot_repair,
             mutates=True,

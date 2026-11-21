@@ -13,12 +13,14 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
-from .review import CHECK_THE_FINDINGS, HarnessFinding, Verification, short_text
+from .review import CHECK_THE_FINDINGS, HarnessFinding, Revision, Verification, short_text
 
 SEND_BACK = "send_back"
 #: The workspace object that keeps the researcher's notes, written only for a researcher's reply.
 RESEARCHER_NOTES = "researcher_notes"
 _NO_NOTE = "The researcher sent the stage back and did not say what to change."
+#: What opens the agent's answer to the researcher's last note, when the question comes again.
+REPLY_LABEL = "The agent's answer to your note:"
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -80,6 +82,7 @@ def question_words(
     last: bool,
     unmet: Sequence[str] = (),
     summary: Sequence[str] = (),
+    reply: str = "",
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
     count; the full findings stay in the review record. ``summary`` is what the stage's own code
@@ -96,6 +99,7 @@ def question_words(
             last,
             [short_text(s, width) for s in summary[:shown_summary]],
             len(summary) - shown_summary,
+            short_text(reply, width * 2) if reply else "",
         )
         if len(text) <= _QUESTION_BUDGET:
             return text
@@ -112,8 +116,11 @@ def _question(
     last: bool,
     summary: Sequence[str] = (),
     more_summary: int = 0,
+    reply: str = "",
 ) -> str:
     parts = []
+    if reply:
+        parts.append(f"{REPLY_LABEL} {reply}")
     if summary:
         parts += [*summary]
         if more_summary > 0:
@@ -220,7 +227,7 @@ async def ask_stage_review(
     checkpoints: Mapping[str, Checkpoint],
     *,
     review_object: str,
-    revise: Callable[[list[HarnessFinding]], Awaitable[set[str]]] | None,
+    revise: Callable[[list[HarnessFinding]], Awaitable[Revision]] | None,
     after_revise: Callable[[], Awaitable[None]],
     max_rounds: int,
     policy_chosen: bool = False,
@@ -231,9 +238,10 @@ async def ask_stage_review(
     """Ask the researcher once, near the end of the stage, about what the agent did for them and
     what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
     only when the researcher gave the answer. A note goes to ``revise`` as the researcher's
-    instruction and the question comes again, at most ``max_rounds`` times; a note after that, a
-    note that changed nothing, or one the stage cannot act on stays as a gap and the run goes on. A
-    stage with nothing left for review and no summary asks nothing. A note is written to the
+    instruction and the question comes again with the agent's answer, whether the note changed
+    anything or not, at most ``max_rounds`` times; a note after that, or in a stage with no revise
+    step (whose question says so), stays as a gap and the run goes on. A stage with nothing left
+    for review and no summary asks nothing. A note is written to the
     workspace as the researcher's only when the researcher gave the answer."""
     state = journal.state
     review = state.stage_review or StageReview()
@@ -245,10 +253,13 @@ async def ask_stage_review(
         if not lines and not unmet and not decided:
             review.closed = True
             break
-        last = review.rounds >= max_rounds
+        # a stage with no revise step cannot act on a note: the question says so
+        last = review.rounds >= max_rounds or revise is None
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
-            question_words(lines, risks, review.rounds, last, list(unmet.values()), decided),
+            question_words(
+                lines, risks, review.rounds, last, list(unmet.values()), decided, review.reply
+            ),
             _options(last, framed=bool(header)),
             APPROVE,
             (
@@ -275,18 +286,19 @@ async def ask_stage_review(
         review.notes.append(note)
         ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
         journal.save()
-        if last or revise is None:
+        if last:
             review.gaps.append(f"researcher's note not acted on, no revision is left: {note}")
             review.closed = True
             break
         try:
-            changed = await revise([_note_finding(review_object, note)])
+            revision = await revise([_note_finding(review_object, note)])
         except StageCapReached:
             review.gaps.append(f"researcher's note not acted on, the stage cap was reached: {note}")
             review.closed = True
             break
         await after_revise()
-        if not changed:
-            review.gaps.append(f"researcher's note changed nothing: {note}")
-            review.closed = True
+        # the question comes again with the agent's answer, whether or not anything changed:
+        # the researcher reads why and decides, at most ``max_rounds`` times
+        review.reply = revision.reply
+        journal.save()
     journal.save()

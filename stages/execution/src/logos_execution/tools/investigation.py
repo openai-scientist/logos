@@ -366,8 +366,8 @@ def investigation_tools() -> list[HarnessTool]:
                     "Propose a change of a main program that answers a limitation found before "
                     "the unseal: drop a covariate, or trim to the overlap of the arms in a "
                     "numeric covariate. The researcher approves it; code computes the amended "
-                    "analysis and seals it beside the locked result, which stays final. After "
-                    "the unseal the amended result leads and the locked one is a sensitivity "
+                    "analysis and seals it beside the locked result, which is never overwritten. "
+                    "After the unseal the amended result leads and the locked one is a sensitivity "
                     "analysis.",
                     AMEND_RULES,
                     [

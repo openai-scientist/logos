@@ -61,3 +61,16 @@ async def test_a_stage_ends_with_a_gap_for_an_action_the_researcher_kept_refusin
     ]
     await pipeline.submit(action, {}, Actor.agent, _noop)
     assert _gaps(HarnessState(entries=pipeline.entries())) == []
+
+
+async def test_a_proposal_refused_three_times_is_not_asked_again_but_a_changed_one_is(
+    pipeline, ctx
+):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["reject"] * 3 + ["approve"]
+    for _ in range(3):
+        await pipeline.submit(action, {"ids": ["h1"]}, Actor.agent, _noop)
+    assert await pipeline.submit(action, {"ids": ["h1"]}, Actor.agent, _noop) is Outcome.refused
+    assert len(ctx.asked) == 3  # the fourth time the same proposal is refused without asking
+    assert await pipeline.submit(action, {"ids": ["h2"]}, Actor.agent, _noop) is Outcome.done
+    assert len(ctx.asked) == 4

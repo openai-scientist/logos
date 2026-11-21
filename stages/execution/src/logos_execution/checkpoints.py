@@ -113,8 +113,9 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "what it does not, so the claim is not final until you accept it.",
         if_approved="Code stores your sentence beside the claim, with your name as the one who "
         "accepted it. It changes no verdict, grade or assessment.",
-        risk="A claim you accept is recorded as yours. If you do not accept it, the run still "
-        "ends and the report shows the claim as open.",
+        risk="A claim you accept is recorded as yours. If you reject it, the agent may propose "
+        "it again after your note; a claim you never accept stays open in the report, and the "
+        "run still ends.",
         header="Final claim",
     ),
     "execution.deviate": Checkpoint(

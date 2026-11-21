@@ -62,6 +62,11 @@ def words(args: dict[str, Any], limit: int = CONTENT_LIMIT) -> str:
 NOT_APPROVED_DEFAULT = (
     "Nothing is saved or run. Type what you want changed and the agent revises its call."
 )
+#: What follows when the action already ran and is shown for review: it stays unless changed.
+REVIEWED_OTHERWISE = (
+    "This already happened and stays as it is. To change it, send the stage back with a note "
+    "at the end of the stage."
+)
 
 #: The labels of the frame, in order. Every question at a decision point carries them.
 FRAME_LABELS = (
@@ -90,7 +95,7 @@ def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
         content,
         f"Approve if you accept what is shown above. {checkpoint.if_approved}",
-        checkpoint.otherwise or NOT_APPROVED_DEFAULT,
+        REVIEWED_OTHERWISE if reviewing else checkpoint.otherwise or NOT_APPROVED_DEFAULT,
         matters,
     )
     return f"{text}\nRisk: {checkpoint.risk}"

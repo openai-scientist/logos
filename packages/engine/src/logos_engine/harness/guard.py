@@ -21,7 +21,7 @@ from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace
-from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Verification
+from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
 VALUE_CHARS = 800
@@ -366,27 +366,31 @@ class Revised(BaseModel):
     note: str
 
 
-Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]]
+Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision]]
 
 
 def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
-    top-level fields of the rendered object whose text changed."""
+    top-level fields of the rendered object whose text changed, and the agent's finish note: the
+    researcher reads it when the findings were their note."""
 
-    async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+    async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
         # the same share of the stage budget a contract item may spend
         cap = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
         task = (
-            "An independent review found these problems in the output. Repair what your tools "
-            "can repair, then call finish. Leave what they cannot repair as it is.\n\n"
+            "An independent review or the researcher found these problems in the output. Repair "
+            "what your tools can repair, then call finish. Leave what they cannot repair as it "
+            "is. The researcher reads your finish note: when their note asks a question, answer "
+            "it there from what the output holds, and say what you changed or why you could "
+            "not.\n\n"
             + "\n\n".join(
                 f"- [{f.severity.value}] {f.anchor}\n  quote: {f.evidence!r}\n"
                 f"  problem: {f.failure_scenario}\n  fix: {f.fix}"
                 for f in findings
             )
         )
-        await run_agent(
+        result = await run_agent(
             ctx,
             "revise",
             role="stage",
@@ -398,16 +402,18 @@ def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
         after = flatten(render(ws))
-        return {
+        changed = frozenset(
             path.split(".")[0]
             for path in before.keys() | after.keys()
             if before.get(path) != after.get(path)
-        }
+        )
+        said = result.output.note.strip() if result.output is not None else ""
+        return Revision(changed, said)
 
     return fix
 
 
-async def no_fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def no_fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     """A fix that changes nothing, for an output that code computed and locked: its blocking
     findings become known risks."""
-    return set()
+    return Revision(frozenset())

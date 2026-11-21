@@ -49,6 +49,8 @@ class StageReview(BaseModel):
     rounds: int = 0
     #: Every note the researcher gave, oldest first.
     notes: list[str] = Field(default_factory=list)
+    #: What the agent answered to the last note it worked on; shown when the question comes again.
+    reply: str = ""
     #: The researcher answered, or no question was due: nothing more is asked.
     closed: bool = False
     #: The researcher's own reply accepted the stage. Never set by an assumed answer.
