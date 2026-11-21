@@ -23,8 +23,9 @@ from management.access.service import (
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.sessions import Principal
-from management.datasets.csv_inspection import CsvSummary, InvalidCsv, inspect_csv
+from management.datasets.csv_inspection import CsvSummary, InvalidCsv
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.table_inspection import inspect_by_extension
 from management.infra.file_store import FileStore, StoredFile, iter_file, safe_filename
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
@@ -177,7 +178,8 @@ async def _locked_writable_project(
 async def store_csv(handle: IO[bytes], store: FileStore, key: str) -> tuple[CsvSummary, StoredFile]:
     """Check the CSV and store it under a key nothing uses yet. Nothing is stored when it raises."""
     try:
-        summary = await run_in_threadpool(inspect_csv, handle)
+        # by the delimiter the engines will read it with, though the Platform wrote it with commas
+        summary = await run_in_threadpool(inspect_by_extension, handle, ".csv")
     except InvalidCsv as exc:
         raise APIError(422, "INVALID_DATASET", str(exc)) from exc
     return summary, await store_file(handle, store, key)
