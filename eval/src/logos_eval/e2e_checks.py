@@ -614,6 +614,10 @@ def replayed_verdicts(
     return recomputed
 
 
+#: Keys of a verdict that hold words, not a decision: they are not compared.
+_PROSE_KEYS = frozenset({"next_step_note"})
+
+
 def check_verdicts(objects: Mapping[str, Any]) -> Check:
     title = "Each verdict equals the judge recomputed on the saved plan and results"
     plan, e_plan = _load(objects, AnalysisPlan)
@@ -641,10 +645,11 @@ def check_verdicts(objects: Mapping[str, Any]) -> Check:
         if saved is None:
             differences.append(f"{verdict['experiment_id']}: no verdict in the bundle")
             continue
+        # the note is prose the handoff takes from the finding; the step itself is compared
         differences.extend(
             f"{verdict['experiment_id']}.{key}: bundle {saved.get(key)!r}, judge {value!r}"
             for key, value in verdict.items()
-            if saved.get(key) != value
+            if key not in _PROSE_KEYS and saved.get(key) != value
         )
     detail = {"recomputed": len(recomputed), "bundle_verdicts": len(bundle.verdicts)}
     if not recomputed:
