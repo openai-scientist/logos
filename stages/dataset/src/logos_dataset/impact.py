@@ -120,10 +120,11 @@ def key_points(
 
 
 def lines(points: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The points as the lines of a list; each names its finding so it can be traced."""
+    """The points as the lines of a list a researcher reads. The id of each point's finding stays
+    out of the words: the snapshot's findings hold it, with the same text."""
     out = []
     for p in points:
-        out.append(f"- {p['text']} ({p['finding']})")
+        out.append(f"- {p['text']}")
         if p["consequence"]:
             out.append(f"  - For the research: {p['consequence']}")
     return out

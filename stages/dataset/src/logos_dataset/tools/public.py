@@ -621,6 +621,21 @@ def import_hint(args: Any) -> Level | None:
     return None
 
 
+#: Column names a question about an import names at most.
+_COLUMNS_NAMED = 12
+
+
+def _columns_words(candidate: Any) -> str:
+    """The candidate's columns as the repository's file header gave them, so the researcher can
+    judge the fit before the import; when the header was not read, that they are read after it."""
+    names = [c.name for c in candidate.columns]
+    if not names:
+        return "The repository lists no columns: they are read after the import."
+    more = max(len(names), candidate.n_columns or 0) - _COLUMNS_NAMED
+    listed = ", ".join(names[:_COLUMNS_NAMED]) + (f" and {more} more" if more > 0 else "")
+    return f"Its columns: {listed}."
+
+
 def import_words(args: Any) -> str:
     """The import in plain words for the researcher who approves it, written by code.
 
@@ -634,6 +649,7 @@ def import_words(args: Any) -> str:
         f"Import {candidate.candidate_id} from {candidate.repository} as the run's dataset: "
         f'"{" ".join(candidate.title.split())}", licence {candidate.license or "not stated"}.'
     )
+    words += " " + _columns_words(candidate)
     if classify(candidate.license) == "unknown":
         words += f" The Platform does not recognise these terms. {CONFIRMS_TERMS}"
     return words

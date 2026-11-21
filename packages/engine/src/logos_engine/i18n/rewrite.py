@@ -136,6 +136,8 @@ internal id (a candidate "C1", a hypothesis "H2") with what it means for their s
 a note in brackets too; keep as written only the names of the data's columns, citations, licence \
 names and dataset titles.
 - Explain a statistical term in a few words the first time it appears.
+- Name the role of a variable in the words of the student's own field, not of epidemiology: an \
+"exposure" is the factor the study looks at, an "outcome" what it explains.
 - Write "why" as one or two sentences on why the decision is the student's.
 - Give a topic label of a few words.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
