@@ -3,8 +3,8 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from management.infra.file_store import FileStore, attachment_headers, get_file_
 from management.research.export import build_export, run_has_ended
 from management.research.models import RunArtifact
 from management.research.service import get_run
+from management.research.translation import translate
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/artifacts", tags=["runs"])
 
@@ -148,7 +149,9 @@ async def export_run(
 @router.get(
     "/{artifact_id}/download",
     summary="Download a result file",
-    description="Always served as a download, never rendered in the browser.",
+    description="Always served as a download, never rendered in the browser. A Markdown file of "
+    "a run whose project is read in Vietnamese comes in Vietnamese, paragraph by paragraph where "
+    "every number is kept; `original=true` returns the stored bytes.",
     response_class=StreamingResponse,
     responses={200: {"content": {"application/octet-stream": {}}}, **NOT_FOUND},
 )
@@ -156,10 +159,12 @@ async def download_run_artifact(
     project_id: UUID,
     run_id: UUID,
     artifact_id: UUID,
+    request: Request,
+    original: bool = Query(False, description="The stored bytes, never translated."),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
-) -> StreamingResponse:
+) -> Response:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
     artifact = await db.scalar(
@@ -179,13 +184,16 @@ async def download_run_artifact(
         project_id=project_id,
         details={"what": "result_file", "run_id": str(run.id)},
     )
+    headers = attachment_headers(artifact.filename)
+    if not original and artifact.filename.lower().endswith(".md"):
+        stored = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
+        shown = await translate(db, request.app.state, run, stored.decode("utf-8"))
+        await db.commit()
+        return Response(shown.encode("utf-8"), media_type=artifact.content_type, headers=headers)
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
     return StreamingResponse(
         store.open(artifact.storage_key),
         media_type=artifact.content_type,
-        headers={
-            **attachment_headers(artifact.filename),
-            "Content-Length": str(artifact.size_bytes),
-        },
+        headers={**headers, "Content-Length": str(artifact.size_bytes)},
     )

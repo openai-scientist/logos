@@ -146,6 +146,14 @@ async def record_consultation_usage(
     )
 
 
+async def record_translation_usage(
+    db: AsyncSession, run: ResearchRun, translation_id: UUID, part: Part
+) -> None:
+    """Record what one translation call for what a run shows used. Written once."""
+    key = f"translation:{translation_id}:{part.role}"
+    await _write(db, [_row(run, "translation", translation_id, key, part, datetime.now(UTC))])
+
+
 def _row(
     run: ResearchRun, source: str, source_id: UUID, key: str, part: Part, occurred_at: datetime
 ) -> dict:

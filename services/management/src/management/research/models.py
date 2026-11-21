@@ -515,7 +515,9 @@ class CostEntry(Base):
 
     __tablename__ = "cost_entries"
     __table_args__ = (
-        CheckConstraint("source IN ('stage','consultation')", name="ck_cost_entries_source"),
+        CheckConstraint(
+            "source IN ('stage','consultation','translation')", name="ck_cost_entries_source"
+        ),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
         Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
         Index("ix_cost_entries_occurred", "occurred_at"),
@@ -835,6 +837,33 @@ class ReviewAssignment(Base):
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TextTranslation(Base):
+    """A paragraph a stage wrote in English, in the language the run's project is read in.
+
+    Kept per run so a second download costs nothing and the tokens are the run's. ``translated``
+    is False when no rewrite kept every number and name: ``text`` is then the English as written.
+    """
+
+    __tablename__ = "text_translations"
+    __table_args__ = (
+        UniqueConstraint("run_id", "language", "source_sha256", name="uq_text_translations_source"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    translated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The tokens of the call that wrote this row and the rows written with it, on its first row.
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
 
 
 class ConflictDeclaration(Base):

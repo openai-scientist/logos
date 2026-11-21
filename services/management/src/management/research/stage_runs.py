@@ -5,7 +5,14 @@ from logos_contract import EVIDENCE_RECORDS
 from sqlalchemy import func, select, update
 
 from management.audit.service import record_audit
-from management.research.models import PiConsultation, RunArtifact, RunEvent, RunGate, StageRun
+from management.research.models import (
+    PiConsultation,
+    RunArtifact,
+    RunEvent,
+    RunGate,
+    StageRun,
+    TextTranslation,
+)
 from management.research.project_record import record_stage_end
 from management.research.run_event_stream import run_events_changed
 
@@ -134,7 +141,8 @@ async def sync_run_status(db, run, *, stage=None) -> None:
 
 
 async def recompute_run_tokens(db, run) -> None:
-    """The run's tokens are what its stage runs and its PI consultations used."""
+    """The run's tokens are what its stage runs, its PI consultations and the translations of
+    what it shows used."""
     await db.flush()
     stages = await db.scalar(
         select(func.coalesce(func.sum(StageRun.tokens_used), 0)).where(
@@ -146,7 +154,12 @@ async def recompute_run_tokens(db, run) -> None:
             PiConsultation.research_run_id == run.id
         )
     )
-    run.tokens_used = int(stages) + int(consultations)
+    translations = await db.scalar(
+        select(func.coalesce(func.sum(TextTranslation.tokens_used), 0)).where(
+            TextTranslation.run_id == run.id
+        )
+    )
+    run.tokens_used = int(stages) + int(consultations) + int(translations)
 
 
 def run_over_budget(run) -> bool:

@@ -21,6 +21,8 @@ from management.research.model_gateway import (
     LeaseRefused,
     admit_call,
     book_call,
+    provider_client,
+    response_usage,
     token_hash,
     track_call,
     untrack_call,
@@ -39,39 +41,6 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(
         status_code=status, content={"error": {"message": message, "type": kind, "code": code}}
     )
-
-
-def _usage(response: httpx.Response) -> dict | None:
-    """``usage`` of a JSON answer, or of the last ``data:`` chunk of a streamed one."""
-    text = response.text
-    if "text/event-stream" in response.headers.get("content-type", ""):
-        for line in reversed(text.splitlines()):
-            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
-                try:
-                    found = json.loads(line[5:]).get("usage")
-                except ValueError:
-                    continue
-                if found:
-                    return found
-        return None
-    try:
-        body = json.loads(text)
-    except ValueError:
-        return None
-    return body.get("usage") if isinstance(body, dict) else None
-
-
-def _provider_client(app_state, settings) -> httpx.AsyncClient:
-    """One client for every provider call, so its connections are pooled instead of a new TLS
-    handshake per call. A transport set on the app (a test's provider) gets its own client."""
-    transport = getattr(app_state, "model_gateway_transport", None)
-    cached = getattr(app_state, "model_gateway_client", None)
-    if cached is None or cached[0] is not transport:
-        client = httpx.AsyncClient(
-            timeout=settings.model_gateway_timeout_seconds, transport=transport
-        )
-        cached = app_state.model_gateway_client = (transport, client)
-    return cached[1]
 
 
 @router.post("/{role}/chat/completions")
@@ -103,7 +72,7 @@ async def chat_completions(role: str, request: Request) -> Response:
     body["model"] = config.model  # the profile's model, whatever the engine named
     key = config.api_key.get_secret_value() if config.api_key else ""
     url = config.base_url.rstrip("/") + "/chat/completions"
-    client = _provider_client(app_state, app_state.settings)
+    client = provider_client(app_state, app_state.settings)
     try:
         call = asyncio.ensure_future(
             client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
@@ -127,7 +96,9 @@ async def chat_completions(role: str, request: Request) -> Response:
         return _error(502, "provider_unreachable", "The model provider could not be reached")
 
     async with app_state.session_factory() as db:
-        over = await book_call(db, lease_id, _usage(upstream) if upstream.is_success else None)
+        over = await book_call(
+            db, lease_id, response_usage(upstream) if upstream.is_success else None
+        )
         await db.commit()
     if over is not None:  # past the budget: the engine pauses, as after a cost report
         await engine_action_safely(app_state, over.id, "pause")

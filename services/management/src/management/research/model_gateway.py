@@ -7,9 +7,11 @@ data-use grant or the end of its stage.
 """
 
 import hashlib
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from logos_contract import Models
 from pydantic import SecretStr
 from sqlalchemy import func, select
@@ -208,3 +210,36 @@ async def book_call(db: AsyncSession, lease_id, usage: dict | None):
     if stage.status == "RUNNING":
         return await pause_running_stage_over_budget(db, run)
     return None
+
+
+def response_usage(response: httpx.Response) -> dict | None:
+    """``usage`` of a JSON answer, or of the last ``data:`` chunk of a streamed one."""
+    text = response.text
+    if "text/event-stream" in response.headers.get("content-type", ""):
+        for line in reversed(text.splitlines()):
+            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
+                try:
+                    found = json.loads(line[5:]).get("usage")
+                except ValueError:
+                    continue
+                if found:
+                    return found
+        return None
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    return body.get("usage") if isinstance(body, dict) else None
+
+
+def provider_client(app_state, settings) -> httpx.AsyncClient:
+    """One client for every provider call, so its connections are pooled instead of a new TLS
+    handshake per call. A transport set on the app (a test's provider) gets its own client."""
+    transport = getattr(app_state, "model_gateway_transport", None)
+    cached = getattr(app_state, "model_gateway_client", None)
+    if cached is None or cached[0] is not transport:
+        client = httpx.AsyncClient(
+            timeout=settings.model_gateway_timeout_seconds, transport=transport
+        )
+        cached = app_state.model_gateway_client = (transport, client)
+    return cached[1]

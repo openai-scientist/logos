@@ -50,6 +50,7 @@ from management.research.project_budget import ensure_can_start_run, ensure_with
 from management.research.project_record import record_premise
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
+from management.research.translation import translate
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/research-package", tags=["runs"])
 
@@ -113,14 +114,17 @@ async def get_package(
     "/report",
     summary="The report of a run's research package, as Markdown or as one HTML page",
     description="Markdown by default; `format=html` returns one self-contained page with the "
-    "figures inline.",
+    "figures inline. The Markdown of a run whose project is read in Vietnamese comes in "
+    "Vietnamese where every number is kept; `original=true` returns it as built.",
     response_class=Response,
     responses={200: {"content": {"text/markdown": {}, "text/html": {}}}, **NOT_FOUND},
 )
 async def get_report(
     project_id: UUID,
     run_id: UUID,
+    request: Request,
     report_format: Literal["markdown", "html"] = Query("markdown", alias="format"),
+    original: bool = Query(False, description="The report as built, never translated."),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -128,7 +132,10 @@ async def get_report(
     objects, built, _, said = await _built(db, store, project_id, run_id, principal)
     if report_format == "html":
         return Response(report_html(objects, built, **said), media_type="text/html; charset=utf-8")
-    return Response(report_md(objects, built, **said), media_type="text/markdown; charset=utf-8")
+    text = report_md(objects, built, **said)
+    if not original:
+        text = await translate(db, request.app.state, await get_run(db, project_id, run_id), text)
+    return Response(text, media_type="text/markdown; charset=utf-8")
 
 
 @router.get(
