@@ -148,16 +148,9 @@ def open_secret(box: SecretBox, row: DataConnection) -> dict[str, Any]:
 def _source_identity(kind: str, config: dict[str, Any], secret: dict[str, Any]) -> tuple | None:
     """What a connection reads, as whom: two connections with the same identity read the same
     data with the same rights. Google files are matched by the frontend, by file."""
-    if kind == "database":
-        # The engine, not the kind: one server can run PostgreSQL and MySQL on two ports, and
-        # the same host and port under two engines is not the same source.
-        engine = config.get("engine")
-        if engine is None:
-            # Without the engine there is no way to tell two servers at one address apart, so
-            # the connection is treated as its own source rather than merged into another.
-            return None
+    if kind in ("postgres", "mysql"):
         host = str(config["host"]).lower()
-        return (kind, engine, host, int(config["port"]), config["database"], config["username"])
+        return (kind, host, int(config["port"]), config["database"], config["username"])
     if kind == "bigquery":
         try:
             account = json.loads(secret.get("service_account_json", ""))
@@ -191,7 +184,7 @@ async def same_source(
         .order_by(DataConnection.created_at)
     )
     # A database is told apart by its config; the others by a user name or key in the secret.
-    needs_secret = kind != "database"
+    needs_secret = kind not in ("postgres", "mysql")
     for row in rows:
         try:
             stored = box.open(row.secret_ciphertext) if needs_secret else {}
@@ -407,11 +400,7 @@ def _audit_target(config: dict[str, Any]) -> dict[str, Any]:
     """Where a connection points, for an audit event: a server, a BigQuery project, a
     spreadsheet or a Drive folder. Never the Google account: its address is personal data."""
     if "host" in config:
-        where = {"host": config["host"], "port": config["port"]}
-        # One kind serves PostgreSQL and MySQL, so the audit names the engine that answered.
-        if "engine" in config:
-            where["engine"] = config["engine"]
-        return where
+        return {"host": config["host"], "port": config["port"]}
     if "spreadsheet_id" in config:
         return {"spreadsheet_id": config["spreadsheet_id"]}
     if "folder_id" in config:

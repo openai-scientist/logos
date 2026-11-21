@@ -48,9 +48,8 @@ _REPOSITORIES = (
 #: Databases and query engines. A fetch is the answer to a query, so nothing publishes a digest of
 #: it beforehand; the snapshot's own digest is what later jobs are held to.
 _DATABASES = (
-    # PostgreSQL and MySQL are one kind: they are reached the same way and differ only in the
-    # driver the connection names in its own config.
-    _kind("database", "database", "platform", credential=True),
+    _kind("postgres", "database", "platform", credential=True),
+    _kind("mysql", "database", "platform", credential=True),
     _kind("bigquery", "database", "platform", credential=True),
 )
 

@@ -80,7 +80,7 @@ async def test_every_kind_answers_fetch_with_a_snapshot_and_a_manifest(kind, tmp
 
 async def test_a_fetched_query_is_recorded_by_digest_and_never_by_its_text(tmp_path: Path):
     """A query holds the values it filters on, so its text is a cell value by another name."""
-    source = await _source("database")
+    source = await _source("postgres")
     async with source.fetch(QUERY, tmp_path / "out.csv") as snapshot:
         written = snapshot.manifest.model_dump_json()
     assert CANARY not in written
@@ -89,7 +89,7 @@ async def test_a_fetched_query_is_recorded_by_digest_and_never_by_its_text(tmp_p
 
 
 async def test_a_failure_arrives_in_the_shared_vocabulary(tmp_path: Path):
-    source = await _source("database", fail_with=ConnectorError("auth_failed"))
+    source = await _source("postgres", fail_with=ConnectorError("auth_failed"))
     with pytest.raises(ConnectorError) as raised:
         await source.check()
     assert raised.value.reason == "auth_failed"

@@ -24,7 +24,7 @@ class DataConnection(Base):
     __tablename__ = "data_connections"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('database', 'bigquery', 'google', 'google_sheets', "
+            "kind IN ('postgres', 'mysql', 'bigquery', 'google', 'google_sheets', "
             "'google_drive', 'prometheus', 'influxdb')",
             name="ck_data_connections_kind",
         ),

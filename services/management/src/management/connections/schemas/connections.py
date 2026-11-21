@@ -75,27 +75,31 @@ class _ServerConfig(BaseModel, extra="forbid"):
         return value
 
 
-class DatabaseConfig(_ServerConfig):
-    """A relational server the connection browses. PostgreSQL and MySQL are reached the same way,
-    so one kind serves both and ``engine`` picks the driver. The port is asked for rather than
-    guessed from the engine: a server on a port of its own is common, and a wrong guess fails as
-    a timeout the researcher cannot read."""
+class PostgresConfig(_ServerConfig):
+    port: int = Field(default=5432, ge=1, le=65535)
 
-    engine: Literal["postgres", "mysql"]
-    port: int = Field(ge=1, le=65535)
+
+class MysqlConfig(_ServerConfig):
+    port: int = Field(default=3306, ge=1, le=65535)
 
 
 class PasswordSecret(BaseModel, extra="forbid"):
     password: Annotated[str, StringConstraints(max_length=1024, pattern=r"^[^\x00]*$")] = ""
 
 
-class CreateDatabaseConnection(BaseModel, extra="forbid"):
-    """PostgreSQL, or MySQL and MariaDB. For MySQL the database is the only schema the
-    connection browses."""
+class CreatePostgresConnection(BaseModel, extra="forbid"):
+    name: ConnectionName
+    kind: Literal["postgres"]
+    config: PostgresConfig
+    secret: PasswordSecret
+
+
+class CreateMysqlConnection(BaseModel, extra="forbid"):
+    """MySQL or MariaDB. The database is the only schema the connection browses."""
 
     name: ConnectionName
-    kind: Literal["database"]
-    config: DatabaseConfig
+    kind: Literal["mysql"]
+    config: MysqlConfig
     secret: PasswordSecret
 
 
@@ -344,7 +348,8 @@ class CreateInfluxConnection(BaseModel, extra="forbid"):
 
 
 CreateConnection = Annotated[
-    CreateDatabaseConnection
+    CreatePostgresConnection
+    | CreateMysqlConnection
     | CreateBigQueryConnection
     | CreateGoogleConnection
     | CreateGoogleSheetsConnection

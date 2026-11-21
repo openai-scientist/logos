@@ -341,11 +341,7 @@ def _import_source(
     details = {
         "connection_id": str(connection_id),
         "connection_name": saved.name,
-        # A database connection names its engine in its config, and provenance keeps the engine
-        # rather than the kind: which server answered is what a later reader needs to know.
-        "connection_kind": saved.config.get("engine", saved.kind)
-        if saved.kind == "database"
-        else saved.kind,
+        "connection_kind": saved.kind,
         # As JSON: the times of a time series are stored as text.
         "source": source.model_dump(mode="json", by_alias=True),
         "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),
