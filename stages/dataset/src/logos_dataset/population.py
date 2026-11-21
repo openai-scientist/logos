@@ -46,14 +46,18 @@ def question_of(ws: Workspace) -> str | None:
     return asked.strip() or None
 
 
+#: A word in any script: a Vietnamese word stays whole ("học"), so no piece of it matches a column.
+_LETTERS = r"[^\W\d_]+"
+
+
 def _question_words(question: str, rows: list[dict[str, Any]]) -> set[str]:
     """The stems of the words of the question that no other requirement already names: a word of
     the exposure or the outcome would match the labels of their own columns."""
     named = " ".join(
         f"{r['requirement']} {r.get('note') or ''}" for r in rows if r["kind"] != "population"
     )
-    taken = {_stem(w) for w in re.findall(r"[A-Za-z]+", named)}
-    words = {_stem(w) for w in re.findall(r"[A-Za-z]+", question)}
+    taken = {_stem(w) for w in re.findall(_LETTERS, named)}
+    words = {_stem(w) for w in re.findall(_LETTERS, question)}
     return {w for w in words if len(w) >= _MIN_WORD - 1 and w not in taken}
 
 
@@ -66,7 +70,7 @@ def _named_in(name: str, question: str) -> bool:
     ``RemoteWork`` and ``JobSat`` carry what "remote work" and "job satisfaction" ask about. Used
     before a map says which columns carry the answer."""
     pieces = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", name)
-    heard = {_stem(w) for w in re.findall(r"[A-Za-z]+", question)}
+    heard = {_stem(w) for w in re.findall(_LETTERS, question)}
     return any(
         len(w) >= _MIN_NAME_WORD and (q.startswith(w) or w.startswith(q))
         for w in map(_stem, pieces)

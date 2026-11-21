@@ -240,6 +240,8 @@ async def reword(
     setting is off, no model answers or the rewrite changes what is said."""
     if not getattr(ctx.settings, "plain_questions", False):
         return question, options
+    if getattr(ctx, "language", "en") != "en":  # the gate puts it in the researcher's language
+        return question, options
     template = load("plain")
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[PlainAnswer | None, list[str]]:

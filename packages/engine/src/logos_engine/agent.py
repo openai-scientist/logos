@@ -45,6 +45,7 @@ from .context import AskLimitReached, AskOption, RunInterrupted
 from .framing import RULE as OUTSIDE_RULE
 from .framing import frame, nonce_for
 from .host import AgentLogStore, MemoryLogStore
+from .language import language_rule
 from .provider import ProviderError, ProviderUnavailable, ServiceUnavailable
 from .redact import scrub
 from .spec import SpecError
@@ -895,6 +896,9 @@ class _Agent[T: BaseModel]:
         self.result_nonce = nonce_for(host, f"{name}.tool-result") if frame_results else None
         if frame_results and OUTSIDE_RULE not in system:
             system = f"{system}\n\n{OUTSIDE_RULE}"
+        # the researcher reads Vietnamese: the agent writes to them in it (``vietnamese``)
+        if (rule := language_rule(getattr(host, "language", "en"))) and rule not in system:
+            system = f"{system}\n\n{rule}"
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user
         self.resume_mode = resume

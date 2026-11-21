@@ -1002,9 +1002,23 @@ class RunContext:
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
-        prompt = f"{question}\n\nWhy you are asked: {why}"
         default = OTHER_OPTION.id if sealed else recommended
-        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header, data)
+        shown, other = options, OTHER_OPTION
+        if self.language == "vi":
+            # the words at the gate are Vietnamese; the answer is bound to the option ids
+            from .vietnamese import FRAME, WHY_LABEL, localize
+
+            question, worded, why, header = await localize(self, question, options, why, header)
+            shown = [AskOption.model_validate(o) for o in worded]
+            other = AskOption(
+                id=OTHER_OPTION.id,
+                label=FRAME[OTHER_OPTION.label],
+                description=FRAME[OTHER_OPTION.description],
+            )
+            prompt = f"{question}\n\n{WHY_LABEL['vi']}: {why}"
+        else:
+            prompt = f"{question}\n\nWhy you are asked: {why}"
+        given = await self._asker(prompt, [*shown, other], default, header, data)
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(

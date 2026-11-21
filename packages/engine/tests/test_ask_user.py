@@ -249,3 +249,49 @@ async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(
         assert answered[0].payload["recommended"] == "a"
         assert "recommended" not in answered[1].payload
         assert output(h) == ["b", "b"]
+
+
+DROP = [
+    AskOption(id="drop", label="Drop them", description="The 12 rows leave the table."),
+    AskOption(id="keep", label="Keep them", description="The rows stay as blanks."),
+]
+
+
+async def vi_step(ctx) -> StepResult:
+    answer = await ctx.ask_async(
+        "Of 346 rows, 12 have no exam score. Drop them?", DROP, "drop", "it changes n",
+        counted=False, header="Blanks",
+    )  # fmt: skip
+    return StepResult(outputs={"out.md": json.dumps(answer.model_dump())})
+
+
+def _vi(score: str) -> dict:
+    return {
+        "header": "Ô trống",
+        "question": f"Trong 346 dòng có {score} dòng thiếu điểm thi. Bỏ các dòng đó?",
+        "why": "Việc này đổi cỡ mẫu.",
+        "options": [
+            {"id": "drop", "label": "Bỏ các dòng", "description": "12 dòng bị bỏ khỏi bảng."},
+            {"id": "keep", "label": "Giữ lại", "description": "Các dòng giữ nguyên là ô trống."},
+        ],
+    }
+
+
+async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tmp_path):
+    """S1 at the gate: the rewrite that keeps 346 and 12 is what the researcher reads; the one that
+    turns 12 into 21 is never shown, and the gate falls back to the words of code."""
+    for score, kept in (("12", True), ("21", False)):
+        script = Script(tool_reply(("finish", _vi(score))))
+        runs = tmp_path / score
+        async with EngineHarness(spec(vi_step), runs, client_factory=script) as h:
+            run_id = await h.create("light", language="vi")
+            gate = await next_gate(h, run_id)
+            words = [gate["prompt"], gate["header"]]
+            words += [f"{o['label']} {o['description']}" for o in gate["options"]]
+            assert ("Trong 346 dòng" in gate["prompt"]) is kept
+            assert not any("21" in w for w in words)
+            assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
+            assert gate["header"] == ("Ô trống" if kept else "Blanks")
+            await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+            await finished(h, run_id)
+            assert output(h)["option_id"] == "keep"  # bound to the id, not to the words
