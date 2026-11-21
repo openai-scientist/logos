@@ -36,13 +36,15 @@ class DatasetImport(ContractModel):
     license: str | None = None
     citation: str | None = None
     source_url: str
-    # The digest the repository publishes for ``file_url``. The engine holds it on the candidate
-    # file it chose; without it here the value would stop at the engine and the download could not
-    # be checked. None when the repository publishes none.
+    # The digests the repository publishes for ``file_url``, from the candidate file the engine
+    # chose. Most repositories publish md5 only (Zenodo, Dataverse, Figshare, CKAN), so without
+    # it nearly every download would go unchecked. None when the repository publishes none.
     published_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    # Set by the researcher to confirm they read terms that do not forbid redistribution. It
-    # answers an ``unknown`` licence only. Terms that already forbid redistribution are refused
-    # whatever this says: the researcher is not a party to them and cannot waive them.
+    published_md5: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # The researcher's record that they read terms the Platform does not recognise and that the
+    # terms allow a copy. It answers an ``unknown`` licence only. Terms that already forbid
+    # redistribution are refused whatever this says: the researcher is not a party to them and
+    # cannot waive them.
     licence_confirmed: bool = False
 
 

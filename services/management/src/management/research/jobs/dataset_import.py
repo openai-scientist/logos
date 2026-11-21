@@ -302,7 +302,11 @@ async def import_public_dataset(
         # reach the store, where a later reader cannot tell it from a good one. A repository that
         # publishes no digest yields 'unverifiable', which is a recorded state and not a failure.
         try:
-            checksum_state = compare(digests, published_sha256=body.published_sha256)
+            checksum_state = compare(
+                digests,
+                published_sha256=body.published_sha256,
+                published_md5=body.published_md5,
+            )
         except ConnectorError as error:
             raise _refused(error) from None
         csv = await receive_csv(
@@ -333,6 +337,7 @@ async def import_public_dataset(
             "licence_class": licence_class,
             "checksum_state": checksum_state,
             "published_sha256": body.published_sha256,
+            "published_md5": body.published_md5,
             # Who asserted that unrecorded terms allow redistribution, and when. Recorded per
             # version, beside the licence it concerns: one confirmation must not silently cover a
             # later dataset whose unknown licence is a different one.

@@ -588,9 +588,16 @@ async def public_run(
     return h, state, asked
 
 
-@pytest.mark.parametrize("licence", ["CC-BY-4.0", "CC-BY-NC-4.0"])
+@pytest.mark.parametrize(
+    ("licence", "confirmed"),
+    [
+        ("CC-BY-4.0", False),
+        # Terms the Platform does not recognise: the researcher's approval confirms them.
+        ("Licence of the Institute of Things", True),
+    ],
+)
 async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_the_licence(
-    tmp_path, monkeypatch, licence
+    tmp_path, monkeypatch, licence, confirmed
 ):
     search = Search(candidate("C1", license=licence))
     h, state, asked = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
@@ -602,7 +609,7 @@ async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_
     ]
     assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
     assert asked >= 1  # the researcher approved it
-    assert len(h.platform.imports) == 1
+    assert [body["licence_confirmed"] for body in h.platform.imports] == [confirmed]
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------

@@ -38,7 +38,14 @@ from logos_discovery.render import render, render_candidates
 from logos_engine import ProviderError, ProviderUnavailable, StageCapReached, StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, policy_for
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+    policy_for,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -52,6 +59,7 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import names
 from logos_dataset.case import read_case
+from logos_dataset.plain import CONFIRMS_TERMS
 from logos_dataset.prelude import Planned, read_sources
 from logos_dataset.tools.common import enum_of, on, refuse
 from logos_dataset.workspace import (
@@ -362,6 +370,13 @@ def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
     size = candidate.file.size_bytes or 0
     if size > max_bytes:
         return f"{candidate.candidate_id} is {size} bytes, above the cap of {max_bytes}"
+    if classify(candidate.license) == "no_redistribution":
+        # Refused before the researcher is asked: no answer of theirs can waive another party's
+        # terms, and the Platform refuses such a file whatever the request says.
+        return (
+            f"{candidate.candidate_id} is under terms that forbid copying it to the Platform "
+            f"({candidate.license}); the researcher can download it and add it with a local runner"
+        )
     return None
 
 
@@ -562,8 +577,9 @@ IMPORT_RULES = (
         "name an id from the candidates of the last search",
     ),
     ToolRule(
-        "The candidate is open access and has a file under the size cap; a candidate that needs "
-        "an account, a registration or an agreement is never downloaded.",
+        "The candidate is open access, has a file under the size cap and terms that do not "
+        "forbid a copy; a candidate that needs an account, a registration or an agreement is "
+        "never downloaded.",
         _importable,
         "pick another candidate, or ask the researcher for an upload",
     ),
@@ -605,6 +621,24 @@ def import_hint(args: Any) -> Level | None:
     return None
 
 
+def import_words(args: Any) -> str:
+    """The import in plain words for the researcher who approves it, written by code.
+
+    Terms the Platform does not recognise are named as such, and approving is said to record that
+    the researcher read them and that they allow the Platform to keep a copy: the import then sends
+    that confirmation as the researcher's, so the question has to say it is one."""
+    _, candidate = import_refusal(current_workspace(), args.model_dump())
+    if candidate is None:
+        return f"Import candidate {args.candidate_id} as the run's dataset."
+    words = (
+        f"Import {candidate.candidate_id} from {candidate.repository} as the run's dataset: "
+        f'"{" ".join(candidate.title.split())}", licence {candidate.license or "not stated"}.'
+    )
+    if classify(candidate.license) == "unknown":
+        words += f" The Platform does not recognise these terms. {CONFIRMS_TERMS}"
+    return words
+
+
 def citation_of(candidate: Candidate) -> str | None:
     """Title, repository and DOI, written by code; None when the record has no DOI."""
     if not candidate.doi:
@@ -636,6 +670,13 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
     state = public_data(ws)
     pending = state.get("pending")
     if pending is None:
+        unread = classify(candidate.license) == "unknown"
+        if unread and answered_by() != "researcher":
+            return refuse(
+                f"the terms of {cid} ({candidate.license or 'not stated'}) are not ones the "
+                "Platform recognises, and only the researcher can confirm them; pick another "
+                "candidate, or ask the researcher for an upload"
+            )
         body = DatasetImport(
             source=candidate.source,
             record_id=candidate.record_id,
@@ -644,10 +685,14 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
             filename=candidate.file.filename,
             title=candidate.title,
             license=candidate.license,
-            # The digest the repository published for this file, so the Platform can hold the
+            # The digests the repository published for this file, so the Platform can hold the
             # bytes it downloads to what the record says they are. A repository that publishes
             # none sends nothing, and the Platform records the file as unverifiable.
             published_sha256=candidate.file.published_sha256,
+            published_md5=candidate.file.published_md5,
+            # Only the researcher's approval of a question that said so (``import_words``)
+            # confirms terms the Platform does not recognise; a default never does.
+            licence_confirmed=unread and answered_by() == "researcher",
             citation=citation,
             source_url=candidate.source_url,
         )
@@ -811,6 +856,7 @@ def public_tools() -> list[HarnessTool]:
             ),
             IMPORT_PUBLIC_DATA.name,
             hint=on(ImportArgs, import_hint),
+            describe=on(ImportArgs, import_words),
             schema=_import_schema,
         ),
     ]

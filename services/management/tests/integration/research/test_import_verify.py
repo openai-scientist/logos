@@ -20,6 +20,12 @@ from tests.helpers.research import open_pipeline
 KEY = {"X-Service-Key": "test-service-key"}
 CSV = b"id,score\n1,10\n2,20\n"
 CSV_SHA256 = hashlib.sha256(CSV).hexdigest()
+CSV_MD5 = hashlib.md5(CSV).hexdigest()  # noqa: S324 - the digest a repository publishes
+#: The digest a repository publishes, by its field, with the file's own value and a wrong one.
+DIGESTS = [
+    ("published_sha256", CSV_SHA256, "b" * 64),
+    ("published_md5", CSV_MD5, "b" * 32),
+]
 FILE_URL = "https://zenodo.org/records/1/files/scores.csv?download=1"
 
 
@@ -83,23 +89,25 @@ async def _version(db):
 # --- the digest the repository published ------------------------------------------------------
 
 
-async def test_a_matching_digest_is_recorded_as_verified(pipeline):
+@pytest.mark.parametrize(("field", "right", "wrong"), DIGESTS)
+async def test_a_matching_digest_is_recorded_as_verified(pipeline, field, right, wrong):
     harness, db, run, stage, _ = pipeline
     _serve(harness)
 
-    response = await _post(harness, stage, published_sha256=CSV_SHA256)
+    response = await _post(harness, stage, **{field: right})
 
     assert response.status_code == 200, response.text
     version = await _version(db)
     assert version.source_details["checksum_state"] == "verified"
-    assert version.source_details["published_sha256"] == CSV_SHA256
+    assert version.source_details[field] == right
 
 
-async def test_a_disagreeing_digest_stores_nothing_at_all(pipeline):
+@pytest.mark.parametrize(("field", "right", "wrong"), DIGESTS)
+async def test_a_disagreeing_digest_stores_nothing_at_all(pipeline, field, right, wrong):
     harness, db, run, stage, _ = pipeline
     files = _serve(harness)
 
-    response = await _post(harness, stage, published_sha256="b" * 64)
+    response = await _post(harness, stage, **{field: wrong})
 
     assert response.status_code == 422
     assert response.json()["code"] == "IMPORT_CHECKSUM_MISMATCH"

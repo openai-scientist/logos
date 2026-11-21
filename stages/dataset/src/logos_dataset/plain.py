@@ -27,6 +27,14 @@ MAX_DESCRIPTION = 160
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 #: A name of a column as code writes it: an inner capital or an underscore ("RemoteWork").
 _NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]))\w{3,}\b")
+#: The sentence that makes approving an import the researcher's statement about the dataset's
+#: terms. The import sends that statement as theirs, so no rewrite may drop or soften it.
+CONFIRMS_TERMS = (
+    "Approving records that you read these terms and that they allow the Platform to keep a copy "
+    "of the file."
+)
+#: Sentences a rewrite keeps word for word: what approving means is in their exact words.
+VERBATIM = (CONFIRMS_TERMS,)
 
 
 class PlainAnswer(BaseModel):
@@ -113,6 +121,14 @@ def _names(r: Rewrite) -> str | None:
     return f"keep these column names in the question: {', '.join(lost)}" if lost else None
 
 
+def _verbatim(r: Rewrite) -> str | None:
+    text = r.new_question()
+    if text is None:
+        return None
+    lost = [sentence for sentence in VERBATIM if sentence in r.question and sentence not in text]
+    return f"keep this sentence word for word: {lost[0]}" if lost else None
+
+
 def _lengths(r: Rewrite) -> str | None:
     new = r.new_options()
     if new is None:
@@ -165,6 +181,11 @@ RULES = (
         "Keep every column name exactly as written, such as RemoteWork.",
         _names,
         "write the column names as the original question does",
+    ),
+    ToolRule(
+        "Keep word for word every sentence that says what approving records.",
+        _verbatim,
+        "copy that sentence exactly as the original question writes it",
     ),
     ToolRule(
         f"A label has at most {MAX_LABEL_WORDS} words and a description at most "

@@ -375,6 +375,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "license": "CC-BY-4.0",
             "citation": "Author (2024). Workplace survey 2024. Zenodo.",
             "source_url": "https://zenodo.org/records/1234567",
+            "published_md5": "b" * 32,
             "licence_confirmed": False,
         },
         "ExtraSource": {

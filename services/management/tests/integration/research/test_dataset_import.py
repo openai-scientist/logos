@@ -108,6 +108,7 @@ async def test_dataset_import_stores_the_file_and_gives_the_run_its_dataset(pipe
         "licence_class": "attribution",
         "checksum_state": "unverifiable",
         "published_sha256": None,
+        "published_md5": None,
     }
     dataset = await db.get(Dataset, version.dataset_id)
     assert dataset.name == "Exam scores 2020" and dataset.project_id == run.project_id
