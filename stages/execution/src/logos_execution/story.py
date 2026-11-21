@@ -146,7 +146,11 @@ def build_story(ws: Workspace) -> StageStory:
         _table_one(b, record)
         for i, gap in enumerate(record.get("gaps") or []):
             mark = b.fact(f"table_one.gap.g{i}", gap, "table_one")
-            b.limitation(Validity.external, f"Table 1 is missing a part: {mark}", "table_one")
+            b.limitation(
+                Validity.external,
+                f"The table of the sample's characteristics is missing a part: {mark}",
+                "table_one",
+            )
 
     found, _ = handoff.candidates_of(ws)
     rows = []
