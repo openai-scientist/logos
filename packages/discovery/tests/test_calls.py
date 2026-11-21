@@ -90,6 +90,14 @@ def test_the_brief_rules_check_the_answer_the_harness_gets_and_refuse_a_bad_one(
     assert violations(brief_call(None).rules, long_query)
     renamed = brief_call(["income", "wealth"])
     assert violations(renamed.rules, brief)
+    # S3: queries and synonyms go to public portals, so the private dataset's title stays out
+    private = brief_call(None, "Northfield Clinic Panel")
+    assert violations(private.rules, brief) == []  # positive control: the brief names no title
+    named = SearchBrief.model_validate(BRIEF | {"queries": ["northfield clinic panel wages"]})
+    assert violations(private.rules, named)
+    synonym = BRIEF["concepts"][0] | {"synonyms": ["Northfield-Clinic-Panel"]}
+    hidden = SearchBrief.model_validate(BRIEF | {"concepts": [synonym, *BRIEF["concepts"][1:]]})
+    assert violations(private.rules, hidden)
 
 
 def test_a_brief_that_breaks_a_rule_is_refused_and_the_search_stops():

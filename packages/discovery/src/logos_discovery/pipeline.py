@@ -146,7 +146,8 @@ def _brief(
         task["concepts"] = list(concepts)
     result = call_blocking(
         ctx,
-        brief_call(concepts),
+        # the title of the dataset in hand, when there is one, stays out of what is searched
+        brief_call(concepts, problem.get("dataset")),
         system=BRIEF_SYSTEM,
         whole=True,
         role="stage",

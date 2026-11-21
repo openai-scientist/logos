@@ -134,9 +134,34 @@ def _not_the_fixed_concepts(concepts: Sequence[str]) -> Callable[[SearchBrief], 
     return check
 
 
-def brief_call(concepts: Sequence[str] | None) -> CallSpec:
+#: The fewest words of a private title the brief rule holds back: one word alone is a topic.
+_TITLE_WORDS = 2
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.split(r"[\W_]+", text.casefold()) if w]
+
+
+def _quotes_the_title(title: str) -> Callable[[SearchBrief], str | None]:
+    """The rule that keeps the title of the researcher's own dataset out of every text that
+    leaves the machine: the queries, and the synonyms the second pass searches."""
+    held = " ".join(_words(title))
+
+    def check(brief: SearchBrief) -> str | None:
+        sent = [*brief.queries, *(s for c in brief.concepts for s in c.synonyms)]
+        bad = [text for text in sent if f" {held} " in f" {' '.join(_words(text))} "]
+        if bad:
+            return "these name the researcher's own dataset: " + "; ".join(repr(t) for t in bad)
+        return None
+
+    return check
+
+
+def brief_call(concepts: Sequence[str] | None, private_title: str | None = None) -> CallSpec:
     """The call that writes the search brief. With fixed ``concepts`` the brief must name exactly
-    those, each once, and the 2 to 6 count does not apply."""
+    those, each once, and the 2 to 6 count does not apply. With ``private_title`` (the title of
+    the researcher's own dataset, of at least two words) no query or synonym may hold it: they
+    are sent to public repositories."""
     if concepts is None:
         count = HarnessRule(
             "Name 2 to 6 concepts.", _few_concepts, "name the outcome, the exposure and covariates"
@@ -150,9 +175,18 @@ def brief_call(concepts: Sequence[str] | None) -> CallSpec:
     words = HarnessRule(
         f"Each query has 1 to {MAX_QUERY_WORDS} words.", _long_query, "shorten the query"
     )
+    rules = [count, words]
+    if private_title and len(_words(private_title)) >= _TITLE_WORDS:
+        rules.append(
+            HarnessRule(
+                "No query or synonym names the researcher's own dataset by its title.",
+                _quotes_the_title(private_title),
+                "describe the data by its concepts, not by the dataset's title",
+            )
+        )
     return CallSpec(
         "discover.brief",
-        (count, words),
+        tuple(rules),
         "the search stops with an error: nothing can be searched without a brief",
         optional=False,
     )
