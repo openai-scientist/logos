@@ -114,9 +114,8 @@ def test_an_inconclusive_verdict_is_an_inconclusive_claim():
     assert (found["value"], found["codes"]) == ("inconclusive", ["inconclusive"])
 
 
-@pytest.mark.parametrize("needs_margin", [True, False])
-def test_a_trivial_verdict_is_unsupported_whatever_direction_the_claim_predicts(needs_margin):
-    found = assess(COMPUTED, "trivial", needs_margin=needs_margin)
+def test_a_trivial_verdict_is_unsupported_whatever_direction_the_claim_predicts():
+    found = assess(COMPUTED, "trivial")
     assert (found["value"], found["codes"]) == ("unsupported", ["trivial"])
 
 

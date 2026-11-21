@@ -263,7 +263,6 @@ def judge_claim(
     *,
     comparisons: Sequence[Mapping[str, Any]] = (),
     premises: Mapping[str, str] | None = None,
-    needs_margin: bool = False,
     status: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
@@ -334,7 +333,7 @@ def judge_claim(
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
        ``rivals_open``.
     6. ``trivial``: ``unsupported:trivial``; the effect lies inside the margin that matters,
-       whatever direction the claim predicts (``needs_margin`` no longer changes the value).
+       whatever direction the claim predicts.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
     8. ``inconclusive``: ``inconclusive``.
 
@@ -410,7 +409,7 @@ def judge_claim(
             f"and the locked answer {experiment_id}, whose set follows those orders, leads: it "
             f"reads {verdict}, where the planned set reads {main_verdict}"
         )
-    value = claim_value(verdict, needs_margin=needs_margin)
+    value = claim_value(verdict)
     moving = _moves(verdict, comparisons)
     open_ = list(
         dict.fromkeys(
@@ -434,7 +433,7 @@ def judge_claim(
                     or f"{_names(m.get('columns') or [])} moved into or out of the planned set",
                     "experiment_id": m.get("experiment_id"),
                     "verdict": m["verdict"],
-                    "claim": claim_value(m["verdict"], needs_margin=needs_margin),
+                    "claim": claim_value(m["verdict"]),
                 }
                 for m in moving
                 if any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
@@ -632,14 +631,12 @@ def _step_note(
     )
 
 
-def claim_value(verdict: str, *, needs_margin: bool = False) -> str:
+def claim_value(verdict: str) -> str:
     """The value of the claim a computed verdict allows when every validity condition holds and
     two computations agree: ``supported`` for supported; ``unsupported`` for contradicted,
     equivalent and trivial, each of which places the effect that matters outside the predicted
     side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the same value
-    whatever direction the claim predicts: ``needs_margin`` is accepted from older callers and
-    changes nothing."""
-    del needs_margin
+    whatever direction the claim predicts."""
     if verdict == "supported":
         return "supported"
     if verdict in ("contradicted", "equivalent", "trivial"):

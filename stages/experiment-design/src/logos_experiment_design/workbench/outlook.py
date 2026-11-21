@@ -20,7 +20,6 @@ from logos_analysis.verdict import (
     CONFIRMED,
     OPEN,
     STANDING,
-    direction_of,
     judge_claim,
     verdict_at_alpha,
 )
@@ -149,12 +148,6 @@ def _moved_by(ws: Workspace, hid: str, fork: dict[str, Any]) -> list[str]:
     return [c for c in fork["program"].covariates if c not in planned]
 
 
-def _needs_margin(rule: dict[str, Any]) -> bool:
-    """Whether the claim is wrong when the effect is smaller than the margin, as the claim
-    assessment reads it: it predicts a sign and the plan set a margin."""
-    return direction_of(rule) in (">0", "<0") and rule.get("sesoi") is not None
-
-
 def claim_of(
     hid: str,
     verdict: str,
@@ -174,7 +167,6 @@ def claim_of(
         verdict,
         comparisons=comparisons,
         premises=premises,
-        needs_margin=_needs_margin(rule),
         unproven="no second computation covers its family" if once else None,
         planned_step=next((r["next_step"] for r in table if r["verdict"] == verdict), ""),
         premise="the plan as built",

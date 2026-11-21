@@ -126,7 +126,6 @@ def assess(
     evalue: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
-    needs_margin: bool = False,
     claim: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
@@ -138,11 +137,9 @@ def assess(
     ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
     which the reason quotes for a cause no column measures; ``unproven`` is the reason the second
     computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
-    second computation that gave another number (None when the two agree); ``needs_margin`` says
-    that the claim predicts a sign and the plan set the margin that matters, so the claim is wrong
-    when the effect is smaller than that margin; ``claim`` is what ``report.judge.claim_inputs``
-    reads of the plan and the fork verdicts: the comparisons that move a column of unconfirmed
-    timing and the state of each column's order.
+    second computation that gave another number (None when the two agree); ``claim`` is what
+    ``report.judge.claim_inputs`` reads of the plan and the fork verdicts: the comparisons that
+    move a column of unconfirmed timing and the state of each column's order.
 
     The rule table is ``logos_analysis.verdict.judge_claim``, the one the experiment design stage
     applies before the lock to state the foreseen claim; this function turns the confirmation
@@ -154,7 +151,6 @@ def assess(
     found = judge_claim(
         verdict,
         **(claim or {}),
-        needs_margin=needs_margin,
         status=status,
         unproven=unproven,
         differs=differs,
@@ -205,7 +201,6 @@ def with_layers(
                 evalue=evalue,
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
-                needs_margin=needs_margin(hypothesis),
             )
             entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
             # the answer the claim follows gives the headline's numbers, never the planned set's
@@ -228,16 +223,6 @@ def with_layers(
                 )
         found.append(layered)
     return found
-
-
-def needs_margin(hypothesis: Mapping[str, Any]) -> bool:
-    """Whether the claim is wrong when its effect is smaller than the margin: it predicts a sign
-    and the plan set the margin that matters. The hypothesis stage writes this into every
-    directional claim's falsification ("wrong if ... smaller than the smallest effect of
-    interest"); the plan carries the margin, not that sentence."""
-    rule = hypothesis.get("decision_rule") or {}
-    direction = str(rule.get("direction") or "").replace(" ", "")
-    return direction in (">0", "<0") and rule.get("sesoi") is not None
 
 
 def locked_programs(plan: AnalysisPlan) -> list[tuple[str, str, str]]:

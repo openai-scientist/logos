@@ -115,9 +115,7 @@ def _records(premises):
             reason="" if by == "researcher" else f"{column} is plausibly assessed before",
             evidence_refs=[PASSAGE] if how == "grounded" else [],
             time_reading=(
-                TimeReading(ref=PASSAGE, tier="before", agrees=True)
-                if how == "grounded"
-                else None
+                TimeReading(ref=PASSAGE, tier="before", agrees=True) if how == "grounded" else None
             ),
         )
     return held
@@ -168,7 +166,7 @@ def _execution(verdict, comparisons, premises, added):
         "flags": [],
         "next_step": next(r["next_step"] for r in table if r["verdict"] == verdict),
     }
-    found = assess(COMPUTED, verdict, needs_margin=True, claim=claim_inputs(plan, main, rows))
+    found = assess(COMPUTED, verdict, claim=claim_inputs(plan, main, rows))
     settle_next_step(plan, main, rows, [])
     columns = (found.get("conditional") or {}).get("columns") or []
     return found["value"], found["codes"], main["next_step"], columns

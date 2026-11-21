@@ -629,10 +629,7 @@ def _claim_of(verdict: str, hypothesis: Mapping[str, Any]) -> str:
     program that computed nothing is inconclusive."""
     if verdict == "not_computed":
         return "inconclusive"
-    rule = _dict(hypothesis.get("decision_rule"))
-    direction = str(rule.get("direction") or "").replace(" ", "")
-    needs = direction in (">0", "<0") and rule.get("sesoi") is not None
-    return claim_value(verdict, needs_margin=needs)
+    return claim_value(verdict)
 
 
 def _unit(hypothesis: Mapping[str, Any]) -> str:
