@@ -474,10 +474,15 @@ class _Builder:
         for c in leads:
             card = as_dict(as_dict(c.get("details")).get("card"))
             test = as_dict(as_dict(card.get("confirmation")).get("test"))
+            # a modification lead names the modifier and its level, not a pair of its own
+            pair = (
+                f"{card.get('exposure')} and {card.get('outcome')}"
+                if card.get("exposure")
+                else f"the relation of {hid} where {card.get('modifier')} is {card.get('level')}"
+            )
             rows.append(
                 (
-                    f"{card.get('exposure')} and {card.get('outcome')}, "
-                    f"{card.get('direction') or 'direction not stated'}",
+                    f"{pair}, {card.get('direction') or 'direction not stated'}",
                     num(test.get("estimate")),
                     num(test.get("p_adjusted", as_dict(c.get("details")).get("p_adjusted"))),
                     _TIER_WORDS.get(
