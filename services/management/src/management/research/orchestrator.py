@@ -686,6 +686,8 @@ async def start_stage(
         **stage.settings,
     }
     profile = _engine_profile(run, caps)
+    _, sections = await run_settings(db, run.id, run.project_id)
+    language = (sections.get("general") or {}).get("language", "en")
     snapshot = {
         "models": {
             role: {
@@ -777,6 +779,7 @@ async def start_stage(
         review_policy={"max_auto_revisions": platform.max_auto_revisions},
         token_budget=remaining,
         settings=engine_settings,
+        language=language,
         callback_url=callback_base
         + settings.api_prefix
         + paths.PLATFORM_ENGINE_RUN_BASE.format(engine_key=stage.engine, stage_run_id=row.id),

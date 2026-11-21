@@ -50,6 +50,7 @@
   "integrations": {},
   "interaction_mode": "light",
   "iteration": 1,
+  "language": "en",
   "models": {
     "review": {
       "api_key": "**********",

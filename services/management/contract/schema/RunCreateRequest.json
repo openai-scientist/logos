@@ -867,6 +867,15 @@
       "title": "Iteration",
       "type": "integer"
     },
+    "language": {
+      "default": "en",
+      "enum": [
+        "en",
+        "vi"
+      ],
+      "title": "Language",
+      "type": "string"
+    },
     "models": {
       "$ref": "#/$defs/Models"
     },

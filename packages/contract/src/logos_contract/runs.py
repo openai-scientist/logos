@@ -196,6 +196,9 @@ class RunCreateRequest(ContractModel):
     settings: dict[str, Any] = Field(default_factory=dict)
     #: Absent: the engine derives the permission levels from ``interaction_mode``.
     permission_policy: PermissionPolicy | None = None
+    #: The language the researcher reads and writes (the project's ``general.language``). What the
+    #: code reads back (tool arguments, record fields, search terms) stays English in every case.
+    language: Literal["en", "vi"] = "en"
 
     @field_validator("contract_version")
     @classmethod

@@ -25,6 +25,7 @@ from management.projects.schemas.settings import (
 # but changes nothing yet, and says so in `capabilities`.
 SUPPORTED_FIELDS = frozenset(
     {
+        "general.language",
         "access.inviters",
         "access.default_role",
         "access.expiry_days",

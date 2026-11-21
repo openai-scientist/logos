@@ -455,6 +455,11 @@ class RunContext:
         return self.request.profile
 
     @property
+    def language(self) -> str:
+        """The language the researcher reads and writes ("en" or "vi")."""
+        return self.request.language
+
+    @property
     def params(self) -> dict[str, Any]:
         return self.request.inputs.params
 
