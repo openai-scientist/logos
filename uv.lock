@@ -1519,6 +1519,7 @@ version = "0.1.0"
 source = { editable = "stages/dataset" }
 dependencies = [
     { name = "httpx" },
+    { name = "logos-connectors" },
     { name = "logos-contract" },
     { name = "logos-discovery" },
     { name = "logos-engine" },
@@ -1542,6 +1543,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-connectors", editable = "packages/connectors" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-discovery", editable = "packages/discovery" },
     { name = "logos-engine", editable = "packages/engine" },

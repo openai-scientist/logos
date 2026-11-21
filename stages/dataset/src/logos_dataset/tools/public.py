@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from logos_connectors.licence import classify
 from logos_contract import DatasetImport
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts.discovery import (
@@ -84,12 +85,6 @@ NOTES = {
     ),
 }
 UNSAMPLED = ("self_selected", "unknown")
-#: Whole licence names: "mit" inside "permission" or "ogl" inside "google" is no licence.
-_OPEN = re.compile(
-    r"(?<![a-z0-9])(cc0|cc-zero|public-domain|pddl|cc-by|odc-by|odbl|open-government|ogl|etalab|"
-    r"nlod|dl-de-by|mit|apache)(?![a-z])"
-)
-_CLOSED = re.compile(r"(^|-)(nc|nd)(-|$)|noncommercial|non-commercial|no-?deriv")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _REFUSALS = {
     "IMPORT_HOST_NOT_ALLOWED": "The Platform does not download from this repository.",
@@ -99,14 +94,18 @@ _REFUSALS = {
     "RUN_HAS_DATASET": (
         "A dataset was attached to this run while it ran; start a new run with that dataset."
     ),
+    "IMPORT_LICENCE_NOT_REDISTRIBUTABLE": (
+        "The terms of this dataset forbid copying it to the Platform."
+    ),
+    "IMPORT_LICENCE_UNCONFIRMED": "The Platform has no record of terms that allow copying it.",
 }
 
 
 def is_open_licence(text: str | None) -> bool:
     """An open licence: public domain or attribution, with no non-commercial or no-derivatives
-    clause. An unknown licence is not open."""
-    found = re.sub(r"[\s_]+", "-", (text or "").strip().lower())
-    return bool(found) and not _CLOSED.search(found) and bool(_OPEN.search(found))
+    clause. An unknown licence is not open. The Platform's import gate reads the same classes, so
+    a candidate called open here is one the Platform takes."""
+    return classify(text) in ("open", "attribution")
 
 
 def public_data(ws: Any) -> dict[str, Any]:

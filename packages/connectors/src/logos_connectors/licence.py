@@ -44,6 +44,13 @@ _ATTRIBUTION = frozenset(
         "GPL-3.0-only",
         "GPL-3.0-or-later",
         "LGPL-3.0-only",
+        # Government open-data licences, which the CKAN portals the discovery package searches
+        # publish under: each allows copying with a credit.
+        "OGL-UK-3.0",
+        "OGL-Canada-2.0",
+        "etalab-2.0",
+        "NLOD-2.0",
+        "DL-DE-BY-2.0",
     }
 )
 #: Identifiers that forbid copying the data on, whatever else they allow. ``NC`` and ``ND`` are
@@ -75,6 +82,11 @@ _SPELLINGS = {
     "cc by-nc 4.0": "CC-BY-NC-4.0",
     "cc-by-nd": "CC-BY-ND-4.0",
     "odbl": "ODbL-1.0",
+    "odc-odbl": "ODbL-1.0",
+    "creative commons attribution 4.0 international": "CC-BY-4.0",
+    "open government licence v3.0": "OGL-UK-3.0",
+    "uk-ogl": "OGL-UK-3.0",
+    "nlod": "NLOD-2.0",
     "odc-by": "ODC-BY-1.0",
     "apache 2.0": "Apache-2.0",
     "apache license 2.0": "Apache-2.0",
