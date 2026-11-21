@@ -84,7 +84,7 @@ def test_the_answer_whose_set_follows_a_stated_order_leads_over_the_planned_set(
         "verdict": "equivalent",
         "experiment_id": "H1-fork-soil",
         "covariates": ["soil"],
-        "second_path": "agree",
+        "second_path": "equal",
     }
     claim = {
         "comparisons": [comparison],

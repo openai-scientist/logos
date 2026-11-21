@@ -200,7 +200,7 @@ CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
 RULE_ID = "assessment/6"
 #: The state of a second computation that agrees with the first.
-AGREED = "agree"
+AGREED = "equal"  # the status of a second computation that gives the same number
 #: The side of the exposure each stated order puts a column on: one fixed before it belongs in
 #: the adjustment set; one fixed at the same time or after it may carry its effect and does not.
 SIDE_OF_ORDER = {"before": "in", "concurrent": "out", "after": "out"}

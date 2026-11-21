@@ -237,6 +237,11 @@ def _result_estimate(results: Mapping[str, Any], experiment_id: Any) -> dict[str
     return found or None
 
 
+def _result_second_path(results: Mapping[str, Any], experiment_id: Any) -> str | None:
+    found = _dict(_dict(results.get(experiment_id)).get("second_path")).get("status")
+    return None if found is None else str(found)
+
+
 def claim_inputs(
     plan: Mapping[str, Any],
     hid: str,
@@ -248,7 +253,8 @@ def claim_inputs(
     """What ``verdict.judge_claim`` reads of the locked plan and the fork verdicts for the main
     program ``experiment_id`` of hypothesis ``hid``: each comparison fork that moves columns of
     unconfirmed order, with its verdict, the columns it moves, its adjustment set, its estimate
-    (from ``results``, by program) and its change as its premise; the state of each column's
+    and the state of its second computation (from ``results``, by program) and its change as its
+    premise; the state of each column's
     order (``premise_states``) and the order it states (``premise_orders``); the main program's
     set, its estimate and margin, and the exposure."""
     results = results or {}
@@ -273,6 +279,11 @@ def claim_inputs(
                 **({"premise": fork["change"]} if fork.get("change") else {}),
                 **(
                     {"estimate": e} if (e := _result_estimate(results, fork_id)) is not None else {}
+                ),
+                **(
+                    {"second_path": s}
+                    if (s := _result_second_path(results, fork_id)) is not None
+                    else {}
                 ),
             }
         )

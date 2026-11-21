@@ -345,3 +345,35 @@ def test_a_conditional_finding_asks_each_column_and_each_reply_selects_its_answe
     # every answer a reply can select is one of the finding's answers, computed before the unseal
     answers = {a.experiment_id for a in finding.answers if a.estimate is not None}
     assert set(selects.values()) <= answers
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [
+        ("equal", ("unsupported", [])),
+        ("unproven", ("inconclusive", ["not_computed"])),
+        (None, ("inconclusive", ["not_computed"])),
+    ],
+)
+def test_the_answer_that_leads_reads_its_second_computation_from_its_result(second, expected):
+    # the researcher dated soil before the exposure; the planned set leaves it out, so the fork
+    # that adds it leads, and its claim stands only on two computations that agree
+    table = interpretation("H1", RULE, RULE["label"])
+    fork = {
+        "name": "timing_soil",
+        "change": "moving soil",
+        "comparison": "unconfirmed_timing_column",
+        "column": "soil",
+        "program": {"experiment_id": "H1-fork-soil", "covariates": ["soil"]},
+    }
+    plan = AnalysisPlan.model_construct(
+        hypotheses=[{"id": "H1", "program": PROGRAM, "interpretation": table}],
+        robustness={"H1": {"forks": [fork]}},
+        decisions=_records({"soil": "confirmed"}),
+    )
+    rows = [{"experiment_id": "H1-fork-soil", "verdict": "equivalent"}]
+    main = {"hypothesis_id": "H1", "experiment_id": "H1-main", "verdict": "supported", "flags": []}
+    results = {"H1-fork-soil": {"second_path": {"status": second}} if second else {}}
+    found = assess(COMPUTED, "supported", claim=claim_inputs(plan, main, rows, results))
+    assert found.get("led_by") == "H1-fork-soil"
+    assert (found["value"], [c for c in found["codes"] if c == "not_computed"]) == expected

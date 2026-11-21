@@ -374,7 +374,8 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     result.pop("seconds")
-    if slot.kind == MAIN:
+    if slot.kind in (MAIN, FORK):
+        # a comparison fork may lead the claim, so it is computed twice like the main program
         result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
     return result
 
@@ -386,9 +387,9 @@ def second_path_of(
     as_planned: bool,
     result: dict[str, Any],
 ) -> dict[str, Any]:
-    """The second computation of the estimate of a main program, on the same rows, before the
-    result is posted. ``as_planned`` is False when the program ran with levels merged by the
-    sparse branch, which the second computation does not apply."""
+    """The second computation of the estimate of a main program or a fork, on the same rows,
+    before the result is posted. ``as_planned`` is False when the program ran with levels merged
+    by the sparse branch, which the second computation does not apply."""
     if as_planned:
         return second_path(ctx, ws, program, result)
     return {

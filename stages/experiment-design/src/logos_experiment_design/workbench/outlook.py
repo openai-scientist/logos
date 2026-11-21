@@ -191,6 +191,7 @@ def foresee(ws: Workspace, hid: str) -> dict[str, Any] | None:
     verdict = likely_verdict(ws, hid, answer)
     if answer is None or verdict is None:
         return None
+    once = second_path_of(program.get("family") or "") == COMPUTED_ONCE
     comparisons, read = [], []
     for fork in order.timing_forks(ws, hid):
         other = answer_of(ws, hid, list(fork["program"].covariates))
@@ -200,11 +201,12 @@ def foresee(ws: Workspace, hid: str) -> dict[str, Any] | None:
             "premise": fork["change"],
             "experiment_id": fork["program"].experiment_id,
             **({"estimate": other["estimate"]} if other and "estimate" in other else {}),
+            # a fork of a family the second computation covers is computed twice after the lock
+            "second_path": "unproven" if once else "equal",
         }
         comparisons.append({**entry, "verdict": word or "not_computed"})
         if word is not None:
             read.append({**entry, "verdict": word})
-    once = second_path_of(program.get("family") or "") == COMPUTED_ONCE
     found = claim_of(hid, verdict, read, premises_of(ws, hid), rule, program, once=once)
     return {
         "covariates": columns,
