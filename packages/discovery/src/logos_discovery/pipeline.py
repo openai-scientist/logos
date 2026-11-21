@@ -113,7 +113,9 @@ def discover(
 
 def _public_client() -> httpx.Client:
     """The client of a search: every request, each redirect included, goes over https to a host
-    whose every address is a public one. A repository's file link may redirect anywhere."""
+    whose every address is a public one. A repository's file link may redirect anywhere. A name
+    that resolves again to a private address when the connection is made (DNS rebinding) still
+    fails there: the internal host cannot show a certificate for the public name."""
 
     def check(request: httpx.Request) -> None:
         host = request.url.host

@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Protocol
@@ -139,11 +140,16 @@ def plain_query(query: str) -> str:
 
 #: The largest JSON document a source may send; a search answer is far smaller.
 MAX_JSON_BYTES = 16 * 1024 * 1024
+#: The longest a JSON document may take to arrive whole: ``TIMEOUT`` bounds each read only, so a
+#: server that sends a byte now and then would otherwise hold the search.
+JSON_DEADLINE = 3 * TIMEOUT
 
 
 def get_json(client: httpx.Client, url: str, **kwargs: Any) -> Any:
     """GET a JSON document; raise ``httpx.HTTPError`` on a transport or status error, or on a
-    document larger than ``MAX_JSON_BYTES``, which is not read to its end."""
+    document larger than ``MAX_JSON_BYTES`` or slower than ``JSON_DEADLINE``, which is not read to
+    its end."""
+    deadline = time.monotonic() + JSON_DEADLINE
     with client.stream("GET", url, timeout=TIMEOUT, follow_redirects=True, **kwargs) as response:
         response.raise_for_status()
         body = bytearray()
@@ -152,5 +158,9 @@ def get_json(client: httpx.Client, url: str, **kwargs: Any) -> Any:
             if len(body) > MAX_JSON_BYTES:
                 raise httpx.DecodingError(
                     "the JSON document is too large", request=response.request
+                )
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout(
+                    "the JSON document took too long to arrive", request=response.request
                 )
     return json.loads(body)
