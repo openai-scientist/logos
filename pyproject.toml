@@ -29,7 +29,6 @@ constraint-dependencies = [
     "ruff==0.17.0",
     "sqlalchemy==2.1.1",
     "truststore==0.10.4",
-    "typesafe-sdk==0.7.4",
     "websockets==17.1",
 ]
 

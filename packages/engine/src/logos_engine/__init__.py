@@ -38,7 +38,6 @@ from .context import (
     StepError,
     UsageMeter,
 )
-from .decide import Decision, Question, decide, decide_blocking
 from .harness import HarnessSpec, to_engine_spec
 from .host import AgentHost, AgentLogStore, DirectoryLogStore, MemoryLogStore, StandaloneHost
 from .llm import (
@@ -82,17 +81,13 @@ __all__ = [
     "llm_config_from",
     "model_client",
     "settle_attempts",
-    "Decision",
     "Finish",
-    "Question",
     "Reply",
     "Tool",
     "ToolCall",
     "ToolCallingLLM",
     "Trace",
     "Usage",
-    "decide",
-    "decide_blocking",
     "observe",
     "run_agent",
     "run_agent_blocking",

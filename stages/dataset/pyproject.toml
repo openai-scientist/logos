@@ -14,7 +14,7 @@ dependencies = [
     "logos-contract",
     "logos-discovery",
     "logos-tables",
-    "logos-engine[typesafe]",
+    "logos-engine",
     "pypdf>=5",
 ]
 

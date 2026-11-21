@@ -14,7 +14,7 @@ dependencies = [
     "scipy>=1.18.1",
     "logos-analysis",
     "logos-contract",
-    "logos-engine[typesafe]",
+    "logos-engine",
     "logos-tables",
 ]
 
