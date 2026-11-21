@@ -964,14 +964,23 @@ def _road_lines(
             "fit a result."
         )
     lines.append(_prior_knowledge_step(plan))
-    lines.append(
-        "- Code computed every planned result from the locked plan and kept it sealed until you "
-        "opened it. Method: blind analysis, so no choice followed a number."
-    )
+    if bundle.ended_blind:
+        # nothing was computed, so no line may say a result was computed or a hypothesis tested
+        lines.append(
+            "- No planned result was computed: a check before the unseal stopped the run, and the "
+            "stage's gaps say which. The plan goes back to the design stage."
+        )
+    else:
+        lines.append(
+            "- Code computed every planned result from the locked plan and kept it sealed until "
+            "you opened it. Method: blind analysis, so no choice followed a number."
+        )
     if step := _split_step(split):
         lines.append(step)
     family = len(plan.family_structure.get("order") or [])
-    if family > 1:
+    if bundle.ended_blind:
+        pass  # no hypothesis was tested, so no line on the correction across a family
+    elif family > 1:
         lines.append(
             f"- The p values of the family of {fmt(family)} hypotheses were adjusted together. "
             "Method: the Holm correction, which keeps the chance of a false positive across the "
