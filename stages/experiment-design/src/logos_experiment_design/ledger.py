@@ -52,8 +52,9 @@ PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN)
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
-#: The tier of the timeline an answer of the timing question places a column in.
-TIER_OF_WORD = {"before": "before", "changed": "after"}
+#: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
+#: another word for ``after``.
+TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
 CODE_SET = (
     "code's default set: the columns placed before the exposure, the columns of the confounder "
     "rivals and the confounders the hypothesis stage named that may adjust"
@@ -281,12 +282,12 @@ def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
 
 
 def researcher_tier(ws: Workspace, column: str) -> str | None:
-    """The researcher's word on ``column`` from the order in force (``before`` or ``changed``),
+    """The researcher's word on ``column`` from the order in force (``before`` or ``after``),
     when the researcher stated it; else None."""
     tier = in_force(records(ws), COLUMN_TIME, column)
     if tier is None or tier.by != "researcher":
         return None
-    return "before" if tier.value == "before" else "changed"
+    return "before" if tier.value == "before" else "after"
 
 
 def researcher_order(

@@ -50,7 +50,11 @@ CONFIRMED_NOTES = {
 }
 #: The word of a recorded reply that places a column, or an exposure, first.
 BEFORE = "before"
-#: The word of a recorded reply that says the exposure could have changed the column.
+#: The word of a recorded reply that places a column after the exposure: the exposure could have
+#: changed it.
+AFTER = "after"
+#: Another word for ``AFTER`` that a reply may still carry; it is read as ``AFTER``, never stored
+#: or shown.
 CHANGED = "changed"
 #: Ranks the order of an exposure and outcome above every column: a p value is never below it.
 ORDER_RANK = -1.0
@@ -245,7 +249,7 @@ def unscreened_columns(ws: Workspace, hid: str) -> dict[str, str]:
 
 
 def words_of(ws: Workspace, hid: str) -> dict[str, str]:
-    """The word the researcher gave for each column listed for ``hid``, ``before`` or ``changed``.
+    """The word the researcher gave for each column listed for ``hid``, ``before`` or ``after``.
     It is written once; whether the plan matches it is read from the plan (``settled``)."""
     return dict(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {})
 

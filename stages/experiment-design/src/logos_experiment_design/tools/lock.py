@@ -428,11 +428,11 @@ def lock_options(_args: Any) -> list[AskOption] | None:
 
 def record_lock_option(ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
     """Record the researcher's order of the columns the lock question named, from their reply."""
-    from logos_experiment_design.timing import BEFORE, CHANGED  # noqa: PLC0415
+    from logos_experiment_design.timing import AFTER, BEFORE  # noqa: PLC0415
     from logos_experiment_design.tools.timing import record_order  # noqa: PLC0415
 
     head, _, named = chosen.partition(":")
-    word = {ORDER_BEFORE: BEFORE, ORDER_AFTER: CHANGED}.get(head)
+    word = {ORDER_BEFORE: BEFORE, ORDER_AFTER: AFTER}.get(head)
     columns = [c for c in named.split(",") if c]
     if word is None or not columns:
         return None

@@ -123,9 +123,12 @@ class Reading:
     #: For a statement that differs from the record in force: that record and its ground, shown
     #: beside the line so the researcher sees what their words would replace.
     differs: tuple[str, ...] = ()
+    #: Columns the researcher says they cannot place, each with their words: shown, never
+    #: recorded, and no part to ask about.
+    open: tuple[tuple[str, str], ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.statements or self.unplaced)
+        return bool(self.statements or self.unplaced or self.open)
 
 
 READ_SYSTEM = """You read what a researcher typed in answer to a question about their study. \
@@ -142,6 +145,9 @@ of the table measures; the value is its name in a few words, one item per cause.
 - assignment: the words say that who got the exposure was decided at random (a lottery, a random \
 draw, a coin flip, randomised); the hypothesis is the id it is about. Words that say people or \
 staff chose, or that say nothing of how it was assigned, are no assignment item.
+- open: the words say the researcher cannot say when a column was fixed relative to the exposure \
+(unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
+no unclear item.
 - request: the words ask for a change of the work (adjust for, drop, test, state plainly).
 - unclear: the words state something of the study you cannot put in one of the kinds above.
 An item is a statement only when the words assert it as a fact of this study. Words that only \
@@ -150,7 +156,11 @@ it are one unclear item with those words as its quote, never an order, role, cau
 The quote alone, read without the rest of the reply, must say the item: a column named only as \
 a group to compare within states no order and no role, and an outcome named alone states no \
 order. An order needs words of time in its quote (before, after, during, following, a date, a \
-month, a year); a comparison between groups states no order. A role needs words that say the \
+month, a year, or the words for these in the language typed); a comparison between groups states \
+no order. The words the question itself offers count as words of time, in any language: a column \
+named with before, after or changed (the exposure changed it) states its order, so "G1 changed" \
+is an order item on G1 with the value after, and "G3 sau paid" is an order item on G3 with the \
+value after. A role needs words that say the \
 column changes the exposure and the outcome, each.
 Use only the column names and hypothesis ids listed. Copy into quote the words of the reply that \
 say the item, exactly as typed, in the language typed. Never add an item the words do not state; \
@@ -159,7 +169,9 @@ that state nothing."""
 
 
 class _Item(BaseModel):
-    kind: Literal["order", "role", "unmeasured_cause", "margin", "assignment", "request", "unclear"]
+    kind: Literal[
+        "order", "role", "unmeasured_cause", "margin", "assignment", "open", "request", "unclear"
+    ]
     column: str = ""
     exposure: str = ""
     outcome: str = ""
@@ -283,6 +295,7 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
     statements: dict[tuple[str, str], Statement] = {}
     unplaced: list[str] = []
     requests: list[str] = []
+    open_: dict[str, str] = {}
     dropped = 0
     for item in items:
         quote = " ".join(item.quote.split())
@@ -291,6 +304,12 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
             continue
         if item.kind == "request":
             requests.append(quote)
+            continue
+        if item.kind == "open":
+            if item.column in frame.columns and COLUMN_TIME in frame.kinds:
+                open_.setdefault(item.column, quote)
+            else:
+                unplaced.append(quote)
             continue
         found = _placed(frame, item)
         if found is None:
@@ -308,6 +327,7 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
         unplaced=tuple(dict.fromkeys(q for q in unplaced if q not in placed)),
         requests=tuple(dict.fromkeys(requests)),
         dropped=dropped,
+        open=tuple((c, q) for c, q in open_.items() if (COLUMN_TIME, c) not in statements),
     )
 
 
@@ -336,6 +356,7 @@ def question_words(reading: Reading) -> str:
     if reading.differs:
         lines.append("Check these first: recording them replaces what the run holds now.")
         lines += [f"- {d}" for d in reading.differs]
+    lines += [f'- {c} stays open (you wrote: "{q}")' for c, q in reading.open]
     if reading.unplaced:
         lines.append(
             "I could not place these words on a column or a decision; type them again with the "
@@ -345,11 +366,12 @@ def question_words(reading: Reading) -> str:
     if reading.requests:
         lines.append("Passed to the agent as your request, as you typed it:")
         lines += [f'- "{q}"' for q in reading.requests]
-    decision = (
-        "Record these lines as your decisions?"
-        if reading.statements
-        else "Some of your words could not be placed. Say them again?"
-    )
+    if reading.statements:
+        decision = "Record these lines as your decisions?"
+    elif reading.unplaced:
+        decision = "Some of your words could not be placed. Say them again?"
+    else:
+        decision = "Nothing from your words is recorded. Leave it so?"
     return framed(
         decision,
         "\n".join(lines),
@@ -452,7 +474,7 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
 def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str, Any]:
     """Read ``text``, ask the researcher to confirm what was read, and record what they confirm.
     What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
-    the words not placed and the requests."""
+    the words not placed, the columns left open and the requests."""
     reading = against(read(ctx, text, frame), of_workspace(ws, frame.upstream(ws)))
     confirmed = confirm(ctx, key, reading, frame)
     written = record(ws, confirmed, frame, key) if confirmed else []
@@ -463,6 +485,8 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         told["not_confirmed"] = [s.line for s in reading.statements]
     if reading.unplaced:
         told["not_placed"] = list(reading.unplaced)
+    if reading.open:
+        told["left_open"] = [c for c, _ in reading.open]
     if reading.requests:
         told["requests"] = list(reading.requests)
     return told

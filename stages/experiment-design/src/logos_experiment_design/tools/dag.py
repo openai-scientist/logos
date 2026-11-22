@@ -18,7 +18,7 @@ from logos_experiment_design.science.dag import (
     instrument_warnings,
     named_among,
 )
-from logos_experiment_design.timing import BEFORE, CHANGED, words_of
+from logos_experiment_design.timing import AFTER, BEFORE, words_of
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
     dated_before,
@@ -91,7 +91,7 @@ def _words_on_exposure(ws: Workspace, exposure: str) -> dict[str, str]:
 def ruled_out_confounders(ws: Workspace, hid: str, exposure: str) -> list[str]:
     """The confounders the hypothesis names that the researcher said the exposure could have
     changed: such a column is no cause of the exposure, so the diagram cannot draw it as one."""
-    changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == CHANGED]
+    changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == AFTER]
     return named_among(confounders_of(hypothesis_of(ws, hid) or {}), changed)
 
 
@@ -242,7 +242,7 @@ def _answer_problems(ws: Workspace, dag: dict[str, Any], exposure: str) -> list[
     lock."""
     found = []
     for name, word in _words_on_exposure(ws, exposure).items():
-        if word == CHANGED and (path := directed_path(dag, name, exposure)):
+        if word == AFTER and (path := directed_path(dag, name, exposure)):
             found.append(
                 f"the researcher said {exposure} could have changed {name}, so the diagram may not "
                 f"draw {name} as a cause of {exposure}, directly or through other nodes, and it "
