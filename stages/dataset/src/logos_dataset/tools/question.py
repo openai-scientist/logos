@@ -364,6 +364,21 @@ def _population_says_who(
     return None
 
 
+def _population_restricts_rows(
+    r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
+) -> str | None:
+    """A population that names every level the cleaned table holds for its column keeps every row,
+    so it says nothing about who the question is about and no filter could follow from it."""
+    real = (listed.get(r.columns[0]) or []) if len(r.columns) == 1 else []
+    if r.kind == "population" and r.levels and real and set(real) <= set(r.levels):
+        return (
+            f"{r.label}: {r.columns[0]} holds only {', '.join(real)}, so these levels keep every "
+            "row of the table: write no population requirement when every row of the table is "
+            "one of the people the question names"
+        )
+    return None
+
+
 def _levels_of_one_column(
     r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
 ) -> str | None:
@@ -436,6 +451,7 @@ _LEVEL_PROBLEMS = (
     _outcome_not_population,
     _levels_on_card,
     _levels_as_listed,
+    _population_restricts_rows,
     _exact_exposure_places_all,
 )
 
@@ -524,6 +540,11 @@ MAP_RULES = (
         "A level is a label the data card lists, spelled as it lists it.",
         _over_requirements(_levels_as_listed),
         "use the levels named in the refusal, spelled as listed",
+    ),
+    ToolRule(
+        "A population does not name every level its column holds in the cleaned table.",
+        _over_requirements(_population_restricts_rows),
+        "write no population requirement when every row of the table is one of them",
     ),
     ToolRule(
         "An exposure that is an exact cover places every level of its column: a column that "

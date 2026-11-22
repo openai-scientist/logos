@@ -93,3 +93,18 @@ def _counted(tmp_path, frame):
     meanings(ws)
     _map(ctx, ws, _who("Employed"), question=PEOPLE)
     return _facts(ws), ws.get("pair_complete")["population"], ws.get("split")["n_complete"]
+
+
+@pytest.mark.parametrize(
+    ("levels", "stored"),
+    [
+        (["Employed", "Not employed"], False),  # every observed level restricts no row
+        (["Employed"], True),  # control: a strict subset of the levels is accepted
+    ],
+)
+def test_a_population_that_lists_every_level_of_its_column_is_refused(state, levels, stored):
+    ctx, ws = state
+    answer = _map(ctx, ws, _who(*levels, coverage="proxy"), question=PEOPLE)
+    assert ("error" not in answer) is stored
+    kinds = [r["kind"] for r in ws.get("question_map") or []]
+    assert ("population" in kinds) is stored
