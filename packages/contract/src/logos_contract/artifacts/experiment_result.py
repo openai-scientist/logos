@@ -8,7 +8,8 @@ with its sha256.
 
 The package states results. It may also carry the verdict of each hypothesis, decided by its
 producer under the locked rule (``results.verdicts``); without them the reader applies the
-decision rule itself.
+decision rule itself. ``results.findings`` holds the producer's typed answer to each hypothesis
+and ``results.claim_acceptances`` the researcher's acceptance of it.
 A finished package never changes; a correction is a new version that names the one it supersedes.
 
 The models check shape. :func:`check_result_package` checks what shape cannot: every id a part
@@ -22,6 +23,8 @@ from typing import Literal
 from pydantic import AwareDatetime, ConfigDict, Field
 
 from logos_contract.base import PLATFORM_EXPERIMENT_RESULT, ContractModel
+from logos_contract.handoff import ClaimAcceptance
+from logos_contract.handoff_finding import ResearchFinding
 from logos_contract.runs import StageModelUse
 
 __all__ = [
@@ -672,6 +675,17 @@ class Results(_Open):
     #: Left out when the producer wrote none.
     interpretation: Interpretation | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    #: The producer's answer to each main hypothesis as one typed object: the claim and its kind,
+    #: the answers per premise, what the interval rules out, the limits and the next step. Left
+    #: out when empty, so a package built without it keeps its shape.
+    findings: list[ResearchFinding] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The researcher's acceptance of the final claim, one per main hypothesis at most. Left out
+    #: when empty.
+    claim_acceptances: list[ClaimAcceptance] = Field(
+        default_factory=list, exclude_if=lambda value: not value
     )
 
 
