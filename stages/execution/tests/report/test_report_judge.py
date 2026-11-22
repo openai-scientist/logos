@@ -128,6 +128,50 @@ def test_every_verdict_of_the_h1_table_is_reachable(est, verdict, next_step):
     assert s.plan().hypotheses[0]["interpretation"][h1["row"]]["verdict"] == verdict
 
 
+def _plan_with_the_size_ruled_out_row() -> AnalysisPlan:
+    raw = s.plan_json()
+    table = raw["hypotheses"][0]["interpretation"]
+    at = next(i for i, row in enumerate(table) if row["verdict"] == "inconclusive")
+    table.insert(
+        at,
+        {
+            "verdict": "size_ruled_out",
+            "condition": {"predicted_size_ruled_out": True},
+            "statement": "The statement.",
+            "next_step": "write_paper",
+        },
+    )
+    return AnalysisPlan.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("se", "verdict"),
+    [
+        # estimate -0.3, margin 0.5: the one-sided p that the effect is 0.5 or more is
+        # norm.sf(0.8 / 0.2) = 3.2e-5, and Holm over the four groups of the family keeps it below
+        (0.2, "size_ruled_out"),
+        # with 0.4 the p is norm.sf(2.0) = 0.023, below 0.05 on its own and 0.091 after Holm over
+        # the four groups: the 90% interval ends below the margin, and the family does not allow it
+        (0.4, "inconclusive"),
+    ],
+)
+def test_a_size_ruled_out_by_the_one_sided_test_is_judged_after_the_family_adjustment(se, verdict):
+    z = NormalDist()
+    est = {
+        **s.estimate(
+            -0.3,
+            -0.3 - z.inv_cdf(0.975) * se,
+            -0.3 + z.inv_cdf(0.975) * se,
+            2 * z.cdf(-0.3 / se),
+            low90=-0.3 - z.inv_cdf(0.95) * se,
+            high90=-0.3 + z.inv_cdf(0.95) * se,
+        ),
+        "se": se,
+    }
+    [h1, *_] = judge(_plan_with_the_size_ruled_out_row(), results_with(est))
+    assert h1["verdict"] == verdict
+
+
 def test_no_estimate_gives_not_computed_with_the_reason():
     [h1, *_] = judge(s.plan(), results_with(None))
     assert h1["verdict"] == "not_computed"

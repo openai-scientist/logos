@@ -122,6 +122,16 @@ def _texts(series: pd.Series) -> pd.Series:
     return series.map(cell).astype(object)
 
 
+def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
+    """The bounds a numeric ``reverse`` recodes between when the card shows them; None when it
+    does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
+    used: the transform then learns its bounds from the rows."""
+    summary = variable.summary
+    if summary.min is None or "top_coded" in variable.flags:
+        return None
+    return summary.min, summary.max
+
+
 def card_levels(variable: Variable) -> list[str]:
     """The levels in the card's order, without the missing codes and the merged entry."""
     return [v.value for v in variable.values if not v.missing and not _MERGED_LEVELS.match(v.value)]
@@ -324,13 +334,9 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
     if kind == "reverse":
         for name, target in zip(names, written, strict=True):
             if _is_numeric(columns.series[name]):
-                variable = variables[name]
-                summary = variable.summary
                 observed = columns.numeric(name)
-                # a top-coded or hidden extreme is not the column's own: use the cells
-                shown = summary.min is not None and "top_coded" not in variable.flags
-                low = summary.min if shown else observed.min()
-                high = summary.max if shown else observed.max()
+                bounds = card_bounds(variables[name])
+                low, high = bounds if bounds is not None else (observed.min(), observed.max())
                 columns.series[target] = low + high - observed
                 columns.levels.pop(target, None)
             else:

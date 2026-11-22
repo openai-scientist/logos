@@ -24,6 +24,15 @@ def test_one_wild_value_is_counted_but_its_count_is_hidden_below_min_cell():
     assert item["skew"] < 0.5
 
 
+def test_a_coded_scale_is_never_lopsided_and_a_continuous_skewed_column_is():
+    rng = np.random.default_rng(1)
+    coded = rng.choice([1, 2, 3, 4, 5], N, p=[0.55, 0.1, 0.15, 0.1, 0.1])
+    skewed = rng.lognormal(0, 2, N)
+    found = {i["column"]: i for i in _found(pd.DataFrame({"coded": coded, "skewed": skewed}))}
+    assert "coded" not in found
+    assert found["skewed"]["lopsided"]
+
+
 def test_no_row_value_leaves_in_the_answer():
     x = _normal()
     x[:8] = np.linspace(4000, 6000, 8)

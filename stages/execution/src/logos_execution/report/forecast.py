@@ -28,6 +28,7 @@ OUTCOME_OF: Mapping[str, float] = {
     "contradicted": 0.0,
     "trivial": 0.0,
     "equivalent": 0.0,
+    "size_ruled_out": 0.0,
 }
 #: The score of a forecast that always says one half, whatever the outcome.
 COIN_FLIP_SCORE = 0.25

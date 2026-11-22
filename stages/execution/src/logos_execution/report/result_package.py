@@ -19,9 +19,11 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
+from logos_analysis.frame import card_bounds
+from logos_analysis.program import outcome_sources
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
-from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.artifacts import DataCard, ExperimentResultPackage, check_result_package
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_finding import answer_words, next_step_words
@@ -46,7 +48,15 @@ from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
 from logos_execution.sensitive import FLAG as SENSITIVE_FLAG
 from logos_execution.sensitive import FRAMING
-from logos_execution.workspace import base_seed, lock_of, mapping, plan_of, snapshot_of
+from logos_execution.workspace import (
+    DataUnavailable,
+    base_seed,
+    cards_of,
+    lock_of,
+    mapping,
+    plan_of,
+    snapshot_of,
+)
 
 PACKAGE_FILE = "experiment_result.json"
 PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
@@ -165,10 +175,74 @@ def _measure(hypothesis: Mapping[str, Any]) -> str:
     )
 
 
+#: Transforms of the analysis frame that learn a parameter from the rows they are applied to: a
+#: z-score always, a numeric reverse only when the card shows no bounds (``card_bounds``).
+_LEARNED = {"zscore": "mean and standard deviation", "reverse": "observed minimum and maximum"}
+
+
+def _entry(snapshot: DatasetSnapshot, column: str) -> Mapping[str, Any]:
+    return next((d for d in snapshot.dictionary if d.get("column") == column), None) or {}
+
+
 def _outcome_unit(snapshot: DatasetSnapshot, hypothesis: Mapping[str, Any]) -> str | None:
-    outcome = _outcome(hypothesis)
-    entry = next((d for d in snapshot.dictionary if d.get("column") == outcome), None)
-    return (entry or {}).get("unit") or None
+    """The unit of the outcome; of the columns it is made from when a transform writes it."""
+    if unit := _entry(snapshot, _outcome(hypothesis)).get("unit"):
+        return unit
+    units = {_entry(snapshot, c).get("unit") for c in outcome_sources(hypothesis["program"])}
+    units.discard(None)
+    units.discard("")
+    return units.pop() if len(units) == 1 else None
+
+
+def _outcome_definition(
+    snapshot: DatasetSnapshot, hypothesis: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """What the outcome is, from the dictionary meaning and unit of the columns it is made from
+    and the transforms that make it; None when a source column has no meaning."""
+    program = hypothesis["program"]
+    sources = outcome_sources(program)
+    said = []
+    for column in sources:
+        entry = _entry(snapshot, column)
+        if not entry.get("meaning"):
+            return None
+        unit = f"; unit: {entry['unit']}" if entry.get("unit") else ""
+        said.append(f"{column}: {str(entry['meaning']).rstrip('.')}{unit}")
+    made = [
+        f"{t['into']} = {t['kind'].replace('_', ' ')} of {', '.join(t['variables'])}"
+        for t in program.get("transforms") or []
+        if t.get("into")
+    ]
+    definition = "; ".join(said) + (f" (made as {'; '.join(made)})" if made else "")
+    return {"definition": definition, "source_columns": sources}
+
+
+def _learns(kind: str, column: str, card: DataCard | None) -> bool:
+    """Whether a transform of ``kind`` learns a parameter from the rows of ``column``. A reverse of
+    a column the card does not describe is counted as learning: it may not be stated as fixed."""
+    if kind != "reverse":
+        return kind in _LEARNED
+    variable = card.variable(column) if card is not None else None
+    if variable is None:
+        return True
+    return variable.type == "numeric" and card_bounds(variable) is None
+
+
+def _preprocessing(
+    plan: AnalysisPlan, cards: Mapping[str, DataCard] | None
+) -> list[dict[str, str]]:
+    """The locked transforms that learn a value from the rows; empty when none does."""
+    return [
+        {
+            "step": f"{h['id']}: {t['kind']} of {column} ({_LEARNED[t['kind']]})",
+            "fitted_on": "the rows of the estimate itself (an inferential estimate; there is no "
+            "held-out set)",
+        }
+        for h in plan.hypotheses
+        for t in h["program"].get("transforms") or []
+        for column in t.get("variables") or []
+        if _learns(str(t.get("kind")), column, (cards or {}).get(h["id"]))
+    ]
 
 
 def _specification(
@@ -178,6 +252,7 @@ def _specification(
     question: str | None,
     missing: _Missing,
     warnings: list[str],
+    cards: Mapping[str, DataCard] | None = None,
 ) -> dict[str, Any]:
     planned = plan.hypotheses
     lead = next((h for h in planned if h.get("role") == "primary"), planned[0])
@@ -325,6 +400,13 @@ def _specification(
         "the plan locked before the results were opened. " + str(family.get("rule") or "")
     )
     missing.add("the plan as written", "protocol.specification", "attach the plan as a document")
+    outcome = _outcome_definition(snapshot, lead)
+    if outcome is None:
+        missing.add(
+            f"meaning of {_outcome(lead)}",
+            "protocol.specification.outcome",
+            "add the meaning of the outcome's columns to the data dictionary",
+        )
     return {
         "ees_id": plan.id,
         "version": plan.version,
@@ -359,6 +441,10 @@ def _specification(
         "decision_rule": " ".join(rules),
         "exclusion_rule": "; ".join(exclusions),
         "prior_knowledge": prior,
+        **({"outcome": outcome} if outcome is not None else {}),
+        # every family is fitted as locked: nothing is tuned on the data
+        "tuning": "none",
+        "preprocessing": _preprocessing(plan, cards),
     }
 
 
@@ -671,6 +757,7 @@ def result_package(
     *,
     now: datetime | None = None,
     models: Sequence[StageModelUse] = (),
+    cards: Mapping[str, DataCard] | None = None,
 ) -> ExperimentResultPackage | None:
     """The package, or None when the plan has no hypothesis to state results for.
 
@@ -681,7 +768,7 @@ def result_package(
         return None
     missing, warnings = _Missing(), []
     record = dict(run_record or {})
-    spec = _specification(plan, lock, snapshot, question, missing, warnings)
+    spec = _specification(plan, lock, snapshot, question, missing, warnings, cards)
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}
@@ -1422,6 +1509,14 @@ def package_gaps(ws: Workspace) -> list[str]:
     return [gap] if gap else []
 
 
+def _cards(ws: Workspace) -> dict[str, DataCard] | None:
+    """The card of each hypothesis, or None when the table cannot be read again."""
+    try:
+        return cards_of(ws.ctx, ws)
+    except DataUnavailable:
+        return None
+
+
 def build_package(ws: Workspace) -> dict[str, Any] | None:
     """The package of the run as the engine publishes it, or None when the plan has nothing to
     state results for. A package that fails its own shape is not published and is recorded as a
@@ -1437,6 +1532,7 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             mapping(ws, "run_record") or None,
             question,
             models=ws.ctx.request.inputs.stage_models,
+            cards=_cards(ws),
         )
         if built is not None and (written := ws.get("interpretation")) is not None:
             reading = Interpretation.model_validate(written)

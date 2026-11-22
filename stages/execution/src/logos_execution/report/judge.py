@@ -24,6 +24,7 @@ from logos_analysis.verdict import (
     margin_place,
     outside_p_value,
     row_index,
+    ruled_out_p_value,
     same_margin_claim,
     sign_fact,
     tost_p_value,
@@ -298,6 +299,7 @@ def _verdict(
     reason: str,
     tost_below: bool | None = None,
     outside_below: bool | None = None,
+    ruled_out_below: bool | None = None,
     unreadable: str | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
@@ -313,7 +315,9 @@ def _verdict(
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = row_index(table, facts(estimate, rule, p_below, tost_below, outside_below))
+        index = row_index(
+            table, facts(estimate, rule, p_below, tost_below, outside_below, ruled_out_below)
+        )
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
@@ -347,11 +351,24 @@ def _family_size(plan: AnalysisPlan) -> int:
 
 
 #: The tests of one hypothesis, by the claim each lets the verdict make: the effect differs from
-#: zero (with its sign), it lies inside the margin, it lies outside the margin.
-DIFFERS, INSIDE, OUTSIDE = "differs", "inside", "outside"
+#: zero (with its sign), it lies inside the margin, it lies outside the margin, it falls short of
+#: the margin on the predicted side.
+DIFFERS, INSIDE, OUTSIDE, SHORT = "differs", "inside", "outside", "short"
 #: The fact of a table row each margin test decides; a hypothesis whose table names no such fact
 #: makes no claim with that test, so the test is not in the family.
-_FACT_OF = {INSIDE: "tost_p_below_adjusted_alpha", OUTSIDE: "equivalence_interval_outside_sesoi"}
+_FACT_OF = {
+    INSIDE: "tost_p_below_adjusted_alpha",
+    OUTSIDE: "equivalence_interval_outside_sesoi",
+    SHORT: "predicted_size_ruled_out",
+}
+
+
+def _group_of(hid: str, claim: str) -> str:
+    """The group of exclusive nulls a test belongs to. The null of the short test (an effect of
+    the margin or more on the predicted side) holds together with the null of the inside test (an
+    effect beyond the margin on either side), so it is a group of its own and the step-down counts
+    it as one more claim that can be false."""
+    return f"{hid}/{claim}" if claim == SHORT else hid
 
 
 def _read_facts(hypothesis: Mapping[str, Any]) -> set[str]:
@@ -380,7 +397,11 @@ def family_tests(
         if estimate is None:
             continue
         read = _read_facts(hypothesis)
-        margin_p = {INSIDE: tost_p_value(estimate, rule), OUTSIDE: outside_p_value(estimate, rule)}
+        margin_p = {
+            INSIDE: tost_p_value(estimate, rule),
+            OUTSIDE: outside_p_value(estimate, rule),
+            SHORT: ruled_out_p_value(estimate, rule),
+        }
         for claim, p in margin_p.items():
             if p is not None and _FACT_OF[claim] in read:
                 tests[(hid, claim)] = p
@@ -396,16 +417,19 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     whose rejection a table turns into a claim exclude each other within a hypothesis: no effect
     or an effect at or beyond the margin for a directional table, inside or at or beyond the
     margin for a table of no effect (a partition of the parameter: Finner and Strassburger 2002;
-    Goeman, Solari and Stijnen 2010). Holm's step-down then divides the level by the number of
-    hypotheses that still hold a test not yet rejected (``holm_by_group``, Shaffer 1986): when the
-    first true claim-null is rejected, every hypothesis holding one is still open, so the chance
-    of any false claim across the family stays at alpha. The test against no effect of a table of
-    no effect makes no claim, so it may be true with its inside null without breaking this. A
-    wrong sign after a true rejection of no effect is the directional error of Holm's procedure,
-    held at alpha for independent tests (Shaffer 1980) and not proven under every dependence. The
-    first step divides by the number of hypotheses, as Holm does. No verdict depends on the order of
-    the family; the primary only carries the gate label ``primary`` and is reported first, every
-    other hypothesis ``open``. A hypothesis without a p keeps its place with p = 1.
+    Goeman, Solari and Stijnen 2010). The test that the effect reaches the margin on the predicted
+    side, whose rejection says the predicted size is ruled out, shares its null with the inside
+    test, so it stands as a group of its own (``_group_of``). Holm's step-down then divides the
+    level by the number of hypotheses that still hold a test not yet rejected (``holm_by_group``,
+    Shaffer 1986): when the first true claim-null is rejected, every hypothesis holding one is
+    still open, so the chance of any false claim across the family stays at alpha. The test
+    against no effect of a table of no effect makes no claim, so it may be true with its inside
+    null without breaking this. A wrong sign after a true rejection of no effect is the
+    directional error of Holm's procedure, held at alpha for independent tests (Shaffer 1980) and
+    not proven under every dependence. The first step divides by the number of hypotheses, as Holm
+    does. No verdict depends on the order of the family; the primary only carries the gate label
+    ``primary`` and is reported first, every other hypothesis ``open``. A hypothesis without a p
+    keeps its place with p = 1.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -417,7 +441,11 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
 
     tests = family_tests(plan, results)
     adjusted = dict(
-        zip(tests, holm_by_group(list(tests.values()), [hid for hid, _ in tests]), strict=True)
+        zip(
+            tests,
+            holm_by_group(list(tests.values()), [_group_of(hid, claim) for hid, claim in tests]),
+            strict=True,
+        )
     )
     reason = HOLM.format(n=len(order))
 
@@ -450,6 +478,7 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             reason=reason,
             tost_below=below(hid, INSIDE),
             outside_below=below(hid, OUTSIDE),
+            ruled_out_below=below(hid, SHORT),
             unreadable=(
                 metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
                 if (estimate := (result_of(hid) or {}).get("estimate")) is not None
@@ -589,6 +618,9 @@ def fork_verdict(
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
         tost_below=_margin_below(tost_p_value, estimate, hypothesis, own_scale, adjustment),
         outside_below=_margin_below(outside_p_value, estimate, hypothesis, own_scale, adjustment),
+        ruled_out_below=_margin_below(
+            ruled_out_p_value, estimate, hypothesis, own_scale, adjustment
+        ),
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True

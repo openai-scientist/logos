@@ -12,7 +12,7 @@ from logos_contract.handoff_dataset import Finding
 
 from logos_execution import handoff
 from logos_execution.report.result_package import build_package, result_package
-from logos_execution.workspace import lock_of, mapping, plan_of, snapshot_of
+from logos_execution.workspace import cards_of, lock_of, mapping, plan_of, snapshot_of
 from tests.support import world
 
 
@@ -68,6 +68,60 @@ def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
     assert check_result_package(package) == []
     assert package.status == "partial"
     assert [g.gate_id for g in package.quality.gates] == [f"QG{i:02d}" for i in range(1, 11)]
+    # what the paper's editor needs of the protocol: the tuning and the preprocessing
+    spec = body["protocol"]["specification"]
+    assert spec["tuning"] == "none" and spec["preprocessing"] == []
+
+
+@pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])
+def test_the_outcome_is_defined_from_the_dictionary_or_named_as_missing(done, meaning):
+    _, ws = done
+    plan, _, snapshot, _, _ = parts(ws)
+    column = plan.hypotheses[0]["program"]["outcome"]
+    column = column[0] if isinstance(column, list) else column
+    dictionary = [
+        {**d, "meaning": meaning} if d.get("column") == column else d for d in snapshot.dictionary
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"dictionary": dictionary}))
+    spec = package.protocol.specification.model_dump()
+    lacks = [m.item for m in package.quality.validation.missing_items]
+    if meaning is None:
+        assert "outcome" not in spec and f"meaning of {column}" in lacks
+    else:
+        assert spec["outcome"]["source_columns"] == [column]
+        assert f"meaning of {column}" not in lacks
+
+
+@pytest.mark.parametrize(("bounds_shown", "learned"), [(True, False), (False, True)])
+def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bounds_shown, learned):
+    ctx, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    hypothesis = plan.hypotheses[0]
+    card = cards_of(ctx, ws)[hypothesis["id"]]
+    variable = next(v for v in card.variables if v.type == "numeric" and v.summary.min is not None)
+    if not bounds_shown:
+        hidden = variable.model_copy(
+            update={"summary": variable.summary.model_copy(update={"min": None})}
+        )
+        swapped = [hidden if v.name == variable.name else v for v in card.variables]
+        card = card.model_copy(update={"variables": swapped})
+    program = dict(hypothesis["program"])
+    program["transforms"] = [
+        *(program.get("transforms") or []),
+        {"kind": "reverse", "variables": [variable.name]},
+    ]
+    hypotheses = [{**hypothesis, "program": program}, *plan.hypotheses[1:]]
+    package = result_package(
+        plan.model_copy(update={"hypotheses": hypotheses}),
+        lock,
+        snapshot,
+        bundle,
+        record,
+        cards={hypothesis["id"]: card},
+    )
+    assert package is not None
+    steps = package.protocol.specification.model_dump()["preprocessing"]
+    assert any(f"reverse of {variable.name}" in s["step"] for s in steps) is learned
 
 
 def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
