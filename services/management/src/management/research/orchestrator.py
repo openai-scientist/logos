@@ -59,7 +59,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.models import ProjectFile
 from management.projects.project_status import refresh_project_status
-from management.research import credits, gateway
+from management.research import credits, gateway, mlflow_mirror
 from management.research.admission import (
     admit,
     engine_overrides_of_run,
@@ -327,6 +327,7 @@ async def start_research_run(
             inputs=await first_stage_inputs(db, app_state, run),
         )
     await refresh_project_status(db, project)
+    mlflow_mirror.run_changed(db, run)
     return run
 
 

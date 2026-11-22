@@ -17,6 +17,7 @@ from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.research import mlflow_mirror
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.models import ResearchRun, StageRun
 from management.research.seal import latest_artifact
@@ -103,7 +104,9 @@ async def _rows(db, run: ResearchRun, lock_id: str) -> list[EnvelopeEntryRow]:
     )
 
 
-async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> EnvelopeReceipt:
+async def post_entry(
+    db, app_state, run: ResearchRun, body: EnvelopeEntry, *, stage_run_id=None
+) -> EnvelopeReceipt:
     await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
     existing = await db.scalar(
         select(EnvelopeEntryRow).where(
@@ -142,6 +145,7 @@ async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> En
     )
     db.add(row)
     await db.flush()
+    mlflow_mirror.computation_posted(db, run, row, stage_run_id=stage_run_id)
     return EnvelopeReceipt(entry_id=row.entry_id, received_at=_text(row.received_at))
 
 
@@ -202,4 +206,5 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
     )
     db.add(record)
     await db.flush()
+    mlflow_mirror.unsealed(db, run, rows)
     return _released(record, rows)
