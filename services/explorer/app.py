@@ -118,7 +118,7 @@ def explore(req: ExploreRequest) -> dict[str, Any]:
             out = future.result(timeout=TIMEOUT_SECONDS)
         except FutureTimeout:
             out = _error("The exploration timed out.")
-        except Exception as exc:  # the agent and the gateway can fail in many ways
+        except Exception as exc:  # noqa: BLE001 - the agent and gateway fail many ways; reply, not crash
             out = _error(f"{type(exc).__name__}: {exc}")
     finally:
         _remove(root)
