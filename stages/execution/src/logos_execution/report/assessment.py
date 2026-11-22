@@ -13,8 +13,10 @@ import typing
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.assignment import unclosed
 from logos_analysis.verdict import judge_claim
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
 
@@ -127,6 +129,8 @@ def assess(
     unproven: str | None = None,
     differs: str | None = None,
     claim: Mapping[str, Any] | None = None,
+    records: Sequence[Decision] = (),
+    hypothesis_id: str = "",
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -144,7 +148,9 @@ def assess(
     The rule table is ``logos_analysis.verdict.judge_claim``, the one the experiment design stage
     applies before the lock to state the foreseen claim; this function turns the confirmation
     results into its inputs. A handled rival does not close another one: an adjustment for two
-    measured causes says nothing of a step on the way or of a cause no column measures."""
+    measured causes says nothing of a step on the way or of a cause no column measures. A rival
+    the records close by a random assignment of the exposure of ``hypothesis_id`` is not open
+    (``logos_analysis.assignment``, the rule the finding's claim kind reads too)."""
     state = status["state"]
     if state not in (*_STANDS, "blind_end", "control_failed", "not_computed"):
         raise ValueError(f"{state} is not a run status")
@@ -156,7 +162,7 @@ def assess(
         differs=differs,
         graded=grade_flags(flags),
         not_fresh=not_fresh,
-        open_rivals=[open_words(r, evalue) for r in rivals or () if not r.get("handled")],
+        open_rivals=[open_words(r, evalue) for r in unclosed(records, hypothesis_id, rivals or ())],
     )
     return {
         key: found[key]
@@ -198,6 +204,8 @@ def with_layers(
                 not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
+                records=plan.decisions,
+                hypothesis_id=verdict["hypothesis_id"],
                 evalue=evalue,
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),

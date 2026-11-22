@@ -14,10 +14,13 @@ confounders, the prediction and the mechanism of each hypothesis from the record
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import (
+    ASSIGNMENT,
     COVARIATE_ROLE,
     DIRECTION,
     EXPLORATION_SEEN,
@@ -33,7 +36,9 @@ from logos_contract.handoff_decisions import (
     role_subject,
 )
 from logos_engine import decisions, statements
+from logos_engine.decisions import COLUMN_KINDS
 from logos_engine.harness import Workspace
+from logos_engine.quotes import normalise_quote
 
 STAGE = "hypothesis"
 
@@ -149,6 +154,93 @@ def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     return refused
 
 
+#: The shortest quote (in characters, once folded) that can stand for a passage.
+MIN_ASSIGNMENT_QUOTE = 20
+
+
+def passages_of(ws: Workspace, columns: Sequence[str]) -> dict[str, list[str]]:
+    """The text of each passage (``passage:...``) the dataset stage found about ``columns``, by
+    ref: what its records of those columns say and the quote of their timeline claim."""
+    snapshot = ws.get("snapshot") or {}
+    found: dict[str, list[str]] = {}
+    for r in upstream(ws):
+        if r.get("kind") in COLUMN_KINDS and r.get("subject") in columns:
+            for ref in r.get("evidence_refs") or []:
+                if str(ref).startswith("passage:") and r.get("reason"):
+                    found.setdefault(str(ref), []).append(str(r["reason"]))
+    timeline = Timeline.of_snapshot(snapshot)
+    for column in columns:
+        claim = timeline.columns.get(column)
+        if claim is not None and claim.evidence is not None:
+            ref = f"passage:{claim.source}:{claim.evidence.locator}"
+            found.setdefault(ref, []).append(claim.evidence.quote)
+    return found
+
+
+def assignment_verified(ws: Workspace, h: dict[str, Any], quote: str, refs: Sequence[str]) -> bool:
+    """Whether ``quote`` is words of a cited passage the dataset stage found about an exposure
+    column of ``h``, compared as text with the passages the snapshot holds; the agent's word that
+    a passage says it is no ground. A passage about no exposure column, a ref the snapshot does not
+    hold and a quote too short to stand for a passage verify nothing."""
+    words = normalise_quote(quote)
+    if len(words) < MIN_ASSIGNMENT_QUOTE:
+        return False
+    held_passages = passages_of(ws, list((h.get("variables") or {}).get("exposure") or []))
+    return any(
+        _affirmed(words, normalise_quote(text))
+        for ref in refs
+        for text in held_passages.get(ref, [])
+    )
+
+
+#: Words that turn a sentence about an assignment into its denial ("not randomly assigned").
+_DENIAL = re.compile(r"\b(not|no|never|non|without|nor|isn't|wasn't|weren't|không|chưa)\b")
+
+
+def _affirmed(words: str, text: str) -> bool:
+    """Whether ``words`` occur in ``text`` with no denial in them or earlier in their sentence:
+    a quote cut out of "were not randomly assigned" states the opposite of what it says."""
+    at = text.find(words)
+    if at < 0:
+        return False
+    start = max(text.rfind(".", 0, at), text.rfind(";", 0, at)) + 1
+    return _DENIAL.search(text[start : at + len(words)]) is None
+
+
+def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
+    """Record what the question of ``h`` asks and, for an effect, how its exposure was assigned
+    when the words or a passage say so (``assignment_quote``, ``assignment_refs``). The assignment
+    stands only when code finds the quote in a cited passage; otherwise it is proposed, and the
+    researcher confirms it (``statements``). Why any record was refused."""
+    hid, refused = h["id"], []
+    if kind := h.get("question_kind"):
+        refused.append(
+            note(
+                ws,
+                kind=QUESTION_KIND,
+                subject=hid,
+                value=kind,
+                by=by,
+                reason=str(h.get("kind_reason") or ""),
+            )
+        )
+    quote, refs = str(h.get("assignment_quote") or "").strip(), list(h.get("assignment_refs") or [])
+    if h.get("question_kind") == "effect" and (quote or refs):
+        refused.append(
+            note(
+                ws,
+                kind=ASSIGNMENT,
+                subject=hid,
+                value="random",
+                by=by,
+                reason=quote,
+                evidence_refs=refs,
+                verified=assignment_verified(ws, h, quote, refs),
+            )
+        )
+    return [r for r in refused if r]
+
+
 def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     """Record the decisions of a stored hypothesis; why any of them was refused."""
     hid, cards = h["id"], [f"card:{c}" for c in h.get("card_ids") or []]
@@ -163,19 +255,7 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             evidence_refs=cards,
         ),
     ]
-    if kind := h.get("question_kind"):
-        # what the question asks; an effect claim cites the passages its assignment rests on
-        refused.append(
-            note(
-                ws,
-                kind=QUESTION_KIND,
-                subject=hid,
-                value=kind,
-                by=by,
-                reason=str(h.get("kind_reason") or ""),
-                evidence_refs=list(h.get("assignment_refs") or []),
-            )
-        )
+    refused += record_kind(ws, h, by)
     if mechanism := str(h.get("mechanism") or "").strip():
         # the sentence is both what the agent states and its reason for the basis
         refused.append(

@@ -213,6 +213,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
     names no confounder, since nothing in the literature backs it yet: a check on its cards that
     fails stays a known gap."""
     exposure, outcome, direction = claim["exposure"], claim["outcome"], claim["direction"]
+    claim_type = claim.get("claim_type") or "association"
     raw = ws.get("protocol")
     protocol = Protocol.model_validate(raw) if raw else None
     exposure_key, outcome_key = _cell_keys(ws, protocol, exposure, outcome) or (exposure, outcome)
@@ -223,7 +224,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
             f"Stated by the student: exposure {exposure}, outcome {outcome}; expects "
             f"{DIRECTION_WORDS[direction]}."
         ),
-        "claim_type": "association",
+        "claim_type": claim_type,
         "exposure": exposure_key,
         "outcome": outcome_key,
         "card_ids": [],
@@ -235,7 +236,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
             "summary_measure": "set in the design stage",
         },
         "prediction": direction,
-        "falsify": falsification(direction, [exposure], [outcome]),
+        "falsify": falsification(direction, [exposure], [outcome], causal=claim_type == "causal"),
         "confounders": [],
         "constructs": [],
         "contribution_type": "user_defined",

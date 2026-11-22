@@ -16,6 +16,7 @@ import math
 from statistics import NormalDist
 from typing import Any
 
+from logos_analysis.assignment import assigned_at_random
 from logos_analysis.verdict import (
     CONFIRMED,
     OPEN,
@@ -181,11 +182,13 @@ def claim_of(
 
 def diagram_holds(ws: Workspace, hid: str) -> bool:
     """Whether the claim of ``hid`` may rest on its causal diagram: True for a claim that is not
-    causal; for a causal one, a diagram is stored and no gap says it was not drawn or does not
-    hold."""
+    causal, or one whose exposure the records hold as assigned at random; for another causal one,
+    a diagram is stored and no gap says it was not drawn or does not hold."""
     from logos_analysis.finding import DIAGRAM_GAPS  # noqa: PLC0415
 
     if (hypothesis_of(ws, hid) or {}).get("claim_type") != "causal":
+        return True
+    if assigned_at_random(ledger.records(ws), hid) is not None:
         return True
     return hid in mapping(ws, "dags") and not any(
         g["kind"] in DIAGRAM_GAPS and g["field"] == hid for g in state.gaps_of(ws)

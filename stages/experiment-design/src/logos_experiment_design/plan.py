@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from logos_analysis.assignment import assigned_at_random, closed_by_assignment
 from logos_analysis.program import program_sha256
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
@@ -279,6 +280,9 @@ def rivals_of(
     each outcome (``settled_order``); ``settled_by`` then says on what ground. Any other rival,
     and a confounder with no column, stays open: the design has no test that tells it from the
     hypothesis; such a cause is named by the causes the records hold (``unmeasured_causes``). A
+    confounder or a reverse order is also handled when the records hold the exposure as assigned
+    at random (``logos_analysis.assignment``); adjusting for columns never closes the cause no
+    column measures. A
     column in ``after`` (the researcher said the exposure could have changed it) is no common
     cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
     since adjusting for such a column would bias the estimate."""
@@ -303,6 +307,12 @@ def rivals_of(
             grounds = {r.id: r for r in settled if r is not None}.values()
             extra["settled_by"] = "; ".join(
                 f"{r.subject} came after the exposure: {ground_words(r)}" for r in grounds
+            )
+        if closed_by_assignment(records, str(h.get("id")), {"kind": kind}):
+            handled = True
+            assigned = assigned_at_random(records, str(h.get("id")))
+            extra["settled_by"] = (
+                f"the exposure was assigned at random: {assigned and assigned.reason}"
             )
         if confounder and not named and named_causes:
             statement = (

@@ -6,7 +6,8 @@ The one path, in three parts:
 1. ``read``: one model call reads the words into candidate statements of the kinds a ``Frame``
    allows: when a column was fixed relative to the exposure (``column_time``), what a column is
    to the pair (``covariate_role``), a cause of both that no column measures
-   (``unmeasured_cause``) and the smallest difference that matters (``margin``). Each candidate
+   (``unmeasured_cause``), the smallest difference that matters (``margin``) and that the
+   exposure was assigned at random (``assignment``). Each candidate
    carries the words of the reply that say it. Code keeps a candidate only when that quote is the
    researcher's own text, its subject is one the frame names and its value one the kind allows.
    What it cannot place is kept as a part to ask about, never guessed; an ask for a change of the
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from logos_contract.handoff_decisions import (
+    ASSIGNMENT,
     COLUMN_TIME,
     COVARIATE_ROLE,
     MARGIN,
@@ -64,7 +66,7 @@ __all__ = [
 ]
 
 #: The kinds of record a researcher's words may settle.
-KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN)
+KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT)
 #: The orders a statement gives a column, relative to the exposure.
 ORDERS = ("before", "after")
 #: The roles a statement gives a third column; ``cannot_tell`` is no statement.
@@ -137,6 +139,9 @@ affects both and neither affects it), mediator, collider or not_a_cause.
 - unmeasured_cause: the words name a cause of both the exposure and the outcome that no column \
 of the table measures; the value is its name in a few words, one item per cause.
 - margin: the words state the smallest difference in the outcome that matters, as one number.
+- assignment: the words say that who got the exposure was decided at random (a lottery, a random \
+draw, a coin flip, randomised); the hypothesis is the id it is about. Words that say people or \
+staff chose, or that say nothing of how it was assigned, are no assignment item.
 - request: the words ask for a change of the work (adjust for, drop, test, state plainly).
 - unclear: the words state something of the study you cannot put in one of the kinds above.
 An item is a statement only when the words assert it as a fact of this study. Words that only \
@@ -154,7 +159,7 @@ that state nothing."""
 
 
 class _Item(BaseModel):
-    kind: Literal["order", "role", "unmeasured_cause", "margin", "request", "unclear"]
+    kind: Literal["order", "role", "unmeasured_cause", "margin", "assignment", "request", "unclear"]
     column: str = ""
     exposure: str = ""
     outcome: str = ""
@@ -172,6 +177,7 @@ _KIND_OF_ITEM = {
     "role": COVARIATE_ROLE,
     "unmeasured_cause": UNMEASURED_CAUSE,
     "margin": MARGIN,
+    "assignment": ASSIGNMENT,
 }
 
 
@@ -219,9 +225,13 @@ def _placed(frame: Frame, item: _Item) -> Statement | None:
             return None
         line = f"{name} changes both {pair[0]} and {pair[1]}, and no column measures it"
         return Statement(kind, role_subject(*pair, name.casefold()), name, quote, line)
-    # a margin: a positive number on a hypothesis the frame names
     if item.hypothesis not in frame.hypotheses:
         return None
+    if kind == ASSIGNMENT:
+        exposure = frame.hypotheses[item.hypothesis][0]
+        line = f"who got {exposure} was decided at random, for {item.hypothesis}"
+        return Statement(kind, item.hypothesis, "random", quote, line)
+    # a margin: a positive number on a hypothesis the frame names
     try:
         size = float(value)
     except ValueError:
