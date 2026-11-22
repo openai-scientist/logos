@@ -24,10 +24,6 @@ def build_exp_plan(ws: Workspace) -> str:
     return render_sap(assemble(ws))
 
 
-def build_sap(ws: Workspace) -> str:
-    return render_sap(assemble(ws))
-
-
 def build_analysis_plan(ws: Workspace) -> AnalysisPlan:
     return assemble(ws)
 
@@ -53,11 +49,3 @@ def build_lock(ws: Workspace) -> Lock | None:
     if stored is None or not items.check_lock(ws).ok:
         return None
     return Lock.model_validate(stored)
-
-
-def build_release_log(ws: Workspace) -> list[dict[str, Any]]:
-    return list(assemble(ws).design_diagnosis["releases"])
-
-
-def build_design_diagnosis(ws: Workspace) -> dict[str, Any]:
-    return dict(assemble(ws).design_diagnosis)

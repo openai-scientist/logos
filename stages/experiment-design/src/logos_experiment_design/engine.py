@@ -22,8 +22,7 @@ plan is locked. Code builds the family structure, the interpretation table and t
 (``plan.py``, ``report/``).
 
 ``handoff.py`` builds the published files: ``exp_plan.md`` (the statistical analysis plan, the
-primary artifact), the experiment index, the analysis plan, the lock when locked, the two renders,
-the release log and the design diagnosis.
+primary artifact), the experiment index, the analysis plan, the lock when locked and the story.
 """
 
 from __future__ import annotations
@@ -118,9 +117,6 @@ def harness_spec() -> HarnessSpec:
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
             (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),
             (names.LOCK_FILE, names.LOCK, handoff.build_lock),
-            (names.SAP_FILE, names.SAP, handoff.build_sap),
-            (names.RELEASE_LOG_FILE, names.RELEASE_LOG, handoff.build_release_log),
-            (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
             (names.STORY_FILE, names.STORY, story.build_story),
         ],
     )
