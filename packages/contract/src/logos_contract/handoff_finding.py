@@ -478,6 +478,7 @@ _PLACE_WORDS = {
     "contradicted": "clear of the margin against the prediction",
     "equivalent": "inside the margin",
     "trivial": "clear of zero but inside the margin",
+    "size_ruled_out": "short of the margin on the predicted side",
     "inconclusive": "not settled against the margin",
     "not_computed": "not computed",
 }

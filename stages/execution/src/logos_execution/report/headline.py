@@ -25,7 +25,15 @@ ADEQUATE_POWER = 0.8
 #: common cause left out first, then a cause no column measures, then the rest.
 _RIVAL_ORDER = ("confounder", "unmeasured", "reverse_order", "selection", "mediator")
 #: What the data show about the size, one value per headline.
-SIZES = ("above_margin", "not_settled", "below_margin", "opposite", "direction", "no_estimate")
+SIZES = (
+    "above_margin",
+    "not_settled",
+    "below_margin",
+    "ruled_out",
+    "opposite",
+    "direction",
+    "no_estimate",
+)
 
 
 def _num(value: float) -> str:
@@ -167,6 +175,13 @@ def size_of(
         sesoi = None
     if word == "contradicted":
         return "opposite", f"{the} runs opposite to the prediction ({numbers})."
+    if word == "size_ruled_out" and sesoi is not None:
+        return (
+            "ruled_out",
+            f"The data rule out the predicted size of the {thing}: an {thing} of the margin "
+            f"{_margin(sesoi, estimate)} or more on the predicted side does not fit them "
+            f"({numbers}). A smaller {thing}, or one in the other direction, is not ruled out.",
+        )
     if word in ("trivial", "equivalent") and sesoi is not None:
         differs = "It differs from zero, but it" if word == "trivial" else "It"
         return (
@@ -314,7 +329,7 @@ def strongest_limit(
         return "deviated", f"Not run as locked: {status.get('reason')}."
     if verdict.get("verdict") == "not_computed":
         return "no_estimate", "Nothing was computed, so nothing can be trusted or distrusted."
-    if verdict.get("verdict") in ("equivalent", "inconclusive"):
+    if verdict.get("verdict") in ("equivalent", "inconclusive", "size_ruled_out"):
         return (
             "association",
             "Association only: a cause the design leaves open can hide an effect as well as make "

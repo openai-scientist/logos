@@ -28,6 +28,7 @@ WIRE_VERDICT = {
     "trivial": "trivial",
     "contradicted": "not_supported",
     "equivalent": "not_supported",
+    "size_ruled_out": "not_supported",
     "inconclusive": "insufficient",
     "not_computed": "not_tested",
 }

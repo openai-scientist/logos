@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_analysis.equivalence import outside_p, tost_p
+from logos_analysis.equivalence import outside_p, ruled_out_p, tost_p
 
 #: Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 #: row of a result without an estimate.
@@ -54,23 +54,46 @@ def outside_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> flo
     return outside_p(estimate["value"], se, sesoi, estimate.get("df"))
 
 
+#: The sign of the effect each direction predicts, which is the side of the margin whose size the
+#: data can rule out.
+_PREDICTED_SIGN = {">0": 1, "<0": -1}
+
+
+def ruled_out_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the one-sided test that the effect reaches the margin on the predicted side,
+    from the standard error of the estimate; None when the rule has no margin or no predicted
+    side (a hypothesis of either sign or of no effect), or the result has no standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    sign = _PREDICTED_SIGN.get(direction_of(rule))
+    if sesoi is None or se is None or sign is None:
+        return None
+    return ruled_out_p(estimate["value"], se, sesoi, sign, estimate.get("df"))
+
+
 def facts(
     estimate: Mapping[str, Any],
     rule: Mapping[str, Any],
     p_below: bool,
     tost_below: bool | None = None,
     outside_below: bool | None = None,
+    ruled_out_below: bool | None = None,
 ) -> dict[str, Any]:
     """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
-    for the family, is below alpha, and ``outside_below`` whether the p value of the test that the
-    effect lies outside the margin is; with none (the result has no standard error) the interval
-    of level 1 - 2 alpha decides, which is the same test without the adjustment."""
+    for the family, is below alpha, ``outside_below`` whether the p value of the test that the
+    effect lies outside the margin is, and ``ruled_out_below`` whether the p value of the test
+    that the effect reaches the margin on the predicted side is; with none (the result has no
+    standard error) the interval of level 1 - 2 alpha decides, which is the same test without the
+    adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
     equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
     equivalence_outside = has_margin and (low90 > sesoi or high90 < -sesoi)
+    sign = _PREDICTED_SIGN.get(direction_of(rule))
+    short_of_margin = (
+        has_margin and sign is not None and (high90 < sesoi if sign > 0 else low90 > -sesoi)
+    )
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": sign_fact(estimate["value"], direction_of(rule)),
@@ -81,6 +104,9 @@ def facts(
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
         "equivalence_interval_outside_sesoi": has_margin
         and (equivalence_outside if outside_below is None else outside_below),
+        "predicted_size_ruled_out": has_margin
+        and sign is not None
+        and (short_of_margin if ruled_out_below is None else ruled_out_below),
     }
 
 
@@ -106,6 +132,7 @@ def verdict_at_alpha(
     (a family of one); ``inconclusive`` when no row holds, as the judge reads it."""
     alpha = rule["alpha"]
     tost, outside = tost_p_value(estimate, rule), outside_p_value(estimate, rule)
+    ruled_out = ruled_out_p_value(estimate, rule)
     index = row_index(
         table,
         facts(
@@ -114,6 +141,7 @@ def verdict_at_alpha(
             estimate["p_value"] < alpha,
             None if tost is None else tost < alpha,
             None if outside is None else outside < alpha,
+            None if ruled_out is None else ruled_out < alpha,
         ),
     )
     return table[index]["verdict"] if index is not None else "inconclusive"
@@ -127,6 +155,7 @@ MARGIN_PLACE = {
     "contradicted": "beyond, other side",
     "trivial": "inside",
     "equivalent": "inside",
+    "size_ruled_out": "short of the predicted size",
     "inconclusive": "crossing",
 }
 
@@ -616,6 +645,7 @@ VERDICT_READING = {
     "contradicted": "the effect lies beyond the margin on the other side than predicted",
     "equivalent": "the effect lies inside the margin, so the predicted effect is not there",
     "trivial": "the effect differs from zero but stays inside the margin",
+    "size_ruled_out": "the data rule out an effect as large as the margin on the predicted side",
     "inconclusive": "the data do not settle where the effect lies against the margin",
 }
 
@@ -659,12 +689,12 @@ def _step_note(
 def claim_value(verdict: str) -> str:
     """The value of the claim a computed verdict allows when every validity condition holds and
     two computations agree: ``supported`` for supported; ``unsupported`` for contradicted,
-    equivalent and trivial, each of which places the effect that matters outside the predicted
-    side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the same value
-    whatever direction the claim predicts."""
+    equivalent, trivial and size_ruled_out, each of which places the effect that matters outside
+    the predicted side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the
+    same value whatever direction the claim predicts."""
     if verdict == "supported":
         return "supported"
-    if verdict in ("contradicted", "equivalent", "trivial"):
+    if verdict in ("contradicted", "equivalent", "trivial", "size_ruled_out"):
         return "unsupported"
     if verdict == "inconclusive":
         return "inconclusive"

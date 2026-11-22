@@ -53,6 +53,7 @@ _VERDICT = {
     "equivalent": "The data show no difference large enough to matter",
     "trivial": "The data show a difference, but smaller than the one that matters",
     "contradicted": "The data point the other way from the prediction",
+    "size_ruled_out": "The data rule out the predicted size of the effect",
 }
 _WHO = {"researcher": "you", "agent": "the agent", "code": "a rule of code"}
 _STANDS = {

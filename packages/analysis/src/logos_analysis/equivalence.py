@@ -32,6 +32,20 @@ def outside_p(estimate: float, se: float, margin: float, df: float | None = None
     return min(below, above)
 
 
+def ruled_out_p(
+    estimate: float, se: float, margin: float, sign: int, df: float | None = None
+) -> float:
+    """The p value of the one-sided test that the true effect reaches the margin on the side of
+    ``sign`` (+1 for an effect of ``margin`` or more, -1 for one of minus ``margin`` or less),
+    against the null that it does. It is the non-superiority test (Lakens 2017), and at level alpha
+    it is below alpha exactly when the interval of level 1 - 2 alpha ends short of the margin on
+    that side. ``se`` and ``margin`` must be positive."""
+    if se <= 0 or margin <= 0:
+        raise ValueError("the standard error and the margin must be positive")
+    lower, upper = _one_sided(estimate, se, margin, df)
+    return upper if sign > 0 else lower
+
+
 def _one_sided(estimate: float, se: float, margin: float, df: float | None) -> tuple[float, float]:
     """The one-sided p values against an effect at or below minus the margin and at or above the
     margin; with the estimate and the margin negated, against an effect at or above minus the
