@@ -217,14 +217,6 @@ _WORDS: dict[str, Checkpoint] = {
         risk="The number of an open label such as 'more than fifty years' is only a floor, so a "
         "mean can come out too low.",
     ),
-    "dataset.investigate": Checkpoint(
-        decides="Search the exploration rows for columns related to a column a finding is about.",
-        why="A relation the data already shows can suggest a hypothesis worth testing later.",
-        if_approved="Code relates the columns on the exploration rows only and keeps a lead only "
-        "above the noise of shuffled data. Leads go to the hypothesis stage as exploratory.",
-        risk="A lead is a pattern in part of the data, not a result: it must be tested on rows it "
-        "never saw.",
-    ),
     "dataset.undo_kind_fix": Checkpoint(
         decides="Undo a change code made to the values of a column.",
         why="Code set to missing the few values that lie outside the limits of the column's "
@@ -336,7 +328,6 @@ HEADERS: dict[str, str] = {
     "dataset.read_sample": "Sample",
     "dataset.undo_kind_fix": "Undo",
     "dataset.encode_order": "Order",
-    "dataset.investigate": "Leads",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",

@@ -35,7 +35,6 @@ from logos_dataset import (
     impact,
     kinds,
     label_groups,
-    leads,
     ledger,
     method_notes,
     orders,
@@ -310,7 +309,6 @@ def build_data_card_markdown(ws: Workspace) -> str:
         fix_lines=kinds.lines(ws),
         order_lines=orders.lines(ws),
         confirm_lines=confirmations.lines(ws),
-        lead_lines=leads.lines(ws),
         meaning_sources=Counter(
             (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
         ),
@@ -477,7 +475,6 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
-        "leads": [x.model_dump(mode="json") for x in leads.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
         "origin": _origin(records),
         "table_profile": table_profile.published(ws, split_inputs(ws)),
