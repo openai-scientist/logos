@@ -17,7 +17,7 @@ from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import StepError
-from logos_engine.context import RunContext
+from logos_engine.context import OTHER_OPTION, Answer, RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import (
@@ -395,11 +395,21 @@ def _diagram_gap(ws: Workspace, h: dict[str, Any]) -> None:
         )
 
 
-def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
+def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
     """The decision rule of the hypothesis: its direction, and the smallest effect that matters
-    when the researcher stated one. The design does not invent a margin: without one the rule
-    still lets the result be judged on its direction, and the plan names the gap."""
+    when the researcher stated one, at the question or as a record of their own words. The design
+    does not invent a margin: without one the rule still lets the result be judged on its
+    direction, and the plan names the gap."""
+    from logos_experiment_design.tools import margin  # noqa: PLC0415
+
     hid = h["id"]
+    if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") is None and (
+        said := ledger.researcher_margin(ws, hid)
+    ) is not None:
+        words = Answer(
+            option_id=OTHER_OPTION.id, label="your words", text=said.reason, by="researcher"
+        )
+        margin.settle(ctx, ws, hid, float(said.value), margin.event_share(ctx, ws, hid), words)
     statement = mapping(ws, "sesoi_statements").get(hid) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
@@ -939,7 +949,7 @@ def build_hypothesis(
     # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit; the
     # entry holds the agent's own forks and negative control that hold on this program
     choices.apply_robustness(ws, hid)
-    _rule(ws, h, option)
+    _rule(ctx, ws, h, option)
     # the parts of the design as the program holds them, each a record with who chose it
     ledger.sync(ws, hid)
     made = _light_diagnosis(ctx, ws, hid)

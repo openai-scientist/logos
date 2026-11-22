@@ -290,6 +290,21 @@ def researcher_tier(ws: Workspace, column: str) -> str | None:
     return "before" if tier.value == "before" else "after"
 
 
+def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
+    """The margin record in force of ``hid`` when it is the researcher's and states a positive
+    number, in the units of the question that asked it; else None."""
+    found = in_force(records(ws), MARGIN, hid)
+    if (
+        found is None
+        or found.by != "researcher"
+        or isinstance(found.value, bool)
+        or not isinstance(found.value, int | float)
+        or found.value <= 0
+    ):
+        return None
+    return found
+
+
 def researcher_order(
     ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
 ) -> None:

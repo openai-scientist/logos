@@ -60,6 +60,29 @@ def test_the_students_forecast_is_locked_when_the_model_wrote_none(tmp_path):
     assert ("student_forecast_missing", "H1") not in gaps
 
 
+def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(tmp_path):
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import hypotheses_of
+
+    ctx, ws = world.world(tmp_path)
+    world.build(ctx, ws)
+    with bound_workspace(ws):
+        # positive control: with no statement and no record the design has no margin
+        assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
+        ledger.write(
+            ws,
+            kind="margin",
+            subject="H1",
+            value=1.0,
+            by="researcher",
+            reason="1 point on the scale",
+        )
+        build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
+        rule = mapping(ws, "decision_rules")["H1"]
+    assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
+
+
 def _lock_question(ws):
     from logos_experiment_design.tools.lock import lock_question_words
 

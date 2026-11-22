@@ -271,3 +271,31 @@ def test_an_order_settled_in_an_earlier_run_holds_only_for_its_exposure(
         carried = column not in asked_again
         assert (carried_from(record) == EARLIER_RUN) is carried
         assert (column in result.get("carried", [])) is carried
+
+
+def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the_limits(at_timing):
+    """A record written at the lock's "other" path, not by this question, settles the premise and
+    places the column for the limit line."""
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import settled
+    from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
+    from logos_experiment_design.tools.lock import open_columns
+    from logos_experiment_design.workspace import timeline_of
+
+    ctx, ws = at_timing
+    # a record names no exposure, so it is read against one only when every hypothesis has the
+    # same: the world's third hypothesis has another exposure
+    ws.put("hypotheses", [h for h in ws.get("hypotheses") if h["id"] != "H3"], Actor.code)
+    with bound_workspace(ws):
+        # positive control: with no record of the researcher the columns are open and unplaced
+        assert {"Country", "WorkExp"} <= set(open_columns(ws, "H1"))
+        assert barred_reason(ws, "H1", "Age", "JobSat").startswith(NOT_PLACED)
+        for column, word in (("Country", "before"), ("WorkExp", "before"), ("Age", "after")):
+            ledger.researcher_order(ws, column, word)
+        assert {"Country", "WorkExp"} <= settled(ws, "H1")
+        assert not {"Country", "WorkExp"} & set(open_columns(ws, "H1"))
+        reason = barred_reason(ws, "H1", "Age", "JobSat")
+        assert reason is not None and not reason.startswith(NOT_PLACED)
+        assert timeline_of(ws).precedes("RemoteWork", "Age")
+        assert timeline_of(ws).precedes("Country", "RemoteWork")
