@@ -76,7 +76,8 @@ def _read[M: (DatasetSnapshot, AnalysisPlan, Lock)](
 def _fallback_reason(ctx: RunContext) -> str | None:
     """Why a problem found before the unseal does not end this run, or None when it does: the
     returns to the design stage that the settings allow are spent (each send-back starts a new
-    iteration), or the researcher recorded a reason to run the locked plan as it is."""
+    iteration; with none allowed, the default, this always holds), or the researcher recorded a
+    reason to run the locked plan as it is."""
     accepted = (ctx.params or {}).get(ACCEPTED_REASON_PARAM)
     if isinstance(accepted, str) and accepted.strip():
         return f"the researcher accepted the problem: {accepted.strip()}"
@@ -293,9 +294,10 @@ def _signal(ctx: RunContext, ws: Workspace, object_: str, hypotheses: list[str],
 
 def prelude_blind_end(ctx: RunContext, ws: Workspace) -> None:
     """Decide, from what the plan and the dry runs show and before anything is posted, whether the
-    run ends before the unseal. It does unless the fallback is set (the allowed returns to the
-    design stage are spent, or the researcher accepted the problem); then the problem is a gap and
-    the locked plan runs as it is. A plan that is not the locked plan ends the run in every case.
+    run ends before the unseal. It does only while the settings allow a return to the design stage
+    (``blind_end_returns``, none by default); once the allowed returns are spent, or the researcher
+    accepted the problem, the problem is a gap and the locked plan runs as it is. A plan that is
+    not the locked plan ends the run in every case.
     An end before the unseal still describes the analysed rows by exposure group, so the writing
     stage has results to start from."""
     problems = _problems(ws)
