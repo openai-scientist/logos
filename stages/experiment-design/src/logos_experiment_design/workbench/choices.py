@@ -320,16 +320,8 @@ def _robustness_made(ws: Workspace) -> bool:
     )
 
 
-def _tiers_made(ws: Workspace) -> bool:
-    """The covariate set is locked and each current program was rehearsed under it."""
-    from logos_experiment_design.tools.tiers import tiers_open  # noqa: PLC0415
-
-    return bool(mapping(ws, "programs")) and tiers_open(ws) is None
-
-
 #: The gaps of a part the agent can make, each with what makes it: the gap is not shown while
 #: that holds, and shows again when a rebuild makes it stale.
 DONE_WHEN: dict[str, Callable[[Workspace], bool]] = {
     "robustness_not_done": _robustness_made,
-    "tiers_not_done": _tiers_made,
 }

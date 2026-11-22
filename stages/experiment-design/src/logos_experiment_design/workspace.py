@@ -65,7 +65,6 @@ LIMIT_FIELDS = (
     "branch_sparse_rows",
     "branch_row_tolerance",
     "branch_missing_share",
-    "rehearsal_permutations",
 )
 
 
@@ -348,7 +347,7 @@ def short_list(names: list[str], shown: int = 6) -> str:
 #: data host are read by code alone, and the spec hides them. An object with no entry is not
 #: readable, so a new object stays closed until it is named here.
 READABLE = (
-    "answer_findings", "collinearity", "covariate_lock", "model_form", "rehearsals",
+    "answer_findings", "collinearity",
     "sesoi_first_proposals",
     "compile_status", "comparison", "dags", "decision_rules", "decisions", "default_covariates",
     "diagnosis", "objections",

@@ -94,22 +94,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
     ),
-    "experiment_design.lock_covariates": Checkpoint(
-        decides="Pin the set of variables each analysis adjusts for.",
-        why="The set is fixed before the plan is tried on shuffled data, so that no later look at "
-        "the data can steer which variables are adjusted for.",
-        if_approved="The sets are saved. A later change to a set blocks the lock until the sets "
-        "are pinned again.",
-        risk="A set that misses a variable that matters stays in every result.",
-    ),
-    "experiment_design.rehearse": Checkpoint(
-        decides="Try each analysis on stand-in data in which the exposure is shuffled.",
-        why="With the exposure shuffled no real relation is left, so the run shows whether the "
-        "analysis works on a table of this shape and whether it finds effects that are not there.",
-        if_approved="Code runs each analysis many times on the stand-in. It gives counts and "
-        "problems, never an estimate of your question.",
-        risk="A stand-in is only an approximation of your data.",
-    ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",
         why="A guess written down before any result can be compared with the result later. The "

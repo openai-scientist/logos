@@ -51,10 +51,6 @@ class ExperimentDesignSettings(BaseModel):
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
     # the code default
-    rehearsal_permutations: int = Field(
-        20, ge=1
-    )  # runs of the planned analysis on a twin with the exposure scrambled, before the model
-    # form is chosen; a starting value until calibration
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer
     implication_level: float = Field(
         0.05, gt=0, lt=1

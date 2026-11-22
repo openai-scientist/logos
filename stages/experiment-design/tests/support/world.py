@@ -631,8 +631,6 @@ AFTER: list[tuple[str, str, list[dict[str, Any]]]] = [
     ("timing", "confirm_timing", [{}]),
     ("prior_knowledge", "record_prior_knowledge", [{}]),
     ("premortem", "record_premortem", [{}]),
-    ("covariate_lock", "lock_covariates", [{}]),
-    ("rehearsal", "rehearse", [{}]),
 ]
 #: What the researcher types as the smallest effect that matters, in the unit the question names.
 MARGINS = {"H1": "0.5", "H2": "10", "H3": "0.3"}

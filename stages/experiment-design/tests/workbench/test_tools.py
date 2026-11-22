@@ -201,7 +201,7 @@ def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
         assert locked_guard(LOCK_PLAN_ACTION, {}) == LOCKED
         assert lock_refusal(ws) == "the plan is locked already"
         # the plan moves under the lock: nothing is handed on, so the researcher is asked again
-        state.add_gap(ws, "tiers_not_done", "tiers", "tiers: another text")
+        state.add_gap(ws, "diagnosis_not_done", "design_diagnosis", "diagnosis: another text")
         assert not items.check_lock(ws).ok
         assert locked_guard(LOCK_PLAN_ACTION, {}) is None
         assert lock_refusal(ws) != "the plan is locked already"

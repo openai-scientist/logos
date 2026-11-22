@@ -195,7 +195,6 @@ async def test_a_workbench_run_locks_with_a_teach_back_and_names_what_it_did_not
         "robustness_not_done",
         "diagnosis_not_done",
         "premortem_not_done",
-        "tiers_not_done",
         "forecasts_not_done",
     } <= kinds
     sap = files["sap.md"][1].decode()
