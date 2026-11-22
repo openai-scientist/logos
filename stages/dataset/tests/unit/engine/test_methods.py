@@ -6,8 +6,9 @@ import re
 
 from logos_contract.handoff import Fitness
 from logos_contract.handoff_dataset import PairDimension
+from logos_contract.words import AXIS_LABELS
 
-from logos_dataset import handoff, methods, record
+from logos_dataset import handoff, methods
 from tests.support import call, mapped, prepared
 
 _NUMERAL = re.compile(r"\d[\d,.]*")
@@ -75,7 +76,7 @@ def test_every_number_of_the_paragraph_is_a_number_of_the_run(tmp_path):
 def test_no_sentence_claims_more_than_the_ceiling(tmp_path):
     _, ws = _run(tmp_path)
     pairs = handoff.build_snapshot(ws).pair_fitness
-    ok = {a: PairDimension(status="ok") for a in record.AXIS_LABELS}
+    ok = {a: PairDimension(status="ok") for a in AXIS_LABELS}
     descriptive = [p.model_copy(update={**ok, "claim_ceiling": "descriptive"}) for p in pairs]
     association = [p.model_copy(update={**ok, "claim_ceiling": "association"}) for p in pairs]
     assert "report an association" in _paragraph(ws, pairs=association)  # the control

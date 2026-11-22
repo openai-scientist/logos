@@ -16,6 +16,7 @@ from logos_contract.artifacts import (
     SignalSeverity,
 )
 from logos_contract.handoff import Fitness
+from logos_contract.words import VERDICT_WORDS
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -136,8 +137,8 @@ def verdict_lines(ws: Workspace) -> list[str]:
         return []
     kind, reasons, _ = computed
     head = (
-        f"The verdict on whether the data fits your question is {kind.value}. Accepting the stage "
-        "accepts this verdict and these limits:"
+        f"The verdict on whether the data fits your question is: {VERDICT_WORDS[kind]}. "
+        "Accepting the stage accepts this verdict and these limits:"
     )
     return [head, *[f"- {reason}" for reason in reasons]]
 
