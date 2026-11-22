@@ -168,15 +168,21 @@ def _margin(h: dict[str, Any]) -> list[Quantity]:
 
 
 def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
-    """The chosen gap on the cell of ``h``: the first one that names its exposure and outcome."""
-    return next(
-        (
-            g["id"]
-            for g in chosen_gaps_of(ws)
-            if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"])
-        ),
-        None,
-    )
+    """The chosen gap that ``h`` sits on: the first whose concept keys equal the hypothesis's, or
+    whose exposure and outcome columns the hypothesis reads (a claim on raw columns has no key)."""
+    variables = h["variables"]
+    ranked = {g["id"]: g for g in (ws.get(gaps.CANDIDATES) or {}).get("ranked") or []}
+
+    def on(g: dict[str, Any]) -> bool:
+        if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"]):
+            return True
+        columns = ranked.get(g["id"], {})
+        return bool(
+            columns.get("exposure_column") in variables["exposure"]
+            and columns.get("outcome_column") in variables["outcome"]
+        )
+
+    return next((g["id"] for g in chosen_gaps_of(ws) if on(g)), None)
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:

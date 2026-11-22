@@ -260,6 +260,22 @@ def test_a_hypothesis_carries_the_margin_its_cards_suggest_and_the_gap_it_narrow
     assert other.quantities == [] and other.gap_id is None
 
 
+def test_a_claim_on_raw_columns_gets_the_gap_whose_columns_it_names():
+    ws = _chosen_gap(with_hypotheses(workspace()))
+    candidates = ws.get(gaps.CANDIDATES)
+    candidates["ranked"][0].update(exposure_column="RemoteWork", outcome_column="JobSat")
+    ws.put(gaps.CANDIDATES, candidates, Actor.code)
+    stored = ws.get("hypotheses")
+    # the student's claim fell back to raw columns: no concept key of the cell
+    stored[0].update(exposure="RemoteWork", outcome="JobSat")
+    stored[0]["variables"] = {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
+    stored[1].update(exposure="RemoteWork", outcome="Pay")
+    stored[1]["variables"] = {"exposure": ["RemoteWork"], "outcome": ["Pay"], "covariates": []}
+    ws.put("hypotheses", stored, Actor.code)
+    raw, control = build_hypotheses(ws).hypotheses
+    assert (raw.gap_id, control.gap_id) == ("G1", None)
+
+
 def test_the_evidence_states_each_gap_on_cards_it_holds():
     ws = _chosen_gap(with_hypotheses(workspace()))
     artifact = build_evidence(ws)
