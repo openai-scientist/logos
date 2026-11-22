@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
     # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
     alert_webhook_url: SecretStr | None = None
+    # An MLflow tracking server (or a `file:` store) that gets a copy of each research run as a lab
+    # notebook. Empty: nothing is written. The Platform database stays the source of truth.
+    mlflow_tracking_uri: str = ""
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
