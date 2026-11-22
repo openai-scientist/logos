@@ -59,14 +59,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
         "guarantee a good result.",
     ),
-    "experiment_design.record_forecasts": Checkpoint(
-        decides="Record a model forecast of each hypothesis before the lock.",
-        why="Each forecast is how likely the model thinks it is that the data will support a "
-        "hypothesis. It is written down before any result so that it can be scored later.",
-        if_approved="The forecasts are saved with the lock. They change no verdict and no step.",
-        risk="None beyond a forecast that turns out wrong. The model has seen no result, and the "
-        "forecast decides nothing.",
-    ),
     "experiment_design.confirm_timing": Checkpoint(
         idea=(
             "A column that the exposure changed is part of its effect, not a confounder. "
@@ -97,10 +89,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Say how likely you think it is that the data will support each hypothesis.",
         why="A guess written down before any result can be compared with the result later. The "
         "gap between your guess and the result is worth a sentence in the discussion.",
-        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock "
-        "next to the forecast of the model. They change no verdict and no step.",
-        risk="None beyond a guess that turns out wrong. You can skip, and then only the forecast "
-        "of the model is kept.",
+        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock. "
+        "They change no verdict and no step.",
+        risk="None beyond a guess that turns out wrong. You can skip, and then no forecast of "
+        "yours is kept.",
     ),
     "experiment_design.record_premortem": Checkpoint(
         decides="Say what could explain a result that is the opposite of the prediction.",

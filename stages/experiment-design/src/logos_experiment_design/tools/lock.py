@@ -222,12 +222,12 @@ def _forecast_words(probability: float | None) -> str:
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
-    from, the test level, the forecasts of the student and of the model, and the split of the
+    from, the test level, the forecast of the student, and the split of the
     rows. Nothing else of the plan is shown."""
     estimands = mapping(ws, "estimands")
     rules = mapping(ws, "decision_rules")
     dags = mapping(ws, "dags")
-    student, forecasts = mapping(ws, "student_forecasts"), mapping(ws, "forecasts")
+    student = mapping(ws, "student_forecasts")
     lines = []
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -257,8 +257,7 @@ def plan_words(ws: Workspace) -> str:
             *([rows] if (rows := choices.rows_line(ws, hid)) else []),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
-            f"  Your forecast: {_forecast_words(student.get(hid))}; the model's: "
-            f"{_forecast_words((forecasts.get(hid) or {}).get('probability'))}.",
+            f"  Your forecast: {_forecast_words(student.get(hid))}.",
         ]
     if not lines:
         return ""

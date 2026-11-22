@@ -566,13 +566,6 @@ VALIDATION = [
         "column_map": {c: f"{c}_v2" for c in ("AISelect", "JobSat")},
     },
 ]
-FORECASTS = {
-    "forecasts": [
-        {"hypothesis_id": "H1", "probability": 0.6, "reason": "the literature reports this link"},
-        {"hypothesis_id": "H2", "probability": 0.35, "reason": "the effect is small in the cards"},
-        {"hypothesis_id": "H3", "probability": 0.5, "reason": "the cards disagree on the sign"},
-    ]
-}
 
 
 def timing_reply(
@@ -627,7 +620,6 @@ AFTER: list[tuple[str, str, list[dict[str, Any]]]] = [
     ("levels", "show_levels", [LEVELS]),
     ("design_diagnosis", "measure_power", [{}]),
     ("external_validation", "set_external_validation", VALIDATION),
-    ("forecasts", "record_forecasts", [FORECASTS]),
     ("timing", "confirm_timing", [{}]),
     ("prior_knowledge", "record_prior_knowledge", [{}]),
     ("premortem", "record_premortem", [{}]),

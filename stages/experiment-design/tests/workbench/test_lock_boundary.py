@@ -40,7 +40,6 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     assert result.get("ok"), result
     gaps = _gaps(ws)
     assert ("protocol_missing", "H1") in gaps
-    assert {("forecast_missing", hid) for hid in ("H1", "H2", "H3")} <= gaps
     assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
 
 
@@ -54,8 +53,7 @@ def test_the_students_forecast_is_locked_when_the_model_wrote_none(tmp_path):
     assert ws.get("lock")["student_forecasts"] == {"H1": 0.3}
     assert not ws.get("lock").get("forecasts")
     gaps = _gaps(ws)
-    # one gap per side: the model's for every hypothesis, the student's for those they skipped
-    assert {("forecast_missing", hid) for hid in ("H1", "H2", "H3")} <= gaps
+    # a gap for each hypothesis the student skipped
     assert {("student_forecast_missing", hid) for hid in ("H2", "H3")} <= gaps
     assert ("student_forecast_missing", "H1") not in gaps
 
