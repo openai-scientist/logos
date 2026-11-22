@@ -268,9 +268,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "measured has no power yet.",
         if_approved="Code runs each design on simulated tables, with no effect and with the "
         "effect, and writes the power and the label it allows.",
-        risk="It takes minutes for each design. A design changed afterwards is measured again "
-        "before the lock.",
-        otherwise="The power stays not measured, and the lock waits for it.",
+        risk="It takes minutes for each design. A design changed afterwards has to be measured "
+        "again.",
+        otherwise="The power stays not measured, the result is labelled exploratory, and the "
+        "plan states the gap.",
         header="Power",
     ),
     "experiment_design.change_family": Checkpoint(

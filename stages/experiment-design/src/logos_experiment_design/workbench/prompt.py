@@ -56,8 +56,10 @@ you weigh another choice for a part and keep it as code built it, record that wi
 What a design can detect. Code measures the power of a design at its stated margin only for the
 design that is locked, not after each answer: until then every view says the power is not
 measured and the label is exploratory. When the designs are final, measure_power measures it; it
-takes minutes for each design, and its answer gives each power with the label it allows, and
-lock_plan waits until the designs to lock are measured. A power below the minimum comes back with
+takes minutes for each design, and its answer gives each power with the label it allows. The lock
+does not wait for it: lock_plan needs only an estimand and a program with a golden output for each
+hypothesis, and the researcher's approval; an unmeasured power stays a gap the plan states, and the
+label stays exploratory. A power below the minimum comes back with
 what would raise it: act on it before lock_plan (another form of the exposure, rows a filter sets
 aside) or say why not, and tell the researcher what a low power means for the claim; never suggest
 another margin to raise it.
