@@ -109,10 +109,14 @@ def build_story(ws: Workspace) -> StageStory:
     if scopes:
         read = b.fact("cards.abstract_only", scopes.count("abstract"), "cards", unit="cards")
         total = b.fact("cards.total", len(scopes), "cards", unit="cards")
+        if "full_text" in scopes:
+            full = b.fact("cards.full_text", scopes.count("full_text"), "cards", unit="cards")
+            tail = f"{full} also from the methods and results of an open-access full text."
+        else:
+            tail = "no full text was read."
         b.limitation(
             Validity.internal,
-            f"{read} of {total} evidence cards were read from the title and abstract; no full "
-            "text was read.",
+            f"{read} of {total} evidence cards were read from the title and abstract; {tail}",
             "cards",
         )
 

@@ -46,17 +46,29 @@ def quote_backed(quote: str, abstract: str) -> bool:
     return bool(wanted) and wanted in normalise_quote(abstract)
 
 
+def source_of(card: Card, record: Record, texts: Mapping[str, str] | None) -> str:
+    """The text a card's quotes are checked against: the abstract, and for a card read from a full
+    text also the methods and results stored for its record."""
+    if card.scope == "full_text":
+        return f"{record.abstract}\n\n{(texts or {}).get(card.record_id, '')}"
+    return record.abstract
+
+
 def of_cards(
-    cards: Sequence[Card], records: Mapping[str, Record], concepts: Sequence[Concept]
+    cards: Sequence[Card],
+    records: Mapping[str, Record],
+    concepts: Sequence[Concept],
+    texts: Mapping[str, str] | None = None,
 ) -> tuple[list[EvidenceFinding], int]:
     """The findings of the cards, and how many effects were left out because their quote is not in
-    the abstract of the paper (or the paper is unknown)."""
+    the source text of the paper (or the paper is unknown). ``texts`` holds the stored full-text
+    sections by record id."""
     found: list[EvidenceFinding] = []
     left_out = 0
     for card in cards:
         record = records.get(card.record_id)
         for number, effect in enumerate(card.effects, start=1):
-            if record is None or not quote_backed(effect.quote, record.abstract):
+            if record is None or not quote_backed(effect.quote, source_of(card, record, texts)):
                 left_out += 1
                 continue
             found.append(

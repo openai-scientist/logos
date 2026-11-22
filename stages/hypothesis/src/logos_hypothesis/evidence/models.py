@@ -167,6 +167,9 @@ class Record(_Record):
     #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
     type: str = Field("", exclude_if=lambda text: not text)
     url: str = Field("", exclude_if=lambda text: not text)
+    #: Where the source says an open-access copy can be read: the only place the full-text step
+    #: asks, and only for an included record.
+    oa_url: str = Field("", exclude_if=lambda text: not text)
 
 
 class ReviewMethod(_Record):

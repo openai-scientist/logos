@@ -72,6 +72,7 @@ def _found_by_card(ws: Workspace) -> dict[str, list[str]]:
         [Card.model_validate(c) for c in ws.get("cards") or []],
         records,
         [*protocol.exposures, *protocol.outcomes] if protocol else [],
+        ws.get("fulltext"),
     )
     by_card: dict[str, list[str]] = {}
     for f in checked:
