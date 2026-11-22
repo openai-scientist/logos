@@ -1059,10 +1059,18 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
         if action == "pause" and run.status != "budget_exceeded":
             return
         run_id, engine_run_id = run.id, stage.engine_run_id
+        resumed = False
         try:
             engine_key = stage.engine_key
             if action == "resume":
                 req = await build_resume_request(db, app_state, stage, run=run)
+                # The engine's first model call reaches the gateway before its own phase event
+                # does, and the gateway refuses a paused run: the status is true from here on.
+                run.status = "awaiting_review" if stage.open_gate else "running"
+                append_run_event(
+                    db, run, None, "run.status", {"status": run.status}, actor="system"
+                )
+                resumed = True
                 await db.commit()  # the engine calls back while it resumes
                 await gateway.resume(app_state, engine_key, engine_run_id, req)
             else:
@@ -1074,6 +1082,8 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
                 await db.commit()
             else:
                 logger.warning("Engine rejected %s: %s", action, exc)
+                if resumed:
+                    await _back_to_paused(db, run_id)
         except APIError as exc:
             logger.warning("Could not %s the engine run: %s", action, exc)
             if action == "resume":
@@ -1085,6 +1095,18 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
         except (EngineUnavailable, EngineContractMismatch) as exc:
             # The engine stays paused. Resume it later by hand (a budget top-up or /sync).
             logger.warning("Could not %s the engine run: %s", action, exc)
+            if resumed:
+                await _back_to_paused(db, run_id)
+
+
+async def _back_to_paused(db, run_id) -> None:
+    """The engine did not take an automatic resume: the run is paused again, as it was."""
+    await db.rollback()
+    run = await _relock(db, ResearchRun, run_id)
+    if run.status in {"running", "awaiting_review"}:
+        run.status = "paused"
+        append_run_event(db, run, None, "run.status", {"status": "paused"}, actor="system")
+        await db.commit()
 
 
 async def _resume_refused(db, run_id, stage_id, error: APIError) -> None:
