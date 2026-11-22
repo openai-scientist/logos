@@ -376,6 +376,8 @@ async def interrupted(ctx, key):
     await fake.interrupt(row.engine_run_id)
     await sweep(ctx.harness.app.state)
     assert fake.resumes, f"dead end: nothing resumed the interrupted {key} run"
+    # The model gateway refuses a paused run, so the status flips before the engine goes on.
+    assert (await run_data(ctx))["status"] == "running"
     await reopen(fake, row.engine_run_id)
     after = await assert_running_again(ctx, key)
     assert after.id == row.id
