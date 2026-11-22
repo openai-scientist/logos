@@ -124,18 +124,17 @@ def _standing_before(tmp_path, column):
 @pytest.mark.parametrize(
     ("change", "enters"),
     [
-        ({}, True),  # positive control: a common cause in parts enters, as a proposal
+        # a common cause in parts is a proposal the researcher has not confirmed: it stays out
+        ({}, False),
         ({"fixed": {"answer": "cannot_tell", "sentence": REASON}}, False),
         ({"contested": True}, False),
-        # fixed before the exposure on a checked passage, its role cannot tell: the exploration
-        # rows relate it to both ends, so it enters as a stated premise, and the design without
-        # it stays a locked comparison
+        # positive control: fixed before the exposure on a checked passage, its role cannot tell:
+        # the exploration rows relate it to both ends, so it enters as a stated premise, and the
+        # design without it stays a locked comparison
         ({"standing": "WorkExp"}, True),
     ],
 )
-def test_an_agents_parts_place_a_column_in_the_main_program_only_uncontested(
-    tmp_path, change, enters
-):
+def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path, change, enters):
     from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
 
     from logos_experiment_design import ledger, timing

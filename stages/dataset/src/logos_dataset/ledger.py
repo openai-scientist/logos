@@ -140,10 +140,11 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
     refs: list[str] = []
     claim = row.get("time_claim") if attr == "time_axis" else None
     if claim and claim.get("evidence"):
-        # the passage that places the column on the timeline is the agent's reason, or the file's
+        # the passage that places the column on the timeline is the agent's reason, or the file's;
+        # a researcher's answer shown with that passage stays theirs
         evidence = claim["evidence"]
         source = claim.get("source") or "document"
-        by = "code" if source == "file" else by
+        by = "code" if source == "file" and by != "researcher" else by
         refs = [f"{_PASSAGE}:{source}:{evidence['locator']}"]
         reason = reason or evidence["quote"]
     elif mark == "codebook":
@@ -252,9 +253,19 @@ def after_put(ws: Workspace, name: str, old: Any, new: Any, actor: Actor) -> Non
 # -- the wire fields the snapshot fills from the records ------------------------------------------
 
 
+def unplaced(records: Sequence[Decision], column: str) -> Decision | None:
+    """The record that says nobody can place ``column`` when no tier does: the researcher's
+    "cannot tell" first, else the newest reading that names no tier. In force reads only tiers,
+    so without this an unknown would read as code's when a model or the researcher said it."""
+    held = [r for r in decisions.of_kind(records, COLUMN_TIME, column) if r.status != "overruled"]
+    said = [r for r in held if r.by == "researcher"]
+    return (said or held)[-1] if held else None
+
+
 def time_claim(record: Decision | None) -> Claim:
-    """The tier claim of a column from the record in force. The timeline has no standing status: a
-    standing tier is still a proposal there, and the record says who stands behind it."""
+    """The tier claim of a column from the record in force, or from ``unplaced`` when no tier is
+    in force. The timeline has no standing status: a standing tier is still a proposal there, and
+    the record says who stands behind it."""
     if record is None or record.value not in ("before", "concurrent", "after"):
         # no answer yet is code's report; an unknown names who wrote it
         source = "code" if record is None else mark_of(record)

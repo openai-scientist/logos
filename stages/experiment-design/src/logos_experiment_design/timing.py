@@ -12,9 +12,17 @@ from itertools import combinations, product
 from typing import Any, NamedTuple
 
 from logos_analysis.finding import agent_expectation
-from logos_contract.artifacts import IndexedExperiment
+from logos_contract.artifacts import IndexedExperiment, carried_from
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
-from logos_contract.handoff_decisions import COLUMN_TIME, grounded_time, settled_order
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    TIME_TIERS,
+    Decision,
+    grounded_time,
+    in_force,
+    settled_order,
+)
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, ledger, premises, programs
@@ -129,16 +137,55 @@ REOPEN = (
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
     """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking, or the researcher's role for the column implies its order (a common
-    cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's answer to
-    the timing question is no part of this: it is what asking produced."""
-    if ledger.implied_time(ledger.records(ws), name) is not None:
+    so it needs no asking; or the researcher confirmed its tier in an earlier stage of this run
+    (``_owner_confirmed``); or the researcher's role for the column implies its order
+    (a common cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's
+    answer to the timing question is no part of this: it is what asking produced."""
+    held = ledger.records(ws)
+    if ledger.implied_time(held, name) is not None or _owner_confirmed(held, name):
         return True
     timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     return bool(exposure) and all(
         timeline.precedes(name, e) or timeline.precedes(e, name) for e in exposure
     )
+
+
+#: The stages before this one in a run: the dataset stage owns when a column was recorded, and
+#: the hypothesis stage records the orders the researcher states in their own words.
+_EARLIER_STAGES = ("dataset", "hypothesis")
+
+
+def _owner_confirmed(held: list[Decision], name: str) -> bool:
+    """Whether the order in force of ``name`` is a tier the researcher confirmed in an earlier
+    stage of this run. Only the researcher's word counts: an agent's order, standing on a passage
+    or not, is still asked. This stage's own answers are the timing question's (it is asked once),
+    and an answer carried from an earlier run keeps its own path (``earlier``). A "cannot tell"
+    places nothing, so it gives no column (``answered_cannot_tell`` keeps it out of the question
+    instead)."""
+    found = in_force(held, COLUMN_TIME, name)
+    return (
+        found is not None
+        and (found.by, found.status) == ("researcher", "confirmed")
+        and found.stage in _EARLIER_STAGES
+        and carried_from(found) is None
+        and found.value in TIME_TIERS
+    )
+
+
+def answered_cannot_tell(held: list[Decision], name: str) -> bool:
+    """Whether the researcher answered that they cannot tell when ``name`` was recorded, in any
+    stage or an earlier run. The column is not asked again; its order stays whatever is in force,
+    an agent's proposal at most, so the claim stays held at its ceiling (``cannot_tell``)."""
+    found = researcher_answer(held, COLUMN_TIME, name)
+    return found is not None and found.value not in TIME_TIERS
+
+
+def cannot_tell(ws: Workspace, hid: str) -> list[str]:
+    """The columns of ``hid`` whose order is a premise of the claim (``impact_of``) and that the
+    researcher said they cannot place: a stated limit of the plan."""
+    held = ledger.records(ws)
+    return [n for n in impact_of(ws, hid) if answered_cannot_tell(held, n)]
 
 
 def p_values(ws: Workspace, hid: str) -> dict[str, float]:
@@ -420,10 +467,14 @@ def open_orders(ws: Workspace) -> list[Ranked]:
 def ranked_columns(ws: Workspace) -> list[Ranked]:
     """The lines of the question: every open order of an exposure and outcome first, then one entry
     per column with impact on some adjusting hypothesis, lowest p value first. Code computes the
-    rank; a model plays no part in it."""
+    rank; a model plays no part in it. A column the researcher said they cannot place is not
+    asked again: it stays open, a stated limit (``cannot_tell``)."""
     found: dict[str, Ranked] = {}
+    held = ledger.records(ws)
     for hid in adjusting_ids(ws):
         for name, p in impact_of(ws, hid).items():
+            if answered_cannot_tell(held, name):
+                continue
             old = found.get(name)
             found[name] = Ranked(
                 name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
@@ -770,7 +821,8 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     """The fields the plan keeps in the robustness entry of ``hid``: the timing status and, when
     code kept a decision without asking, the list of them (left out otherwise, so a plan without
     one keeps its hash). ``timing_unconfirmed`` names the columns that the verdict rule of
-    execution adds to the planned set; it is left out when there are none."""
+    execution adds to the planned set, and ``timing_cannot_tell`` the columns the researcher said
+    they cannot place; each is left out when there are none."""
     confirmed, source = timing_of(ws, hid)
     kept = decided_by_code(ws, hid)
     columns = unconfirmed_columns(ws, hid)
@@ -790,6 +842,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # stage reads their answer and not only the dictionary; left out when they gave none
         **({"timing_answers": said} if (said := _researcher_words(ws, hid)) else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
+        # a stated limit: the columns whose order the researcher said they cannot tell, so their
+        # order stays unconfirmed and they are not asked again
+        **({"timing_cannot_tell": unsure} if (unsure := cannot_tell(ws, hid)) else {}),
         # the columns the plan adjusts for on the agent's own reason for their order, with the
         # reason: the researcher did not confirm that order
         **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),

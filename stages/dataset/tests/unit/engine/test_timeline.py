@@ -1,8 +1,11 @@
 """A passage backs a rule of the column it speaks of; only the researcher confirms a time tier."""
 
 import pytest
+from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
+from logos_contract.handoff_decisions import COLUMN_TIME
+from logos_engine.context import Answer
 
-from logos_dataset import documents
+from logos_dataset import confirmations, documents, ledger
 from logos_dataset.handoff import build_snapshot
 from logos_dataset.workspace import put, row_of
 from tests.support import call, mapped, one_check, one_row, prepared, with_row
@@ -124,3 +127,77 @@ def test_only_confirmed_claims_order_columns_and_the_snapshot_publishes_them(sta
     assert snapshot.timeline.precedes("RemoteWork", "JobSat") is False
     assert snapshot.pair_fitness[0].timing.status == "unknown"
     assert ctx.assumed == []  # the stage asks the researcher nothing about the order of the table
+
+
+def _dated(ctx, ws):
+    """The question map and a proposed tier with its passage for the exposure and the outcome."""
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
+    one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
+
+
+def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
+    """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
+
+    def ask(question, options, recommended, why, **_):
+        cards.append([o.id for o in options])
+        return Answer(option_id=option, label=option, text=typed, by="researcher")
+
+    return ask
+
+
+@pytest.mark.parametrize(
+    ("option", "typed", "remote_work", "file_states"),
+    [
+        (confirmations.TIME_ACCEPT, "", "before", False),  # every tier shown becomes theirs
+        ("other", "RemoteWork: after", "after", False),  # an exception is recorded as typed
+        # a tier whose passage the file itself states is still theirs once they accept it
+        (confirmations.TIME_ACCEPT, "", "before", True),
+    ],
+)
+def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
+    state, option, typed, remote_work, file_states
+):
+    ctx, ws = state
+    _dated(ctx, ws)
+    if file_states:
+        with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
+    cards = []
+    ctx.ask = _researcher(cards, option, typed)
+    confirmations.ask_timing(ctx, ws)
+    confirmations.ask_timing(ctx, ws)  # asked once
+
+    assert len(cards) == 1
+    snapshot = build_snapshot(ws)
+    for column, tier in (("RemoteWork", remote_work), ("JobSat", "after")):
+        record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
+        assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
+        claim = snapshot.timeline.columns[column]
+        assert (claim.source, claim.status, claim.value) == ("researcher", "confirmed", tier)
+    assert snapshot.timeline.precedes("RemoteWork", "JobSat") is (remote_work == "before")
+
+
+@pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again
+def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path, same_file):
+    ctx, ws = state
+    _dated(ctx, ws)
+    ctx.ask = _researcher([])
+    confirmations.ask_timing(ctx, ws)
+    given = [c.model_dump(mode="json") for c in confirmations.snapshot(ws)]
+    assert {"RemoteWork", "JobSat"} <= {c["column"] for c in given if c["kind"] == "column_time"}
+    if not same_file:
+        given = [{**c, "sha256": "0" * 64} for c in given]  # the answers of another file
+
+    later = tmp_path / "later"
+    later.mkdir()
+    ctx, ws = prepared(later, fresh=True)
+    _with_guide(ws)
+    _dated(ctx, ws)
+    ctx.params = {**ctx.params, PRIOR_CONFIRMATIONS_PARAM: given}
+    cards = []
+    ctx.ask = _researcher(cards, confirmations.TIME_LEAVE)
+    confirmations.ask_timing(ctx, ws)
+
+    assert (cards == []) is same_file
+    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "JobSat")
+    assert (record.by == "researcher") is same_file
