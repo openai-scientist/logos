@@ -148,6 +148,20 @@ def test_sensitivity_power_matches_the_noncentral_t_reference(factor):
     assert point["standardized_sesoi"] == pytest.approx(factor * SESOI / sd, rel=0.05)
 
 
+def test_the_rows_the_sesoi_needs_are_the_smallest_equal_groups_the_noncentral_t_reaches():
+    entry = result()
+    d = SESOI / entry["sesoi_sensitivity"]["sd"]
+
+    def power(per_arm: int) -> float:
+        ncp, df = d * math.sqrt(per_arm / 2), 2 * per_arm - 2
+        critical = stats.t.ppf(0.975, df)
+        return float(stats.nct.sf(critical, df, ncp) + stats.nct.cdf(-critical, df, ncp))
+
+    per_arm = next(n for n in range(2, 10_000) if power(n) >= 0.8)
+    assert diagnosis.required_n_at_sesoi(entry, 0.8) == 2 * per_arm
+    assert diagnosis.required_n_at_sesoi({**entry, "sesoi_sensitivity": None}, 0.8) is None
+
+
 def test_the_false_positive_rate_is_the_significant_share_of_the_null_replicates():
     entry = result()
     null = entry["null"]

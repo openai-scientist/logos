@@ -218,6 +218,34 @@ def _power_at(effect: float, spread: float, sizes: list[int], alpha: float) -> f
     return result.power if result.status == "computed" else None
 
 
+def required_n_at_sesoi(entry: dict, target_power: float) -> int | None:
+    """The rows of both groups together that the ``independent_pooled_t`` calculator needs, with
+    equal groups, to reach ``target_power`` at the SESOI of a diagnosis entry; None when the entry
+    holds no outcome spread (no closed form) or the calculator does not compute."""
+    spread = (entry.get("sesoi_sensitivity") or {}).get("sd")
+    if not spread:
+        return None
+    request = CalculationRequest(
+        calculator_id="independent_pooled_t",
+        model="Pooled two-sample t test",
+        contrast_type="superiority",
+        direction="increase",
+        outcome_kind="continuous",
+        alpha=entry["alpha"],
+        sidedness="two_sided",
+        effect=Quantity(value=abs(entry["sesoi"]), provenance="assumption"),
+        sd=Quantity(value=spread, provenance="assumption"),
+        target_power=target_power,
+        common_variance=True,
+        unit_of_randomization="unit",
+        unit_of_analysis="unit",
+    )
+    result = calculate(request, frozenset({"independent_pooled_t"}))
+    if result.status != "computed" or result.required_n_per_arm is None:
+        return None
+    return 2 * result.required_n_per_arm
+
+
 def _closed_form(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
     """The power of the pooled two-sample t test at the SESOI, for a two-group comparison of a
     numeric outcome, with the outcome's standard deviation and the group sizes of the twin."""

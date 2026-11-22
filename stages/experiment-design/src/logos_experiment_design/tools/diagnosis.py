@@ -99,19 +99,25 @@ def twin_size(ws: Workspace, complete: int) -> int:
     return max(1, round(complete * scale))
 
 
-def split_entry(ws: Workspace, n: int, power: float) -> dict[str, Any]:
+def split_entry(
+    ws: Workspace, n: int, power: float, entry: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Whether the confirmation rows the split keeps give the power the plan needs (recorded,
     never a reason to stop): the twin has as many rows as the confirmation part, counted from the
-    released rows of the other parts."""
+    released rows of the other parts. ``required_n`` is the rows of both groups the SESOI of the
+    diagnosis ``entry`` needs for the minimum power when the entry holds a closed form; otherwise
+    it is the dataset's default (``required_n_source`` says which)."""
     split = split_of(ws)
     kind = split.get("kind") or "none"
     min_power = limits_of(ws).min_power
     agrees = power >= min_power
     part = "every row" if kind == "none" else "the size of the confirmation part"
+    at_sesoi = None if entry is None else science.required_n_at_sesoi(entry, min_power)
     return {
         "kind": kind,
         "n_confirmation": n,
-        "required_n": split.get("required_n"),
+        "required_n": split.get("required_n") if at_sesoi is None else at_sesoi,
+        "required_n_source": "dataset_default" if at_sesoi is None else "sesoi",
         "agrees": agrees,
         "reason": (
             f"power {power:.3f} at the SESOI with {n} rows ({part}); the plan needs {min_power}"
@@ -390,7 +396,7 @@ def _diagnose_one(
         sd_max=settings.twin_sd_max,
         alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
-    entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
+    entry["split"] = split_entry(ws, analysed, entry["power"]["value"], entry)
     return entry
 
 
