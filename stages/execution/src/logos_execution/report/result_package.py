@@ -32,6 +32,7 @@ from logos_contract.artifacts import (
 )
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
@@ -179,6 +180,17 @@ def _exclusion_rule(hid: str, program: Mapping[str, Any]) -> str:
         else f"missing values are handled by {mode.replace('_', ' ')}"
     )
     return f"{hid}: {_population_rule(program)}; {left_out}."
+
+
+def _margin_source(records: Sequence[Decision], hid: str) -> str:
+    """Who set the margin of ``hid`` and why, from its margin record in force; empty when the
+    record holds no value."""
+    record = in_force(records, MARGIN, hid)
+    if record is None or record.value is None:
+        return ""
+    who = "the researcher" if record.by == "researcher" else f"the {record.by}"
+    reason = f": {record.reason.rstrip('.')}" if record.reason else ""
+    return f" The margin {record.value} was set by {who} ({record.status}){reason}."
 
 
 def _decision_words(hid: str, label: str, rule: Mapping[str, Any], alpha: Any) -> str:
@@ -602,7 +614,10 @@ def _specification(
                 "decision": decision,
             }
         )
-        rules.append(_decision_words(hid, _label(h), rule, rule.get("alpha")))
+        rules.append(
+            _decision_words(hid, _label(h), rule, rule.get("alpha"))
+            + _margin_source(plan.decisions, hid)
+        )
         exclusions.append(_exclusion_rule(hid, program))
         prior_of = h.get("prior_knowledge") or {}
         prior.append(_prior_words(hid, prior_of))
