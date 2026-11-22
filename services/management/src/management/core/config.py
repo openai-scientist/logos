@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     # An MLflow tracking server (or a `file:` store) that gets a copy of each research run as a lab
     # notebook. Empty: nothing is written. The Platform database stays the source of truth.
     mlflow_tracking_uri: str = ""
+    # The explorer service that answers a researcher's question about the exploration rows of a
+    # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
+    explorer_url: str = ""
+    explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)

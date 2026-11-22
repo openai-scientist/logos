@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import update
 
 from management.research.model_gateway import (
+    EXPLORE_ROLE,
     GATEWAY_PATH,
     ROLES,
     LeaseRefused,
@@ -48,7 +49,7 @@ async def chat_completions(role: str, request: Request) -> Response:
     app_state = request.app.state
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    if role not in ROLES or not token:
+    if role not in (*ROLES, EXPLORE_ROLE) or not token:
         return _error(401, "invalid_api_key", "A model lease is required")
     try:
         body = json.loads(await request.body())
