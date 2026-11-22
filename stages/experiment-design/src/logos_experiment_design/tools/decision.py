@@ -372,26 +372,6 @@ def _typed_margin(ctx: RunContext, ws: Workspace, hid: str, answer: Answer) -> f
     return float(said[0].value) if len(said) == 1 else None
 
 
-def _judge_margin(
-    ctx: RunContext, ws: Workspace, hid: str, sesoi: float, answer: Answer
-) -> str | None:
-    """Record what the researcher's answer to the margin question says about the proposal
-    ``sesoi``. Returns the reason the proposal is not kept, or None when it is: a yes, or a typed
-    number equal to it. Any other typed number is the researcher's statement, recorded as they
-    typed it, and the proposal is not kept. Any other answer is a no."""
-    if answer.option_id == ACCEPT:
-        _record_statement(ws, hid, sesoi, answer)
-        return None
-    typed = _typed_margin(ctx, ws, hid, answer)
-    if typed is None:
-        return f"did not accept {sesoi}"
-    if typed == sesoi:
-        _record_statement(ws, hid, sesoi, answer)
-        return None
-    _record_statement(ws, hid, typed, answer)
-    return f"stated {typed}, not {sesoi}: propose {typed}"
-
-
 def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> None:
     put(
         ws,
