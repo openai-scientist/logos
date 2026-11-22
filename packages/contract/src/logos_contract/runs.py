@@ -125,6 +125,19 @@ class EarlierResult(ContractModel):
     unsealed_at: datetime | None = None
 
 
+class ExplorationNoteInput(ContractModel):
+    """One answered question a researcher asked of the exploration rows of the run, for the stage
+    that chooses what to study. Every number in it is exploratory: ``split_digest`` names the split
+    whose exploration rows the explorer read."""
+
+    question: str
+    code: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    #: At most 20 rows of the answer.
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    split_digest: str
+
+
 class StageModelUse(ContractModel):
     """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
     address or any other setting."""
@@ -152,6 +165,9 @@ class Inputs(ContractModel):
     # Filled for the hypothesis stage: the claims the owner's earlier unsealed runs on the same
     # data tested, with their results. Absent or empty on a first run.
     earlier_results: list[EarlierResult] = Field(default_factory=list)
+    # Filled for the hypothesis stage: the answered exploration notes of the run. Empty when the
+    # researcher asked none.
+    exploration_notes: list[ExplorationNoteInput] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.

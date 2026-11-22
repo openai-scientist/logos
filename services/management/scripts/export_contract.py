@@ -532,6 +532,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "next_step": "replicate",
             "same_rows": True,
         },
+        "ExplorationNoteInput": {
+            "question": "What is the mean exam score by study time?",
+            "code": "df.groupby('study_time')['exam_score'].mean()",
+            "columns": ["study_time", "exam_score"],
+            "rows": [{"study_time": 2, "exam_score": 61.5}],
+            "split_digest": "d1e2f3",
+        },
         "StageModelUse": {
             "stage_key": "dataset",
             "role": "stage",
