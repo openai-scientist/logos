@@ -26,6 +26,7 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
 from logos_contract.artifacts import DataCard, ExperimentResultPackage, check_result_package
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
@@ -68,6 +69,8 @@ _NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
 #: that settles nothing, a program with no number) is "not shown".
 _KEPT_VERDICTS = frozenset({"supported", "contradicted", "equivalent", "trivial"})
+#: The claim assessments that withhold the claim of a verdict the package keeps by name.
+_WITHHELD = frozenset({"invalid", "inconclusive"})
 _GATES = (
     ("QG01", "Objective and metric"),
     ("QG02", "Data and environment provenance"),
@@ -1024,6 +1027,7 @@ def result_package(
     }
     rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
+    findings = {f.hypothesis_id: f for f in bundle.findings}
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
@@ -1037,6 +1041,23 @@ def result_package(
         )
         if gained:
             why = f"{why} {gained}"
+        found = v.get("assessment") or {}
+        finding = findings.get(hid)
+        if (
+            finding is not None
+            and found.get("value") in (*_WITHHELD, "conditional")
+            and v["verdict"] in _KEPT_VERDICTS
+        ):
+            # the reason is the field a reader of the package is sure to read: a claim withheld
+            # or conditional must not travel as the bare verdict of the planned test, so it opens
+            # with the finding's own answer
+            withheld = (
+                f" Why: {str(found['reason']).rstrip('.')}." if found["value"] in _WITHHELD else ""
+            )
+            why = (
+                f"{answer_words(finding)}{withheld} {next_step_words(finding)} "
+                f"The planned test alone reads: {why}"
+            )
         if note := v.get("adjustment_note"):
             why = f"{why} {note}"
         entry = {
