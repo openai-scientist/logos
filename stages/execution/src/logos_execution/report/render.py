@@ -12,7 +12,6 @@ from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundl
 from logos_execution.data.missingness import SHIFTED_WHO
 from logos_execution.data.screen import order_words
 from logos_execution.report.claims import held_claim
-from logos_execution.report.dominance import dominance_text
 from logos_execution.report.flags import words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
 from logos_execution.report.judge import (
@@ -618,25 +617,8 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"{name_of(e['rival'])}: {finding(e)}"
             )
             continue
-        if e.get("analysis") == "dominance" and (text := _dominance_line(e)):
-            lines.append(f"- Post hoc (not part of the plan): {e['experiment_id']}. {text}")
-            if e.get("proposal"):
-                lines.append(f"  - Proposal for a later study: {e['proposal']}")
-            continue
         lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
     return [*lines, ""]
-
-
-def _dominance_line(entry: dict[str, Any]) -> str | None:
-    """The statement of a dominance entry, or None when the entry holds no weights (or a block
-    name breaks the wording grid, so the entry is printed as plain pairs instead)."""
-    result = entry.get("result") or {}
-    if "blocks" not in result:
-        return None
-    try:
-        return dominance_text(result)
-    except ValueError:
-        return None
 
 
 def _best_cell(cell: dict[str, Any] | None) -> str:

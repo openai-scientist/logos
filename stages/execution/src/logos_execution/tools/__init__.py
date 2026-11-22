@@ -8,7 +8,6 @@ from logos_engine.harness import HarnessTool
 from logos_execution.tools.acceptance import ACTIONS as ACCEPTANCE_ACTIONS
 from logos_execution.tools.acceptance import acceptance_tools
 from logos_execution.tools.analysis import analysis_tools
-from logos_execution.tools.dominance import dominance_tools
 from logos_execution.tools.exploration import exploration_tools
 from logos_execution.tools.interpret import INTERPRET, interpret_tools
 from logos_execution.tools.investigation import ACTIONS as INVESTIGATION_ACTIONS
@@ -28,7 +27,6 @@ def engineer_tools() -> list[HarnessTool]:
         *investigation_tools(),
         *unseal_tools(),
         *exploration_tools(),
-        *dominance_tools(),
         *analysis_tools(),
         *interpret_tools(),
         *redesign_tools(),
