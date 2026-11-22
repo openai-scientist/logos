@@ -36,6 +36,7 @@ from logos_eval import e2e_replication as replication
 from logos_eval.env import EnvError, RunEnv, load_run_env
 
 DEFAULT_URL = "http://127.0.0.1:8080/api/v1"
+DEFAULT_LOG_CONTAINER = "logos-dev-management-1"
 DEFAULT_ORIGIN = "http://localhost:3000"
 DEFAULT_EMAIL = "admin@example.com"
 DEFAULT_PROBLEM = (
