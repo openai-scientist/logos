@@ -118,7 +118,7 @@ from management.research.models import (
     StageRun,
     active_run_filter,
 )
-from management.research.pi.authority import authority_for, engine_mode
+from management.research.pi.authority import authority_for, engine_mode, run_mode
 from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
@@ -1042,7 +1042,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                     },
                 )
         elif changed and stage_run.status == "FAILED":
-            await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
+            await _failed_stage_asks(db, app_state, run, stage_run)
     elif run.interaction_mode != "auto" and (
         event.type == "run.gate_opened" or (changed and stage_run.status in {"COMPLETED", "FAILED"})
     ):
@@ -1164,11 +1164,18 @@ async def mark_engine_run_lost(db, app_state, run_id, stage_id, *, failure=None)
     await sync_run_status(db, run, stage=stage_run)
     if await after_stage_failed(db, app_state, run, stage_run, was=was):
         pass  # the Platform repairs it: nobody is asked
-    elif pi_active(app_state, run):
+    else:
+        await _failed_stage_asks(db, app_state, run, stage_run)
+    await db.flush()
+
+
+async def _failed_stage_asks(db, app_state, run, stage_run) -> None:
+    """A stage failed and the Platform did not repair it. Auto mode asks the PI. In light mode the
+    PI is not consulted: healing and the researcher handle a failure, and the researcher is told."""
+    if pi_active(app_state, run) and run_mode(run) == "auto":
         await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
     elif run.interaction_mode != "auto":
         await _attention(db, run, stage_run)
-    await db.flush()
 
 
 def wire_actor(actor: Actor, user_id, decided_by: str | None = None):
@@ -1357,7 +1364,8 @@ async def accept_stage(
     if next_config is None:
         await sync_run_status(db, run, stage=stage_run)
         await db.flush()
-        if pi_active(app_state, run):
+        if pi_active(app_state, run) and run_mode(run) == "auto":
+            # Only auto mode has the PI close the run; a researcher's run closes without it.
             await request_consultation(db, app_state, run, "close", stage_run=stage_run)
         return None
     ref = artifact_ref(app_state, next_config.engine, artifact)

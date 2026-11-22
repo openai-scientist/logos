@@ -166,6 +166,19 @@ async def test_a_light_pi_that_fails_shows_degraded_advice_and_blocks_nothing(tm
         assert accepted.status_code == 200, accepted.text
 
 
+@pytest.mark.parametrize(("mode", "asked"), [("light", False), ("auto", True)])
+async def test_only_auto_mode_asks_the_pi_about_a_failed_stage(tmp_path, mode, asked):
+    async with pi_env(tmp_path, mode) as env:
+        await env.settle_charter()
+        (engine_run_id,) = env.fakes["hypothesis"].states
+        await env.fakes["hypothesis"].fail(engine_run_id, "internal_error", "Failed")
+        assert (await env.current())["status"] == "FAILED"
+        assert bool(env.pi.of_kind("failure")) is asked
+        if not asked:
+            events = await env.events("attention.required")
+            assert events[-1].payload["stage_run_id"] is not None
+
+
 async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallback(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
