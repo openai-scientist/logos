@@ -38,9 +38,10 @@ def record_gaps(ws: Workspace) -> None:
 
 #: The gaps of the parts the plan locks without; code records them again from state each time the
 #: lock is asked, so a part made since leaves the list.
-PROTOCOL_MISSING, FORECAST_MISSING, NOT_ASKED = (
+PROTOCOL_MISSING, FORECAST_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED = (
     "protocol_missing",
     "forecast_missing",
+    "student_forecast_missing",
     "question_not_asked",
 )
 
@@ -53,9 +54,12 @@ def record_missing(ws: Workspace) -> None:
     from logos_experiment_design.tools import comparison, premortem, prior  # noqa: PLC0415
     from logos_experiment_design.workspace import hypotheses_of, mapping  # noqa: PLC0415
 
-    for kind in (PROTOCOL_MISSING, FORECAST_MISSING, NOT_ASKED):
+    for kind in (PROTOCOL_MISSING, FORECAST_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
         state.drop_gaps(ws, kind)
     protocols, forecasts = mapping(ws, "protocols"), mapping(ws, "forecasts")
+    # a student asked for a forecast who gave none: before they are asked, the gap of the part not
+    # done says so
+    student = ws.get("student_forecasts")
     not_built = {g["field"] for g in state.stored_gaps(ws) if g["kind"] == "protocol_not_built"}
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -72,7 +76,14 @@ def record_missing(ws: Workspace) -> None:
                 ws,
                 FORECAST_MISSING,
                 hid,
-                f"{hid}: no forecast of the result was written before the lock",
+                f"{hid}: the model wrote no forecast of the result before the lock",
+            )
+        if student is not None and hid not in student:
+            state.add_gap(
+                ws,
+                STUDENT_FORECAST_MISSING,
+                hid,
+                f"{hid}: you gave no forecast of the result before the lock",
             )
     asked = (
         (

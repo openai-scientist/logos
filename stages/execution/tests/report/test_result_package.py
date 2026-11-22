@@ -196,3 +196,36 @@ def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, 
     assert module.build_package(ws) is None
     (gap,) = module.package_gaps(ws)
     assert "id X does not resolve" in gap
+
+
+@pytest.mark.parametrize(
+    ("model", "older", "student", "scored"),
+    [
+        # the student's number scores although the model forecast nothing for the claim
+        ([], None, {"H1": 0.3}, [("student", 0.3)]),
+        # a lock made before the field held the number on the model's forecast
+        ([("H1", 0.6)], 0.2, {}, [("model", 0.6), ("student", 0.2)]),
+        # the field outranks the older place, and a hypothesis nobody forecast has no score
+        ([("H1", 0.6)], 0.2, {"H1": 0.4}, [("model", 0.6), ("student", 0.4)]),
+        ([], None, {}, []),
+    ],
+)
+def test_the_students_forecast_is_scored_with_or_without_the_models(model, older, student, scored):
+    from types import SimpleNamespace
+
+    from logos_contract.handoff import Forecast
+
+    from logos_execution.report.student_loops import forecast_scores
+
+    plan = SimpleNamespace(hypotheses=[{"id": "H1", "program": {"experiment_id": "H1-main"}}])
+    bundle = SimpleNamespace(
+        verdicts=[{"hypothesis_id": "H1", "experiment_id": "H1-main", "verdict": "supported"}]
+    )
+    forecasts = [
+        Forecast(hypothesis_id=hid, probability=p, reason="r", student_probability=older)
+        for hid, p in model
+    ]
+    lock = Lock.model_construct(forecasts=forecasts, student_forecasts=student)
+    found = forecast_scores(plan, lock, bundle)
+    assert [(e["forecaster"], e["probability"]) for e in found] == scored
+    assert all(e["brier"] == pytest.approx((1 - e["probability"]) ** 2) for e in found)
