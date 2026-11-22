@@ -29,7 +29,6 @@ from tests.helpers.pi_env import (
     next_outcome,
     pi_env,
 )
-from tests.helpers.projects import PROJECTS
 from tests.helpers.research import RUN_BUDGET
 
 pytestmark = pytest.mark.slow
@@ -68,31 +67,8 @@ async def test_charter_auto_starts_first_stage(tmp_path):
         assert "post_hoc" not in settled.payload
 
 
-async def test_charter_light_waits_for_researcher_then_endorse(tmp_path):
-    async with pi_env(tmp_path, "light") as env:
-        request = env.pi.of_kind("charter")[0]
-        assert request.authority == "advise"
-        assert len(await env.events("attention.required")) == 1
-        response = await env.pi.respond(
-            request, decided(request, {"action": "charter", "charter": CHARTER})
-        )
-        assert response.status_code == 200
-        (row,) = await env.consultations()
-        assert row.status == "awaiting_researcher"
-        assert env.fakes["hypothesis"].requests == []
-        assert len(await env.events("pi.recommendation")) == 1
-        assert (await env.endorse(request)).status_code == 200
-        (row,) = [c for c in await env.consultations() if c.kind == "charter"]
-        assert row.status == "endorsed"
-        assert len(env.fakes["hypothesis"].requests) == 1
-        state = (await env.client.get(env.url("/pi"))).json()["data"]
-        assert state["charter_status"] == "settled"
-        assert state["charter"]["objectives"] == CHARTER["objectives"]
-        assert "question" not in state["charter"] and "author" not in state["charter"]
-
-
 async def test_researcher_writes_charter_instead(tmp_path):
-    async with pi_env(tmp_path, "light") as env:
+    async with pi_env(tmp_path, "auto") as env:
         request = env.pi.of_kind("charter")[0]
         response = await env.client.put(
             env.url("/pi/charter"),
@@ -119,12 +95,12 @@ async def test_researcher_writes_charter_instead(tmp_path):
         assert "author" not in case["charter"] and "reason" not in case["charter"]
 
 
-async def test_light_gate_goes_to_the_researcher_without_a_consultation(tmp_path):
+async def test_light_run_starts_at_once_and_its_gate_goes_to_the_researcher(tmp_path):
     async with pi_env(tmp_path, "light") as env:
-        await env.settle_charter()
+        assert env.pi.of_kind("charter") == []
         stage = await env.current()
         assert stage["status"] == "RUNNING" and stage["open_gate"] is not None
-        assert [c.kind for c in await env.consultations()] == ["charter"]
+        assert await env.consultations() == []
         events = await env.events("attention.required")
         assert events[-1].payload["gate_id"] == stage["open_gate"]["gate_id"]
         response = await env.gate(stage, action="approve")
@@ -146,8 +122,6 @@ async def _accept(env, stage, selection):
 @pytest.mark.parametrize("pi_on", [True, False])
 async def test_light_stage_carries_the_pi_advice_and_one_accept_moves_on(tmp_path, pi_on):
     async with pi_env(tmp_path, "light", enabled=pi_on) as env:
-        if pi_on:
-            await env.settle_charter()
         stage = await env.current()
         assert (await env.gate(stage, action="approve")).status_code == 200
         stage = await env.current()
@@ -172,7 +146,6 @@ async def test_light_stage_carries_the_pi_advice_and_one_accept_moves_on(tmp_pat
 
 async def test_a_light_pi_that_fails_shows_degraded_advice_and_blocks_nothing(tmp_path):
     async with pi_env(tmp_path, "light") as env:
-        await env.settle_charter()
         stage = await env.current()
         assert (await env.gate(stage, action="approve")).status_code == 200
         outcome = next_outcome(env)
@@ -209,25 +182,14 @@ async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallb
         assert await env.rows(PiConsultation, PiConsultation.status == "awaiting_researcher") == []
 
 
-async def test_pi_unavailable_escalates(tmp_path):
-    async with pi_env(tmp_path, "light", start=False) as env:
+async def test_pi_unavailable_shows_degraded_advice_and_can_be_asked_again(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
         env.pi.unreachable = True
-        response = await env.client.post(
-            f"{PROJECTS}/{env.project['id']}/runs",
-            json={
-                "problem": "Compare two retrieval methods",
-                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
-                "domains": ["ml"],
-                "interaction_mode": "light",
-            },
-            headers=env.csrf(),
-        )
-        assert response.status_code == 201, response.text
-        env.run = response.json()["data"]
+        stage = await env.current()
+        assert (await env.gate(stage, action="approve")).status_code == 200
         (row,) = await env.consultations()
         assert row.status == "failed" and row.failure["code"] == "pi_unavailable"
-        reasons = [e.payload.get("reason") for e in await env.events("attention.required")]
-        assert "pi_failed" in reasons
+        assert (await env.current())["pi_advice"]["state"] == "degraded"
         env.pi.unreachable = False
         retry = await env.client.post(
             env.url(f"/pi/consultations/{row.id}/retry"), headers=env.csrf()
@@ -296,7 +258,7 @@ async def test_the_pi_calls_its_model_through_the_gateway_and_never_holds_the_ke
 
     from management.research.models import ModelLease, ModelProfile
 
-    async with pi_env(tmp_path, "light") as env:
+    async with pi_env(tmp_path, "auto") as env:
         request = env.pi.of_kind("charter")[0]
         lead = request.models.lead
         lease = lead.api_key.get_secret_value()
@@ -342,7 +304,7 @@ async def test_the_pi_calls_its_model_through_the_gateway_and_never_holds_the_ke
 
 
 async def test_consultation_tokens_count_against_the_run(tmp_path):
-    async with pi_env(tmp_path, "light") as env:
+    async with pi_env(tmp_path, "auto") as env:
         request = env.pi.of_kind("charter")[0]
         assert request.token_budget == RUN_BUDGET  # nothing was spent yet
         assert request.situation.budget.limit_tokens == RUN_BUDGET
@@ -354,7 +316,7 @@ async def test_consultation_tokens_count_against_the_run(tmp_path):
                 usage={"lead": TokenUsage(input_tokens=1_000, output_tokens=500)},
             ),
         )
-        (row,) = await env.consultations()
+        (row,) = [c for c in await env.consultations() if c.kind == "charter"]
         assert row.tokens_used == 1_500
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)

@@ -260,13 +260,15 @@ async def start_research_run(
     documentation_files=(),
     sample_input=False,
 ):
-    """Start a run from its draft research case. Without a dataset and without a PI there is
-    nothing left to wait for, so the case is settled here. A run from sample results is settled
-    here too, on the sample's charter: it was approved on the run that produced the results.
+    """Start a run from its draft research case. Without a dataset and with no charter to wait
+    for, there is nothing left to wait for, so the case is settled here. A run from sample
+    results is settled here too, on the sample's charter: it was approved on the run that
+    produced the results.
 
-    The PI reads the chosen question. A case with a problem gets its charter
-    consultation first. A case without one (explore_dataset) starts the dataset stage at once;
-    the charter is asked for when that stage is accepted."""
+    Only auto mode asks for a charter, and the PI reads the chosen question: a case with a
+    problem gets its charter consultation first. A case without one (explore_dataset) starts the
+    dataset stage at once; the charter is asked for when that stage is accepted. A researcher's
+    run has no charter step: its first stage starts at once."""
     settings = app_state.settings
     pipeline_key = pipeline_key or (
         settings.dataset_pipeline if dataset_version is not None else settings.default_pipeline
@@ -287,7 +289,10 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
-    if dataset_version is None and not settings.pi_service and not sample_input:
+    # Only auto mode asks the PI for a charter: no stage reads one, so a researcher's first stage
+    # never waits for it.
+    asks_charter = bool(settings.pi_service) and interaction_mode == "auto"
+    if dataset_version is None and not asks_charter and not sample_input:
         case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
@@ -305,7 +310,9 @@ async def start_research_run(
         token_budget=token_budget,
         started_at=datetime.now(UTC),
         review_mode="auto" if interaction_mode == "auto" else "light",
-        charter_status="pending" if settings.pi_service else "none",
+        charter_status=(
+            "pending" if asks_charter else "skipped" if settings.pi_service else "none"
+        ),
     )
     db.add(run)
     await db.flush()
