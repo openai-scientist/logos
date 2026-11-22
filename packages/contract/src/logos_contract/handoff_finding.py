@@ -418,7 +418,7 @@ class ResearchFinding(ContractModel):
 
 
 # The one wording of a finding's answer. Every reader that states the answer in words (the
-# Platform's report) calls these and words nothing itself.
+# Platform's report, the experiment result's reason) calls these and words nothing itself.
 
 _CLAIM_WORDS = {
     "supported": "Supported",
