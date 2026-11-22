@@ -210,6 +210,14 @@ def with_layers(
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
             )
+            if verdict.get("not_judged"):
+                # the judge could not read the plan: the claim stays inconclusive and says why
+                layered["assessment"] = {
+                    **layered["assessment"],
+                    "value": "inconclusive",
+                    "codes": ["inconclusive"],
+                    "reason": verdict["reason"],
+                }
             entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
             # the answer the claim follows gives the headline's numbers, never the planned set's
             # alone when another locked answer leads

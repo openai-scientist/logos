@@ -48,8 +48,8 @@ ENGINE = (
         "tools.unseal:_rerun",
     ),
     Rule(
-        "request_unseal opens the results once the lock, the rehearsal and every posted program "
-        "are in order.",
+        "request_unseal opens the results once the lock holds and the confirmatory analysis is "
+        "computed; a problem of the rehearsal or a program found before is a stated gap.",
         "tools.unseal:unseal_refusal",
     ),
     Rule("A flag never changes a verdict; it bears on the claim.", "report.grade:grade"),
@@ -413,8 +413,8 @@ METHOD_CARDS = (
             ),
             # (level assigned) Opening early is the failure that blinding exists to prevent.
             Requirement(
-                "The result is opened only after the lock, the rehearsal and every posted "
-                "program are in order.",
+                "The result is opened only after the lock holds and the confirmatory analysis "
+                "is computed.",
                 "must",
                 "check",
                 "tools.unseal:unseal_refusal",

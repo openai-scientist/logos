@@ -82,9 +82,11 @@ Order of work:
   yourself or run a confirmatory analysis. request_unseal closes the investigation with a hash; the
   investigation never holds the run back.
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
-  posted result is final. A lock or rehearsal problem, or a program that does not build, ends
-  the run in code before any post ("blind_end"): the researcher takes the stage back to the
-  design, and no repair task follows. Drift and differing missing shares only warn.
+  posted result is final. A plan that is not the locked plan ends the run in code before any post
+  ("blind_end"). An unclean rehearsal, an if-then tree that sends back or a program that does not
+  build is a stated gap and the locked plan runs as it is, unless the settings allow returns to the
+  design stage; the Platform's send-back takes the stage back to the design. Drift and differing
+  missing shares only warn.
 - The plan carries an if-then tree. Code measures each signal of the tree before the unseal
   (a sparse level, a difference of the row count from the plan, a share of missing values) and
   runs the branch the plan registered for it. A merge of sparse levels changes the program as the
@@ -94,9 +96,11 @@ Order of work:
   change a branch. Code also runs one fork for each doubt about the data that the plan carries
   (rows holding a suspect code or far values left out, missing cells imputed with shifted
   outcomes) and posts it. A fork changes no verdict or grade.
-- request_unseal opens the results once the lock, the rehearsal and every posted program are in
-  order. Code then judges, validates and reruns. A flag never changes a verdict; it is a limit
-  that bears on the claim. A causal claim whose identification is fragile (its robustness value
+- request_unseal opens the results once the lock and the confirmatory analysis are in order (a
+  failed rehearsal or dry run is a stated limit). A hypothesis whose plan lacks a test level or an
+  interpretation table is opened too and is reported as not judged, with the reason. Code then
+  judges, validates and reruns. A flag never changes a verdict; it is a limit that bears on the
+  claim. A causal claim whose identification is fragile (its robustness value
   is not larger than the partial R2 bound of the strongest measured covariate) has a limit that
   bears on the claim; an association or prediction claim has none. Do not argue with a verdict:
   report it. Code also assesses each

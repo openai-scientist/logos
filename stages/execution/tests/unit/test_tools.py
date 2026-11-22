@@ -1,8 +1,15 @@
 """Each tool refuses what it must, with a reason that says what to do next, and writes its object
 when the call is sound."""
 
-import pytest
+import copy
+import dataclasses
 
+import pytest
+from logos_contract import AnalysisPlan
+from logos_contract.handoff import content_hash
+
+from logos_execution import handoff, prelude
+from logos_execution.data import lockcheck
 from logos_execution.workspace import mapping
 from tests.support import world
 
@@ -137,3 +144,61 @@ def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifie
         ctx, ws, "post_hoc", hypothesis_id="H1", reason="H1 without covariates", covariates=[]
     )
     assert done["label"] == "post hoc"
+
+
+def _relocked(w, mutate):
+    """The world with its plan changed and locked again, so the plan is the locked plan."""
+    plan = copy.deepcopy(w.plan)
+    mutate(plan)
+    held = AnalysisPlan.model_validate(plan)
+    lock = {
+        **w.lock,
+        "pinned": {held.id: content_hash(held)},
+        "spec_hash": content_hash(held),
+        "program_hash": lockcheck.program_hash(held),
+        "golden_outputs_hash": lockcheck.golden_hash(held),
+    }
+    return dataclasses.replace(w, plan=plan, lock=lock)
+
+
+def _unclean_golden(plan):
+    plan["design_diagnosis"]["hypotheses"]["H1"]["golden"]["sha256"] = "0" * 64
+
+
+def _no_alpha(plan):
+    plan["hypotheses"][1]["decision_rule"].pop("alpha")
+
+
+@pytest.mark.parametrize(("returns", "ends"), [(None, False), (1, True)])
+def test_an_unclean_rehearsal_is_a_gap_unless_a_return_to_design_is_allowed(
+    tmp_path, returns, ends
+):
+    settings = None if returns is None else {"blind_end_returns": returns}
+    _, ws = world.prepared(_relocked(world.build(tmp_path), _unclean_golden), settings=settings)
+    assert not ws.get("lock_check")  # positive control: the plan is the locked plan
+    assert any(not e["golden_equal"] for e in ws.get("rehearsal"))
+    assert bool(ws.get("blind_end")) is ends
+    if not ends:
+        assert any("rehearsal is not clean" in p for p in ws.get("blind_warnings"))
+        assert any("rehearsal is not clean" in g for g in prelude.blind_gaps(ws))
+
+
+def test_a_hypothesis_without_a_test_level_is_unsealed_and_not_judged_with_the_reason(tmp_path):
+    ctx, ws = world.prepared(_relocked(world.build(tmp_path), _no_alpha))
+    assert not ws.get("lock_check")
+    assert world.call(ctx, ws, "request_unseal")["ok"]
+    verdicts = {
+        v["hypothesis_id"]: v for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
+    }
+    assert verdicts["H2"]["verdict"] == "inconclusive" and verdicts["H2"]["alpha"] is None
+    assert "no test level (alpha)" in verdicts["H2"]["reason"]
+    assert verdicts["H2"]["p"] is not None  # the number is still reported
+    assert verdicts["H1"]["verdict"] == "supported" and verdicts["H1"]["alpha"] == 0.05
+    published = {
+        v["hypothesis_id"]: v
+        for v in handoff.build_bundle(ws).verdicts
+        if v["experiment_id"].endswith("main")
+    }
+    assert published["H2"]["assessment"]["value"] == "inconclusive"
+    assert "no test level (alpha)" in published["H2"]["assessment"]["reason"]
+    assert published["H1"]["assessment"]["value"] != "inconclusive"
