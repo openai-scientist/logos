@@ -119,7 +119,7 @@ def role_fields(parts: RoleParts, cards: Sequence[str] = ()) -> dict[str, Any]:
     }
 
 
-def _pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
+def pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
     """The column pairs of ``h``; its concepts when it names no column."""
     variables = h.get("variables") or {}
     found = [
@@ -142,7 +142,7 @@ def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             fields = {"value": "common_cause", "evidence_refs": cards}
         else:
             continue
-        for exposure, outcome in _pairs(h):
+        for exposure, outcome in pairs(h):
             found = note(
                 ws,
                 kind=COVARIATE_ROLE,
@@ -319,12 +319,12 @@ EXPLORATION_READS = "exploration_reads"
 def exploration_seen(ws: Workspace, h: dict[str, Any]) -> list[str]:
     """The objects that held exploration estimates of a pair of ``h`` and were served to the
     agent before now, sorted; empty when none was."""
-    pairs = set(_pairs(h))
+    mine = set(pairs(h))
     return sorted(
         {
             str(r.get("source"))
             for r in ws.get(EXPLORATION_READS) or []
-            if (r.get("exposure"), r.get("outcome")) in pairs
+            if (r.get("exposure"), r.get("outcome")) in mine
         }
     )
 
@@ -354,7 +354,7 @@ def confounders(records: Sequence[Decision], h: dict[str, Any]) -> list[dict[str
     found = []
     for entry in h.get("confounders") or []:
         key = entry.get("column") or entry["name"]
-        held = [in_force(records, COVARIATE_ROLE, role_subject(e, o, key)) for e, o in _pairs(h)]
+        held = [in_force(records, COVARIATE_ROLE, role_subject(e, o, key)) for e, o in pairs(h)]
         record = next((r for r in held if r is not None and r.value == "common_cause"), None)
         if record is None:
             continue

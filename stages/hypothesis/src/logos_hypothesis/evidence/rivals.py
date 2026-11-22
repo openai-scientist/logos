@@ -69,6 +69,8 @@ class Entry:
     answer: EntryAnswer
     columns: frozenset[str]  # the dictionary columns
     cards: frozenset[str]  # the stored cards of the task
+    records: tuple[Decision, ...]  # the decision records held now
+    exposure: tuple[str, ...]  # the exposure columns of the hypothesis the entry is for
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,30 @@ def _statement_problem(subject: Entry) -> str | None:
     return None
 
 
+def after_exposure(records: Sequence[Decision], exposure: Sequence[str], column: str) -> bool:
+    """Whether the records settle that ``column`` was fixed after an exposure column (the rule
+    every stage reads an order with, ``settled_order``)."""
+    return any(settled_order(records, e, column) is not None for e in exposure)
+
+
+def _order_problem(subject: Entry) -> str | None:
+    late = sorted(
+        {
+            c
+            for r in subject.answer.rivals
+            if r.kind == RivalKind.confounder
+            for c in r.columns
+            if after_exposure(subject.records, subject.exposure, c)
+        }
+    )
+    if not late:
+        return None
+    return (
+        f"{subject.answer.hypothesis_id}: {', '.join(late)} is fixed after the exposure, so it is "
+        "not a cause of the exposure"
+    )
+
+
 ANSWER_RULES = (
     ToolRule(
         "Give one entry for each hypothesis id of the task, and no other id.",
@@ -160,6 +186,13 @@ ENTRY_RULES = (
         "or a card.",
     ),
     ToolRule(
+        "A confounder rival names no column the records place after the exposure: such a column "
+        "cannot cause the exposure.",
+        _order_problem,
+        "Name that column as a mediator (a step on the way from the exposure to the outcome) or "
+        "leave it out.",
+    ),
+    ToolRule(
         "A statement is one plain sentence and holds no number.",
         _statement_problem,
         "Write the statement as a sentence without any digit.",
@@ -178,7 +211,8 @@ A confounder, a direct effect, a mediator or a selection names the columns that 
 reverse order names the exposure and outcome columns; a measurement error names a second column
 that measures the same concept when one exists. Cite a card when a study names the explanation.
 Each hypothesis lists third_columns: every column of the dictionary that is not its exposure, its
-outcome or a key. columns gives each one's meaning and its order: when it was fixed relative to
+outcome or a key, and fixed_after_exposure: the third columns the records place after the
+exposure. columns gives each one's meaning and its order: when it was fixed relative to
 the exposure and how far that is settled, or "no order known". Name a third column in a rival
 only when you can say from what it means how it would produce the pattern; you need not name
 any, and no column is owed a judgment. A column the exposure could set is a mediator, and a
@@ -195,9 +229,16 @@ def answer_problems(answer: RivalsAnswer, ids: list[str]) -> list[str]:
     return [p for rule in ANSWER_RULES if (p := rule.check(Answer(answer, tuple(ids))))]
 
 
-def entry_problems(entry: EntryAnswer, columns: set[str], cards: set[str]) -> list[str]:
-    """Every rule one entry breaks, in the words the model reads."""
-    subject = Entry(entry, frozenset(columns), frozenset(cards))
+def entry_problems(
+    entry: EntryAnswer,
+    columns: set[str],
+    cards: set[str],
+    records: Sequence[Decision],
+    exposure: Sequence[str],
+) -> list[str]:
+    """Every rule one entry breaks, in the words the model reads. ``records`` are the decision
+    records held now and ``exposure`` the exposure columns of the entry's hypothesis."""
+    subject = Entry(entry, frozenset(columns), frozenset(cards), tuple(records), tuple(exposure))
     return [p for rule in ENTRY_RULES if (p := rule.check(subject))]
 
 

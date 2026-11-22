@@ -9,7 +9,7 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exploration, inquiry
+from logos_hypothesis import exploration, inquiry, ledger
 from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.rivals import EntryAnswer, RivalAnswer, RivalsAnswer
 from logos_hypothesis.settings import HypothesisSettings
@@ -90,3 +90,81 @@ def test_a_check_that_gave_no_answer_is_not_shown_as_checked(monkeypatch):
     assert rivals.line(ws.get(rivals.RIVALS)["H1"]).startswith(
         " Rivals: confounder (Age; the table could tell it apart, not checked on it yet)"
     )
+
+
+def _said(ws: Workspace, by: str, value: str, column: str = "Age") -> None:
+    reason = "stated" if by == "agent" else "said at the selection"
+    found = ledger.note(ws, kind="column_time", subject=column, value=value, by=by, reason=reason)
+    assert found is None
+
+
+def test_a_confounder_rival_cannot_name_a_column_the_researcher_put_after_the_exposure():
+    ws = _ws()
+    entry = _entry_of(_rival("confounder", ("Age",)), _unmeasured())
+    columns = {"RemoteWork", "OrgSize", "JobSat", "Age"}
+
+    def problems(answer: EntryAnswer) -> list[str]:
+        return rivals.entry_problems(answer, columns, {"c1"}, ledger.held(ws), ("OrgSize",))
+
+    assert problems(entry) == []  # positive control: no record places Age after the exposure
+    _said(ws, "researcher", "after")
+    assert problems(entry) != []
+    assert problems(_entry_of(_rival("mediator", ("Age",)), _unmeasured())) == []
+
+
+def test_a_record_the_researcher_writes_after_the_rivals_writes_them_again(monkeypatch):
+    ws = _ws()
+    tasks = _answers(
+        monkeypatch,
+        GOOD,
+        RivalsAnswer(entries=[_entry_of(_rival("mediator", ("Age",)), _unmeasured())]),
+    )
+    monkeypatch.setattr(
+        exploration, "_answer", lambda *_: {"exposure_scan": {"reason": "too few rows"}}
+    )
+    assert _record(ws) == ["H1"]
+    assert _record(ws) == []
+    _said(ws, "agent", "before")  # an agent's own record never rewrites the entry
+    assert _record(ws) == []
+    _said(ws, "researcher", "after")
+    assert _record(ws) == ["H1"]
+    assert ws.get(rivals.RIVALS)["H1"]["rivals"][0]["kind"] == "mediator"
+    assert _record(ws) == []
+    assert len(tasks) == 2
+
+
+def test_a_rewritten_entry_refills_the_confounders_without_a_column_placed_after_the_exposure(
+    monkeypatch,
+):
+    ws = _ws()
+    ws.put(
+        "hypotheses",
+        [{**h, "origin": "data", "confounders": []} for h in ws.get("hypotheses")],
+        "code",
+    )
+    _answers(
+        monkeypatch,
+        RivalsAnswer(
+            entries=[_entry_of(_rival("confounder", ("Age", "RemoteWork")), _unmeasured())]
+        ),
+        RivalsAnswer(entries=[_entry_of(_rival("confounder", ("RemoteWork",)), _unmeasured())]),
+    )
+    monkeypatch.setattr(
+        exploration, "_answer", lambda *_: {"exposure_scan": {"reason": "too few rows"}}
+    )
+
+    def columns() -> list[str]:
+        return [c["column"] for c in ws.get("hypotheses")[0]["confounders"]]
+
+    assert _record(ws) == ["H1"]
+    assert columns() == ["Age", "RemoteWork"]
+    own = {"name": "tenure", "card_ids": ["c1"], "column": "Tenure"}  # named by the hypothesis
+    ws.put(
+        "hypotheses",
+        [{**h, "confounders": [own, *h["confounders"]]} for h in ws.get("hypotheses")],
+        "code",
+    )
+    _said(ws, "researcher", "after")
+    assert _record(ws) == ["H1"]
+    # RemoteWork is kept: no record places it after; so is the confounder the hypothesis named
+    assert columns() == ["Tenure", "RemoteWork"]
