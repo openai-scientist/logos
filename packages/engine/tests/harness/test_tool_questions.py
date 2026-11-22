@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from logos_engine.context import Answer, AskOption
+from logos_engine.context import Answer, AskOption, OptionFact
 from logos_engine.harness import (
     Actor,
     Ask,
@@ -63,3 +63,24 @@ async def test_a_sealed_question_keeps_its_suggestion_to_itself_and_needs_no_opt
     stranger = replace(SEALED, recommended="wages")
     with pytest.raises(QuestionRefused, match="wages"):
         await _queue(ctx, ws).ask_for(_question(lambda ws: stranger))
+
+
+FACT = OptionFact(name="rows", value=346, unit="rows")
+
+
+@pytest.mark.parametrize(
+    ("hours", "asked"),
+    [
+        (OPTIONS[0].model_copy(update={"facts": [FACT]}), False),  # facts with no source
+        (OPTIONS[0].model_copy(update={"facts": [FACT], "source_refs": ["column:hours"]}), True),
+        (OPTIONS[0].model_copy(update={"facts": [FACT.model_copy(update={"ref": "c"})]}), True),
+    ],
+)
+async def test_an_option_with_facts_is_asked_only_with_a_source(hours, asked):
+    ctx = SealedResearcher(GOOD_REPLIES)
+    question = _question(lambda ws: replace(GOOD, options=(hours, OPTIONS[1])))
+    try:
+        answer = await _queue(ctx, Workspace(ctx)).ask_for(question)
+    except QuestionRefused:
+        answer = None
+    assert (answer is not None) is asked

@@ -670,7 +670,7 @@ class Runner:
             header=header,
             prompt=prompt,
             options=[
-                GateOption(option_id=o.id, label=o.label, description=o.description)
+                GateOption.model_validate({**o.model_dump(exclude={"id"}), "option_id": o.id})
                 for o in options
             ],
             default_option_id=default,

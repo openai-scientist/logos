@@ -275,10 +275,22 @@ class RunCreateResponse(ContractModel):
     created: bool
 
 
+class OptionFact(ContractModel):
+    """One code-computed fact about a gate option, with the source it comes from."""
+
+    name: str
+    value: str | float | int | None = None
+    unit: str = ""
+    ref: str = ""  # a card, a column or a record the value comes from
+
+
 class GateOption(ContractModel):
     option_id: str
     label: str
     description: str = ""  # what happens if the researcher picks this option
+    facts: list[OptionFact] = Field(default_factory=list)  # computed by code, never by a model
+    source_refs: list[str] = Field(default_factory=list)
+    strategy: str = ""  # how the option was built, when options come from different strategies
 
 
 class Gate(ContractModel):

@@ -568,6 +568,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "gap": "This stage reached its time limit, so it ended on what it had finished."
         },
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
+        "OptionFact": {"name": "rows", "value": 1200, "unit": "rows", "ref": "column:study_time"},
         "GateOption": {"option_id": "yes", "label": "Yes", "description": "Go on as proposed"},
         "Gate": gate,
         "GateSelection": gate["selection"],
