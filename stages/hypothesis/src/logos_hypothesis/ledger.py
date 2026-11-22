@@ -14,6 +14,7 @@ confounders, the prediction and the mechanism of each hypothesis from the record
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -186,8 +187,24 @@ def assignment_verified(ws: Workspace, h: dict[str, Any], quote: str, refs: Sequ
         return False
     held_passages = passages_of(ws, list((h.get("variables") or {}).get("exposure") or []))
     return any(
-        words in normalise_quote(text) for ref in refs for text in held_passages.get(ref, [])
+        _affirmed(words, normalise_quote(text))
+        for ref in refs
+        for text in held_passages.get(ref, [])
     )
+
+
+#: Words that turn a sentence about an assignment into its denial ("not randomly assigned").
+_DENIAL = re.compile(r"\b(not|no|never|non|without|nor|isn't|wasn't|weren't|không|chưa)\b")
+
+
+def _affirmed(words: str, text: str) -> bool:
+    """Whether ``words`` occur in ``text`` with no denial in them or earlier in their sentence:
+    a quote cut out of "were not randomly assigned" states the opposite of what it says."""
+    at = text.find(words)
+    if at < 0:
+        return False
+    start = max(text.rfind(".", 0, at), text.rfind(";", 0, at)) + 1
+    return _DENIAL.search(text[start : at + len(words)]) is None
 
 
 def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:

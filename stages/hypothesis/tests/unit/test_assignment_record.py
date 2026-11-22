@@ -9,6 +9,8 @@ from tests.unit.test_student_claim import SNAPSHOT, workspace
 
 REF = "passage:codebook:codebook.pdf"
 TEXT = "assigned_coaching: Whether the lottery gave the participant a place in sleep coaching."
+DENIED_REF = "passage:document:protocol.pdf"
+DENIED = "Participants were not randomly assigned to sleep coaching; they chose it."
 
 
 def snapshot(subject: str) -> dict:
@@ -24,7 +26,9 @@ def snapshot(subject: str) -> dict:
         "stage": "dataset",
         "at": "2026-01-01",
     }
-    return {**SNAPSHOT, "decisions": [record]}
+    denied = {**record, "id": f"column_meaning:{subject}#1", "kind": "column_meaning"}
+    denied |= {"reason": DENIED, "evidence_refs": [DENIED_REF]}
+    return {**SNAPSHOT, "decisions": [record, denied]}
 
 
 HYPOTHESIS = {
@@ -46,6 +50,9 @@ HYPOTHESIS = {
         ("JobSat", "Whether the lottery gave the participant a place", [REF], False),
         ("RemoteWork", "lottery", [REF], False),  # too short to stand for a passage
         ("RemoteWork", "", [], False),
+        # a quote cut out of a denial: the passage says the opposite of what the quote says
+        ("RemoteWork", "randomly assigned to sleep coaching", [DENIED_REF], False),
+        ("RemoteWork", "not randomly assigned to sleep coaching", [DENIED_REF], False),
     ],
 )
 def test_a_passage_that_is_not_there_does_not_establish_the_assignment(
