@@ -23,6 +23,7 @@ from typing import Any
 
 from logos_contract.handoff import Inquiry, Rival, RivalKind
 from logos_contract.handoff_dataset import Timeline
+from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
 from logos_engine import Finish
 from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
@@ -68,6 +69,7 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
     snapshot = ws.get("snapshot") or {}
     timeline = Timeline.of_snapshot(snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
+    held = ledger.held(ws)
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
     return {
         "hypotheses": [
@@ -81,6 +83,11 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
                 "cards": list(h.get("card_ids") or []),
                 "surprise": surprises(ws, h),
                 "third_columns": rivals.third_columns(h, dictionary),
+                "fixed_after_exposure": [
+                    c
+                    for c in rivals.third_columns(h, dictionary)
+                    if rivals.after_exposure(held, h["variables"]["exposure"], c)
+                ],
             }
             for h in todo
         ],
@@ -145,12 +152,47 @@ def _told(
     return found
 
 
+def researcher_records(
+    ws: Workspace, h: dict[str, Any], rivals_of: list[dict[str, Any]]
+) -> list[str]:
+    """The ids of the records in force that the researcher wrote on the columns ``h`` and its
+    rivals rest on: the order of a column (``column_time``) and what a third column is to the pair
+    (``covariate_role``). An entry written when these were other records is stale."""
+    dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    held = ledger.held(ws)
+    columns = dict.fromkeys(
+        [
+            *h["variables"]["exposure"],
+            *h["variables"]["outcome"],
+            *rivals.third_columns(h, dictionary),
+            *(c for r in rivals_of for c in r.get("columns") or []),
+        ]
+    )
+    found = []
+    for column in columns:
+        subjects = [(COLUMN_TIME, column)] + [
+            (COVARIATE_ROLE, role_subject(e, o, column)) for e, o in ledger._pairs(h)
+        ]
+        for kind, subject in subjects:
+            record = in_force(held, kind, subject)
+            if record is not None and record.by == "researcher":
+                found.append(record.id)
+    return sorted(set(found))
+
+
 def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
-    """Name, check and tell apart the rivals of every hypothesis that has none, with one model
-    call; returns the ids written. It runs off the event loop and changes nothing when every
-    hypothesis has its rivals."""
+    """Name, check and tell apart the rivals of every hypothesis that has none, or whose entry
+    stands on researcher records that have changed since, with one model call; returns the ids
+    written. It runs off the event loop and changes nothing when every hypothesis has its rivals
+    as the records stand."""
     records = dict(ws.get(rivals.RIVALS) or {})
-    todo = [h for h in _hypotheses(ws) if h["id"] not in records]
+    todo = [
+        h
+        for h in _hypotheses(ws)
+        if h["id"] not in records
+        or researcher_records(ws, h, records[h["id"]]["rivals"])
+        != (records[h["id"]].get("records") or [])
+    ]
     if not todo:
         return []
     snapshot = ws.get("snapshot") or {}
@@ -158,13 +200,21 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
     columns = set(dictionary)
     cards = {c["card_id"] for c in ws.get("cards") or []}
     ids = [h["id"] for h in todo]
+    exposure_of = {h["id"]: h["variables"]["exposure"] for h in todo}
     timeline = Timeline.of_snapshot(snapshot)
 
     def problems(answer: rivals.RivalsAnswer) -> list[str]:
         mine = [e for e in answer.entries if e.hypothesis_id in ids]
+        held = ledger.held(ws)
         return [
             *rivals.answer_problems(answer, ids),
-            *(p for e in mine for p in rivals.entry_problems(e, columns, cards)),
+            *(
+                p
+                for e in mine
+                for p in rivals.entry_problems(
+                    e, columns, cards, held, exposure_of[e.hypothesis_id]
+                )
+            ),
         ]
 
     def check(answer: rivals.RivalsAnswer, trace: Trace) -> list[str]:
@@ -181,20 +231,23 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
         repairs=1,
     )
     given = {e.hypothesis_id: e for e in result.output.entries} if result.output else {}
+    held = ledger.held(ws)
     for h in todo:
         entry = given.get(h["id"])
         failed = (
-            rivals.entry_problems(entry, columns, cards)
+            rivals.entry_problems(entry, columns, cards, held, h["variables"]["exposure"])
             if entry is not None
             else [f"the model gave no rivals for it: {result.reason or 'no entry'}"]
         )
         kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
         written = rivals.with_line(kept) if kept else rivals.by_code(h)
+        told = [_told(ctx, ws, h, r, timeline) for r in written]
         records[h["id"]] = {
-            "rivals": [_told(ctx, ws, h, r, timeline) for r in written],
+            "rivals": told,
             "surprise": surprises(ws, h),
             "by": "model" if kept else "code",
             "findings": failed,
+            "records": researcher_records(ws, h, told),
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
     confounders_from_rivals(ws, records, ids)
