@@ -248,8 +248,9 @@ async def test_a_close_note_that_the_records_contradict_is_refused(included, not
     req, blobs = _close(_doc("e1", [_row("e1/X1")]), handoffs=_sources(included))
     good = _report([_result("C1", "e1/X1")], note="The run is closed.")
     bad = _report([_result("C1", "e1/X1")], note=note)
-    result, lead = await _run(req, [call("decide", **bad), call("decide", **good)], blobs)
-    assert len(lead.calls) == (2 if refused else 1)
+    result, _ = await _run(req, [call("decide", **bad), call("decide", **good)], blobs)
+    # the published note is the refused draft only when the records allow it
+    assert (note in result.report.text) is not refused
     assert result.report.summary_available
     assert (result.report.literature_included, result.report.open_orders) == (
         included,
