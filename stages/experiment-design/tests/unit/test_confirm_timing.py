@@ -6,7 +6,8 @@ from logos_contract.artifacts import PROJECT_VIEWS, carried_from
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 
 from logos_experiment_design import ledger
-from logos_experiment_design.plan import assemble
+from logos_experiment_design.plan import assemble, plan_program_hashes, program_hashes
+from logos_experiment_design.workspace import mapping
 from tests.support import world
 from tests.support.world import call, input_file
 
@@ -54,6 +55,55 @@ def entry_of(ws, hid="H1"):
 
 def fork_names(ws, hid="H1"):
     return [f["name"] for f in entry_of(ws, hid)["forks"]]
+
+
+@pytest.mark.parametrize(
+    ("how", "names_by_covariates"),
+    [
+        # an agent fork equal to the timing fork of the unconfirmed columns is that fork, which
+        # keeps the kind execution finds it by
+        ("agent_fork_like_timing", {"timing": {"timing_Country", "mine"}}),
+        # an agent fork that adjusts for nothing equals no_adjustment: one program
+        ("agent_fork_without_covariates", {(): {"no_adjustment", "mine"}}),
+        # control: an agent fork that adjusts for another set stays beside the others
+        ("agent_fork_with_another_set", {("Age",): {"mine"}}),
+    ],
+)
+def test_forks_that_compute_the_same_are_one_program_that_answers_to_every_name(
+    at_timing, how, names_by_covariates
+):
+    ctx, ws = at_timing
+    program = next(f["program"] for f in entry_of(ws)["forks"] if f["name"] == "no_adjustment")
+    asked(ctx, ws, ("agent", "approve", ""))  # a model's answer confirms nothing: forks open
+    timing = next(f for f in entry_of(ws)["forks"] if f["name"] == "timing_Country")
+    covariates = {
+        "agent_fork_like_timing": timing["program"]["covariates"],
+        "agent_fork_without_covariates": [],
+    }.get(how, ["Age"])
+    fork = {
+        "name": "mine",
+        "change": "the agent's fork",
+        "program": {**program, "experiment_id": "H1-fork-mine", "covariates": covariates},
+    }
+    mapping(ws, "robustness")["H1"]["forks"].append(fork)
+    forks = entry_of(ws)["forks"]
+    by_covariates: dict[tuple, list[dict]] = {}
+    for f in forks:
+        by_covariates.setdefault(tuple(sorted(f["program"]["covariates"])), []).append(f)
+    # no two forks compute the same thing
+    assert all(len(same) == 1 for same in by_covariates.values())
+    for covariates, names in names_by_covariates.items():
+        like = tuple(sorted(timing["program"]["covariates"]))
+        key = like if covariates == "timing" else covariates
+        (kept,) = by_covariates[key]
+        assert names <= {kept["name"], *kept.get("also", [])}
+        if covariates == "timing":
+            assert kept["comparison"] == "unconfirmed_timing_column"
+    # every name still resolves to a program the plan holds
+    resolved = {n for f in forks for n in (f["name"], *f.get("also", []))}
+    assert {"no_adjustment", "wide_adjustment"} <= resolved
+    # the lock pins every program the plan holds, none twice
+    assert program_hashes(ws) == plan_program_hashes(assemble(ws))
 
 
 @pytest.mark.parametrize(

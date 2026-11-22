@@ -7,10 +7,12 @@ published with gaps."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Sequence
 from typing import Any
 
+from logos_analysis.finding import UNCONFIRMED_KINDS
 from logos_analysis.program import program_sha256
 from logos_analysis.rivals import closed_by
 from logos_contract.artifacts import IndexedExperiment
@@ -455,26 +457,60 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: What makes two forks the same computation: the program without its id, section and role.
+_NOT_COMPUTED = {"experiment_id", "plan_section", "role"}
+
+
+def _computes(program: IndexedExperiment) -> str:
+    """The key of what a fork computes: family, outcome, exposure, covariate set, row filter and
+    transforms (and every other field that changes a number), whatever the fork is called."""
+    body = program.model_dump(mode="json", exclude=_NOT_COMPUTED)
+    body["covariates"] = sorted(body["covariates"])
+    return json.dumps(body, sort_keys=True)
+
+
+def _weight(fork: dict[str, Any]) -> int:
+    """Which of equal forks the plan keeps: one whose kind execution finds an unconfirmed order by,
+    then one that is a comparison, then the first."""
+    kind = fork.get(adjustment.COMPARISON)
+    return 0 if kind in UNCONFIRMED_KINDS else 1 if kind else 2
+
+
+def robustness_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The forks of ``hid`` as the plan carries them, each computation once. Equal forks (an
+    agent's fork and a comparison, a timing fork and an adjustment fork) become one fork that
+    lists the other names in ``also``, so a lookup by any of the names finds it. Programs are
+    models; ``plan_forks`` dumps them."""
+    entry = mapping(ws, "robustness").get(hid) or {}
+    forks = {name: p for name, p in programs.fork_programs(ws, hid)}
+    given = [
+        {"name": f["name"], "change": f["change"], "program": forks[f["name"]]}
+        for f in entry.get("forks") or []
+    ]
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for fork in [*given, *code_forks(ws, hid)]:
+        groups.setdefault(_computes(fork["program"]), []).append(fork)
+    found = []
+    for same in groups.values():
+        kept = min(same, key=_weight)
+        names = [f["name"] for f in same if f is not kept]
+        found.append({**kept, "also": names} if names else kept)
+    return found
+
+
+def plan_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    return [
+        {**f, "program": f["program"].model_dump(mode="json")} for f in robustness_forks(ws, hid)
+    ]
+
+
 def _robustness(ws: Workspace) -> dict[str, Any]:
     result: dict[str, Any] = {}
     active = {h["id"] for h in hypotheses_of(ws)}
     for hid, entry in mapping(ws, "robustness").items():
         if hid not in active:
             continue
-        forks = {name: p for name, p in programs.fork_programs(ws, hid)}
-        result[hid] = {
-            **entry,
-            **timing_entry(ws, hid),
-            "forks": [
-                {
-                    "name": f["name"],
-                    "change": f["change"],
-                    "program": forks[f["name"]].model_dump(mode="json"),
-                }
-                for f in entry.get("forks") or []
-            ]
-            + [{**f, "program": f["program"].model_dump(mode="json")} for f in code_forks(ws, hid)],
-        }
+        result[hid] = {**entry, **timing_entry(ws, hid), "forks": plan_forks(ws, hid)}
     return result
 
 
@@ -525,8 +561,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         main = programs.current(ws, h["id"])
         if main is not None:
             found.append(program_sha256(main))
-        found += [program_sha256(p) for _, p in programs.fork_programs(ws, h["id"])]
-        found += [program_sha256(f["program"]) for f in code_forks(ws, h["id"])]
+        found += [program_sha256(f["program"]) for f in robustness_forks(ws, h["id"])]
     return sorted(found)
 
 
