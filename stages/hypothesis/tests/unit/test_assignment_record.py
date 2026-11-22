@@ -3,9 +3,13 @@ passage the dataset stage found about the exposure column."""
 
 import pytest
 from logos_analysis.assignment import assigned_at_random
+from logos_contract.handoff_decisions import QUESTION_KIND
+from logos_engine.harness import bound_workspace
 
 from logos_hypothesis import ledger
-from tests.unit.test_student_claim import SNAPSHOT, workspace
+from logos_hypothesis.hypotheses import check_hypotheses
+from logos_hypothesis.student_claim import student_tools
+from tests.unit.test_student_claim import SNAPSHOT, stated, workspace
 
 REF = "passage:codebook:codebook.pdf"
 TEXT = "assigned_coaching: Whether the lottery gave the participant a place in sleep coaching."
@@ -39,6 +43,17 @@ HYPOTHESIS = {
 }
 
 
+def read_student(ws, reading: dict) -> dict:
+    """The student's stated claim, which the set is not complete without a reading of, then the
+    agent's reading of it through its tool."""
+    stated(ws)
+    assert not check_hypotheses(ws).ok
+    tool = next(ht.tool for ht in student_tools() if ht.tool.name == "read_student_claim")
+    with bound_workspace(ws):
+        return tool.run(None, tool.args.model_validate(reading))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("path", ["agent", "student"])
 @pytest.mark.parametrize(
     ("column", "quote", "refs", "established"),
     [
@@ -56,10 +71,19 @@ HYPOTHESIS = {
     ],
 )
 def test_a_passage_that_is_not_there_does_not_establish_the_assignment(
-    column, quote, refs, established
+    path, column, quote, refs, established
 ):
     ws = workspace(snapshot(column))
-    ledger.record_kind(
-        ws, {**HYPOTHESIS, "assignment_quote": quote, "assignment_refs": refs}, "agent"
-    )
+    if path == "agent":
+        ledger.record_kind(
+            ws, {**HYPOTHESIS, "assignment_quote": quote, "assignment_refs": refs}, "agent"
+        )
+    else:
+        reading = {"question_kind": "effect", "assignment_quote": quote, "assignment_refs": refs}
+        refused = read_student(ws, reading)
+        # a ref the stage does not hold is refused with no record at all
+        assert ("error" in refused) is (refs == ["passage:x:y"])
+        assert (ledger.in_force(ledger.held(ws), QUESTION_KIND, "H1") is not None) is (
+            "error" not in refused
+        )
     assert (assigned_at_random(ledger.held(ws), "H1") is not None) is established

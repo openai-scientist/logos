@@ -237,7 +237,10 @@ the evidence against a direction is stronger than the evidence for it, and say w
 When the object "student_claim" has status stated, code stores that claim as the first
 hypothesis before you propose. You do not write, change or drop it. Propose the other hypotheses
 beside it, and list its two columns in concepts of the protocol so that it sits on a cell of the
-map.
+map. Read the student's question and the documents for what the question asks, and record it with
+read_student_claim (question_kind and kind_reason; for an effect question whose exposure a document
+says was assigned at random, the passage in assignment_refs and its words, copied exactly, in
+assignment_quote). Leave the assignment out when no passage says how it was assigned.
 
 When the student's claim is the first hypothesis with no columns (origin student, a field
 student_words, no variables), its statement is the student's own words and you never change it. Once

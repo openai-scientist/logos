@@ -9,7 +9,7 @@ it fails is a known gap on its record, shown in the selection question."""
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
 from logos_contract.artifacts.evidence import claim_key, pair_key
@@ -19,7 +19,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, ledger
 from logos_hypothesis.checkpoints import CHECKPOINTS
@@ -32,6 +32,7 @@ from logos_hypothesis.hypotheses import (
     _hypotheses,
     known_gaps,
     student_ids,
+    unread_ids,
 )
 from logos_hypothesis.snapshot_view import dictionary as dictionary_rows
 
@@ -280,8 +281,65 @@ def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     return {"id": stored["id"], "claim_key": stored["claim_key"]}
 
 
+READ_TOOL = "read_student_claim"
+
+
+class ReadArgs(BaseModel):
+    question_kind: Literal["describe", "compare", "associate", "effect"] = Field(
+        description="What the student's question asks, read from their words: describe, compare, "
+        "associate or effect."
+    )
+    kind_reason: str = Field(
+        default="", description="Why the question is that kind, in one sentence citing its words."
+    )
+    assignment_refs: list[str] = Field(
+        default_factory=list,
+        description="For an effect question: the passages (passage:...) of the documents that "
+        "state the exposure was assigned at random, by a lottery, a random draw or a coin flip. "
+        "Leave empty when people chose, or no document says how it was assigned.",
+    )
+    assignment_quote: str = Field(
+        default="",
+        description="The words of one cited passage, copied exactly, that say the exposure was "
+        "assigned at random. A quote code does not find in the passage identifies nothing until "
+        "the researcher confirms it.",
+    )
+
+
+def _read(ctx: RunContext, args: ReadArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    found = [h for h in _hypotheses(ws) if h["id"] in unread_ids(ws)]
+    if not found:
+        return {"error": "the student's claim is read already, or there is none"}
+    first = found[0]
+    if refusal := ledger.reading_refusal(
+        ws, args.question_kind, first.get("claim_type") or "association", args.assignment_refs
+    ):
+        return {"error": refusal}
+    reading = {
+        "question_kind": args.question_kind,
+        "kind_reason": args.kind_reason.strip(),
+        "assignment_refs": list(args.assignment_refs),
+        "assignment_quote": args.assignment_quote.strip(),
+    }
+    ledger.record_kind(ws, {**first, **reading}, "agent")
+    return {"id": first["id"], "question_kind": args.question_kind}
+
+
 def student_tools() -> list[HarnessTool]:
     return [
+        HarnessTool(
+            Tool(
+                READ_TOOL,
+                "Record what the student's question asks (describe, compare, associate or "
+                "effect) and, for an effect question, the passage that says how the exposure was "
+                "assigned. Read the student's question and the documents first.",
+                ReadArgs,
+                _read,
+                mutates=True,
+            ),
+            RECORD_CLAIM.name,
+        ),
         HarnessTool(
             Tool(
                 RECORD_TOOL,

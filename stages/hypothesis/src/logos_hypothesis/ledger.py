@@ -207,6 +207,26 @@ def _affirmed(words: str, text: str) -> bool:
     return _DENIAL.search(text[start : at + len(words)]) is None
 
 
+def reading_refusal(
+    ws: Workspace, question_kind: str | None, claim_type: str, refs: Sequence[str]
+) -> str | None:
+    """Why the agent's reading of a question is refused, or None: a describe or compare question
+    takes no causal claim, and each assignment ref must be a passage the stage holds."""
+    if question_kind in ("describe", "compare") and claim_type == "causal":
+        return f"a {question_kind} question takes claim_type association"
+    if unknown := [r for r in refs if r not in readable_refs(ws)]:
+        return (
+            f"assignment_refs {unknown} are no passage the stage holds; cite a passage "
+            "a record of the snapshot rests on, or leave them out"
+        )
+    return None
+
+
+def has_kind(ws: Workspace, hid: str) -> bool:
+    """Whether a record of what the question of ``hid`` asks is in force."""
+    return in_force(held(ws), QUESTION_KIND, hid) is not None
+
+
 def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     """Record what the question of ``h`` asks and, for an effect, how its exposure was assigned
     when the words or a passage say so (``assignment_quote``, ``assignment_refs``). The assignment
