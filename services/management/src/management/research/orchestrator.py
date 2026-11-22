@@ -1067,7 +1067,9 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
                 # The engine's first model call reaches the gateway before its own phase event
                 # does, and the gateway refuses a paused run: the status is true from here on.
                 run.status = "awaiting_review" if stage.open_gate else "running"
-                append_run_event(db, run, None, "run.status", {"status": run.status})
+                append_run_event(
+                    db, run, None, "run.status", {"status": run.status}, actor="system"
+                )
                 resumed = True
                 await db.commit()  # the engine calls back while it resumes
                 await gateway.resume(app_state, engine_key, engine_run_id, req)
@@ -1103,7 +1105,7 @@ async def _back_to_paused(db, run_id) -> None:
     run = await _relock(db, ResearchRun, run_id)
     if run.status in {"running", "awaiting_review"}:
         run.status = "paused"
-        append_run_event(db, run, None, "run.status", {"status": "paused"})
+        append_run_event(db, run, None, "run.status", {"status": "paused"}, actor="system")
         await db.commit()
 
 
