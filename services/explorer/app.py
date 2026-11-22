@@ -21,9 +21,9 @@ from typing import Any
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-import pandas as pd  # noqa: E402
-from fastapi import FastAPI  # noqa: E402
-from pydantic import BaseModel, Field  # noqa: E402
+import pandas as pd
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
 
 log = logging.getLogger("explorer")
 
@@ -122,6 +122,9 @@ def explore(req: ExploreRequest) -> dict[str, Any]:
             out = _error(f"{type(exc).__name__}: {exc}")
     finally:
         _remove(root)
+    if out["status"] != "ok" and req.lease:
+        # a provider's auth error can echo the key it was given: the lease never leaves in a reply
+        out["message"] = out["message"].replace(req.lease, "[lease]")
     log.info(
         "explore status=%s question_chars=%d row_count=%s seconds=%.2f",
         out["status"],
