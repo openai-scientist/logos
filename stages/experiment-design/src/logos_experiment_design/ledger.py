@@ -335,7 +335,9 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 def researcher_order(
     ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
 ) -> None:
-    """The researcher's word on the order of ``column`` with the exposure, as its tier."""
+    """The researcher's word on the order of ``column`` with the exposure, as its tier. A word
+    that places no tier (they cannot tell) writes nothing: a record of theirs would outrank the
+    order an agent argues for the column, which stays a proposal."""
     if word not in TIER_OF_WORD:
         return
     write(

@@ -33,7 +33,7 @@ from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 from logos_contract.words import TIER_WORDS
 from logos_engine import AskOption, Tool, statements
 from logos_engine.context import RunContext
-from logos_engine.decisions import of_workspace
+from logos_engine.decisions import of_workspace, researcher_answer
 from logos_engine.harness import (
     Actor,
     Ask,
@@ -50,10 +50,7 @@ from logos_experiment_design import covariates, ledger
 from logos_experiment_design.earlier import (
     ASKED_TO_CHANGE,
     OTHER_QUESTION,
-    TIMING,
-    drop_carried,
     earlier_timing,
-    note_carried,
     offered,
     settled_for,
     settled_orders,
@@ -574,8 +571,9 @@ def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, 
     settled = settled_orders(ctx)
     orders = {item.column for item in open_orders(ws)}
     found = {}
+    records = ledger.records(ws)
     for item in listed:
-        current = in_force(ledger.records(ws), COLUMN_TIME, item.column)
+        current = in_force(records, COLUMN_TIME, item.column)
         own = current is not None and current.by == "researcher" and carried_from(current) is None
         exposures = [
             list((hypothesis_of(ws, hid) or {}).get("exposure") or []) for hid in item.hypotheses
@@ -649,12 +647,7 @@ def _record(
     ranked += [Ranked(column, 0.0, hids) for column, hids in named.items()]
     budget = limits_of(ws).max_questions
     lines = _under_bar_lines(ws)
-    # an outcome's order with its exposure is asked in a row of its own, never read off a column
-    outcomes = {name for h in ws.get("hypotheses") or [] for name in h.get("outcome") or []}
     answers: dict[str, dict[str, str]] = {}
-    placed: list[list[str]] = []
-    after: list[list[str]] = []
-    given: dict[str, dict[str, str]] = {}
     removed: dict[str, list[str]] = {}
     added: dict[str, list[str]] = {}
     by_researcher = False
@@ -703,7 +696,14 @@ def _record(
             word = words[item.column]
             answers[item.column] = {"by": "researcher", "choice": word}
             if word == AFTER:
-                placed.append(list(_order_pair(ws, item)))
+                # the outcome came after the exposure: the record of the outcome's order says it
+                ref = carried.get(item.column)
+                ledger.researcher_order(
+                    ws,
+                    _order_pair(ws, item)[1],
+                    AFTER,
+                    refs=[carried_ref(ref.run_id, ref.record_id)] if ref is not None else [],
+                )
                 continue
             why = (
                 "The researcher said the outcome came before the exposure."
@@ -737,20 +737,6 @@ def _record(
             continue
         by_researcher = True
         word = words[item.column]
-        if word == BEFORE:
-            placed += [
-                [item.column, exposure]
-                for hid in item.hypotheses
-                for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
-            ]
-        if word == AFTER and item.column not in outcomes:
-            # the researcher's order of the exposure and this column: no adjustment set of the
-            # plan, a comparison design's included, holds a column the exposure could have changed
-            after += [
-                [exposure, item.column]
-                for hid in item.hypotheses
-                for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
-            ]
         if word == UNKNOWN:
             said = "" if item.column in carried else text
             answers[item.column] = {"by": "researcher", "choice": "unknown", "text": said}
@@ -766,7 +752,6 @@ def _record(
         agreed = all(held == (word == BEFORE) for held in inside.values())
         answers[item.column] = {"by": "researcher", "choice": "agree" if agreed else ALTERNATIVE}
         for hid in item.hypotheses:
-            given.setdefault(hid, {})[item.column] = word
             if word == AFTER:
                 if held_in_plan(ws, hid, item.column):
                     _drop(ws, hid, [item.column])
@@ -784,9 +769,6 @@ def _record(
             "reason": "" if by_researcher else "no researcher answered the question",
             "asked": asked,
             "answers": answers,
-            "placed": placed,
-            "after": after,
-            "words": given,
             "removed": removed,
             "added": added,
             "decided_by_code": lines,
@@ -797,12 +779,14 @@ def _record(
         # again are recorded by code, with where each was given
         Actor.user if answered_now else Actor.code,
     )
-    drop_carried(ws, TIMING)
-    for column, answer in carried.items():
-        note_carried(ctx, ws, TIMING, column, answer)
     premises = {p.record_id for p in settled_orders(ctx)}
     for item in ranked:
         if item.column not in order_names and whose.get(item.column) == "researcher":
+            current = researcher_answer(ledger.records(ws), COLUMN_TIME, item.column)
+            if current is not None and current.value == ledger.TIER_OF_WORD.get(
+                words.get(item.column, "")
+            ):
+                continue  # the researcher's record says it already
             answer = carried.get(item.column)
             # an order settled in an earlier run cites it, so it is never settled anew here
             refs = (
@@ -849,25 +833,18 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
     question would. A column the exposure could have changed leaves the planned set; then code
     builds the designs again. Returns what was recorded and what the designs now foresee."""
     held = dict(ws.get(KEY) or {})
-    words = {hid: dict(found) for hid, found in (held.get("words") or {}).items()}
-    placed, after = list(held.get("placed") or []), list(held.get("after") or [])
     answers = dict(held.get("answers") or {})
     recorded: dict[str, list[str]] = {}
     for h in hypotheses_of(ws):
-        hid, exposures = h["id"], h.get("exposure") or []
+        hid = h["id"]
         related = set(unconfirmed_columns(ws, hid)) | set(ledger.standing_orders(ws, hid))
         for name in columns:
             if name not in related and not held_in_plan(ws, hid, name):
                 continue
-            words.setdefault(hid, {})[name] = word
             answers[name] = {"by": "researcher", "choice": word}
             recorded.setdefault(hid, []).append(name)
-            if word == BEFORE:
-                placed += [[name, e] for e in exposures if [name, e] not in placed]
-            else:
-                after += [[e, name] for e in exposures if [e, name] not in after]
-                if held_in_plan(ws, hid, name):
-                    _drop(ws, hid, [name])
+            if word != BEFORE and held_in_plan(ws, hid, name):
+                _drop(ws, hid, [name])
     for name in dict.fromkeys(n for names in recorded.values() for n in names):
         ledger.researcher_order(ws, name, word)
     lines = [
@@ -881,9 +858,6 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
             "status": RESEARCHER,
             "reason": "",
             "answers": answers,
-            "placed": placed,
-            "after": after,
-            "words": words,
             "decided_by_code": lines,
         },
         Actor.user,

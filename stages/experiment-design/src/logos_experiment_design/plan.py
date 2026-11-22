@@ -38,7 +38,12 @@ from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.science.noncentrality import detectable_effect
 from logos_experiment_design.speaks_for import speaks_for
-from logos_experiment_design.timing import code_forks, timing_entry, unadjusted_notes
+from logos_experiment_design.timing import (
+    code_forks,
+    column_orders,
+    timing_entry,
+    unadjusted_notes,
+)
 from logos_experiment_design.workbench import outlook
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.choices import (
@@ -47,7 +52,6 @@ from logos_experiment_design.workbench.choices import (
     not_filtered,
 )
 from logos_experiment_design.workspace import (
-    TIMING,
     aside_of,
     diagnosis_alpha,
     emulation_held,
@@ -335,7 +339,7 @@ def rivals_of(
 def _changed_by_exposure(ws: Workspace, h: dict[str, Any]) -> frozenset[str]:
     """The columns the researcher said an exposure of ``h`` could have changed."""
     exposure = set(h.get("exposure") or [])
-    said = (ws.get(TIMING) or {}).get("after") or []
+    said = column_orders(ws)[1]
     return frozenset(column for first, column in said if first in exposure)
 
 

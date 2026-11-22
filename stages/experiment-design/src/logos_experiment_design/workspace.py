@@ -17,7 +17,7 @@ from typing import Any
 
 from logos_contract import Inputs, PriorUnseal
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
-from logos_contract.handoff_decisions import COLUMN_TIME, grounded_time, settled_order
+from logos_contract.handoff_decisions import settled_order
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
@@ -149,28 +149,23 @@ def timeline_of(ws: Workspace) -> Timeline:
     exposure could have changed, and the order of an exposure and its outcome that a decision
     record in force settles on a ground a reader can see (``settled_order``). The order in force
     of a column on such a ground (``grounded_time``) counts too, wherever it was said; it names
-    no exposure, so it is read against the exposure when every hypothesis has the same one.
-    Nothing else confirms an order, a model's proposed tier least of all."""
-    timing = ws.get(TIMING) or {}
-    said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
+    no exposure, so it is read against every exposure whose hypothesis lists the column
+    (``exposures_for``). Nothing else confirms an order, a model's proposed tier least of all.
+    Nothing is stored: the records are the only source."""
     held = of_workspace(ws)
-    said += [
+    said = [
         [e, o]
         for h in hypotheses_of(ws)
         for e in h.get("exposure") or []
         for o in h.get("outcome") or []
         if settled_order(held, e, o) is not None
     ]
-    exposures = list(dict.fromkeys(e for h in hypotheses_of(ws) for e in h.get("exposure") or []))
-    if len(exposures) == 1:
-        for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
-            found = None if column == exposures[0] else grounded_time(held, column)
-            if found is not None and found.value == "before":
-                said.append([column, exposures[0]])
-            elif found is not None and found.value == "after":
-                said.append([exposures[0], column])
+    from logos_experiment_design.timing import column_orders  # noqa: PLC0415
+
+    before, after = column_orders(ws)
     return _AnsweredTimeline(
-        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
+        **dataset_timeline(ws).model_dump(),
+        answered=frozenset((a, b) for a, b in [*said, *before, *after]),
     )
 
 
@@ -360,7 +355,7 @@ READABLE = (
     "robustness", "sensitivity_requests", "set_aside",
     "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
     "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
-    "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",
+    "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
     "implication_tests",

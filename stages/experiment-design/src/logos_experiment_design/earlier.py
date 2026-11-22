@@ -13,22 +13,17 @@ between runs says so, so the researcher sees the change."""
 
 from __future__ import annotations
 
-from typing import Any
-
 from logos_contract.artifacts import EarlierAnswer, SettledPremise, carried_from
-from logos_contract.handoff_decisions import COLUMN_TIME, Decision
+from logos_contract.handoff_decisions import COLUMN_TIME, EXPOSURE_FORM, Decision
 from logos_engine.context import RunContext
-from logos_engine.decisions import researcher_answer
-from logos_engine.harness import Actor, Workspace, earlier_answers_of, load_views, where_answered
+from logos_engine.decisions import researcher_answer, value_words
+from logos_engine.harness import Workspace, earlier_answers_of, load_views, where_answered
 
 from logos_experiment_design import ledger
 from logos_experiment_design.workspace import hypotheses_of, margin_said
 
 TIMING = "timing"
 MARGIN = "margin"
-#: The workspace object that lists each earlier answer code used in place of a question:
-#: ``{topic: {subject: {"word": ..., "where": ..., "run_id": ..., "record_id": ...}}}``.
-CARRIED = "carried_answers"
 
 
 #: The researcher's word on the timing question for each tier a settled order holds.
@@ -119,21 +114,6 @@ def offered(ctx: RunContext, answer: EarlierAnswer | None, why: str = OTHER_QUES
     return f" You answered {answer.word}{asked} {where_answered(ctx, answer)}. {why}{changed}"
 
 
-def note_carried(
-    ctx: RunContext, ws: Workspace, topic: str, subject: str, answer: EarlierAnswer
-) -> None:
-    """Record that code used ``answer`` as the researcher's answer about ``subject``."""
-    held = dict(ws.get(CARRIED) or {})
-    entry = {
-        "word": answer.word,
-        "where": where_answered(ctx, answer),
-        "run_id": answer.run_id,
-        "record_id": answer.record_id,
-    }
-    held[topic] = {**(held.get(topic) or {}), subject: entry}
-    ws.put(CARRIED, held, Actor.code)
-
-
 def where_of(ws: Workspace, record: Decision) -> str:
     """Where the researcher gave the record they gave in an earlier run, in words: earlier in
     this run, or in an earlier run of the project."""
@@ -144,33 +124,40 @@ def where_of(ws: Workspace, record: Decision) -> str:
     return f"in an earlier run on this same file (run {run[:8]})"
 
 
-def carried_of(ws: Workspace, topic: str) -> dict[str, dict[str, Any]]:
-    """The earlier answers code used for ``topic``, by subject."""
-    return dict((ws.get(CARRIED) or {}).get(topic) or {})
-
-
-def drop_carried(ws: Workspace, topic: str, subject: str | None = None) -> None:
-    """Forget that code used an earlier answer of ``topic`` (of one subject when named): the
-    researcher answered the question again."""
-    held = dict(ws.get(CARRIED) or {})
-    if topic not in held:
-        return
-    kept = {} if subject is None else {k: v for k, v in held[topic].items() if k != subject}
-    held = {**held, topic: kept} if kept else {k: v for k, v in held.items() if k != topic}
-    ws.put(CARRIED, held, Actor.code)
+def carried(ws: Workspace, column: str) -> dict[str, str] | None:
+    """The researcher's earlier answer on the order of ``column`` that this run uses: its word and
+    where it was given; None when they gave none or gave it in this stage run. Read from the
+    record, never stored."""
+    found = researcher_answer(ledger.records(ws), COLUMN_TIME, column)
+    if found is None or carried_from(found) is None:
+        return None
+    return {"word": str(found.value), "where": where_of(ws, found)}
 
 
 def carried_lines(ws: Workspace) -> list[str]:
     """One line per earlier answer the plan uses, for the lock question: what the researcher said,
-    where, and how to change it."""
+    where, and how to change it. Each is read from a record of the researcher that cites the run
+    it came from."""
     lines = []
-    for subject, entry in sorted(carried_of(ws, TIMING).items()):
+    held = ledger.records(ws)
+    for subject in sorted({r.subject for r in held if r.kind == COLUMN_TIME}):
+        found = researcher_answer(held, COLUMN_TIME, subject)
+        if found is None or carried_from(found) is None:
+            continue
         lines.append(
-            f"- timing of {subject}: {entry['word']}, your answer {entry['where']} to the same "
+            f"- timing of {subject}: {found.value}, your answer {where_of(ws, found)} to the same "
             "question on this file"
         )
     for h in hypotheses_of(ws):
-        found = researcher_answer(ledger.records(ws), MARGIN, h["id"])
+        found = researcher_answer(held, EXPOSURE_FORM, h["id"])
+        if found is None or found.value is None or carried_from(found) is None:
+            continue
+        lines.append(
+            f"- whom to compare for {h['id']}: {value_words(found.value, EXPOSURE_FORM)}, your "
+            f"answer {where_of(ws, found)} to the same question on this file"
+        )
+    for h in hypotheses_of(ws):
+        found = researcher_answer(held, MARGIN, h["id"])
         if found is None or found.value is None or carried_from(found) is None:
             continue
         # the value as the researcher typed it, with its unit when code converted it
