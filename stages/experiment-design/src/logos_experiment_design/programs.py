@@ -397,8 +397,8 @@ def problems(
         found.append(
             f"{hid}: covariates repeat the outcome or exposure: {', '.join(sorted(repeated))}"
         )
-    # a transform that renames a column into the outcome or exposure (G3 into G3_score) leaves the
-    # source under its own name, and as a covariate it is the outcome or exposure itself
+    # a transform that renames a column into the outcome or exposure leaves the source under its
+    # own name, and as a covariate it is the outcome or exposure itself
     sources = {
         v
         for t in program.get("transforms") or []
