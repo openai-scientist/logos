@@ -3,8 +3,8 @@
 The student gives the probability that the verdict of a hypothesis will be ``supported``. The
 question never blocks the lock: the student may skip it, and an auto run, which has no student to
 answer, records the skip as an assumption and stores no forecast. Only a recorded reply of the
-researcher counts; the tool takes no number from the agent. The lock keeps the student's number
-next to the model's forecast, and the execution stage scores both after the verdicts."""
+researcher counts; the tool takes no number from the agent. The lock keeps the student's number,
+and the execution stage scores it after the verdicts."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, curre
 from pydantic import BaseModel
 
 from logos_experiment_design.tools.common import ask_researcher, refuse
-from logos_experiment_design.tools.forecast import MAX_PROBABILITY, MIN_PROBABILITY
 from logos_experiment_design.workspace import hypotheses_of, put
+
+MIN_PROBABILITY = 0.01
+MAX_PROBABILITY = 0.99
 
 #: The tool puts the questions itself and records only a researcher's reply, so the action passes
 #: the pipeline without a question of its own: a second one would ask the same thing twice.
@@ -44,9 +46,9 @@ def question_words(hid: str, statement: str) -> str:
         f"The hypothesis: {statement}",
         "Type a number from 0.01 to 0.99 (or a percentage), for example 0.7 for 'probably'. "
         "Pick the first option to skip.",
-        "If you skip, the plan keeps only the forecast of the model. Nothing else changes.",
-        "After the results are opened, code scores your guess and the model's against the "
-        "verdict. A surprise is a point to discuss, not an error.",
+        "If you skip, the plan holds no forecast of yours. Nothing else changes.",
+        "After the results are opened, code scores your guess against the verdict. A surprise is "
+        "a point to discuss, not an error.",
     )
 
 
@@ -68,7 +70,7 @@ def _ask(hid: str, statement: str) -> Ask:
             AskOption(
                 id=SKIP,
                 label="Skip: I give no forecast",
-                description="The plan keeps only the forecast of the model for this hypothesis.",
+                description="The plan holds no forecast of yours for this hypothesis.",
             ),
             AskOption(
                 id=EVEN,

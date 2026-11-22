@@ -119,6 +119,7 @@ class _Missingness(BaseModel):
     max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
     outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
     skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
+    ordinal_max_levels: int = Field(11, ge=2)  # whole-number columns up to this many levels: coded
     threads: int = Field(1, ge=1)  # oddities read side by side; the answer does not depend on it
     mixed_unit_ratio: float = Field(100.0, gt=1)  # spread of the medians of an amount by currency
 
@@ -293,6 +294,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             a.skew_max,
             a.min_cell,
             a.max_columns,
+            a.ordinal_max_levels,
         ),
     }
     # they only read the table: with threads they run side by side, and the answer is the same

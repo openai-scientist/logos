@@ -9,7 +9,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from logos_analysis.registry.core import CI_LEVEL
+from logos_analysis.finding import bound_from
+from logos_analysis.verdict import rules_out
+from logos_contract.handoff_finding import bound_words
 from logos_contract.words import CONTRIBUTION_NAMES
 
 from logos_execution.report.judge import (
@@ -24,16 +26,6 @@ from logos_execution.report.judge import (
 SCOPE_PREFIX = "Scope:"
 _NEEDS_DIFFERENCES = ("replication", "extension")
 _TRUE_GAP_MARGINS = ("researcher", "instrument")
-
-
-def _bounds(low: float, high: float, direction: str) -> str:
-    """The sizes the interval rules out, on the side of the predicted direction (both sides for a
-    claim of a difference in either direction or of none)."""
-    if direction == ">0":
-        return f"effects larger than {high:.3g}"
-    if direction == "<0":
-        return f"effects smaller than {low:.3g}"
-    return f"effects larger than {high:.3g} and effects smaller than {low:.3g}"
 
 
 def contribution(
@@ -53,7 +45,12 @@ def contribution(
     ):
         return None
     direction = _direction(rule)
-    text = f"The {CI_LEVEL:.0%} interval rules out {_bounds(low, high, direction)}."
+    found = rules_out(
+        direction, rule.get("sesoi"), (estimate.get("ci90_low"), estimate.get("ci90_high"))
+    )
+    if found is None:
+        return None
+    text = bound_words(bound_from(found))
     if below_margin(estimate, rule) and _sign_fact(estimate["value"], direction) == "predicted":
         text += (
             f" The estimate {estimate['value']:.3g} lies in the predicted direction but is "

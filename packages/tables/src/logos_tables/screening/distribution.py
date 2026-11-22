@@ -123,19 +123,23 @@ def floor_ceiling(table: Table) -> list[Found]:
     ``floor_ceiling_share`` of its rows hold: the declared bound or the observed end. The share is
     a rule of thumb for the lowest or highest possible score of a questionnaire (Terwee et al.
     2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
-    that score. A zero already reported as zero inflation is not reported again."""
+    that score. A zero already reported as zero inflation is not reported again.
+
+    An outcome is reported at each end it holds and at a zero inside its range whatever its share
+    and number of levels: a few rows at an end of the outcome change what it can show."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
         values = _filled(table, column)
-        if len(np.unique(values)) < a.floor_ceiling_min_levels:
+        outcome = column in a.outcomes
+        if not outcome and len(np.unique(values)) < a.floor_ceiling_min_levels:
             continue
         low, high = a.bounds.get(column, (float(values.min()), float(values.max())))
         for name, end in (("floor_share", low), ("ceiling_share", high)):
             if name == "floor_share" and end == 0 and table.shapes.get(column) == ZERO_INFLATED:
                 continue
             at = int((values == end).sum())
-            if at / len(values) >= a.floor_ceiling_share:
+            if at / len(values) >= a.floor_ceiling_share or (outcome and at > 0):
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
                     Hit(
@@ -144,6 +148,11 @@ def floor_ceiling(table: Table) -> list[Found]:
                         {"name": name, "value": shown_share(at, len(values), a.min_cell)},
                     )
                 )
+        zeros = int((values == 0).sum())
+        if outcome and zeros > 0 and low < 0 < high:
+            counts = {"n_rows": len(values), "n_zero": zeros}
+            share = shown_share(zeros, len(values), a.min_cell)
+            found.append(Hit([column], counts, {"name": "zero_share", "value": share}))
     return found
 
 

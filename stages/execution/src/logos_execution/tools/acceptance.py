@@ -9,7 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from logos_analysis.finding import bound_from
+from logos_analysis.verdict import direction_of, rules_out
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_finding import bound_words
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -24,6 +27,7 @@ from logos_engine.harness.tool_rules import ToolRule, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff
+from logos_execution.report.judge import metric_mismatch
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
@@ -117,19 +121,25 @@ def _main_verdict(ws: Workspace, hid: str) -> dict[str, Any] | None:
     )
 
 
-def _margin_words(hypothesis: dict[str, Any]) -> str:
+def _bound_line(ws: Workspace, hypothesis: dict[str, Any], found: dict[str, Any]) -> str:
+    """What the interval of the main program rules out against the margin (``rules_out``); empty
+    when the result has no interval or its scale is not the margin's."""
     rule = hypothesis.get("decision_rule") or {}
-    if rule.get("sesoi") is None:
-        return "The plan set no margin that matters, so only the direction is judged."
-    unit = f" {rule['sesoi_unit']}" if rule.get("sesoi_unit") else ""
-    return f"The margin that matters is {rule['sesoi']:.3g}{unit}."
+    estimate = (handoff.all_results(ws).get(found["experiment_id"]) or {}).get("estimate")
+    if estimate is None or metric_mismatch(estimate, rule) is not None:
+        return ""
+    ruled = rules_out(
+        direction_of(rule), rule.get("sesoi"), (estimate.get("ci90_low"), estimate.get("ci90_high"))
+    )
+    return bound_words(bound_from(ruled)) if ruled is not None else ""
 
 
 def _claim_words(ws: Workspace, hid: str) -> str:
-    """The claim in plain words for the question: the statement of the hypothesis, then the
-    headline (the estimate, its interval, the size against the margin and the single strongest
-    reason to distrust it), the margin, and the verdict and assessment last. Every word is from
-    the plan or from code."""
+    """The claim in plain words for the question: the statement of the hypothesis, the headline
+    (the estimate, its interval, the size against the margin and the single strongest reason to
+    distrust it), one line of what the interval rules out, and the three states that stay apart:
+    how the program ran, the verdict and the assessment. Every word is from the plan or from
+    code."""
     hypothesis = hypothesis_of(plan_of(ws), hid) or {}
     found = _main_verdict(ws, hid)
     head = f"Accept the final claim of {hid}: {hypothesis.get('statement', hid)}"
@@ -137,11 +147,13 @@ def _claim_words(ws: Workspace, hid: str) -> str:
         return head
     assessment = found.get("assessment") or {}
     read = (found.get("headline") or {}).get("text")
+    bound = _bound_line(ws, hypothesis, found)
     return (
         f"{head} "
         + (f"What the data show: {read} " if read else "")
-        + f"{_margin_words(hypothesis)} (Verdict {found['verdict']}; assessment "
-        f"{assessment.get('value', 'not given')}: {assessment.get('reason', 'no reason given')}.) "
+        + (f"{bound} " if bound else "")
+        + f"(Run: {(found.get('execution_status') or {}).get('state', 'not given')}; verdict: "
+        f"{found['verdict']}; assessment: {assessment.get('value', 'not given')}.) "
         "Write in one sentence of your own what this result shows, and what limits it."
     )
 

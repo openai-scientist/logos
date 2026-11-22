@@ -397,8 +397,8 @@ def margin_tools() -> list[HarnessTool]:
                     "effect can detect at that effect: its power, false-positive rate, coverage "
                     "and bias. Code measures the design as it stands now and only once; a design "
                     "that changes after it is measured again. It takes up to several minutes for "
-                    "each design. lock_plan waits until the designs to lock are measured, so "
-                    "call it when the designs are final. The answer gives each power with the "
+                    "each design. lock_plan does not wait for it; call it when the designs are "
+                    "final. The answer gives each power with the "
                     "label it allows: tell the researcher what a low one means before the lock."
                 ),
                 MeasureArgs,

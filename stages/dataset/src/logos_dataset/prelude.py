@@ -550,6 +550,7 @@ def _optional_calls(
             max_columns=s.numeric_compare_max,
             outlier_distance=s.outlier_distance,
             skew_max=s.skew_max,
+            ordinal_max_levels=s.ordinal_max_levels,
             threads=s.screening_threads,
             mixed_unit_ratio=s.mixed_unit_ratio,
         ),

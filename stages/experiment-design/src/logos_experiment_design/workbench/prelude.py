@@ -40,13 +40,6 @@ NOT_DONE = (
         "(record_premortem asks them)",
     ),
     (
-        "tiers_not_done",
-        "tiers",
-        "the covariate set of the current designs is not locked in a tier, or a design has no "
-        "rehearsal on a shuffled exposure since it last changed (lock_covariates, then "
-        "rehearse)",
-    ),
-    (
         "forecasts_not_done",
         "forecasts",
         "no forecast of the verdicts was recorded before the lock (record_student_forecasts "

@@ -7,7 +7,11 @@ the outcome included: a confirmation row never shapes a number published before 
 which rows it was computed on. A run with no exploration part has no profile, and says why. The
 operation is ``marginals``, which reads each column alone; its disclosure rules (a level under
 ``min_cell`` rows is not listed, no statistic of a column with few numbers) hold here, and a count
-that would give a small one back by subtraction is withheld."""
+that would give a small one back by subtraction is withheld.
+
+The screening findings follow the tier policy instead (I2: the outcome read alone, on the whole
+table), so a count of the outcome's zeros or ends there is taken on every row, while the numbers of
+this profile use the exploration rows."""
 
 from __future__ import annotations
 

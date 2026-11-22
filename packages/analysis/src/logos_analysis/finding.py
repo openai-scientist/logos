@@ -73,10 +73,15 @@ from logos_analysis.verdict import (
     UNCONFIRMED_KINDS,
     UNCONFIRMED_SET,
     UNCONFIRMED_SUBSET,
+    RuledOut,
     claim_value,
+    direction_of,
+    rules_out,
     same_margin_claim,
 )
 
+#: The verdicts of a leading answer whose interval says what the data rule out.
+_BOUNDED = ("inconclusive", "size_ruled_out")
 #: The key that marks a fork of the plan as a comparison design.
 COMPARISON = "comparison"
 #: The chart keys of ``tables_and_figures`` a finding reads.
@@ -366,6 +371,8 @@ def _estimate(bundle: Mapping[str, Any], experiment_id: str | None) -> dict[str,
                 "estimate": _number(estimate.get("value")),
                 "ci_low": _number(estimate.get("ci_low")),
                 "ci_high": _number(estimate.get("ci_high")),
+                "ci90_low": _number(estimate.get("ci90_low")),
+                "ci90_high": _number(estimate.get("ci90_high")),
                 "rows": estimate.get("n_used") or result.get("n_used"),
             }
     return {}
@@ -658,17 +665,28 @@ def _place(verdict: str) -> str:
 
 
 def bound_of(hypothesis: Mapping[str, Any], answer: FindingAnswer | None) -> FindingBound | None:
-    """What the interval of ``answer``, the inconclusive answer a finding leads with, rules
-    out."""
-    if (
-        answer is None
-        or answer.verdict != "inconclusive"
-        or answer.ci_low is None
-        or answer.ci_high is None
-    ):
+    """What the interval of ``answer``, the inconclusive or size-ruled-out answer a finding leads
+    with, rules out (``rules_out``)."""
+    if answer is None or answer.verdict not in _BOUNDED:
         return None
-    margin = _number(_dict(hypothesis.get("decision_rule")).get("sesoi"))
-    return FindingBound(below=answer.ci_low, above=answer.ci_high, margin=margin)
+    rule = _dict(hypothesis.get("decision_rule"))
+    found = rules_out(
+        direction_of(rule),
+        _number(rule.get("sesoi")),
+        (answer.ci90_low, answer.ci90_high),
+    )
+    return None if found is None else bound_from(found)
+
+
+def bound_from(found: RuledOut) -> FindingBound:
+    """What ``rules_out`` found, as the contract's bound."""
+    return FindingBound(
+        below=found.below,
+        above=found.above,
+        margin=found.margin,
+        ruled_out=list(found.sides),
+        predicted=found.predicted,
+    )
 
 
 def _claim_of(verdict: str, hypothesis: Mapping[str, Any]) -> str:

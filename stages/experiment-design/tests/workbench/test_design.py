@@ -187,3 +187,26 @@ def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform
     held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
     assert "diagnosis_not_done" not in {g["kind"] for g in held}
     assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
+
+
+def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):
+    """The outcome under another name (JobSat -> JobSat_score) may not also adjust the estimate."""
+    from logos_experiment_design import programs
+
+    _, ws, _ = _built(tmp_path)
+    program = ws.get("programs")["H1"]
+    scored = {
+        **program,
+        "outcome": ["JobSat_score"],
+        "transforms": [
+            *program["transforms"],
+            {"kind": "scale_mean", "variables": ["JobSat"], "levels": [], "into": "JobSat_score"},
+        ],
+    }
+    own = [c for c in program["covariates"] if c != "JobSat"]
+    clean = programs.problems(ws, "H1", {**scored, "covariates": own})
+    # positive control: the same program without the source column adds no problem
+    assert programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]}) != clean
+    assert len(programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]})) == (
+        len(clean) + 1
+    )
