@@ -552,6 +552,17 @@ def write_run_files(record: Record, out: Path) -> None:
     (out / checks.EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
+def append_events(out: Path, events: Sequence[dict[str, Any]]) -> None:
+    """Add the events of one poll to the events file as they arrive, so a driver that dies midway
+    keeps every event it saw; the end of the run writes the whole file again."""
+    if not events:
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in events)
+    with (out / checks.EVENTS_FILE).open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"{line}\n" for line in lines))
+
+
 def _latest(stages: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {s["stage_key"]: s for s in stages}
 
@@ -677,6 +688,7 @@ def drive(
             sleep(config.poll_seconds)
             continue
         record.events.extend(new)
+        append_events(out, new)
         seq = new[-1]["seq"] if new else seq
         for event in new:
             payload = event.get("payload") or {}
@@ -757,7 +769,9 @@ def drive(
         if any(s["stage_key"] == last and s["stage_run_id"] in accepted for s in record.stages):
             await_close(platform, record, config, out, sleep=sleep, clock=clock)
             record.stages = platform.stages(project_id, run_id)
-            record.events.extend(platform.events(project_id, run_id, seq))
+            tail = platform.events(project_id, run_id, seq)
+            record.events.extend(tail)
+            append_events(out, tail)
             return
         # a send-back reopens a run that ended on the missing input: its status was read before
         if run["status"] in FINISHED and not sent_back - before:
