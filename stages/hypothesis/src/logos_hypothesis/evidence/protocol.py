@@ -332,7 +332,8 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     if reason:
         return {"error": reason}
     version = (previous["version"] if previous else 0) + 1
-    compose = brief_queries if ctx.settings.review_depth == "brief" else compose_queries
+    depth = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth)
+    compose = brief_queries if depth == "brief" else compose_queries
     queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
     protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)

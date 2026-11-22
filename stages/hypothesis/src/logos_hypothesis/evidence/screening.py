@@ -446,7 +446,7 @@ async def _screen(
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
     share = ctx.settings.search_budget_share
-    single = ctx.settings.review_depth == "brief"
+    single = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth) == "brief"
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
     ws.put("screening_screeners", 1 if single else 2, Actor.code)
