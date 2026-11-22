@@ -10,10 +10,10 @@ from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Transform
 from logos_contract.jobs import Estimate
 
-from logos_analysis.frame import build_analysis
+from logos_analysis.frame import build_analysis, writes
 from logos_analysis.registry import Analysis, NotComputedError, estimate
 from logos_analysis.registry import diagnose as run_diagnostics
 
@@ -38,16 +38,13 @@ def outcome_sources(program: IndexedExperiment | dict) -> list[str]:
     data = program if isinstance(program, dict) else program.model_dump(mode="json")
     origin: dict[str, list[str]] = {}
     for transform in data.get("transforms") or []:
-        names, into = transform["variables"], transform.get("into")
-        if not into:
+        if not transform.get("into"):
             continue
-        if transform["kind"] in ("scale_sum", "scale_mean"):
-            read = names
-        elif len(names) == 1 or transform["kind"] in ("collapse", "binarize"):
-            read = names[:1]
-        else:
-            continue
-        origin[into] = [source for name in read for source in origin.get(name, [name])]
+        made = Transform(
+            kind=transform["kind"], variables=transform["variables"], into=transform["into"]
+        )
+        for name, read in writes(made):
+            origin[name] = [source for column in read for source in origin.get(column, [column])]
     outcome = data.get("outcome") or []
     return list(dict.fromkeys(source for name in outcome for source in origin.get(name, [name])))
 

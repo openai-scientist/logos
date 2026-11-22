@@ -301,19 +301,28 @@ class _Columns:
 # -- transforms ---------------------------------------------------------------------------------
 
 
-def _target(transform: Transform, name: str) -> str:
-    """The name a single-variable transform writes: ``into``, or the variable itself."""
-    return transform.into or name
+def writes(transform: Transform) -> list[tuple[str, list[str]]]:
+    """What ``transform`` writes, as ``_apply`` runs it: one (written name, columns read) pair per
+    column written, in the order of its variables. A transform of one column writes ``into`` or
+    changes the column in place; one of several columns changes each in place, except a scale,
+    which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
+    read the first variable only."""
+    names = transform.variables
+    if transform.kind in ("scale_sum", "scale_mean"):
+        return [(transform.into, list(names))] if transform.into else []
+    if transform.kind in ("collapse", "binarize"):
+        return [(transform.into or names[0], names[:1])]
+    single = len(names) == 1
+    return [((transform.into if single and transform.into else name), [name]) for name in names]
 
 
 def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variable]) -> str | None:
     """Run one transform on ``columns``; returns the name of a binarized output."""
     names = transform.variables
     kind = transform.kind
+    written = [target for target, _ in writes(transform)]
     if kind == "reverse":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             if _is_numeric(columns.series[name]):
                 variable = variables[name]
                 summary = variable.summary
@@ -340,35 +349,32 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
             label = merged if level in transform.levels else level
             if label not in collapsed:
                 collapsed.append(label)
-        target = _target(transform, name)
+        target = written[0]
         columns.series[target] = out
         columns.levels[target] = collapsed
     elif kind == "binarize":
         name = names[0]
         text = columns.text(name)
         out = text.where(text.isna(), np.where(text.isin(transform.levels), "1", "0"))
-        target = _target(transform, name)
+        target = written[0]
         columns.series[target] = out
         columns.levels[target] = list(BINARY_LEVELS)
         return target
     elif kind in ("scale_sum", "scale_mean"):
-        if transform.into is None:
+        if not written:
             raise NotComputedError("unsupported")
+        target = written[0]
         parts = pd.concat([columns.numeric(n) for n in names], axis=1)
         total = parts.sum(axis=1, skipna=False)
-        columns.series[transform.into] = total / len(names) if kind == "scale_mean" else total
-        columns.levels.pop(transform.into, None)
+        columns.series[target] = total / len(names) if kind == "scale_mean" else total
+        columns.levels.pop(target, None)
     elif kind == "log":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
             columns.series[target] = np.log(values.where(values > 0))
             columns.levels.pop(target, None)
     elif kind == "zscore":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
             spread = values.std(ddof=1)
             columns.series[target] = (
