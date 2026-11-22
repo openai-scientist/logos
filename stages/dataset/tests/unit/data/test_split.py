@@ -38,6 +38,13 @@ def test_a_usual_run_has_three_parts_while_the_confirmation_part_keeps_its_power
     assert d.sizes["confirmation"] >= d.required_n
 
 
+def test_a_small_table_keeps_its_exploration_part_and_flags_the_power_it_costs():
+    d = decide_split(649, 649, False, **USUAL)  # 454 < 786
+    assert d.kind == SplitKind.two_way and d.code == "underpowered"
+    assert d.fractions == {"exploration": 0.3, "confirmation": 0.7}
+    assert "reserve" not in d.sizes and d.sizes["exploration"] > 0
+
+
 def _units(**counts: int) -> list[dict]:
     return [{"column": name, "n_units": n, "n_rows": 10_000} for name, n in counts.items()]
 
