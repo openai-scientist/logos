@@ -29,7 +29,9 @@
   ],
   "failed_job_attempts": 0,
   "job_attempts": 1,
+  "literature_included": null,
   "next_research": [],
+  "open_orders": [],
   "platform_run_id": "run-1",
   "records": [
     {
@@ -47,5 +49,6 @@
     }
   ],
   "schema": "pi.report/v1",
+  "summary_available": true,
   "text": "H1 is supported by one confirmatory analysis."
 }
