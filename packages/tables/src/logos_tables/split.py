@@ -219,6 +219,28 @@ def split_labels(
     return _part_draw(count, seed, fractions)[numbers]
 
 
+def snapshot_unit(split: Mapping[str, Any]) -> str | None:
+    """The unit column a snapshot's split kept whole: set only for a split by unit."""
+    return (split.get("unit_column") or None) if split.get("method") == "by_unit" else None
+
+
+def snapshot_labels(frame: pd.DataFrame, split: Mapping[str, Any], sha256: str) -> np.ndarray:
+    """A part label per row of ``frame`` as the snapshot's ``split`` (method, unit column,
+    fractions, outcomes) drew it, seeded by the table's ``sha256``. ``ValueError`` when the split
+    is by a unit column the table lacks."""
+    unit = snapshot_unit(split)
+    if unit is not None and unit not in frame.columns:
+        raise ValueError("the split is by a unit column the table lacks")
+    return split_labels(
+        len(frame),
+        sha256,
+        split["fractions"],
+        frame[unit] if unit else None,
+        frame,
+        split.get("outcomes") or [],
+    )
+
+
 def parts_shared(
     labels: np.ndarray,
     units: pd.Series | None = None,

@@ -26,7 +26,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
 from logos_tables.recipe import kept_words
-from logos_tables.split import EXPLORATION, mask_digest, split_labels
+from logos_tables.split import EXPLORATION, mask_digest, snapshot_labels
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -76,18 +76,7 @@ def exploration_rows(
     frame = as_missing(stored(read_dataset(path, filename).frame), kept)
     if recipe is not None:
         frame = cleaned(frame, recipe)
-    split = snapshot.split
-    unit = split.get("unit_column") if split.get("method") == "by_unit" else None
-    if unit is not None and unit not in frame.columns:
-        raise ValueError("the split is by a unit column the table lacks")
-    labels = split_labels(
-        len(frame),
-        _primary_sha256(snapshot),
-        split["fractions"],
-        frame[unit] if unit else None,
-        frame,
-        split.get("outcomes") or [],
-    )
+    labels = snapshot_labels(frame, snapshot.split, _primary_sha256(snapshot))
     return _typed(frame[labels == EXPLORATION].reset_index(drop=True)), labels
 
 
