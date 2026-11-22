@@ -86,6 +86,11 @@ class ProvenanceArgs(BaseModel):
         NOT_STATED,
         description="How to cite the data, if there is a reference, as the researcher gave it.",
     )
+    source_url: str = Field(
+        NOT_STATED,
+        description="The web address where the data is published, if it has one, as the "
+        "documentation gives it.",
+    )
     measured_how: str = Field(
         NOT_STATED,
         description="How each group of columns was measured (for example grades from school "

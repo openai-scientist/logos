@@ -258,6 +258,7 @@ _ORIGIN_LABELS = {
     "consent": "Consent of the people",
     "licence": "Licence",
     "citation": "How to cite it",
+    "source_url": "Where it can be found",
     "measured_how": "How each group of columns was measured",
     "measured_period": "Over what period they were measured",
 }

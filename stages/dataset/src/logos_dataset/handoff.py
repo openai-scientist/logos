@@ -417,6 +417,16 @@ def _origin(records: list[Decision]) -> dict[str, Any]:
     return record.origin_of({p: r.value for p, r in found.items() if r is not None} or None)
 
 
+def _documented(source: dict[str, Any], parts: dict[str, str]) -> dict[str, str]:
+    """The licence, the citation and the address of a source that records none, as the researcher
+    stated them from the documentation. A part not stated adds nothing: the field stays None."""
+    return {
+        field: parts[field]
+        for field in ("licence", "citation", "source_url")
+        if not source.get(field) and parts.get(field, record.NOT_STATED) != record.NOT_STATED
+    }
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -432,9 +442,11 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
+    origin = _origin(records)
     sources = [
         {
             **s,
+            **(_documented(s, origin["parts"]) if s["id"] == PRIMARY else {}),
             **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
@@ -476,7 +488,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
-        "origin": _origin(records),
+        "origin": origin,
         "table_profile": table_profile.published(ws, split_inputs(ws)),
         "fitness_verdict": _verdict_of(computed, accepted),
         "sensitive_assumed": ledger.sensitive_assumed(records),
