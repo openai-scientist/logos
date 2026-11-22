@@ -118,7 +118,7 @@ from management.research.models import (
     StageRun,
     active_run_filter,
 )
-from management.research.pi.authority import authority_for, engine_mode
+from management.research.pi.authority import authority_for, engine_mode, run_mode
 from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
@@ -259,13 +259,15 @@ async def start_research_run(
     documentation_files=(),
     sample_input=False,
 ):
-    """Start a run from its draft research case. Without a dataset and without a PI there is
-    nothing left to wait for, so the case is settled here. A run from sample results is settled
-    here too, on the sample's charter: it was approved on the run that produced the results.
+    """Start a run from its draft research case. Without a dataset and with no charter to wait
+    for, there is nothing left to wait for, so the case is settled here. A run from sample
+    results is settled here too, on the sample's charter: it was approved on the run that
+    produced the results.
 
-    The PI reads the chosen question. A case with a problem gets its charter
-    consultation first. A case without one (explore_dataset) starts the dataset stage at once;
-    the charter is asked for when that stage is accepted."""
+    Only auto mode asks for a charter, and the PI reads the chosen question: a case with a
+    problem gets its charter consultation first. A case without one (explore_dataset) starts the
+    dataset stage at once; the charter is asked for when that stage is accepted. A researcher's
+    run has no charter step: its first stage starts at once."""
     settings = app_state.settings
     pipeline_key = pipeline_key or (
         settings.dataset_pipeline if dataset_version is not None else settings.default_pipeline
@@ -286,7 +288,10 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
-    if dataset_version is None and not settings.pi_service and not sample_input:
+    # Only auto mode asks the PI for a charter: no stage reads one, so a researcher's first stage
+    # never waits for it.
+    asks_charter = bool(settings.pi_service) and interaction_mode == "auto"
+    if dataset_version is None and not asks_charter and not sample_input:
         case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
@@ -304,7 +309,9 @@ async def start_research_run(
         token_budget=token_budget,
         started_at=datetime.now(UTC),
         review_mode="auto" if interaction_mode == "auto" else "light",
-        charter_status="pending" if settings.pi_service else "none",
+        charter_status=(
+            "pending" if asks_charter else "skipped" if settings.pi_service else "none"
+        ),
     )
     db.add(run)
     await db.flush()
@@ -1026,7 +1033,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                     },
                 )
         elif changed and stage_run.status == "FAILED":
-            await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
+            await _failed_stage_asks(db, app_state, run, stage_run)
     elif run.interaction_mode != "auto" and (
         event.type == "run.gate_opened" or (changed and stage_run.status in {"COMPLETED", "FAILED"})
     ):
@@ -1148,11 +1155,18 @@ async def mark_engine_run_lost(db, app_state, run_id, stage_id, *, failure=None)
     await sync_run_status(db, run, stage=stage_run)
     if await after_stage_failed(db, app_state, run, stage_run, was=was):
         pass  # the Platform repairs it: nobody is asked
-    elif pi_active(app_state, run):
+    else:
+        await _failed_stage_asks(db, app_state, run, stage_run)
+    await db.flush()
+
+
+async def _failed_stage_asks(db, app_state, run, stage_run) -> None:
+    """A stage failed and the Platform did not repair it. Auto mode asks the PI. In light mode the
+    PI is not consulted: healing and the researcher handle a failure, and the researcher is told."""
+    if pi_active(app_state, run) and run_mode(run) == "auto":
         await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
     elif run.interaction_mode != "auto":
         await _attention(db, run, stage_run)
-    await db.flush()
 
 
 def wire_actor(actor: Actor, user_id, decided_by: str | None = None):
@@ -1341,7 +1355,8 @@ async def accept_stage(
     if next_config is None:
         await sync_run_status(db, run, stage=stage_run)
         await db.flush()
-        if pi_active(app_state, run):
+        if pi_active(app_state, run) and run_mode(run) == "auto":
+            # Only auto mode has the PI close the run; a researcher's run closes without it.
             await request_consultation(db, app_state, run, "close", stage_run=stage_run)
         return None
     ref = artifact_ref(app_state, next_config.engine, artifact)
