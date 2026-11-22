@@ -13,10 +13,12 @@ item at a time with the tools of ``evidence/`` and ``hypotheses.py``. Each item 
 workspace; the run ends when none is red or the budget is spent, and what is still open is
 published as a gap. ``handoff.py`` builds the published artifacts.
 
-The setting ``review_depth`` picks the review: a ``brief`` (the default) runs one search round
-with strings aimed at the confounding, mechanism and size of each pair, one screener, and then the
-brief of ``evidence/brief.py``; a ``systematic`` review runs two screeners and the stopping rule
-over more rounds, and writes no brief.
+The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
+English strings aimed at the confounding, mechanism and size of each pair, one screener, and then
+the brief of ``evidence/brief.py``; it goes on to another round, refining the terms, until
+``brief_enough_included`` papers are included or ``brief_search_rounds`` rounds ran. A
+``systematic`` review runs two screeners and the stopping rule over more rounds, and writes no
+brief.
 """
 
 from __future__ import annotations
@@ -185,7 +187,13 @@ Evidence. Rapid reviews draw on indirect evidence. The population criterion of t
 admits the target population and comparable ones (for example other occupations or a general
 workforce when the target is one profession). The appraisal judges how well each study's
 population matches, and the evidence map shows it as a gap. So do not exclude for population
-what can inform the question.
+what can inform the question. Write the population of the protocol as the field's (the kind of
+people the question is about, for example secondary-school students), never as the rows or the
+schools of the table at hand: a study of the same kind of people elsewhere is evidence.
+The literature is searched in English whatever language the run speaks: the terms of a concept
+are English words and synonyms that papers use, and a label in the researcher's language is for
+the researcher. When a round finds few eligible papers, read the exclusion reasons and refine:
+other terms the field uses, a broader population or design.
 Code runs the search rounds, the screening, the extraction, the appraisal and the map. A task
 for one of them means that call failed or left a problem: read its reason. Once such a call is
 ready, finish; code makes it next. A failed source is a recorded gap of the review: work from
@@ -194,8 +202,9 @@ causes and selection that others found, the size of an effect. A thin review is 
 not a reason to search again. When you call
 build_map, give outcome_sides: for each outcome concept,
 whether up, down or neither is good for those studied, read from what its column means.
-In a brief (review_depth in the object "limits"), the search is one round and one screener reads
-each record. After the map, call write_brief for every testable cell: from the cards, the common
+In a brief (review_depth in the object "limits"), one screener reads each record, and the search
+goes on for up to max_search_rounds rounds until enough papers are included.
+After the map, call write_brief for every testable cell: from the cards, the common
 causes, mediators and colliders the field names for the relation, each with the dataset column
 that measures it, or no column when the table does not; the direction the field expects and how
 settled it is; a few cards to cite. Every claim names the cards it rests on, and a card that says
@@ -292,6 +301,7 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "saturation_k": ctx.settings.saturation_k,
             "min_screened": ctx.settings.min_screened,
             "max_search_rounds": ctx.settings.search_rounds(),
+            "brief_enough_included": ctx.settings.brief_enough_included,
             "review_depth": ctx.settings.review_depth,
             "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
@@ -327,7 +337,11 @@ def _stopping(ws: Workspace) -> CheckResult:
     limits: dict[str, Any] = ws.get("limits") or {}
     defaults = HypothesisSettings()
     result = (
-        check_one_round(ws)
+        check_one_round(
+            ws,
+            limits.get("brief_enough_included", defaults.brief_enough_included),
+            limits.get("max_search_rounds", defaults.brief_search_rounds),
+        )
         if brief.depth(ws) == "brief"
         else check_stopping(
             ws,
