@@ -278,7 +278,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
-    typed = _typed_margin(answer)
+    typed = _typed_margin(ctx, ws, hid, answer)
     applied = typed is not None and _apply(ctx, ws, hid, typed, event, answer)
     if not applied and hid in carried_of(ws, MARGIN):
         return accepted(
@@ -288,6 +288,16 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
             "value replaces it",
         )
     if typed is None or not applied:
+        said = answer.text.strip() if answer.option_id == OTHER_OPTION.id else ""
+        if said and not NUMBER.fullmatch(said):
+            # words that gave no one margin: the researcher did state something, so the
+            # question is not closed as "no value stated"
+            return accepted(
+                hypothesis_id=hid,
+                stated=False,
+                note="the researcher typed words that gave no one margin and none was recorded; "
+                "the question stays open, so call ask_margin again",
+            )
         state.note_margin_not_known(ws, hid)
         return accepted(
             hypothesis_id=hid,
