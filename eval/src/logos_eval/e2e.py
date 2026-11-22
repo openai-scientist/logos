@@ -918,9 +918,10 @@ def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None
     record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id, record.run_id = target.split(":", 1)
-    failed = [
-        s for s in platform.stages(record.project_id, record.run_id) if s["status"] == "FAILED"
-    ]
+    listed = platform.stages(record.project_id, record.run_id)  # oldest first
+    latest = {s["stage_key"]: s for s in listed}
+    # a stage already started again after it failed is running or waits at a gate: not failed
+    failed = [s for s in listed if s["status"] == "FAILED" and latest[s["stage_key"]] is s]
     if not failed:  # a driver that stopped: the run goes on from where it stands
         print(f"run {record.run_id}: no failed stage, driving it on")
         return
