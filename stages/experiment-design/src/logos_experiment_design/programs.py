@@ -397,6 +397,22 @@ def problems(
         found.append(
             f"{hid}: covariates repeat the outcome or exposure: {', '.join(sorted(repeated))}"
         )
+    # a transform that renames a column into the outcome or exposure (G3 into G3_score) leaves the
+    # source under its own name, and as a covariate it is the outcome or exposure itself
+    sources = {
+        v
+        for t in program.get("transforms") or []
+        if t.get("into") in ends
+        for v in t["variables"]
+        if v != t["into"]
+    }
+    renamed = set(program.get("covariates") or []) & sources
+    if renamed:
+        found.append(
+            f"{hid}: covariates include {', '.join(sorted(renamed))}, which a transform renames "
+            "into the outcome or exposure; it is that column under its own name, so it cannot "
+            "adjust the estimate: take it out of covariates"
+        )
     adjusting = sorted(f.value for f in ADJUSTING)
     if program.get("covariates") and family not in adjusting:
         found.append(
