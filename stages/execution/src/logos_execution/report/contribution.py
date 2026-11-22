@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
+from logos_contract.words import CONTRIBUTION_NAMES
 
 from logos_execution.report.judge import (
     _NO_INTERVAL,
@@ -91,9 +92,10 @@ def differences(hypothesis: Mapping[str, Any], metric: str | None) -> list[str]:
             f"Design: the prior studies used {', '.join(designs)} designs; this run analyses one "
             "existing table, whose design is how that table was collected."
         )
-    kind = str(hypothesis.get("contribution_type") or "unset").replace("_", " ")
+    kind = str(hypothesis.get("contribution_type") or "")
+    named = CONTRIBUTION_NAMES.get(kind, "a claim of no stated kind")
     lines.append(
-        f"{SCOPE_PREFIX} this run tests one claim of type {kind} on one dataset; it speaks for "
+        f"{SCOPE_PREFIX} this run tests one claim, {named}, on one dataset; it speaks for "
         "the population of that dataset and not for the prior work as a whole."
     )
     return lines

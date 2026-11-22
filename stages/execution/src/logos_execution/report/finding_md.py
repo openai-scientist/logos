@@ -33,6 +33,7 @@ from logos_contract.handoff_decisions import (
     unmeasured_causes,
 )
 from logos_contract.handoff_finding import ResearchFinding
+from logos_contract.words import CLAIM_KIND_WORDS
 
 #: How the claim reads to a researcher, from the claim value and its codes; never a bare
 #: "supported" beside an association.
@@ -259,7 +260,8 @@ def _section(
         )
     if finding.claim_kind and finding.decided_by:
         lines.append(
-            f"- The claim is {finding.claim_kind}. What decided it: "
+            f"- The claim is {CLAIM_KIND_WORDS.get(finding.claim_kind, finding.claim_kind)}. "
+            "What decided it: "
             f"{'; '.join(finding.decided_by)}."
         )
     for rival in shown_open:

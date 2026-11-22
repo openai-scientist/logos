@@ -125,7 +125,10 @@ def comparison_options(ws: Workspace, variable: str) -> list[AskOption]:
             AskOption(
                 id=f"pair_{i}",
                 label=f"{pair[1]} compared with {pair[0]}",
-                description=f"The estimand compares {pair[1]} with {pair[0]}.",
+                description=(
+                    f"The study compares the rows with {variable} = {pair[1]} against the rows "
+                    f"with {variable} = {pair[0]}."
+                ),
             )
             for i, pair in enumerate(_pairs(_levels(ws, variable)))
         ),

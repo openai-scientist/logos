@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
 from logos_contract.artifacts.evidence import claim_key, pair_key
+from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -26,7 +27,6 @@ from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
-    DIRECTION_WORDS,
     STUDENT,
     _column_risks,
     _hypotheses,

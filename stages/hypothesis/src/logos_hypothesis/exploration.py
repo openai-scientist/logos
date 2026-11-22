@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
+from logos_contract.words import DIRECTION_WORDS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
@@ -37,13 +38,7 @@ from logos_tables.split import snapshot_unit
 from scipy import stats
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
-from logos_hypothesis.hypotheses import (
-    DIRECTION_WORDS,
-    EXPLORATION_SCANS,
-    _hypotheses,
-    _pair,
-    question_columns,
-)
+from logos_hypothesis.hypotheses import EXPLORATION_SCANS, _hypotheses, _pair, question_columns
 
 OP = "exposure_scan"
 PART = "exploration"

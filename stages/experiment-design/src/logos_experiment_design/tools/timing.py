@@ -30,6 +30,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
+from logos_contract.words import TIER_WORDS
 from logos_engine import AskOption, Tool, statements
 from logos_engine.context import RunContext
 from logos_engine.decisions import of_workspace
@@ -167,19 +168,23 @@ def _evidence(ws: Workspace, name: str) -> str:
     if reading is not None and reading.sentence:
         # a document of the run dates the column: its passage and the tier standing on it
         stands = (
-            f"the tier {record.value} stands on it"
+            f"so {name} counts as {_tier(record.value)}"
             if record.status == "standing"
-            else f"an independent reading of it gives {reading.tier}, so the tier "
-            f"{record.value} stays a proposal"
+            else f"an independent reading of it gives {_tier(reading.tier)}, so {name} as "
+            f"{_tier(record.value)} stays a proposal"
         )
         return f' On {name}, a document of this run says: "{reading.sentence}"; {stands}.'
     if claim is None or claim.status != "proposed" or claim.evidence is None:
         return ""
     return (
         f' On {name}, {claim.evidence.locator} says: "{claim.evidence.quote}". That passage '
-        f"suggests the tier {claim.value}, of {' then '.join(timeline.tiers)}; only your answer "
-        "confirms it."
+        f"suggests {name} was {_tier(claim.value)}; only your answer confirms it."
     )
+
+
+def _tier(value: Any) -> str:
+    """A tier of the timeline as the time order it names."""
+    return TIER_WORDS.get(str(value), str(value))
 
 
 def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:

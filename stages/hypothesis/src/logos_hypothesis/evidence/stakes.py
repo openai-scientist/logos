@@ -355,9 +355,10 @@ def line(found: Stakes) -> str:
     if found.mde is None:
         return ""
     text = (
-        f" Stakes: the {found.confirmation_rows} complete confirmation rows detect a correlation "
-        f"of {found.mde:.2g} or more at the corrected level"
+        f" Stakes: with {found.confirmation_rows} complete rows kept for checking your claim, the "
+        f"study can spot a link of about {found.mde:.2g} or stronger (0 is none, 1 is perfect), "
+        "allowing for the several ideas tested"
     )
     if found.p_no_change is not None:
-        text += f"; a result changes nothing known with a chance of {_percent(found.p_no_change)}"
+        text += f"; the chance that the result adds nothing new is {_percent(found.p_no_change)}"
     return f"{text}."
