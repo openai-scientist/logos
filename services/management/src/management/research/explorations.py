@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from logos_contract import TableRecipe
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
+from logos_contract.runs import ExplorationNoteInput
 from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
@@ -169,6 +170,31 @@ async def exploration_part(db, app_state, run) -> tuple[list[dict[str, Any]], st
     if not rows:
         raise APIError(409, "NO_EXPLORATION_ROWS", "The split keeps no exploration rows.")
     return rows, digest
+
+
+#: The most notes, and rows of each, the hypothesis stage is sent.
+NOTES_SENT = 20
+NOTE_ROWS_SENT = 20
+
+
+async def notes_for_stage(db, run) -> list[ExplorationNoteInput]:
+    """The answered notes of the run (status ok), newest last, for the hypothesis stage."""
+    found = await db.scalars(
+        select(ExplorationNote)
+        .where(ExplorationNote.research_run_id == run.id, ExplorationNote.status == "ok")
+        .order_by(ExplorationNote.created_at.desc())
+        .limit(NOTES_SENT)
+    )
+    return [
+        ExplorationNoteInput(
+            question=n.question,
+            code=n.code,
+            columns=list(n.columns or []),
+            rows=list(n.rows or [])[:NOTE_ROWS_SENT],
+            split_digest=n.split_digest,
+        )
+        for n in reversed(list(found))
+    ]
 
 
 def _error_note(run_id: UUID, user_id: UUID, question: str, digest: str, message: str):

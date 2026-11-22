@@ -46,6 +46,7 @@ from logos_hypothesis import (
     __version__,
     adjustment_evidence,
     earlier,
+    entry,
     exploration,
     inquiry,
     ledger,
@@ -238,6 +239,16 @@ hypothesis before you propose. You do not write, change or drop it. Propose the 
 beside it, and list its two columns in concepts of the protocol so that it sits on a cell of the
 map.
 
+When the student's claim is the first hypothesis with no columns (origin student, a field
+student_words, no variables), its statement is the student's own words and you never change it. Once
+the evidence map exists, call map_claim_columns with the dataset columns and the direction that
+claim names; if no column fits it, leave it and say so in your reasons.
+
+When the object "exploration_notes" exists, the researcher asked each of its questions of the
+exploration rows. Read the notes before you propose: a hypothesis built from a note says so in
+its statement, and it is exploratory until the researcher locks it and the confirmation rows are
+computed.
+
 Code scans the rows set aside for exploration. The object "exploration_scans" lists each pair
 that clears the false discovery rate as a candidate, with its rank and direction, never its size.
 To test a candidate, propose a hypothesis on exactly its exposure and outcome columns with
@@ -377,6 +388,12 @@ def _review_settled(ws: Workspace) -> bool:
     return True
 
 
+def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The claim the student stated in the question once the map exists, else the claim of the
+    case, which needs no review."""
+    return claim_call(ws) or entry.case_claim_call(ws)
+
+
 def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The call code makes once the agent has proposed and the literature review is settled: the
     choice of the set. The researcher is asked about the set only on the evidence it will be
@@ -479,7 +496,7 @@ CONTRACT = [
         "hypotheses",
         "hypotheses",
         check_hypotheses,
-        by_code=claim_call,
+        by_code=_claim_by_code,
         label="the hypotheses",
         draft=earlier.evidence_draft,
         outcome=CLAIMS,
@@ -523,6 +540,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *_stopping_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
+        *entry.gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
         *scan_gaps(ws),
@@ -552,6 +570,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         outcomes=OUTCOMES,
         prelude=[
             _prelude_question,
+            entry.prelude_entry,
             _prelude_snapshot,
             exploration_scan,
             adjustment_evidence.prelude,
@@ -568,6 +587,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *map_tools(),
             *brief.brief_tools(),
             *student_tools(),
+            *entry.tools(),
             *gap_tools(),
             *ask_again_tools(),
             *hypothesis_tools(literature),
@@ -609,6 +629,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             OBJECT: hypotheses_view,
             SELECTED_GAPS: selected_gaps_view,
             earlier.EARLIER: earlier.agent_view,
+            entry.NOTES: entry.notes_view,
         },
         # the candidates are reviewed before the researcher picks the set from them
         reviewed_actions={SELECT_SET: OBJECT},

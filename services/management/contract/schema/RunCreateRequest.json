@@ -339,6 +339,53 @@
       "title": "EarlierResult",
       "type": "object"
     },
+    "ExplorationNoteInput": {
+      "description": "One answered question a researcher asked of the exploration rows of the run, for the stage\nthat chooses what to study. Every number in it is exploratory: ``split_digest`` names the split\nwhose exploration rows the explorer read.",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 20,
+          "title": "Rows",
+          "type": "array"
+        },
+        "split_digest": {
+          "title": "Split Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "split_digest"
+      ],
+      "title": "ExplorationNoteInput",
+      "type": "object"
+    },
     "Finding": {
       "properties": {
         "anchor": {
@@ -466,6 +513,13 @@
             "$ref": "#/$defs/EarlierResult"
           },
           "title": "Earlier Results",
+          "type": "array"
+        },
+        "exploration_notes": {
+          "items": {
+            "$ref": "#/$defs/ExplorationNoteInput"
+          },
+          "title": "Exploration Notes",
           "type": "array"
         },
         "feedback": {

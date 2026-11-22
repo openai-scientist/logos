@@ -517,6 +517,45 @@ def _entries(
     return [e.model_dump(mode="json") for e in entries]
 
 
+#: The source of a paper the researcher named in the case: it is looked up by its DOI and comes
+#: first among the records of the first round.
+RESEARCHER = "researcher"
+#: The workspace object of that lookup: the DOIs asked and the ones no provider could give.
+LOOKUP = "reference_lookup"
+
+
+async def _seeded(
+    ctx: RunContext,
+    ws: Workspace,
+    port: LiteraturePort,
+    report: SearchReport,
+    beat: Callable[[], None],
+) -> SearchReport:
+    """``report`` with the papers of the DOIs in the case in front, each found by the source
+    ``researcher``. A DOI no provider gives is kept in ``LOOKUP`` and becomes a stated limit; it
+    never fails the round."""
+    dois = list(dict.fromkeys(normalise_doi(d) for d in (ws.get("entry") or {}).get("dois") or []))
+    if not dois or ws.get(LOOKUP) is not None:
+        return report
+    looked = await beating(ctx, port.lookup(dois), beat)
+    by_doi = {normalise_doi(p.doi): p for p in looked.papers if p.doi}
+    ws.put(
+        LOOKUP,
+        {"asked": dois, "missing": [d for d in dois if d not in by_doi]},
+        Actor.code,
+    )
+    seeds = [by_doi[d] for d in dois if d in by_doi]
+    if not seeds:
+        return report
+    asked = {f"doi:{normalise_doi(p.doi)}": p for p in seeds}
+    return SearchReport(
+        papers=[*seeds, *report.papers],
+        per_source=report.per_source,
+        per_query={**{q: {RESEARCHER: 1} for q in asked}, **report.per_query},
+        ranked={**{q: {RESEARCHER: [p]} for q, p in asked.items()}, **report.ranked},
+    )
+
+
 def _run_search(
     literature: Callable[[RunContext], LiteraturePort],
 ) -> Callable[[RunContext, RunSearchArgs], Awaitable[dict[str, Any]]]:
@@ -542,11 +581,12 @@ def _run_search(
                 "that repeats strings finds nothing new. Write a protocol version with a new term "
                 "for a concept of the evidence map, lock it, then search with it"
             }
-        cap = ctx.settings.search_rounds()
+        limits = ws.get("limits") or {}
+        cap = limits.get("max_search_rounds", ctx.settings.search_rounds())
         # A brief asks a source again once for the queries it failed for a reason asking again
         # can mend: that round finds no new string, it fills the hole of the first.
         mendable = failed_sources(log, rate_limited=False)
-        retry = ctx.settings.review_depth == "brief" and all(
+        retry = limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
             q in mendable.get(s, []) for q, named in asked.items() for s in named
         )
         if round_number > cap + (1 if retry else 0):
@@ -579,6 +619,8 @@ def _run_search(
             sources=asked,
         )
         report = await beating(ctx, search, searching)
+        if round_number == 1:
+            report = await _seeded(ctx, ws, literature(ctx), report, searching)
         today = datetime.now(UTC).date().isoformat()
         limit = ctx.settings.literature_max_results_per_query
         added = _new_records(report.papers, records, round_number)

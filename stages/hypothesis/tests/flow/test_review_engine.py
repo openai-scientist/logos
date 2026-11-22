@@ -1201,3 +1201,99 @@ async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the
         gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
     assert any(TIME_LIMIT.format(seconds=0) in g for g in gaps), gaps
     assert model.repair is None  # no repair task ever started
+
+
+STUDENT_WORDS = "Developers who work remotely are more satisfied with their jobs than office staff."
+
+
+def entry_inputs(h: EngineHarness, **case: Any) -> dict[str, Any]:
+    inputs = create_inputs(h)
+    inputs["params"]["case"] = {**CASE, **case}
+    return inputs
+
+
+def by_code_calls(h: EngineHarness) -> list[str]:
+    """The names of the calls code made, in the order the run made them."""
+    spans = h.platform.of_type("hypothesis.span")
+    return [e.payload["name"] for e in spans if e.payload["kind"] == "by_code"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "drafted"),
+    [("test", True), ("explain", False)],  # explain: the positive control, nothing is drafted
+)
+async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief_follows(
+    tmp_path, kind, drafted
+):
+    h, _ = await start(tmp_path)  # the fixture is a systematic review unless the intent says test
+    async with h:
+        case = {
+            "intent": {"kind": kind, "text": "Check what I believe about remote work"},
+            "problem": {"text": STUDENT_WORDS},
+        }
+        run = await h.create("light", inputs=entry_inputs(h, **case), permission_policy=POLICY)
+        await gap_gate(h, run)
+        calls = by_code_calls(h)
+        limits = workspace_object(h, "limits")
+        assert ("record_case_claim" in calls) is drafted
+        assert (limits["review_depth"], limits["max_search_rounds"]) == (
+            ("brief", 1) if drafted else ("systematic", 2)
+        )
+        if drafted:
+            # code drafted it before the first search round and before the first agent task
+            types = h.platform.types()
+            assert calls[0] == "record_case_claim"
+            first = next(
+                i
+                for i, e in enumerate(h.platform.events)
+                if e.type == "hypothesis.span" and e.payload["name"] == "record_case_claim"
+            )
+            assert first < types.index("hypothesis.search_progress")
+            assert first < types.index("hypothesis.agent.turn")
+            h1 = workspace_object(h, "hypotheses")[0]
+            assert (h1["id"], h1["origin"], h1["basis"]) == ("H1", "student", "question")
+            assert h1["statement"] == STUDENT_WORDS
+            assert h1["student_words"]["claim"] == STUDENT_WORDS
+        else:
+            assert not list(h.runs_root.rglob("hypotheses.v*.json"))
+
+
+class LookupLiterature(FixtureLiterature):
+    """The fixture literature, with a lookup that knows one DOI."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[list[str]] = []
+
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        self.asked.append(list(dois))
+        return SearchReport(papers=[paper(TITLES[1])] if paper(TITLES[1]).doi in dois else [])
+
+
+async def test_a_reference_with_a_doi_is_the_first_record_of_the_search_from_the_researcher(
+    tmp_path,
+):
+    literature = LookupLiterature()
+    model = ScriptedReview()
+    h = EngineHarness(
+        build_spec(Kit(literature=lambda _ctx, _settings: literature)),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
+    )
+    await h.start()
+    seed, gone = paper(TITLES[1]).doi, "10.1000/not.there"
+    async with h:
+        refs = [{"citation": f"Doe 2020, doi:{seed}."}, {"citation": gone}, {"citation": "A title"}]
+        run = await h.create(
+            "light", inputs=entry_inputs(h, references=refs), permission_policy=POLICY
+        )
+        await gap_gate(h, run)
+        log = workspace_object(h, "search_log")
+        records = workspace_object(h, "records")
+        lookup = workspace_object(h, "reference_lookup")
+    assert literature.asked[0] == [seed, gone]  # screening looks up its own records later
+    assert lookup == {"asked": [seed, gone], "missing": [gone]}
+    assert (log[0]["source"], log[0]["query"], log[0]["round"]) == ("researcher", f"doi:{seed}", 1)
+    assert log[0]["record_ids"] == [records[0]["record_id"]]
+    assert records[0]["doi"] == seed

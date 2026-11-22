@@ -85,6 +85,7 @@ from management.research.engines.client import (
     EngineRejected,
     EngineUnavailable,
 )
+from management.research.explorations import notes_for_stage
 from management.research.healing import (
     FAILURE_ENGINE_EVENTS_LOST,
     FAILURE_ENGINE_UNREACHABLE,
@@ -654,6 +655,7 @@ async def start_stage(
             update={
                 "prior_unseals": await prior_unseals(db, app_state, run),
                 "earlier_results": await earlier_results(db, app_state, run),
+                "exploration_notes": await notes_for_stage(db, run),
             }
         )
     if stage.engine == DATASET_ENGINE_KEY and (
