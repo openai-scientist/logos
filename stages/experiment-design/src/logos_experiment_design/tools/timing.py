@@ -347,10 +347,13 @@ def read_typed_reply(
         e for item in listed for h in item.hypotheses for e in hypothesis_of(ws, h)["exposure"]
     }
     frame = replace(frame, kinds=(COLUMN_TIME,), pairs=[p for p in frame.pairs if p[0] in asked])
-    reading = statements.against(
-        statements.read(ctx, text, frame), of_workspace(ws, frame.upstream(ws))
+    confirmed, _ = statements.confirm(
+        ctx,
+        "timing-words",
+        statements.read(ctx, text, frame),
+        frame,
+        of_workspace(ws, frame.upstream(ws)),
     )
-    confirmed = statements.confirm(ctx, "timing-words", reading, frame)
     said = {s.subject: s for s in confirmed}
     orders = {item.column for item in open_orders(ws)}
     found: dict[str, tuple[str, str]] = {}

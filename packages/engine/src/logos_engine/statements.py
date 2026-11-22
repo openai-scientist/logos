@@ -424,27 +424,55 @@ def _ask(ctx: Any, key: str, reading: Reading) -> Answer:
     return ask_question(ctx, Question(key, lambda _: ask, lambda ws, answer: None))
 
 
-def confirm(ctx: Any, key: str, reading: Reading, frame: Frame) -> tuple[Statement, ...]:
-    """The statements of ``reading`` the researcher confirmed, asked at the question ``key``.
-    Words they type there are read again, at most ``ROUNDS`` times in all; a question the frame
-    refuses confirms nothing."""
-    for round_ in range(ROUNDS):
-        if not reading:
-            return ()
+def _merged(held: Reading, new: Reading) -> Reading:
+    """What the researcher has said so far: each statement of ``held`` stays unless ``new`` gives
+    a value for the same record; the parts not placed are those of ``new`` alone."""
+    kept = {(s.kind, s.subject): s for s in held.statements}
+    kept.update({(s.kind, s.subject): s for s in new.statements})
+    left = dict(held.open) | dict(new.open)
+    return Reading(
+        statements=tuple(kept.values()),
+        unplaced=new.unplaced,
+        requests=tuple(dict.fromkeys([*held.requests, *new.requests])),
+        dropped=held.dropped + new.dropped,
+        open=tuple((c, q) for c, q in left.items() if (COLUMN_TIME, c) not in kept),
+    )
+
+
+def confirm(
+    ctx: Any,
+    key: str,
+    reading: Reading,
+    frame: Frame,
+    records: Sequence[Decision] = (),
+) -> tuple[tuple[Statement, ...], Reading]:
+    """The statements the researcher confirmed, asked at the question ``key``, and the reading
+    last shown to them. Words they type there are read again, at most ``ROUNDS`` times, and each
+    reading joins what they said before (a newer value replaces an older one); the last typed
+    words are always followed by one question on all of it, so nothing they said is dropped
+    unasked. ``records`` are the records in force, for the lines that say what a statement would
+    replace. A question the frame refuses confirms nothing."""
+    shown = against(reading, records)
+    for round_ in range(ROUNDS + 1):
+        if not shown:
+            return (), shown
         try:
-            answer = _ask(ctx, f"{key}#{round_ + 1}", reading)
+            answer = _ask(ctx, f"{key}#{round_ + 1}", shown)
         except QuestionRefused:
             logger.warning("the question that confirms a statement was refused")
-            return ()
+            return (), shown
         if answer.by != "researcher":
-            return ()
-        if answer.option_id == RECORD and reading.statements:
-            return reading.statements
+            return (), shown
+        if answer.option_id == RECORD and shown.statements:
+            return shown.statements, shown
         typed = answer.text.strip()
         if not typed:
-            return ()
-        reading = read(ctx, typed, frame)
-    return ()
+            return (), shown
+        if round_ == ROUNDS:
+            # no more reading: the words stay the agent's to act on, as typed
+            return (), replace(shown, requests=(*shown.requests, typed))
+        shown = against(_merged(shown, read(ctx, typed, frame)), records)
+    return (), shown
 
 
 def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str) -> list[str]:
@@ -474,21 +502,23 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
 def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str, Any]:
     """Read ``text``, ask the researcher to confirm what was read, and record what they confirm.
     What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
-    the words not placed, the columns left open and the requests."""
-    reading = against(read(ctx, text, frame), of_workspace(ws, frame.upstream(ws)))
-    confirmed = confirm(ctx, key, reading, frame)
+    the words not placed, the columns left open and the requests, as the last question showed
+    them."""
+    confirmed, shown = confirm(
+        ctx, key, read(ctx, text, frame), frame, of_workspace(ws, frame.upstream(ws))
+    )
     written = record(ws, confirmed, frame, key) if confirmed else []
     told: dict[str, Any] = {}
     if written:
         told["recorded_as_researcher"] = written
-    if reading.statements and not confirmed:
-        told["not_confirmed"] = [s.line for s in reading.statements]
-    if reading.unplaced:
-        told["not_placed"] = list(reading.unplaced)
-    if reading.open:
-        told["left_open"] = [c for c, _ in reading.open]
-    if reading.requests:
-        told["requests"] = list(reading.requests)
+    if shown.statements and not confirmed:
+        told["not_confirmed"] = [s.line for s in shown.statements]
+    if shown.unplaced:
+        told["not_placed"] = list(shown.unplaced)
+    if shown.open:
+        told["left_open"] = [c for c, _ in shown.open]
+    if shown.requests:
+        told["requests"] = list(shown.requests)
     return told
 
 

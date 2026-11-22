@@ -168,6 +168,50 @@ def test_the_word_of_an_order_line_is_the_time_the_reply_gives_the_outcome(place
         assert found == {line.column: (value, quote)}
 
 
+def test_what_the_researcher_types_in_each_round_joins_what_they_typed_before(
+    at_timing, monkeypatch
+):
+    """Type, type again, then record: the round-one statement survives, and the union is asked."""
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+
+    reads = iter([[("Age", "before")], [("Country", "after")], []])
+
+    def read(ctx, name, **kwargs):
+        reply = json.loads(kwargs["task"])["reply"]
+        found = [
+            statements._Item(kind="order", column=c, value=v, quote=reply) for c, v in next(reads)
+        ]
+        return SimpleNamespace(output=statements._Read(items=found))
+
+    shown = []
+    real_ask = statements._ask
+
+    def spy(ctx, key, reading):
+        shown.append(sorted(s.subject for s in reading.statements))
+        return real_ask(ctx, key, reading)
+
+    monkeypatch.setattr(statements, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "_ask", spy)
+    ctx, ws = at_timing
+    result = asked(
+        ctx,
+        ws,
+        ("researcher", "other", "Age before"),
+        ("researcher", "other", "Country after"),
+        ("researcher", "other", "nothing more"),
+        ("researcher", "record", ""),
+    )
+    # the last typed words are followed by one question on everything said so far
+    assert shown == [["Age"], ["Age", "Country"], ["Age", "Country"]]
+    assert (result["answers"]["Age"], result["answers"]["Country"]) == ("before", "after")
+    for column, tier in (("Age", "before"), ("Country", "after")):
+        held = in_force(ledger.records(ws), COLUMN_TIME, column)
+        assert (held.by, held.value) == ("researcher", tier)
+
+
 EARLIER_RUN = "run-earlier-0001"
 
 
