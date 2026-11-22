@@ -42,6 +42,7 @@ from logos_engine.decisions import (
     part_source_problems,
     record,
     researcher_answer,
+    stands,
 )
 from logos_engine.harness import Actor, Workspace, load_views
 from logos_engine.harness.actions import answer_text, answered_by
@@ -203,6 +204,76 @@ def _part(
             reason=f"{reason}; the agent's choice ({current.id}) does not hold on the design as "
             "it now stands",
         )
+
+
+def _common_causes(ws: Workspace) -> dict[str, Decision]:
+    """The columns the researcher called a common cause of a pair at the hypothesis stage, each with
+    the role record in force."""
+    held = records(ws)
+    found: dict[str, Decision] = {}
+    for h in hypotheses_of(ws):
+        for e in h.get("exposure") or []:
+            for o in h.get("outcome") or []:
+                prefix = role_subject(e, o, "")
+                for subject in dict.fromkeys(
+                    r.subject
+                    for r in held
+                    if r.kind == COVARIATE_ROLE and r.subject.startswith(prefix)
+                ):
+                    role = in_force(held, COVARIATE_ROLE, subject)
+                    column = subject[len(prefix) :]
+                    if (
+                        role is not None
+                        and (role.by, role.stage, role.value)
+                        == ("researcher", "hypothesis", "common_cause")
+                        and column not in (e, o)
+                    ):
+                        found.setdefault(column, role)
+    return found
+
+
+def imply_orders(ws: Workspace) -> None:
+    """A column the researcher called a common cause of the pair came before the exposure: a cause
+    of the exposure cannot be changed by it. Code writes that order for each such column, resting
+    on the role record, so it stands only while the role does. A column the researcher gave
+    another order (``order_conflicts``) keeps theirs."""
+    for column, role in _common_causes(ws).items():
+        current = in_force(records(ws), COLUMN_TIME, column)
+        if current is not None and current.by == "researcher":
+            continue
+        write(
+            ws,
+            kind=COLUMN_TIME,
+            subject=column,
+            value="before",
+            by="code",
+            derived=True,
+            reason=f"the researcher called {column} a common cause ({role.id}), and a cause of the "
+            "exposure was recorded before it",
+            evidence_refs=[role.id],
+            rests_on=[role.id],
+        )
+
+
+def implied_time(held: Sequence[Decision], column: str) -> Decision | None:
+    """The order ``imply_orders`` wrote for ``column`` when it is in force and the role it rests on
+    stands; else None."""
+    found = in_force(held, COLUMN_TIME, column)
+    if found is None or found.by != "code" or found.value != "before" or not found.rests_on:
+        return None
+    return found if found.status == "standing" and stands(held, found) else None
+
+
+def order_conflicts(ws: Workspace) -> dict[str, tuple[Decision, Decision]]:
+    """The columns the researcher called a common cause and also gave an order other than before:
+    the role record and the order record of the researcher, which stays in force."""
+    held = records(ws)
+    found = {}
+    for column, role in _common_causes(ws).items():
+        order = in_force(held, COLUMN_TIME, column)
+        if order is not None and order.by == "researcher" and order.value != "before":
+            found[column] = (role, order)
+    return found
 
 
 def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:

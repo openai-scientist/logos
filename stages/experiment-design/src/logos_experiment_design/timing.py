@@ -129,7 +129,11 @@ REOPEN = (
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
     """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking. A researcher's answer is no part of this: it is what asking produced."""
+    so it needs no asking, or the researcher's role for the column implies its order (a common
+    cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's answer to
+    the timing question is no part of this: it is what asking produced."""
+    if ledger.implied_time(ledger.records(ws), name) is not None:
+        return True
     timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     return bool(exposure) and all(
@@ -181,7 +185,7 @@ def column_orders(ws: Workspace) -> tuple[list[list[str]], list[list[str]]]:
     before: list[list[str]] = []
     after: list[list[str]] = []
     for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
-        found = grounded_time(held, column)
+        found = grounded_time(held, column) or ledger.implied_time(held, column)
         if found is None:
             continue
         for exposure in exposures_for(ws, column):
@@ -208,7 +212,7 @@ def orders_unread(ws: Workspace) -> dict[str, str]:
         )
         for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME)
         if column not in ends
-        and grounded_time(held, column) is not None
+        and (grounded_time(held, column) or ledger.implied_time(held, column)) is not None
         and not exposures_for(ws, column)
     }
 

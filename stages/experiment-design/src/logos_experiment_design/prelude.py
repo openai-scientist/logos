@@ -133,6 +133,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx))
     put(ws, "hypotheses", hypotheses, Actor.code)
+    ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
     named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
     put(

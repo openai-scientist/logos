@@ -264,6 +264,18 @@ def question_words(
         if used
         else ""
     )
+    conflicts = ledger.order_conflicts(ws)
+    kept += (
+        "\nTwo answers of yours disagree, and your answer on the order stands (send the column "
+        "with a new word to change it):\n"
+        + "\n".join(
+            f"- {c}: you called it a common cause of the pair ({role.id}), and you said its order "
+            f"is {order.value}"
+            for c, (role, order) in sorted(conflicts.items())
+        )
+        if conflicts
+        else ""
+    )
     headline = headline_of(ws, listed)
     intro = "The columns, ranked by their relation with the exposure:\n"
     if len(plain) != len(listed):
