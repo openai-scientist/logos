@@ -171,7 +171,7 @@ def researcher_records(
     found = []
     for column in columns:
         subjects = [(COLUMN_TIME, column)] + [
-            (COVARIATE_ROLE, role_subject(e, o, column)) for e, o in ledger._pairs(h)
+            (COVARIATE_ROLE, role_subject(e, o, column)) for e, o in ledger.pairs(h)
         ]
         for kind, subject in subjects:
             record = in_force(held, kind, subject)
@@ -200,6 +200,7 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
     columns = set(dictionary)
     cards = {c["card_id"] for c in ws.get("cards") or []}
     ids = [h["id"] for h in todo]
+    rewritten = [i for i in ids if i in records]
     exposure_of = {h["id"]: h["variables"]["exposure"] for h in todo}
     timeline = Timeline.of_snapshot(snapshot)
 
@@ -250,30 +251,39 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             "records": researcher_records(ws, h, told),
         }
         ws.put(rivals.RIVALS, records, Actor.agent)
-    confounders_from_rivals(ws, records, ids)
+    confounders_from_rivals(ws, records, ids, rewritten)
     return ids
 
 
-def confounders_from_rivals(ws: Workspace, records: dict[str, Any], ids: list[str]) -> None:
-    """A hypothesis from the scan that names no confounder of its own: it takes the columns
-    of its confounder rivals that the rule of a named confounder admits (a dictionary column
-    outside the claim whose role is covariate or other), so the hypothesis and its rivals agree."""
+def confounders_from_rivals(
+    ws: Workspace, records: dict[str, Any], ids: list[str], rewritten: Sequence[str] = ()
+) -> None:
+    """A hypothesis from the scan that names no confounder of its own, or whose rivals were
+    written again: it takes the columns of its confounder rivals that the rule of a named
+    confounder admits (a dictionary column outside the claim whose role is covariate or other)
+    and that no record places after its exposure, so the hypothesis and its rivals agree."""
     dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    held = ledger.held(ws)
     found = _hypotheses(ws)
     updated = []
     for h in found:
-        if h["id"] in ids and h.get("origin") == DATA and not h.get("confounders"):
+        if (
+            h["id"] in ids
+            and h.get("origin") == DATA
+            and (not h.get("confounders") or h["id"] in rewritten)
+        ):
             columns = dict.fromkeys(
                 c
                 for r in records[h["id"]]["rivals"]
                 if r.get("kind") == RivalKind.confounder
                 for c in r.get("columns") or []
                 if rivals.adjustable(c, h, dictionary)
+                and not rivals.after_exposure(held, h["variables"]["exposure"], c)
             )
             named = [
                 {"name": c, "card_ids": [], "column": c, "source": "dictionary"} for c in columns
             ]
-            h = {**h, "confounders": named} if named else h
+            h = {**h, "confounders": named} if named or h["id"] in rewritten else h
         updated.append(h)
     if updated != found:
         ws.put("hypotheses", updated, Actor.code)

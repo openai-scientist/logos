@@ -131,3 +131,33 @@ def test_a_record_the_researcher_writes_after_the_rivals_writes_them_again(monke
     assert ws.get(rivals.RIVALS)["H1"]["rivals"][0]["kind"] == "mediator"
     assert _record(ws) == []
     assert len(tasks) == 2
+
+
+def test_a_rewritten_entry_refills_the_confounders_without_a_column_placed_after_the_exposure(
+    monkeypatch,
+):
+    ws = _ws()
+    ws.put(
+        "hypotheses",
+        [{**h, "origin": "data", "confounders": []} for h in ws.get("hypotheses")],
+        "code",
+    )
+    _answers(
+        monkeypatch,
+        RivalsAnswer(
+            entries=[_entry_of(_rival("confounder", ("Age", "RemoteWork")), _unmeasured())]
+        ),
+        RivalsAnswer(entries=[_entry_of(_rival("confounder", ("RemoteWork",)), _unmeasured())]),
+    )
+    monkeypatch.setattr(
+        exploration, "_answer", lambda *_: {"exposure_scan": {"reason": "too few rows"}}
+    )
+
+    def columns() -> list[str]:
+        return [c["column"] for c in ws.get("hypotheses")[0]["confounders"]]
+
+    assert _record(ws) == ["H1"]
+    assert columns() == ["Age", "RemoteWork"]
+    _said(ws, "researcher", "after")
+    assert _record(ws) == ["H1"]
+    assert columns() == ["RemoteWork"]  # RemoteWork is kept: no record places it after

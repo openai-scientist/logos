@@ -282,7 +282,7 @@ def challenge_by_rivals(ws: Workspace, rivals_of: dict[str, Any]) -> None:
             if rival.get("kind") != RivalKind.confounder:
                 continue
             for column in rival.get("columns") or []:
-                for e, o in ledger._pairs(h):
+                for e, o in ledger.pairs(h):
                     subject = role_subject(e, o, column)
                     role = ledger.in_force(ledger.held(ws), COVARIATE_ROLE, subject)
                     if role is None or role.value == "common_cause":
