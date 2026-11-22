@@ -92,3 +92,9 @@ async def test_platform_settings_round_trip(admin):
     async with harness.factory() as db:
         loaded = await load_platform_settings(db)
         assert loaded.run_max_token_budget == 50_000_000 and loaded.max_iterations == 5
+
+    # a setting a past release removed is accepted and ignored; any other unknown key is refused
+    removed = await client.put(PLATFORM, json={**again, "signal_routes": []}, headers=headers)
+    assert removed.status_code == 200 and "signal_routes" not in removed.json()["data"]
+    unknown = await client.put(PLATFORM, json={**again, "no_such_key": 1}, headers=headers)
+    assert unknown.status_code == 422

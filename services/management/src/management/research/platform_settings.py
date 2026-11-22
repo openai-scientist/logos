@@ -17,10 +17,20 @@ from management.core.errors import APIError
 logger = logging.getLogger(__name__)
 CACHE_KEY = "platform_settings"
 FALLBACK_KEY = "platform_settings_fallback"
+#: Settings a past release had and this one removed: a client that sends them back is accepted and
+#: they are ignored. Any other unknown key is still refused.
+REMOVED_KEYS = frozenset({"signal_routes", "loop_no_change_rounds"})
 
 
 class PlatformSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_removed(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k not in REMOVED_KEYS}
+        return data
 
     max_auto_revisions: int = Field(2, ge=0)
     max_iterations: int = Field(3, ge=1)
