@@ -43,6 +43,11 @@ jobs:
             dockerfile: stages/writing/Dockerfile
           - image: capstone-runner
             dockerfile: services/runner/Dockerfile
+          # The runner's sandbox (deploy/runner/docker-compose.runner.yml pulls them by SHA tag).
+          - image: capstone-sandbox
+            dockerfile: services/runner/sandbox/Dockerfile
+          - image: capstone-sandboxd
+            dockerfile: services/runner/sandboxd/Dockerfile
     steps:
       - name: Check out the commit CI passed
         uses: actions/checkout@v4

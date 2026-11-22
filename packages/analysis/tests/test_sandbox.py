@@ -1,10 +1,34 @@
 import os
+import shutil
+import subprocess
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from logos_analysis.sandbox import Control, DockerSandbox, Limits
+from logos_analysis.sandbox import DEFAULT_IMAGE, Control, DockerSandbox, Limits
+
+IMAGE = os.environ.get("RUNNER_SANDBOX_IMAGE", DEFAULT_IMAGE)
+
+
+def _sandbox_available() -> bool:
+    """Whether this host can start the sandbox: the docker command answers and holds the image.
+    A host without them is the sandbox's own ``sandbox_unavailable``, so the rows skip there."""
+    if shutil.which("docker") is None:
+        return False
+    try:
+        found = subprocess.run(
+            ["docker", "image", "inspect", IMAGE], capture_output=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return found.returncode == 0
+
+
+sandbox = pytest.mark.skipif(
+    not _sandbox_available(),
+    reason=f"sandbox_unavailable: no docker or no {IMAGE} image on this host",
+)
 
 OLS = """
 import statsmodels.api as sm
@@ -22,31 +46,36 @@ def analyze(frame):
 """
 
 
-def test_the_docker_command_carries_every_isolation_flag(tmp_path):
-    argv = DockerSandbox(image="img:1", memory="2g", cpus="1.5").command("n", tmp_path, tmp_path)
+def test_the_docker_command_carries_every_isolation_flag():
+    argv = DockerSandbox(image="img:1", memory="2g", cpus="1.5").command("n")
     joined = " ".join(argv)
     for flag in (
+        "run -i",
         "--network none",
         "--read-only",
-        "--tmpfs /tmp",
+        "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m",
         "--user 65534:65534",
         "--cap-drop ALL",
+        "--security-opt no-new-privileges",
         "--pids-limit 128",
+        "--ulimit nofile=256:256",
         "--memory 2g",
+        "--memory-swap 2g",
         "--cpus 1.5",
     ):
         assert flag in joined
     assert "--runtime" not in argv
     assert argv[-1] == "img:1"
-    assert any(a.endswith("target=/work,readonly") for a in argv)
-    runsc = DockerSandbox(runtime="runsc").command("n", tmp_path, tmp_path)
+    # no host folder reaches the container: the inputs go in on stdin
+    assert not any(a in ("-v", "--volume", "--mount") for a in argv)
+    runsc = DockerSandbox(runtime="runsc").command("n")
     assert runsc[runsc.index("--runtime") + 1] == "runsc"
 
 
-@pytest.mark.live
-@pytest.mark.skipif(os.environ.get("LOGOS_SANDBOX_LIVE") != "1", reason="set LOGOS_SANDBOX_LIVE=1")
+@pytest.mark.slow
+@sandbox
 def test_a_container_runs_the_harness_and_cannot_reach_the_network(tmp_path):
-    sandbox = DockerSandbox(image=os.environ.get("RUNNER_SANDBOX_IMAGE", "logos-sandbox:latest"))
+    sandbox = DockerSandbox(image=IMAGE)
     rng = np.random.default_rng(1)
     age = rng.normal(40, 10, 200)
     frame = pd.DataFrame({"age": age, "y": 0.3 * age + rng.normal(0, 5, 200)})

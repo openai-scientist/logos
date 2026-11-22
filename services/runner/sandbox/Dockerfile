@@ -8,4 +8,5 @@ RUN pip install --no-cache-dir numpy==2.5.3 pandas==3.0.6 scipy==1.18.1 statsmod
     && pip uninstall -y pip setuptools wheel
 COPY services/runner/sandbox/harness.py /opt/harness.py
 USER 65534:65534
-ENTRYPOINT ["python", "/opt/harness.py", "/work"]
+# Run with `docker run -i`: the inputs come as a tar on stdin, the result leaves on stdout.
+ENTRYPOINT ["python", "/opt/harness.py"]
