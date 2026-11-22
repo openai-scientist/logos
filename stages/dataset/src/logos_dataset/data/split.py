@@ -66,8 +66,9 @@ def decide_split(
     keep_exploration: bool = False,
 ) -> SplitDecision:
     """The split of the rows. ``exploring`` is a run whose question comes from the data: it always
-    has an exploration part. With ``keep_exploration`` any other run has one too, as long as the
-    confirmation part keeps its power; a run that cannot afford it has none and says so.
+    has an exploration part. With ``keep_exploration`` any other run has one too, from
+    ``min_rows`` complete rows: the power check only decides the reserve, and a confirmation part
+    under the rows it needs is flagged ``underpowered`` with the detectable effect it costs.
     ``units`` lists the columns whose values repeat across rows
     (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
     leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
@@ -132,9 +133,6 @@ def decide_split(
     for_one = "the rows one comparison of two equal groups needs"
     keeps_enough = f"the confirmation part keeps at least {need} rows, {for_one}"
     no_reserve = f"a reserve would leave the confirmation part under {need} rows, {for_one}"
-    no_exploration = (
-        f"an exploration part would leave the confirmation part under {need} rows, {for_one}"
-    )
     three_way = (
         SplitKind.three_way,
         {"exploration": e, "confirmation": 1 - e - r, "reserve": r},
@@ -149,23 +147,18 @@ def decide_split(
         # the question comes from the exploration part, so the run keeps it whatever the rows
         options = [three_way, (SplitKind.two_way, with_exploration, True, no_reserve, "")]
     elif keep_exploration:
-        options = [
-            three_way,
-            (
-                SplitKind.two_way,
-                with_exploration,
-                (1 - e) * n_complete >= need,
-                no_reserve,
-                no_exploration,
-            ),
-            (
-                SplitKind.two_way,
-                with_reserve,
-                reserve_enough,
-                f"{no_exploration}, so no rows are kept for exploration: a limitation",
-                no_reserve,
-            ),
-        ]
+        # the exploration part stays whatever the rows; the power check only decides the reserve
+        kept = round((1 - e) * n_complete)
+        cost = no_reserve
+        if kept < need:
+            cost = (
+                f"an exploration part of {e:g} is kept: the confirmation part of about {kept} "
+                f"rows detects a standardised difference of "
+                f"{detectable_effect(kept / 2, kept / 2, alpha, power):.2f} or more (two equal "
+                f"groups, alpha {alpha:g}, power {power:g}); without it, "
+                f"{detectable_effect(n_complete / 2, n_complete / 2, alpha, power):.2f}"
+            )
+        options = [three_way, (SplitKind.two_way, with_exploration, True, cost, "")]
     else:
         options = [(SplitKind.two_way, with_reserve, reserve_enough, keeps_enough, no_reserve)]
     code: SplitCode | None = "underpowered"
@@ -174,8 +167,11 @@ def decide_split(
         if not rows_enough:
             reason = failed
             continue
+        # the exploration part is kept at the price of a confirmation part under ``need`` rows
         lost: SplitCode | None = (
-            "no_exploration" if keep_exploration and "exploration" not in fractions else None
+            "underpowered"
+            if keep_exploration and not exploring and (1 - e) * n_complete < need
+            else None
         )
         if not units:
             return decision(kind, fractions, said, lost)
