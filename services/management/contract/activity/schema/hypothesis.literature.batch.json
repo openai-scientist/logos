@@ -9,6 +9,18 @@
       "title": "Hits",
       "type": "integer"
     },
+    "issue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Issue"
+    },
     "key": {
       "minLength": 1,
       "title": "Key",
@@ -17,6 +29,19 @@
     "query_id": {
       "title": "Query Id",
       "type": "string"
+    },
+    "review_round": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Review Round"
     },
     "scope": {
       "minLength": 1,

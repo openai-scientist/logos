@@ -626,6 +626,33 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         # with an abstract (seven of the eight; one batch holds them) and settles one dispute.
         screening = files["literature_base.json"][1]["screening"]
         assert sum(1 for s in screening if len(s["decisions"]) >= 2) == 7
+        events = h.platform.events
+        collected = [e.payload for e in events if e.type == "hypothesis.literature.collected"]
+        assert [e["review_round"] for e in collected] == [1, 2]
+        base = files["literature_base.json"][1]
+        flow = base["prisma_flow"]
+        assert collected[-1]["raw"] == flow["identified"]
+        assert collected[-1]["unique"] == flow["identified"] - flow["duplicates_removed"]
+        decisions = {
+            e.payload["id"]: e.payload for e in events if e.type == "hypothesis.screen.eligibility"
+        }
+        assert {i for i, p in decisions.items() if p["included"]} == {
+            s["record_id"] for s in screening if s["include"]
+        }
+        assert all(
+            p["score"] == s["decisions"][-1]["score"]
+            for s in screening
+            if (p := decisions[s["record_id"]])["included"]
+        )
+        assert all("quality" not in p and "relevance" not in p for p in decisions.values())
+        requests = [e.payload for e in events if e.type == "hypothesis.literature.request"]
+        assert len({(r["query_id"], r["source_id"]) for r in requests}) == len(requests)
+        cards = [e.payload["card"] for e in events if e.type == "hypothesis.card.extracted"]
+        assert {c["id"] for c in cards} == {c["card_id"] for c in base["evidence_cards"]}
+        assert cards and all("abstract" not in c for c in cards)
+        gaps = [e.payload for e in events if e.type == "hypothesis.synthesis.ranked"][-1]
+        assert [r["gap_id"] for r in gaps["ranking"]] == [g["id"] for g in gaps["gaps"]]
+        assert {ref for g in gaps["gaps"] for ref in g["from"]} <= {c["id"] for c in cards}
         assert (model.structured["second"], model.structured["third"]) == (1, 1)
         # the question for the student's claim, the gaps, then the selection
         assert h.platform.types().count("run.gate_opened") == 3

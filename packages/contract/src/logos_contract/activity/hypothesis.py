@@ -139,6 +139,7 @@ class SearchStrategy(ContentPayload):
     }
 
     strategy: Strategy
+    review_round: int | None = Field(default=None, ge=1)
 
 
 class Query(ContentModel):
@@ -192,6 +193,25 @@ class LiteratureBatch(ContentPayload):
     query_id: str
     source_id: str
     hits: int = Field(ge=0)
+    issue: str | None = None
+    review_round: int | None = Field(default=None, ge=1)
+
+
+class LiteratureRequest(ContentPayload):
+    """A query scheduled for one source in a search round."""
+
+    KIND: ClassVar[str] = "literature.request"
+    EXAMPLE: ClassVar[dict[str, Any]] = {
+        "key": "request:q1:openalex",
+        "scope": "stage-04",
+        "query_id": "q1",
+        "source_id": "openalex",
+        "review_round": 1,
+    }
+
+    query_id: str
+    source_id: str
+    review_round: int = Field(ge=1)
 
 
 class SourceRecord(ContentModel):
@@ -260,6 +280,10 @@ class LiteratureCollected(ContentPayload):
     #: What each source did: ``{requests, papers, served_from_cache}``.
     per_source: dict[str, Any] = {}
     errors: list[Any] = []
+    review_round: int | None = Field(default=None, ge=1)
+    round_hits: int | None = Field(default=None, ge=0)
+    new_records: int | None = Field(default=None, ge=0)
+    round_answered: bool | None = None
 
 
 # -- screen: criteria, scores, kept and rejected papers -----------------------------------------
@@ -280,6 +304,8 @@ class ScreenCriteria(ContentPayload):
     relevance_min: float | None = None
     quality_min: float | None = None
     candidates: int | None = None
+    protocol_version: int | None = Field(default=None, ge=1)
+    exclusions: list[str] | None = None
 
 
 class ScreenPoint(ContentModel):
@@ -363,6 +389,36 @@ class ScreenKept(ContentPayload):
     }
 
     paper: ShortlistPaper
+
+
+class EligibilityDecision(ContentPayload):
+    """A rapid review decision with one confidence score on the inclusion criteria."""
+
+    KIND: ClassVar[str] = "screen.eligibility"
+    EXAMPLE: ClassVar[dict[str, Any]] = {
+        "key": "eligibility:W1",
+        "scope": "stage-05",
+        "id": "W1",
+        "title": "Lost in the Middle",
+        "citation": "Liu et al., 2023",
+        "included": True,
+        "score": 0.8,
+        "review_round": 1,
+        "protocol_version": 1,
+    }
+
+    id: str
+    title: str
+    citation: str
+    included: bool
+    score: float | None = Field(default=None, ge=0, le=1)
+    reason: str | None = None
+    venue: str = ""
+    doi: str | None = None
+    year: int | None = None
+    title_only: bool = False
+    review_round: int = Field(ge=1)
+    protocol_version: int = Field(ge=1)
 
 
 # -- extract: one knowledge card per paper ------------------------------------------------------
@@ -538,6 +594,7 @@ class SynthesisRanked(ContentPayload):
     }
 
     ranking: list[RankedGap]
+    gaps: list[Gap] | None = None
 
 
 # -- hypothesize: the debate, the set, novelty ---------------------------------------------------
@@ -811,6 +868,7 @@ KINDS: list[type[ContentPayload]] = [
     SearchStrategy,
     SearchQuery,
     SearchSources,
+    LiteratureRequest,
     LiteratureBatch,
     LiteratureMerged,
     LiteratureCollected,
@@ -818,6 +876,7 @@ KINDS: list[type[ContentPayload]] = [
     ScreenScored,
     ScreenRejected,
     ScreenKept,
+    EligibilityDecision,
     CardExtracted,
     SynthesisCluster,
     SynthesisSetAside,

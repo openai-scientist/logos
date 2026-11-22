@@ -29,6 +29,7 @@ from collections.abc import Callable
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.activity.hypothesis import ScreenCriteria
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.harness import (
@@ -40,6 +41,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import review_activity
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.names import ENGINE_KEY
@@ -351,6 +353,41 @@ async def _screen(
     rooms = round_room(records, screened, set(left_out), ws.get("search_ranks") or {}, cap)
     round_of = {r.record_id: r.found_in_round for r in records}
 
+    def criteria() -> None:
+        ctx.content(
+            ScreenCriteria(
+                key="criteria",
+                scope="stage-05",
+                candidates=len(records),
+                rules=protocol.inclusion,
+                exclusions=protocol.exclusion,
+                protocol_version=protocol.version,
+            )
+        )
+
+    def progress(
+        done_count: int,
+        total: int,
+        running: int = 0,
+        *,
+        state: str = "running",
+        looking_up: int = 0,
+    ) -> None:
+        ctx.emit(
+            SCREEN_PROGRESS,
+            {
+                "done": done_count,
+                "total": total,
+                "running": running,
+                "looking_up": looking_up,
+                "state": state,
+                "protocol_version": protocol.version,
+                "not_screened": len(_left_out(ws)),
+            },
+            summary=f"screening: {done_count} of {total} records ({state})",
+            check=False,
+        )
+
     if args.record_ids:
         unknown = [i for i in args.record_ids if i not in known]
         if unknown:
@@ -389,9 +426,14 @@ async def _screen(
         if beyond and not todo:
             # Nothing is left to screen; the records beyond the cap still count in the flow.
             ws.put("prisma", _flow(ws), Actor.code)
+            criteria()
+            progress(0, 0, state="completed")
             return {"screened": 0, "not_screened_beyond_round_cap": len(beyond)}
     if not todo:
         return {"error": "Every record already has a screening."}
+
+    criteria()
+    progress(0, len(todo))
 
     size = ctx.settings.screening_batch
     decisions: dict[str, list[ScreeningDecision]] = {}
@@ -416,11 +458,7 @@ async def _screen(
     if blank:
 
         def looking_up() -> None:
-            ctx.emit(
-                SCREEN_PROGRESS,
-                {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
-                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
-            )
+            progress(0, len(todo), looking_up=len(blank))
 
         looking_up()
         lookup = literature(ctx).lookup([r.doi for r in blank])
@@ -469,20 +507,21 @@ async def _screen(
         screening stored so far. A new screening of a record replaces the one made against an
         older protocol version; the older one stays in the workspace history."""
         nonlocal kappa
+        finished: list[tuple[Record, Screening]] = []
         for record in batch:
             ds = decisions[record.record_id]
             last = ds[-1]
             unread = record.record_id in title_ids
-            added.append(
-                Screening(
-                    protocol_version=protocol.version,
-                    record_id=record.record_id,
-                    decisions=ds,
-                    title_only=unread,
-                    include=last.include and not unread,
-                    reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
-                )
+            decision = Screening(
+                protocol_version=protocol.version,
+                record_id=record.record_id,
+                decisions=ds,
+                title_only=unread,
+                include=last.include and not unread,
+                reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
             )
+            added.append(decision)
+            finished.append((record, decision))
         # Batches finish in any order; the stored order is the order code picked them in.
         added.sort(key=lambda s: position[s.record_id])
         everything = [*kept, *added]
@@ -491,6 +530,8 @@ async def _screen(
         ws.put("screening", stored, Actor.agent)
         ws.put("kappa", kappa, Actor.agent)
         ws.put("prisma", _flow(ws), Actor.agent)
+        for record, decision in finished:
+            review_activity.screening_decision(ctx, record, decision)
 
     def ended(reason: str) -> dict[str, Any]:
         return {
@@ -573,13 +614,6 @@ async def _screen(
     over_budget = False
     running = 0
 
-    def progress() -> None:
-        ctx.emit(
-            SCREEN_PROGRESS,
-            {"done": len(added), "total": len(todo), "running": running},
-            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
-        )
-
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
         nonlocal over_budget, running
         async with gate:
@@ -597,12 +631,12 @@ async def _screen(
                 failures.append(failure)
                 return
             store(batch)
-            progress()
+            progress(len(added), len(todo), running)
 
     def beat() -> None:
         # one batch is two or three screeners in a row
         if running:
-            progress()
+            progress(len(added), len(todo), running)
 
     jobs = [
         asyncio.ensure_future(worker(stem, n, batch))
@@ -617,6 +651,7 @@ async def _screen(
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
     if failures:
+        progress(len(added), len(todo), state="partial")
         return ended(failures[0])
 
     stopped: list[str] = []
@@ -625,6 +660,8 @@ async def _screen(
         stopped = [r.record_id for r in todo if r.record_id not in finished]
         _leave_out(ws, stopped, NotScreenedReason.budget)
         store([])
+
+    progress(len(added), len(todo), state="partial" if stopped else "completed")
 
     left = _left_out(ws)
     result: dict[str, Any] = {

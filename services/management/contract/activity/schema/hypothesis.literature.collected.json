@@ -81,6 +81,19 @@
       "title": "Key",
       "type": "string"
     },
+    "new_records": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "New Records"
+    },
     "per_source": {
       "additionalProperties": true,
       "default": {},
@@ -102,6 +115,44 @@
       ],
       "default": null,
       "title": "Repeats"
+    },
+    "review_round": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Review Round"
+    },
+    "round_answered": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round Answered"
+    },
+    "round_hits": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round Hits"
     },
     "scope": {
       "minLength": 1,

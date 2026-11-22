@@ -1,0 +1,40 @@
+{
+  "$id": "urn:research-contract:hypothesis.literature.request",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A query scheduled for one source in a search round.",
+  "properties": {
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "query_id": {
+      "title": "Query Id",
+      "type": "string"
+    },
+    "review_round": {
+      "minimum": 1,
+      "title": "Review Round",
+      "type": "integer"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "source_id": {
+      "title": "Source Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "query_id",
+    "source_id",
+    "review_round"
+  ],
+  "title": "LiteratureRequest",
+  "type": "object"
+}

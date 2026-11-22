@@ -1,0 +1,7 @@
+{
+  "key": "request:q1:openalex",
+  "query_id": "q1",
+  "review_round": 1,
+  "scope": "stage-04",
+  "source_id": "openalex"
+}

@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
+from logos_contract.activity.hypothesis import Gap, RankedGap, SynthesisRanked
 from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
@@ -424,6 +425,25 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     found = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))
     ws.put(gaps.CANDIDATES, found, Actor.code)
     ranked = found["ranked"]
+    visible = ranked[:_SHOWN]
+    ctx.content(
+        SynthesisRanked(
+            key="ranking",
+            scope="stage-07",
+            ranking=[
+                RankedGap(gap_id=g["id"], priority=index, text=g["label"])
+                for index, g in enumerate(visible, 1)
+            ],
+            gaps=[
+                Gap(
+                    id=g["id"],
+                    text=gaps.line(g).removeprefix(f"- {g['id']}: "),
+                    from_=g["card_ids"],
+                )
+                for g in visible
+            ],
+        )
+    )
     chosen = ws.get(gaps.SELECTED)
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}
     if chosen is None or any((c["exposure"], c["outcome"]) not in on_map for c in chosen["cells"]):

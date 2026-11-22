@@ -1,6 +1,7 @@
 import asyncio
 from typing import Any
 
+from logos_contract.activity import ContentPayload
 from logos_engine.budget import TokenBudget
 from logos_engine.harness import (
     Actor,
@@ -41,6 +42,9 @@ class Ctx:
 
     def emit(self, kind: str, payload: dict[str, Any], **_: Any) -> None:
         self.events.append((kind, payload))
+
+    def content(self, payload: ContentPayload) -> None:
+        self.events.append((payload.KIND, payload.model_dump(mode="json", exclude_none=True)))
 
 
 class FakeLiterature:
@@ -135,3 +139,31 @@ def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_
     assert got.ok is False and "arxiv failed for 1 query" in got.reason
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def test_search_activity_distinguishes_a_successful_zero_from_a_provider_failure() -> None:
+    ctx = Ctx()
+    report = SearchReport(
+        per_query={"q one": {"openalex": 0, "arxiv": 0}},
+        per_source={"arxiv": SourceStats(errors=["'q one': 429 secret request detail"])},
+    )
+    _, _, call = _setup([report], {**PROTOCOL, "sources": ["openalex", "arxiv"]}, ctx=ctx)
+    call(queries=["q one"])
+    batches = {p["source_id"]: p for kind, p in ctx.events if kind == "literature.batch"}
+    assert batches["openalex"]["hits"] == 0 and "issue" not in batches["openalex"]
+    assert batches["arxiv"]["issue"] == "Rate limited (429)"
+    assert "secret request detail" not in repr(ctx.events)
+    collected = next(p for kind, p in ctx.events if kind == "literature.collected")
+    assert (collected["raw"], collected["unique"], collected["round_answered"]) == (0, 0, True)
+
+
+def test_search_activity_reports_when_no_provider_answered() -> None:
+    ctx = Ctx()
+    report = SearchReport(
+        per_query={"q one": {"openalex": 0}},
+        per_source={"openalex": SourceStats(errors=["'q one': timeout"])},
+    )
+    _, _, call = _setup([report], ctx=ctx)
+    call(queries=["q one"])
+    collected = next(p for kind, p in ctx.events if kind == "literature.collected")
+    assert collected["round_answered"] is False

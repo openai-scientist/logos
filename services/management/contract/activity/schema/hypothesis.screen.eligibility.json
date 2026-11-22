@@ -1,0 +1,116 @@
+{
+  "$id": "urn:research-contract:hypothesis.screen.eligibility",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A rapid review decision with one confidence score on the inclusion criteria.",
+  "properties": {
+    "citation": {
+      "title": "Citation",
+      "type": "string"
+    },
+    "doi": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Doi"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "included": {
+      "title": "Included",
+      "type": "boolean"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "protocol_version": {
+      "minimum": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "review_round": {
+      "minimum": 1,
+      "title": "Review Round",
+      "type": "integer"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "score": {
+      "anyOf": [
+        {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Score"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "title_only": {
+      "default": false,
+      "title": "Title Only",
+      "type": "boolean"
+    },
+    "venue": {
+      "default": "",
+      "title": "Venue",
+      "type": "string"
+    },
+    "year": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Year"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "id",
+    "title",
+    "citation",
+    "included",
+    "review_round",
+    "protocol_version"
+  ],
+  "title": "EligibilityDecision",
+  "type": "object"
+}

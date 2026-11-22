@@ -15,10 +15,38 @@
       "default": null,
       "title": "Candidates"
     },
+    "exclusions": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exclusions"
+    },
     "key": {
       "minLength": 1,
       "title": "Key",
       "type": "string"
+    },
+    "protocol_version": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Protocol Version"
     },
     "quality_min": {
       "anyOf": [

@@ -1,5 +1,52 @@
 {
   "$defs": {
+    "Gap": {
+      "additionalProperties": true,
+      "properties": {
+        "from": {
+          "items": {
+            "type": "string"
+          },
+          "title": "From",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "sub_question_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Sub Question Ids",
+          "type": "array"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "why_prioritized": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Why Prioritized"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "from"
+      ],
+      "title": "Gap",
+      "type": "object"
+    },
     "RankedGap": {
       "additionalProperties": true,
       "properties": {
@@ -29,6 +76,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {
+    "gaps": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Gap"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gaps"
+    },
     "key": {
       "minLength": 1,
       "title": "Key",

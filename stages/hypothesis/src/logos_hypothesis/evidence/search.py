@@ -15,12 +15,14 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import review_activity
 from logos_hypothesis.evidence.capture import search_coverage
 from logos_hypothesis.evidence.models import (
     ExclusionReason,
     NotScreenedReason,
     Prisma,
     Record,
+    Screening,
     SearchEntry,
 )
 from logos_hypothesis.literature.models import (
@@ -571,6 +573,7 @@ def _run_search(
                 f"{', '.join(sources)}, waiting for the answers",
             )
 
+        review_activity.search_started(ctx, round_number, asked, {e["source"] for e in log})
         searching()
         search = literature(ctx).search(
             list(asked),
@@ -590,14 +593,27 @@ def _run_search(
         # The rank of each record in each query: screening reaches the top hits of every query.
         ranks = {**(ws.get("search_ranks") or {}), **query_ranks(report, stored)}
         ws.put("search_ranks", ranks, Actor.code)
-        if screening != (ws.get("screening") or []):
+        prior_screening = ws.get("screening") or []
+        if screening != prior_screening:
             ws.put("screening", screening, Actor.code)
-        ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)
+        prisma = _prisma_from(ws)
+        ws.put("prisma", prisma.model_dump(mode="json"), Actor.agent)
+        review_activity.search_finished(
+            ctx, round_number, asked, entries, prisma, len(stored), len(added)
+        )
+        if screening != prior_screening:
+            records_by_id = {r["record_id"]: r for r in marked}
+            for before, after in zip(prior_screening, screening, strict=True):
+                if before != after:
+                    decision = Screening.model_validate(after)
+                    review_activity.screening_decision(
+                        ctx, Record.model_validate(records_by_id[decision.record_id]), decision
+                    )
         return {
             "round": round_number,
             "hits": sum(e["hits"] for e in entries),
             "new_records": len(added),
-            "hits_by_source": _prisma_from(ws).identified_by_source,
+            "hits_by_source": prisma.identified_by_source,
             "provider_errors": report.errors,
         }
 
