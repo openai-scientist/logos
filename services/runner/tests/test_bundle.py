@@ -1,12 +1,15 @@
 """A bundle job at the runner boundary: the worker claims it, runs the code in the sandbox over the
 exploration rows of the run's split and no others, and posts what the firewall lets through.
 
-The rows marked ``docker`` start containers of the sandbox image: build it, then set
-LOGOS_SANDBOX_LIVE=1 (and RUNNER_SANDBOX_IMAGE when it is not ``logos-sandbox:latest``)."""
+The rows marked ``docker`` are slow and start containers of the sandbox image
+(RUNNER_SANDBOX_IMAGE, or ``logos-sandbox:latest``). They skip only on a host where the sandbox is
+unavailable: no docker command or no image."""
 
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 
 import numpy as np
 import pytest
@@ -23,10 +26,28 @@ from tests.test_worker import VERSION, FakePlatform, worker
 
 FRACTIONS = {"exploration": 0.3}
 
-docker = pytest.mark.skipif(
-    os.environ.get("LOGOS_SANDBOX_LIVE") != "1",
-    reason="starts sandbox containers: build the image and set LOGOS_SANDBOX_LIVE=1",
+IMAGE = os.environ.get("RUNNER_SANDBOX_IMAGE", DEFAULT_IMAGE)
+
+
+def _sandbox_available() -> bool:
+    """Whether this host can start the sandbox: the docker command answers and holds the image.
+    A host without them is the sandbox's own ``sandbox_unavailable``, so the rows skip there."""
+    if shutil.which("docker") is None:
+        return False
+    try:
+        found = subprocess.run(
+            ["docker", "image", "inspect", IMAGE], capture_output=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return found.returncode == 0
+
+
+sandbox = pytest.mark.skipif(
+    not _sandbox_available(),
+    reason=f"sandbox_unavailable: no docker or no {IMAGE} image on this host",
 )
+docker = [pytest.mark.slow, sandbox]
 
 MEAN_AGE = """
 import math
@@ -110,7 +131,7 @@ def post(path, sha256, tmp_path, code, *, fractions=FRACTIONS, digest="run", sec
     )
     platform = FakePlatform(request)
     runner = worker(platform, tmp_path, path, sha256)
-    runner.sandbox = DockerSandbox(image=os.environ.get("RUNNER_SANDBOX_IMAGE", DEFAULT_IMAGE))
+    runner.sandbox = DockerSandbox(image=IMAGE)
     assert runner.run_once() is True
     (posted,) = platform.results
     return posted
@@ -141,7 +162,8 @@ def test_a_bundle_that_reaches_beyond_the_exploration_rows_gets_nothing(
     assert found.get("estimate") is None and found.get("negative_control") is None
 
 
-@docker
+@pytest.mark.slow
+@sandbox
 def test_a_forged_exception_type_leaves_as_a_fixed_word(dataset, tmp_path):
     path, sha256, _ = dataset
     posted = post(path, sha256, tmp_path, FORGED)
@@ -150,7 +172,8 @@ def test_a_forged_exception_type_leaves_as_a_fixed_word(dataset, tmp_path):
     assert posted["bundle"]["estimate"] is None
 
 
-@docker
+@pytest.mark.slow
+@sandbox
 def test_a_legal_bundle_returns_its_estimate_on_the_exploration_rows(dataset, tmp_path):
     path, sha256, _ = dataset
     frame = read(path)
