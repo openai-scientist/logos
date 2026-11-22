@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_analysis import twin
+from logos_analysis.finding import DIAGRAM_GAPS
 from logos_analysis.program import golden
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
@@ -37,6 +38,7 @@ from logos_experiment_design.tools.dag import (
     NOT_PLACED,
     barred_reason,
     confounders_of,
+    dag_issues,
 )
 from logos_experiment_design.tools.diagnosis import (
     PROGRESS,
@@ -358,9 +360,39 @@ def _dag(
     held = next(t for t in design_tools() if t.tool.name == "set_dag")
     result = held.tool.run(ctx, held.tool.args(**args))
     if isinstance(result, dict) and "error" in result:
-        state.add_gap(ws, "diagram_not_built", hid, f"{hid}: no causal diagram: {result['error']}")
+        state.add_gap(
+            ws,
+            DIAGRAM_NOT_BUILT,
+            hid,
+            f"{hid}: no causal diagram ({result['error']}), so the claim stays an association",
+        )
         return None
     return mapping(ws, "dags").get(hid)
+
+
+#: The gaps of a causal claim whose diagram code could not draw or that no longer holds: the
+#: claim it allows is an association (``logos_analysis.finding.claim_inputs`` reads them).
+DIAGRAM_NOT_BUILT, DIAGRAM_NOT_VALID = DIAGRAM_GAPS
+#: The gap of a design whose twin draws its outcome from the outcome's range or labels, because no
+#: release gives the outcome before the lock.
+SYNTHETIC_OUTCOME = "synthetic_outcome"
+
+
+def _diagram_gap(ws: Workspace, h: dict[str, Any]) -> None:
+    """A causal claim whose stored diagram fails its checks on the design as built: the plan
+    locks with it as a gap, and the claim stays an association."""
+    hid = h["id"]
+    dag = mapping(ws, "dags").get(hid)
+    if h["claim_type"] != "causal" or dag is None:
+        return
+    if issues := dag_issues(ws, hid, dag):
+        state.add_gap(
+            ws,
+            DIAGRAM_NOT_VALID,
+            hid,
+            f"{hid}: the causal diagram does not hold ({issues[0]}), so the claim stays an "
+            "association",
+        )
 
 
 def _rule(ws: Workspace, h: dict[str, Any], option: dict[str, Any]) -> None:
@@ -457,7 +489,16 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
         return None
     release = releases.find_release(ws, args)
     assert release is not None
-    answer = releases.answer_of(ws, release["id"])
+    answer = releases.twin_answer(ws, release["id"], list(program.outcome))
+    if made := answer.get("synthetic"):
+        state.add_gap(
+            ws,
+            SYNTHETIC_OUTCOME,
+            hid,
+            f"{hid}: the twin uses a synthetic outcome ({', '.join(made)}), drawn from its range "
+            "or labels and from none of its values, so its golden output and power say little "
+            "about the data",
+        )
     limits, seed = limits_of(ws), ctx.settings.golden_seed
     card = twin.twin_card(answer, ws.get("variables"), limits.min_cell)
     n = twin_size(ws, int(answer["complete"]))
@@ -771,7 +812,7 @@ def try_adjustment(
         return {"error": f"the table could not be described for this design: {reason}"}
     release = releases.find_release(ws, args)
     assert release is not None
-    answer = releases.answer_of(ws, release["id"])
+    answer = releases.twin_answer(ws, release["id"], list(row.get("outcome") or []))
     card = twin.twin_card(answer, ws.get("variables"), limits_of(ws).min_cell)
     try:
         found = _exploration_estimate(ctx, ws, split, card, IndexedExperiment.model_validate(row))
@@ -886,6 +927,7 @@ def build_hypothesis(
         state.add_gap(ws, "design_not_built", hid, invalid[0])
         return
     put(ws, "programs", {**mapping(ws, "programs"), hid: row}, Actor.code)
+    _diagram_gap(ws, h)
     # with an entry code adds its comparison designs to the plan (no adjustment, every column that
     # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit; the
     # entry holds the agent's own forks and negative control that hold on this program

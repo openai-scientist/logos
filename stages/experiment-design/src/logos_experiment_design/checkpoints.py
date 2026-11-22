@@ -3,34 +3,12 @@
 from logos_engine.harness import Checkpoint
 
 CHECKPOINTS: dict[str, Checkpoint] = {
-    "experiment_design.define_estimand": Checkpoint(
-        idea=(
-            "A study answers one exact question: whom it compares with whom, in which group and "
-            "on which outcome. Saying it before you choose a method keeps the result tied to "
-            "your theory (Lundberg, Johnson and Stewart, 2021)."
-        ),
-        decides="Say exactly whom each hypothesis compares with whom, and in which group.",
-        why="The comparison is the precise question the analysis answers: who is compared, on "
-        "what outcome, in which group, and on which scale the effect is reported.",
-        if_approved="The comparisons are saved. Programs, the rules for a decision and the lock "
-        "are built on them.",
-        risk="If a comparison does not match the question you care about, the plan can be sound "
-        "and still answer a different question.",
-    ),
     "experiment_design.ask_comparison": Checkpoint(
         decides="Say, for each hypothesis, whom you want to compare with whom.",
         why="Only you know which comparison answers your question. Code turns your answer into "
         "the exact question the analysis answers.",
         if_approved="Your answer is saved. If you do not know, the agent's own proposal stays.",
         risk="If you do not know, the proposal of the agent decides whom is compared with whom.",
-    ),
-    "experiment_design.set_protocol": Checkpoint(
-        decides="Write the study protocol of one hypothesis.",
-        why="The protocol states the design of the study before any result is seen. A causal "
-        "claim also states the trial it imitates.",
-        if_approved="The protocol is saved with the plan.",
-        risk="A protocol that leaves out a bias, such as a variable measured after the outcome, "
-        "can make a result look more causal than it is.",
     ),
     "experiment_design.set_dag": Checkpoint(
         decides="Draw the causal diagram of a causal hypothesis and name what to adjust for.",
@@ -55,14 +33,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The rows are read from the data dictionary. Nothing is changed.",
         risk="None beyond the cost of reading; no data row is shown.",
     ),
-    "experiment_design.set_program": Checkpoint(
-        decides="Choose the statistical method that analyses one hypothesis.",
-        why="The method, its covariates and its filters decide what number the analysis reports "
-        "and what it means.",
-        if_approved="The method is saved. Code takes the exposure and outcome from the estimand "
-        "and fills in the rest.",
-        risk="A method that does not fit the data gives a number that looks sound but is not.",
-    ),
     "experiment_design.set_aside": Checkpoint(
         decides="Leave a hypothesis out of the plan because its program cannot run.",
         why="The program of this hypothesis did not compute on the stand-in data, even after a "
@@ -72,26 +42,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "primary and the lock question says so.",
         risk="A hypothesis you wanted to test is not in the plan. Reply no and type what to "
         "change if you would rather change its program or the question.",
-    ),
-    "experiment_design.set_decision_rule": Checkpoint(
-        idea=(
-            "A study can ask whether an effect is large enough to matter, not only whether it "
-            "is not zero. A result that is too small to matter can be called equivalent to no "
-            "effect (Lakens, 2017)."
-        ),
-        decides="Set the rule that turns a result into a verdict for one hypothesis.",
-        why="The rule rests on the smallest effect that would matter. Fixing it now, before any "
-        "result, stops the verdict from being bent to fit the data.",
-        if_approved="The rule is saved. The verdict later comes from this rule alone.",
-        risk="A size that is too small calls trivial effects important, and one that is too "
-        "large calls real effects unimportant.",
-    ),
-    "experiment_design.set_robustness": Checkpoint(
-        decides="Choose how a result will be stress-tested.",
-        why="A result that holds only under one setting is fragile. Variants and a control "
-        "column show how far it holds.",
-        if_approved="The variants, the control and the missing-data note are saved with the plan.",
-        risk="A weak set of tests can make a fragile result look robust.",
     ),
     "experiment_design.set_external_validation": Checkpoint(
         decides="Pair the variables of a hypothesis with the columns of the validation source.",
@@ -159,14 +109,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code runs each analysis many times on the stand-in. It gives counts and "
         "problems, never an estimate of your question.",
         risk="A stand-in is only an approximation of your data.",
-    ),
-    "experiment_design.choose_model_form": Checkpoint(
-        decides="Choose the statistical method of one hypothesis from a short list of methods "
-        "that estimate the same effect.",
-        why="The method is chosen after the shuffled rehearsal, from methods that answer the same "
-        "question, so the choice does not depend on any real result.",
-        if_approved="The choice is saved. The program must use that method.",
-        risk="A method that fits the data worse than another one on the list can blur the result.",
     ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",

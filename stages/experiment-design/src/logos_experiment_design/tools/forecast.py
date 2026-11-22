@@ -13,11 +13,11 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from logos_engine.harness import HarnessTool, current_workspace
 from pydantic import BaseModel
 
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
-from logos_experiment_design.workspace import hypotheses_of, mapping, put
+from logos_experiment_design.workspace import mapping, put
 
 #: Recording a forecast changes no estimate, margin or verdict and asks the researcher nothing, so
 #: the action passes the pipeline at every level and shows no question.
@@ -64,12 +64,6 @@ def forecast_problems(hid: str, entry: dict[str, Any] | None) -> list[str]:
             f"{hid}: the forecast reason must be one line of at most {MAX_REASON_CHARS} characters"
         )
     return found
-
-
-def forecasts_problems(ws: Workspace) -> list[str]:
-    """Every forecast problem of the plan: one forecast per hypothesis the plan covers."""
-    stored = mapping(ws, "forecasts")
-    return [p for h in hypotheses_of(ws) for p in forecast_problems(h["id"], stored.get(h["id"]))]
 
 
 def _record(ctx: RunContext, args: ForecastArgs) -> dict[str, Any]:

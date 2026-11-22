@@ -154,6 +154,87 @@ def twin_card(answer: dict, dictionary: list[dict], min_cell: int) -> DataCard:
     )
 
 
+#: The quantile levels a release gives a numeric column, p1 to p99.
+_QUANTILE_LEVELS = [round(i / 100, 2) for i in range(1, 100)]
+
+
+def _range_of(name: str, checks: list[dict], row: dict) -> tuple[float, float] | None:
+    """The ``[low, high]`` the data checks state for ``name`` (a ``range`` check with both ends),
+    else the range of the coding of its ordered labels in the dictionary; None without one."""
+    for check in checks:
+        params = check.get("params") or {}
+        if check.get("kind") == "range" and list(check.get("columns") or []) == [name]:
+            low, high = params.get("min"), params.get("max")
+            if low is not None and high is not None and float(high) > float(low):
+                return float(low), float(high)
+    span = (row.get("order_coding") or {}).get("range") or {}
+    low, high = span.get("min"), span.get("max")
+    if low is not None and high is not None and float(high) > float(low):
+        return float(low), float(high)
+    return None
+
+
+def _labels_of(name: str, checks: list[dict], row: dict) -> list[str]:
+    """The labels the data checks allow for ``name`` (a ``levels`` check), else the coded labels of
+    the dictionary."""
+    for check in checks:
+        if check.get("kind") == "levels" and list(check.get("columns") or []) == [name]:
+            allowed = (check.get("params") or {}).get("allowed") or []
+            if allowed:
+                return [str(v) for v in allowed]
+    return [str(x["label"]) for x in (row.get("order_coding") or {}).get("labels") or []]
+
+
+def synthetic_column(name: str, checks: list[dict], row: dict, complete: int) -> dict:
+    """A released column for an outcome that no release may read before the lock, made from what
+    the data checks and the dictionary say of the column and from none of its values.
+
+    With a range ``[low, high]`` the column is normal, its mean the middle of the range and its sd
+    a sixth of the range, its quantiles clipped to the range (whole numbers when both ends are).
+    Without a range it is categorical over the allowed labels, each with the same count. A column
+    with neither cannot be drawn, and the error says so."""
+    if span := _range_of(name, checks, row):
+        low, high = span
+        mean, sd = (low + high) / 2, (high - low) / 6
+        points = np.clip(stats.norm.ppf(_QUANTILE_LEVELS, loc=mean, scale=sd), low, high)
+        return {
+            "kind": "numeric",
+            "quantiles": {"levels": list(_QUANTILE_LEVELS), "values": [float(v) for v in points]},
+            "mean": mean,
+            "sd": sd,
+            "integer": low.is_integer() and high.is_integer(),
+        }
+    labels = _labels_of(name, checks, row)
+    if len(labels) < 2:
+        raise ValueError(
+            f"column {name!r} has no range and fewer than two labels in the data checks or the "
+            "dictionary, so no synthetic outcome can be drawn"
+        )
+    count = max(1, complete // len(labels))
+    return {"kind": "categorical", "levels": [{"label": x, "count": count} for x in labels]}
+
+
+def synthetic_outcomes(
+    answer: Answer, outcomes: list[str], dictionary: list[dict], checks: list[dict]
+) -> Answer:
+    """``answer`` with each of ``outcomes`` that it does not release (absent, or numeric with its
+    quantiles withheld) replaced by ``synthetic_column``; the names replaced are listed under
+    ``synthetic``. The same inputs give the same answer, so a twin drawn from it with one seed is
+    the same twin."""
+    rows = {str(row["column"]): row for row in dictionary}
+    columns = dict(answer["columns"])
+    made = []
+    for name in outcomes:
+        found = columns.get(name)
+        if found is not None and not (found["kind"] == "numeric" and found["quantiles"] is None):
+            continue
+        columns[name] = synthetic_column(name, checks, rows.get(name, {}), int(answer["complete"]))
+        made.append(name)
+    if not made:
+        return answer
+    return {**answer, "columns": columns, "synthetic": [*answer.get("synthetic", []), *made]}
+
+
 # -- drawing ------------------------------------------------------------------------------------
 
 

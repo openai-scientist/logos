@@ -25,7 +25,6 @@ from logos_experiment_design.workspace import (
     variables_of,
 )
 
-NOT_WORKBENCH = "this run is not a workbench run"
 #: The form of set_comparison that reads an ordered exposure per step over every level.
 PER_STEP = "per_step"
 NO_DESIGN = "has no design to change"
@@ -52,19 +51,15 @@ class Call:
 
 
 def _known(call: Call) -> bool:
-    return state.on(call.ws) and hypothesis_of(call.ws, call.hypothesis_id) is not None
+    return hypothesis_of(call.ws, call.hypothesis_id) is not None
 
 
 def _designed(call: Call) -> bool:
     return _known(call) and call.hypothesis_id in mapping(call.ws, "programs")
 
 
-def _workbench(call: Call) -> str | None:
-    return None if state.on(call.ws) else NOT_WORKBENCH
-
-
 def _hypothesis(call: Call) -> str | None:
-    return unknown_hypothesis(call.ws, call.hypothesis_id) if state.on(call.ws) else None
+    return unknown_hypothesis(call.ws, call.hypothesis_id)
 
 
 def _design(call: Call) -> str | None:
@@ -244,10 +239,6 @@ def _control(call: Call) -> str | None:
     return found[0] if found else None
 
 
-def workbench_only(fix: str) -> ToolRule:
-    return ToolRule("The run is a workbench run.", _workbench, fix)
-
-
 KNOWN = ToolRule(
     "The hypothesis is one of the set, named by its id.",
     _hypothesis,
@@ -339,12 +330,10 @@ CONTROL = ToolRule(
     "choose another column, or send none with the reason no column can be one",
 )
 
-_REPAIR = "outside a workbench run the agent repairs the plan with set_program"
-FAMILY_RULES = (workbench_only(_REPAIR), KNOWN, ON_MENU)
-TRY_RULES = (workbench_only(_REPAIR), KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
+FAMILY_RULES = (KNOWN, ON_MENU)
+TRY_RULES = (KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
 ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED)
 COMPARISON_RULES = (
-    workbench_only(_REPAIR),
     KNOWN,
     DESIGNED,
     HAS_GROUPS,
@@ -353,7 +342,6 @@ COMPARISON_RULES = (
     DIFFER,
 )
 POPULATION_RULES = (
-    workbench_only(_REPAIR),
     KNOWN,
     DESIGNED,
     POPULATION_COLUMN,
@@ -361,23 +349,9 @@ POPULATION_RULES = (
     POPULATION_KIND,
     POPULATION_LEVELS,
 )
-CONTROL_RULES = (
-    workbench_only("outside a workbench run the agent sets it with set_robustness"),
-    KNOWN,
-    DESIGNED,
-    CONTROL,
-)
-FORK_RULES = (
-    workbench_only("outside a workbench run the agent sets it with set_robustness"),
-    KNOWN,
-    DESIGNED,
-)
-MARGIN_RULES = (
-    workbench_only("outside a workbench run the agent proposes a margin itself"),
-    KNOWN,
-    MARGIN_DESIGNED,
-)
-MEASURE_RULES = (workbench_only("outside a workbench run run_diagnosis measures the power"),)
+CONTROL_RULES = (KNOWN, DESIGNED, CONTROL)
+FORK_RULES = (KNOWN, DESIGNED)
+MARGIN_RULES = (KNOWN, MARGIN_DESIGNED)
 
 
 def call_of(ws: Workspace, args: Any) -> Call:

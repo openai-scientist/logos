@@ -82,6 +82,8 @@ AssessmentCode = Literal[
     "not_fresh",
     "rivals_open",
     "deviated",
+    "no_margin",
+    "no_diagram",
 ]
 
 
@@ -120,6 +122,7 @@ class ClaimAssessment(ContractModel):
         "assessment/4",
         "assessment/5",
         "assessment/6",
+        "assessment/7",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.

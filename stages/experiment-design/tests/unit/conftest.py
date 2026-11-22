@@ -18,6 +18,6 @@ def planned():
 @pytest.fixture(scope="module")
 def locked():
     ctx, ws = world.filled("lock")
-    result = world.call(ctx, ws, "lock_plan")
+    result = world.lock(ctx, ws)
     assert result.get("ok"), result
     return ctx, ws

@@ -391,9 +391,8 @@ def sync(ws: Workspace, hid: str) -> None:
     if program is None:
         return
     covariates = sorted(program.get("covariates") or [])
-    # a workbench run: code builds every part, its prelude included, and the agent changes parts
-    on = state.on(ws) or ws.get(state.MENU) is not None
-    chosen = (ws.get(state.ADJUSTMENT) or {}).get(hid) if on else None
+    # code builds every part, its prelude included, and the agent changes parts
+    chosen = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen is not None:
         left = sorted(set(chosen["covariates"]) - set(covariates))
         reason = _reason(chosen) + (
@@ -403,9 +402,6 @@ def sync(ws: Workspace, hid: str) -> None:
         )
         by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
         _part(ws, ADJUSTMENT_SET, hid, covariates, by, reason, refs)
-    elif not on and mapping(ws, "dags").get(hid) is not None:
-        why = "the adjustment set of the causal diagram the agent drew"
-        _part(ws, ADJUSTMENT_SET, hid, covariates, "agent", why)
     elif said := _placed_by_researcher(ws, covariates):
         # code's set is every column the researcher placed before the exposure: it rests on
         # their answers, which the record names, so it stands and credits them
@@ -421,19 +417,19 @@ def sync(ws: Workspace, hid: str) -> None:
         )
     else:
         _part(ws, ADJUSTMENT_SET, hid, covariates, "code", CODE_SET)
-    _exposure_form(ws, hid, program, on)
-    _rows(ws, hid, program, applied_population(ws, hid) if on else None)
-    _family(ws, hid, program, on)
+    _exposure_form(ws, hid, program)
+    _rows(ws, hid, program, applied_population(ws, hid))
+    _family(ws, hid, program)
     _margin(ws, hid)
 
 
-def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any], on: bool) -> None:
+def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
     from logos_experiment_design.tools.estimands import COMPARISON_KEY  # noqa: PLC0415
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     value, words = _form(program), _form_words(program)
     said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
-    chosen = (ws.get(state.COMPARISON) or {}).get(hid) if on else None
+    chosen = (ws.get(state.COMPARISON) or {}).get(hid)
     if said.get("contrast"):
         _part(ws, EXPOSURE_FORM, hid, value, "researcher", f"{words}, as the researcher answered")
     elif chosen is not None:
@@ -456,13 +452,13 @@ def _rows(ws: Workspace, hid: str, program: dict[str, Any], chosen: dict[str, An
     _part(ws, ROWS_KEPT, hid, value, "code", why)
 
 
-def _family(ws: Workspace, hid: str, program: dict[str, Any], on: bool) -> None:
+def _family(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     family = program["family"]
     held = ws.get(state.KEY) or {}
     picked = (held.get("families") or {}).get(hid)
-    if on and picked != family:
+    if picked != family:
         _part(ws, FAMILY, hid, family, "code", "code built the design with this family")
         return
     chosen = (held.get("chosen_by") or {}).get(hid) or {}

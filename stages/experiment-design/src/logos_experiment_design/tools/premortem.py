@@ -53,13 +53,6 @@ class PremortemArgs(BaseModel):
     pass
 
 
-def premortem_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet, or None once the question is settled."""
-    if ws.get(KEY) is not None:
-        return None
-    return "the question of the pre-mortem is not settled: call record_premortem, then lock_plan"
-
-
 def reasons_of(text: str) -> list[str]:
     """The reasons in a reply: one for each non-empty line, without its list marker."""
     lines = (_BULLET.sub("", line).strip() for line in text.splitlines())

@@ -9,7 +9,6 @@ VERDICTS = ("supported", "trivial", "contradicted", "equivalent", "inconclusive"
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _REF = re.compile(r"\{\{ref:[^}]*\}\}")
-_NEXT_STEPS = {step.value for step in NextStepKind}
 
 _NEXT_STEP = {
     "supported": NextStepKind.write_paper,
@@ -330,29 +329,3 @@ def interpretation(
         _not_computed(lead),
     ]
     return rows
-
-
-def interpretation_problems(rows: list[dict[str, Any]], hid: str) -> list[str]:
-    problems: list[str] = []
-    seen = [row.get("verdict") for row in rows]
-    for verdict in VERDICTS:
-        count = seen.count(verdict)
-        if count != 1:
-            problems.append(f"{hid}: verdict {verdict} appears {count} times, it must appear once")
-    for row in rows:
-        verdict = row.get("verdict")
-        if verdict not in VERDICTS:
-            problems.append(f"{hid}: unknown verdict {verdict}")
-        statement = str(row.get("statement", ""))
-        if not statement.strip():
-            problems.append(f"{hid}: the statement of {verdict} is empty")
-        numbers = _NUMBER.findall(_REF.sub(" ", statement))
-        if numbers:
-            problems.append(
-                f"{hid}: the statement of {verdict} has number {numbers[0]} outside a placeholder"
-            )
-        if row.get("next_step") not in _NEXT_STEPS:
-            problems.append(f"{hid}: the next step of {verdict} is not a valid next step")
-        if not isinstance(row.get("condition"), dict) or not row.get("condition"):
-            problems.append(f"{hid}: the condition of {verdict} is missing")
-    return problems

@@ -1,7 +1,6 @@
-"""set_population, set_negative_control and set_fork: the narrow forms of the repair tools in a
-workbench run. The agent states one part of the design and its reason; code fills the rest,
-checks it as the repair mode does, keeps the choice and applies it again on every rebuild
-(``workbench.choices``). The lock question shows each choice with its reason."""
+"""set_population, set_negative_control and set_fork. The agent states one part of the design
+and its reason; code fills the rest, checks it, keeps the choice and applies it again on every
+rebuild (``workbench.choices``). The lock question shows each choice with its reason."""
 
 from __future__ import annotations
 
@@ -263,8 +262,7 @@ def design_choice_tools() -> list[HarnessTool]:
                     "exposure should not change. The execution stage runs the design of the plan "
                     "with it as the outcome, on the same rows; a relation there warns of bias. "
                     "Send no column, with the reason, when you judge none can be one. Code checks "
-                    "the column as the repair mode does and keeps the choice through every "
-                    "rebuild.",
+                    "the column and keeps the choice through every rebuild.",
                     CONTROL_RULES,
                 ),
                 ControlArgs,
@@ -281,8 +279,8 @@ def design_choice_tools() -> list[HarnessTool]:
                     "Add, change or remove, before the lock, a comparison design of your own for "
                     "one hypothesis: the design of the plan with another family, other "
                     "covariates or other rows. It runs beside the design of the plan and never "
-                    "changes its test. Code builds its program from the plan's, checks it as the "
-                    "repair mode checks a fork, and keeps it through every rebuild; a fork that "
+                    "changes its test. Code builds its program from the plan's, checks it, and "
+                    "keeps it through every rebuild; a fork that "
                     "no longer holds stays recorded and a gap says why.",
                     FORK_RULES,
                 ),

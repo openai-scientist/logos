@@ -71,7 +71,8 @@ EXPOSURE_FILTER_TEXT = (
     "filter applies to the stand-in rows"
 )
 HINT = (
-    "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
+    "Change the design (change_family, set_comparison, set_adjustment or set_population), then "
+    "run the diagnosis again. 'levels' means one of: "
     "the program has no reference_level (a categorical exposure) or no event_level (logistic "
     "regression, Fisher exact); a population filter drops the reference or event level; a "
     "transform renames it; a scale_mean transform scores a column whose labels are words."
@@ -275,7 +276,7 @@ def _diagnose_one(
 
     def twin_of(args: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, Any], int]:
         release = _release_for(ws, args)
-        answer = releases.answer_of(ws, release["id"])
+        answer = releases.twin_answer(ws, release["id"], list(program.outcome))
         card = twin.twin_card(answer, variables, limits.min_cell)
         return release, card, answer, twin_size(ws, int(answer["complete"]))
 
@@ -435,10 +436,18 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             return refuse(reason)
         if hid not in mapping(ws, "programs"):
             return refuse(f"{hid}: set the program first")
-        if hid not in mapping(ws, "decision_rules"):
-            return refuse(f"{hid}: set the decision rule first; the diagnosis needs the SESOI")
+        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is None:
+            return refuse(
+                f"{hid}: no smallest effect that matters is stated yet, and the diagnosis needs "
+                "it; ask_margin asks the researcher"
+            )
     done: dict[str, Any] = {}
-    stored = [hid for hid in ids if current_diagnosis(ws, hid) is not None]
+    # a light diagnosis (the twin and the golden output, no power) is diagnosed in full
+    stored = [
+        hid
+        for hid in ids
+        if (current_diagnosis(ws, hid) or {"light": True}).get("light") is not True
+    ]
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None

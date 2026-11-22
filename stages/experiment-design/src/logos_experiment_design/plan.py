@@ -249,11 +249,8 @@ def sensitivity_requests_for(ws: Workspace, program: dict[str, Any]) -> list[dic
 
 
 def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
-    """What a workbench run adds to a hypothesis: the first answer on the exploration rows, the
-    state of the second path of its family and a mark for the renders. Nothing for another run, so
-    its plan keeps its hash."""
-    if not workbench.on(ws):
-        return {}
+    """What the design built by code adds to a hypothesis: the first answer on the exploration
+    rows, the state of the second path of its family and a mark for the renders."""
     family = (mapping(ws, "programs").get(hid) or {}).get("family")
     menu = next(
         (o for o in (ws.get(workbench.MENU) or {}).get(hid, []) if o["family"] == family), None
@@ -384,10 +381,10 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             if r["column"] in h["outcome"]
         ],
         # a population the question names and the program does not filter: the result speaks for
-        # every row, and the plan says so (a workbench run may lock such a design)
+        # every row, and the plan says so (the plan may lock such a design)
         "population_limitations": [
             *(ws.get("population_limitations") or []),
-            *(not_filtered(ws, hid) if workbench.on(ws) else []),
+            *not_filtered(ws, hid),
         ],
         "prior_knowledge": prior_knowledge_of(ws),
         "estimand": _estimand(ws, hid, said),
@@ -401,7 +398,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "added_covariates": covariates.added_of(ws, hid),
         "covariate_notes": [
             # the adjustment the agent or the researcher set, from its record in force
-            *(adjustment_lines(ws, hid) if workbench.on(ws) else []),
+            *adjustment_lines(ws, hid),
             *covariates.limitation_texts(ws, hid),
             *unadjusted_notes(ws, hid),
             *adjustment.copy_check_notes(ws, hid),
@@ -503,7 +500,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         not_studied=list(ws.get("not_studied") or []),
         premortem=premortem_of(ws),
         if_then=if_then.build(limits_of(ws)),
-        open_gaps=workbench.gaps_of(ws) if workbench.on(ws) else [],
+        open_gaps=workbench.gaps_of(ws),
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
     )

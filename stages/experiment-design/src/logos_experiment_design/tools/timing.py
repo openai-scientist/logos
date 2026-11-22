@@ -134,16 +134,6 @@ class TimingArgs(BaseModel):
     pass
 
 
-def timing_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet, or None once the researcher's question is settled."""
-    if ws.get(KEY) is not None:
-        return None
-    return (
-        "the researcher has not said which columns the exposure could have changed: call "
-        "confirm_timing, then lock_plan"
-    )
-
-
 def _listed(names: list[str]) -> str:
     if not names:
         return "nothing"
@@ -892,24 +882,22 @@ def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) 
 
 
 def _rival_columns(ws: Workspace) -> dict[str, list[str]]:
-    """In a workbench run, the columns of the confounder rivals that only the order with the
-    exposure keeps out of the adjustment; nothing in any other run."""
+    """The columns of the confounder rivals that only the order with the exposure keeps out of
+    the adjustment."""
     from logos_experiment_design.workbench import build
-    from logos_experiment_design.workbench import state as workbench
 
-    return build.rival_columns_awaiting_timing(ws) if workbench.on(ws) else {}
+    return build.rival_columns_awaiting_timing(ws)
 
 
 def _rebuild_workbench(ctx: RunContext, ws: Workspace) -> None:
-    """In a workbench run code builds every design again once the timing is recorded, so the
-    program, its golden output and the first answer adjust for the columns the researcher placed
-    before the exposure."""
+    """Code builds every design again once the timing is recorded, so the program, its golden
+    output and the first answer adjust for the columns the researcher placed before the
+    exposure."""
     from logos_experiment_design.workbench import build
     from logos_experiment_design.workbench import state as workbench
 
-    if workbench.on(ws):
-        build.rebuild_after_timing(ctx, ws)
-        workbench.drop_gaps(ws, workbench.TIMING_NOT_ASKED)
+    build.rebuild_after_timing(ctx, ws)
+    workbench.drop_gaps(ws, workbench.TIMING_NOT_ASKED)
 
 
 def timing_tools() -> list[HarnessTool]:
@@ -920,7 +908,7 @@ def timing_tools() -> list[HarnessTool]:
                 "Ask the researcher, in one question over the columns, whether the exposure "
                 "could have changed each of the few columns whose timing matters, and record "
                 "the reply. You pass no text: your own reading is never the reply. Call it once, "
-                "after set_program for every hypothesis and before run_diagnosis and lock_plan. "
+                "before run_diagnosis and lock_plan. "
                 "On a snapshot with a timeline it is refused while a program's family does not "
                 "adjust and its exposure relates to a column the timeline does not place, unless "
                 "no family that adjusts fits. "

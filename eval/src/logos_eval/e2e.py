@@ -955,7 +955,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=[],
         metavar=("ENGINE", "JSON"),
         help="settings of one engine the Platform sends with each run, as a JSON object, for "
-        'example: experiment_design \'{"mode": "workbench"}\'; they stay set on the Platform',
+        'example: experiment_design \'{"power_reps": 100}\'; they stay set on the Platform',
     )
     parser.add_argument(
         "--last-stage",

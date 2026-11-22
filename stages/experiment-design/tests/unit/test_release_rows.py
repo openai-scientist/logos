@@ -19,6 +19,15 @@ def population(level, variable="Country"):
     return [{"variable": variable, "levels": [level], "min": None, "max": None}]
 
 
+def narrow(ctx, ws, rows):
+    """H3 read on the rows of the one filter ``rows``, as the agent sets its population."""
+    (row,) = rows
+    reason = "the question names only the developers of this group"
+    send = {"column": row["variable"], "levels": row["levels"], "reason": reason}
+    result = call(ctx, ws, "set_population", hypothesis_id="H3", **send)
+    assert "error" not in result, result
+
+
 def mean_of(ws, release):
     answer = ws.get("release_answers")[release["id"]]
     return answer["columns"]["JobSat"]["mean"]
@@ -37,8 +46,7 @@ def planted_frame():
 def revised(ctx, ws, level):
     """H3 with a population on a covariate, diagnosed; the release it logged."""
     assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
-    program = {**world.PROGRAMS[2], "population": population(level)}
-    assert "error" not in call(ctx, ws, "set_program", **program)
+    narrow(ctx, ws, population(level))
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     assert "error" not in result, result
     return next(
@@ -76,8 +84,7 @@ def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path)
     world.fill(ctx, ws, until="design_diagnosis")
     assert "error" not in call(ctx, ws, "show_levels", variables=["Country"])
     assert "error" not in call(ctx, ws, "run_diagnosis")
-    program = {**world.PROGRAMS[2], "population": population("US")}
-    assert "error" not in call(ctx, ws, "set_program", **program)
+    narrow(ctx, ws, population("US"))
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     logged = ws.get("releases")
     assert any("JobSat" in r["columns"] for r in logged)  # positive control
@@ -96,8 +103,7 @@ def test_a_filter_on_an_exposure_cuts_the_twin_and_is_never_sent(tmp_path, split
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     whole = ws.get("diagnosis")["H3"]["power"]["n"]
     filtered = population("Remote", "RemoteWork")
-    program = {**world.PROGRAMS[2], "population": filtered}
-    assert "error" not in call(ctx, ws, "set_program", **program)
+    narrow(ctx, ws, filtered)
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     assert "error" not in result, result
     entry = ws.get("diagnosis")["H3"]

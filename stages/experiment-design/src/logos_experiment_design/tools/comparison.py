@@ -11,11 +11,9 @@ approval text says so. The group of the estimand stays the agent's proposal and 
 shows it.
 
 Only the researcher's recorded reply counts. A reply of "I don't know" and an auto answer keep the
-agent's proposal. define_estimands applies a mapped reply to the estimand it is given; a reply that
-code cannot read, or that conflicts with the estimand, keeps the proposal and is listed as a
-finding. Nothing blocks: before the lock the question must be asked, and a reply of any kind
-settles it. A reply that comes after define_estimands is applied to the estimands already
-stored."""
+agent's proposal. Code applies a mapped reply to the estimand and rebuilds the design; a reply
+that code cannot read, or that conflicts with the estimand, keeps the proposal and is listed as a
+finding. Nothing blocks: a question not asked is a gap the plan states."""
 
 from __future__ import annotations
 
@@ -44,7 +42,6 @@ from logos_experiment_design.tools.estimands import COMPARISON_KEY as KEY
 from logos_experiment_design.tools.estimands import PER_UNIT, reapply_replies
 from logos_experiment_design.tools.workbench_rules import PER_STEP
 from logos_experiment_design.workbench import build
-from logos_experiment_design.workbench import state as workbench_state
 from logos_experiment_design.workspace import (
     hypotheses_of,
     put,
@@ -81,17 +78,6 @@ def asked_hypotheses(ws: Workspace) -> list[dict[str, Any]]:
         for h in hypotheses_of(ws)
         if not _is_scale(ws, _exposure_of(h)) and len(_levels(ws, _exposure_of(h))) >= 2
     ]
-
-
-def comparison_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet, or None once the researcher's question is put, or when no
-    hypothesis gets one."""
-    if ws.get(KEY) is not None or not asked_hypotheses(ws):
-        return None
-    return (
-        "the researcher has not said whom they want to compare with whom: call ask_comparison, "
-        "then lock_plan"
-    )
 
 
 def _exposure_of(hypothesis: dict[str, Any]) -> str:
@@ -239,11 +225,10 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         Actor.user if by_researcher else Actor.code,
     )
     reapply_replies(ws)
-    if workbench_state.on(ws):
-        # the workbench builds its designs from the reply: each one is built again
-        for h in hypotheses_of(ws):
-            if (entries.get(h["id"]) or {}).get("contrast"):
-                build.rebuild(ctx, ws, h)
+    # code builds the designs from the reply: each one is built again
+    for h in hypotheses_of(ws):
+        if (entries.get(h["id"]) or {}).get("contrast"):
+            build.rebuild(ctx, ws, h)
     return {"ok": True, "status": "researcher" if by_researcher else "not_confirmed"}
 
 
@@ -254,9 +239,9 @@ def comparison_tools() -> list[HarnessTool]:
                 "ask_comparison",
                 "Ask the researcher, for each hypothesis with a categorical exposure, whom they "
                 "want to compare with whom, and record their replies. You pass no text: your own "
-                "reading is never the reply. Call it once, after show_levels and before "
-                "define_estimands; code applies a reply it can read to the contrast of your "
-                "estimand, and a reply of I don't know keeps your proposal.",
+                "reading is never the reply. Call it once, after show_levels; code applies a reply "
+                "it can read to the contrast of your estimand and rebuilds the design, and a "
+                "reply of I don't know keeps your proposal.",
                 ComparisonArgs,
                 _record,
                 mutates=True,

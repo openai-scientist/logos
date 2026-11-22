@@ -219,9 +219,8 @@ Hooks and permissions hold these. The text says why they matter.
 ### Per component
 
 This is how each part keeps the boundaries. Experiment Design and Execution are being rebuilt
-under system design §A10; for them the lines below describe the target. The old Experiment Design
-stays behind a setting as a control until the new one locks on three of three live runs. Before you
-change a part, read its `engine.py` and its section of `docs/architecture.md`.
+under system design §A10; for them the lines below describe the target. Before you change a part,
+read its `engine.py` and its section of `docs/architecture.md`.
 
 Layout:
 - `packages/`: shared libraries;

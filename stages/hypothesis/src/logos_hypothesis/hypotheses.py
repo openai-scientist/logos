@@ -547,7 +547,13 @@ def handover_gaps(ws: Workspace) -> list[str]:
 
 
 def selection_gaps(ws: Workspace) -> list[str]:
-    return handover_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
+    return (
+        handover_gaps(ws)
+        + hypotheses_gaps(ws)
+        + outcome_gaps(ws)
+        + risk_gaps(ws)
+        + student_gaps(ws)
+    )
 
 
 def _after_outcome(
@@ -727,12 +733,18 @@ def unanswered_gaps(ws: Workspace) -> list[str]:
     return missing
 
 
-def check_hypotheses(ws: Workspace) -> CheckResult:
-    """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
-    distinct claims, and one on each chosen gap: a gap chosen and then left without a hypothesis
-    is a part of the question dropped in silence. How many distinct pairs they cover beyond the
-    chosen gaps is the agent's to propose and the researcher's to approve."""
-    found = _hypotheses(ws)
+def _own_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """What is wrong with one hypothesis on its own; none for one code wrote and keeps, whose
+    failed checks are known gaps."""
+    if h.get("origin") in _WRITTEN_BY_CODE:
+        return []
+    return [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
+
+
+def _shortfalls(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
+    """What the set lacks beyond one hypothesis that states the question: fewer hypotheses than
+    suggested, a chosen gap left without one, claims on the same columns, and the problems of
+    each hypothesis on its own."""
     problems: list[str] = []
     if missing := unanswered_gaps(ws):
         problems.append(
@@ -741,22 +753,42 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
             "when none can stand, call cannot_repair and say why, and the researcher sees it"
         )
     if len(found) < (least := _min_set(ws)):
-        return CheckResult(
-            False, "; ".join([f"{len(found)} hypotheses; propose at least {least}", *problems])
-        )
+        problems.append(f"{len(found)} hypotheses; propose at least {least}")
     keys = [_distinct_key(h) for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claims on the same columns are not distinct: {repeated}")
     for h in found:
-        problems += trace_problems(h, ws)
-        if h.get("origin") in _WRITTEN_BY_CODE:
-            continue  # code wrote it and keeps it; its failed checks are known gaps
-        problems += [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
-    if not problems:
+        problems += _own_problems(h, ws)
+    return problems
+
+
+def check_hypotheses(ws: Workspace) -> CheckResult:
+    """One hypothesis that states the question with no problem of its own, and no trace that
+    does not match the log it cites: a hypothesis from the scan must name the scan it came from.
+    Every other shortfall of the set (``_shortfalls``) is a limitation the hand-off states, and
+    the agent may still mend it."""
+    found = _hypotheses(ws)
+    traces = [p for h in found for p in trace_problems(h, ws)]
+    stating = [h for h in found if not trace_problems(h, ws) and not _own_problems(h, ws)]
+    if stating and not traces:
         return CheckResult(True)
+    problems = [*traces, *_shortfalls(ws, found)]
+    if not found:
+        problems.insert(0, "0 hypotheses; propose one that states the question")
+    elif not stating:
+        problems.insert(0, "no hypothesis states the question without a problem of its own")
     more = len(problems) - _SHOWN_PROBLEMS
     shown = "; ".join(problems[:_SHOWN_PROBLEMS]) + (f"; and {more} more" if more > 0 else "")
     return CheckResult(False, shown)
+
+
+def hypotheses_gaps(ws: Workspace) -> list[str]:
+    """The shortfalls of a set that holds a hypothesis stating the question, each a limitation of
+    the set handed over."""
+    found = _hypotheses(ws)
+    if not found or not check_hypotheses(ws).ok:
+        return []
+    return [f"limitation of the hypothesis set: {p}" for p in _shortfalls(ws, found)]
 
 
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in

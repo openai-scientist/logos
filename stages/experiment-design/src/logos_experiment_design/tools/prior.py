@@ -51,16 +51,6 @@ class PriorArgs(BaseModel):
     pass
 
 
-def prior_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet, or None once the researcher's question is settled."""
-    if ws.get(KEY) is not None:
-        return None
-    return (
-        "the researcher has not said what they have already seen of this data: call "
-        "record_prior_knowledge, then lock_plan"
-    )
-
-
 def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
     put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
     # a reply that says the researcher looked at the data can take the label of a diagnosed claim;

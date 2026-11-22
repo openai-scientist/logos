@@ -57,7 +57,8 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
     if len(status.get("failed_shas") or []) < FAILED_PROGRAMS:
         return (
             f"{hid}: only one program of it has failed ({status['main']}). Change the program "
-            "with set_program once and run run_diagnosis again; set the hypothesis aside only if "
+            "once (change_family, set_comparison, set_adjustment or set_population) and run "
+            "run_diagnosis again; set the hypothesis aside only if "
             "the repaired program still does not compute"
         )
     if len(hypotheses_of(ws)) < 2:

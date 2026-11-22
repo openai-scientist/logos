@@ -299,7 +299,32 @@ def claim_inputs(
         "main_covariates": sorted(_covariates(program)),
         "estimate": _result_estimate(results, experiment_id),
         "sesoi": _number(_dict(hypothesis.get("decision_rule")).get("sesoi")),
+        # a decision rule that states no smallest effect: the claim has no margin to clear
+        "margin": not (
+            "decision_rule" in hypothesis
+            and _number(_dict(hypothesis.get("decision_rule")).get("sesoi")) is None
+        ),
+        "diagram": diagram_holds(plan, hid),
     }
+
+
+#: The gaps of the plan that say a causal claim's diagram was not drawn or no longer holds.
+DIAGRAM_GAPS = ("diagram_not_built", "diagram_not_valid")
+
+
+def diagram_holds(plan: Mapping[str, Any], hid: str) -> bool:
+    """Whether the claim of ``hid`` may rest on its causal diagram: True for a claim that is not
+    causal; for a causal one, False when the plan holds no diagram for it or a gap of the plan
+    says its diagram was not drawn or does not hold."""
+    hypothesis = _hypothesis(plan, hid)
+    if hypothesis.get("claim_type") != "causal":
+        return True
+    if "dag" in hypothesis and hypothesis["dag"] is None:
+        return False
+    return not any(
+        _dict(g).get("kind") in DIAGRAM_GAPS and _dict(g).get("field") == hid
+        for g in _list(plan.get("open_gaps"))
+    )
 
 
 def _program(plan: Mapping[str, Any], hid: str, experiment_id: str | None) -> dict[str, Any]:
@@ -1274,6 +1299,11 @@ def claim_kind_of(
             "An effect would rest on an adjustment, and these rivals stay open: "
             + "; ".join(str(r.get("statement") or r.get("kind")) for r in rivals)
             + "."
+        )
+    if "no_diagram" in codes:
+        return "associates", read + (
+            "An effect would rest on an adjustment, and the causal diagram is missing or does not "
+            "hold, so the claim stays an association."
         )
     if "not_computed" in codes:
         return "associates", read + "The answer was not computed twice, so no effect is claimed."

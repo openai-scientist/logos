@@ -1,5 +1,5 @@
-"""lock_covariates, rehearse and choose_model_form: the two tiers of the lock and the rehearsal
-between them. The work is in ``tiered_lock.py``; these tools only call it and report what it
+"""lock_covariates and rehearse: the covariate tier of the lock and the rehearsal on a shuffled
+exposure. The work is in ``tiered_lock.py``; these tools only call it and report what it
 refused. None of them asks the researcher, so none needs an assumed answer."""
 
 from __future__ import annotations
@@ -20,9 +20,6 @@ LOCK_COVARIATES = ActionType(
     name="experiment_design.lock_covariates", group=ActionGroup.object_drafting
 )
 REHEARSE = ActionType(name="experiment_design.rehearse", group=ActionGroup.read_compute)
-CHOOSE_MODEL_FORM = ActionType(
-    name="experiment_design.choose_model_form", group=ActionGroup.content_judgment
-)
 
 
 class LockCovariatesArgs(BaseModel):
@@ -40,20 +37,14 @@ class RehearseArgs(BaseModel):
     )
 
 
-class ModelFormArgs(BaseModel):
-    hypothesis_id: str
-    family: str = Field(
-        description="A family from the menu that estimates the same effect measure as the program."
-    )
-
-
-def tiers_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet for want of a tier: the covariate set is not locked, or a
-    hypothesis has no rehearsal of its current program under the locked covariates."""
+def tiers_open(ws: Workspace) -> str | None:
+    """What the tiers of the lock still miss, as a gap of the plan and never a refusal: the
+    covariate set is not locked, or a hypothesis has no rehearsal of its current program under
+    the locked covariates. None when both tiers hold."""
     if not tiered_lock.tier_one_done(ws):
         return (
-            "the covariate set is not locked: call lock_covariates, then rehearse, then "
-            "lock_plan (choose_model_form is optional)"
+            "the covariate set is not locked: lock_covariates locks it, then rehearse runs each "
+            "program on a shuffled exposure"
         )
     sha = ws.get(tiered_lock.COVARIATE_LOCK)["sha256"]
     shown = mapping(ws, tiered_lock.REHEARSALS)
@@ -68,10 +59,7 @@ def tiers_pending(ws: Workspace) -> str | None:
         ):
             stale.append(h["id"])
     if stale:
-        return (
-            f"{', '.join(stale)}: no rehearsal of the current program: call rehearse, then "
-            "lock_plan"
-        )
+        return f"{', '.join(stale)}: no rehearsal of the current program (rehearse runs one)"
     return None
 
 
@@ -106,15 +94,6 @@ def _rehearse(ctx: RunContext, args: RehearseArgs) -> dict[str, Any]:
     return {"ok": not refused, "rehearsed": done, "refused": refused}
 
 
-def _choose(ctx: RunContext, args: ModelFormArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if reason := unknown_hypothesis(ws, args.hypothesis_id):
-        return refuse(reason)
-    if reason := tiered_lock.choose_model_form(ws, args.hypothesis_id, args.family):
-        return refuse(reason)
-    return {"ok": True, "hypothesis_id": args.hypothesis_id, "family": args.family}
-
-
 def tier_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -141,18 +120,5 @@ def tier_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             REHEARSE.name,
-        ),
-        HarnessTool(
-            Tool(
-                "choose_model_form",
-                "Tier 2 of the lock: pick the model family of one hypothesis from the menu of "
-                "families that estimate its effect measure. Refused before lock_covariates, before "
-                "a rehearsal of the current program, and for a family off the menu; the program "
-                "must then use the family (set_program, then rehearse again).",
-                ModelFormArgs,
-                _choose,
-                mutates=True,
-            ),
-            CHOOSE_MODEL_FORM.name,
         ),
     ]
