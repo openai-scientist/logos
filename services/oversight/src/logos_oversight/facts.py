@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_contract import ConsultationKind, ConsultationRequest
-from logos_contract.handoff import DatasetSnapshot, HypothesisSet, NextStepKind
+from logos_contract.handoff import (
+    AnalysisPlan,
+    DatasetSnapshot,
+    HypothesisSet,
+    LiteratureBase,
+    NextStepKind,
+)
 
 from logos_oversight.workspace import ArtifactError, Workspace
 
@@ -43,6 +49,33 @@ class PiFacts:
     #: At the close: the ids of the next research list code built, in code order. The PI ranks
     #: exactly these.
     next_research: tuple[str, ...] = ()
+    #: Papers the literature review included, from its flow; None when no review was handed off.
+    literature_included: int | None = None
+    #: The columns whose order with the exposure the plan leaves unconfirmed, sorted.
+    open_orders: tuple[str, ...] = ()
+    #: Every column name of the dataset dictionary and the plan, lower case.
+    columns: frozenset[str] = frozenset()
+
+
+def _included(literature: LiteratureBase | None) -> int | None:
+    value = (literature.prisma_flow if literature else {}).get("included")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _plan_orders(plan: AnalysisPlan | None) -> tuple[set[str], set[str]]:
+    """The columns the plan leaves unconfirmed, and every column the plan names."""
+    open_orders: set[str] = set()
+    named: set[str] = set()
+    if plan is None:
+        return open_orders, named
+    for entry in plan.robustness.values():
+        if isinstance(entry, dict) and isinstance(entry.get("timing_unconfirmed"), list):
+            open_orders |= {str(c) for c in entry["timing_unconfirmed"]}
+    for h in plan.hypotheses:
+        for key in ("exposure", "outcome", "covariates", "variables"):
+            if isinstance(h.get(key), list):
+                named |= {str(c) for c in h[key]}
+    return open_orders, named | open_orders
 
 
 def _independent(snapshot: DatasetSnapshot | None) -> bool:
@@ -91,7 +124,16 @@ async def load_facts(req: ConsultationRequest, ws: Workspace) -> PiFacts:
         dict.fromkeys(str(f["finding_id"]) for f in findings if f.get("severity") == "blocking")
     )
     computed_step = await ws.next_step()
+    literature = await ws.handoff(LiteratureBase)
+    open_orders, plan_columns = _plan_orders(await ws.handoff(AnalysisPlan))
+    dictionary = {
+        str(row.get("column") or row.get("name") or "")
+        for row in (snapshot.dictionary if snapshot else [])
+    }
     return PiFacts(
+        literature_included=_included(literature),
+        open_orders=tuple(sorted(open_orders)),
+        columns=frozenset(c.lower() for c in (dictionary | plan_columns) if c),
         question=req.case.problem.text if req.case.problem else "",
         claim_keys=frozenset(keys),
         supported=frozenset(supported),
@@ -137,6 +179,37 @@ def ranking_refusal(expected: Iterable[str], ranking: Any) -> str | None:
             return f"the reason of {pid} is over {MAX_RANK_REASON} characters; shorten it"
         if _DIGIT.search(reason):
             return f"the reason of {pid} holds a digit: numbers come from code, so say it in words"
+    return None
+
+
+_LITERATURE_CLAIM = re.compile(
+    r"literature[- ](?:informed|based)|supported by (?:the )?literature", re.IGNORECASE
+)
+_ORDER_SENTENCE = re.compile(r"\b(?:timing|order)\b", re.IGNORECASE)
+_UNCONFIRMED = re.compile(
+    r"unconfirmed|not (?:been )?confirmed|unverified|unsettled", re.IGNORECASE
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def close_source_refusal(note: str, facts: PiFacts) -> str | None:
+    """Why a sentence of the close note says what the records do not hold, as a message that
+    tells the agent what to change: a literature claim when no paper was included, and an
+    unconfirmed order or timing for a column the plan does not leave open."""
+    for sentence in _SENTENCE_END.split(note):
+        if facts.literature_included == 0 and _LITERATURE_CLAIM.search(sentence):
+            return (
+                "the sentence claims literature support, but the literature review included 0 "
+                f"papers: {sentence.strip()!r}. Say it without the literature"
+            )
+        if _ORDER_SENTENCE.search(sentence) and _UNCONFIRMED.search(sentence):
+            words = {w.lower() for w in re.findall(r"\w+", sentence)}
+            if wrong := sorted((words & facts.columns) - {c.lower() for c in facts.open_orders}):
+                return (
+                    f"the sentence calls the order of {wrong} unconfirmed, but the plan's open "
+                    f"orders are {list(facts.open_orders)}: {sentence.strip()!r}. Name only "
+                    "those columns"
+                )
     return None
 
 
