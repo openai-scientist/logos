@@ -154,7 +154,7 @@ def _sourced(ask: Ask) -> str | None:
     bare = [
         o.label
         for o in ask.options
-        if o.facts and not o.source_refs and not any(f.ref for f in o.facts)
+        if o.facts and not o.source_refs and not all(f.ref for f in o.facts)
     ]
     return f"these options give facts with no source: {', '.join(bare)}" if bare else None
 
@@ -181,7 +181,7 @@ FRAME: tuple[HarnessRule, ...] = (
         "The recommended option comes first.", _recommended_first, "Put the suggestion first."
     ),
     HarnessRule(
-        "An option that gives facts names at least one source of them.",
+        "An option that gives facts names its sources, or a source for every fact.",
         _sourced,
         "Give the card, column or record each option's facts come from.",
     ),

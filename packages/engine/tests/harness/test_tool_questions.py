@@ -66,6 +66,7 @@ async def test_a_sealed_question_keeps_its_suggestion_to_itself_and_needs_no_opt
 
 
 FACT = OptionFact(name="rows", value=346, unit="rows")
+SOURCED = FACT.model_copy(update={"ref": "c"})
 
 
 @pytest.mark.parametrize(
@@ -73,7 +74,9 @@ FACT = OptionFact(name="rows", value=346, unit="rows")
     [
         (OPTIONS[0].model_copy(update={"facts": [FACT]}), False),  # facts with no source
         (OPTIONS[0].model_copy(update={"facts": [FACT], "source_refs": ["column:hours"]}), True),
-        (OPTIONS[0].model_copy(update={"facts": [FACT.model_copy(update={"ref": "c"})]}), True),
+        (OPTIONS[0].model_copy(update={"facts": [SOURCED]}), True),
+        # one of two facts has no source, and the option names none
+        (OPTIONS[0].model_copy(update={"facts": [SOURCED, FACT]}), False),
     ],
 )
 async def test_an_option_with_facts_is_asked_only_with_a_source(hours, asked):
