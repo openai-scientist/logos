@@ -7,8 +7,11 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from logos_contract.handoff_decisions import EXPOSURE_FORM
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
 
+from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workbench import families, state
@@ -89,6 +92,15 @@ def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(t
     assert [f["levels"] for f in pair["population"] if f["variable"] == "JobSat"] == [["7", "8"]]
     two = ws.get(state.FIRST_ANSWERS)["H2"]
     assert trend["n_rows"] == two["n_rows"] and trend["n_used"] > two["n_used"]
+    # the question of whom to compare is asked for this exposure: its options pass the frame rules
+    shown = world.call(ctx, ws, "show_levels", variables=["JobSat"])
+    assert "error" not in shown
+    ctx.reply = ("researcher", "per_step", "")
+    answered = world.call(ctx, ws, "ask_comparison")
+    assert answered.get("status") == "researcher", answered
+    with bound_workspace(ws):
+        form = researcher_answer(ledger.records(ws), EXPOSURE_FORM, "H2")
+    assert form is not None and form.value["contrast"] == "per unit"
 
 
 def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):

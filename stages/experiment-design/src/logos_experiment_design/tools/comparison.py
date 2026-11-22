@@ -140,7 +140,9 @@ def comparison_options(ws: Workspace, variable: str) -> list[AskOption]:
                     f"with {variable} = {pair[0]}."
                 ),
             )
-            for i, pair in enumerate(_pairs(_levels(ws, variable)))
+            # the question holds at most three options: with the per-step reading, one pair stays
+            # and the other order is still named in the researcher's own words
+            for i, pair in enumerate(_pairs(_levels(ws, variable))[: 1 if steps else 2])
         ),
         _UNKNOWN_OPTION,
     ]

@@ -331,7 +331,7 @@ class ActionPipeline:
                     proposal=proposal,
                 )
             if answer is not None:  # answered later: not asked again
-                if answer.option_id != APPROVE:
+                if answer.option_id != APPROVE or answer.by != "researcher":
                     return self._not_approved(action, level, args, actor, proposal, answer)
                 return await self._run(
                     action, level, args, actor, run, blocks, text, proposal, note, answer
@@ -385,7 +385,7 @@ class ActionPipeline:
                 )
             finally:
                 _pipeline_asking.reset(asking)
-            if answer.option_id != APPROVE:
+            if answer.option_id != APPROVE or answer.by != "researcher":
                 if options and not answer.text.strip():
                     # a pick of the call's own options speaks in its label
                     label = next((o.label for o in shown if o.id == answer.option_id), "")

@@ -1,5 +1,7 @@
+import pytest
 from logos_contract.actions import CATALOGUE, ActionType
 
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, InboxKind, Outcome
 
 
@@ -40,6 +42,18 @@ async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.done
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.refused
     assert ran == [1] and len(ctx.asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("by", "outcome", "ran"),
+    [("agent", Outcome.refused, []), ("researcher", Outcome.done, [1])],
+)
+async def test_a_pinned_approval_runs_only_when_the_researcher_gave_it(pipeline, by, outcome, ran):
+    done: list = []
+    lock = CATALOGUE["experiment_design.lock_plan"]
+    answer = Answer(option_id="approve", label="Approve", text="", by=by)
+    out = await pipeline.submit(lock, {}, Actor.agent, _mark(done), answer=answer)
+    assert out is outcome and done == ran
 
 
 async def test_user_actor_still_meets_guards(pipeline):
