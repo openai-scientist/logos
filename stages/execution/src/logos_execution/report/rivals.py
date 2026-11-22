@@ -51,16 +51,6 @@ def evalue_words(evalue: Mapping[str, Any] | None) -> str | None:
     )
 
 
-def open_words(rival: Mapping[str, Any], evalue: Mapping[str, Any] | None) -> str:
-    """One open rival for the assessment of a claim: its name and, for a cause no column
-    measures, what the E-value says."""
-    found = name_of(rival)
-    unmeasured = rival.get("kind") == "confounder" and not rival.get("columns")
-    if unmeasured and (said := evalue_words(evalue)):
-        return f"{found}: {said}"
-    return found
-
-
 def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     parts = []
     if planned["value"] != 0:
@@ -98,7 +88,7 @@ def finding(entry: Mapping[str, Any]) -> str:
     if test == "gap":
         return f"not computed: {entry['reason']}."
     if test == "evalue":
-        return f"no column measures it; {evalue_words(entry['evalue'])}."
+        return "no column measures it; the E-value of the main result says how strong it would be."
     result = entry.get("result") or {}
     estimate, planned = result.get("estimate"), entry["planned"]
     if estimate is None:

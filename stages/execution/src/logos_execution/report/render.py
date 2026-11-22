@@ -232,17 +232,15 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
 
 
 def _unmeasured_benchmark_lines(found: dict[str, Any]) -> list[str]:
+    """The benchmark of the strongest measured covariate; nothing when none was computed, as the
+    robustness line above and the confounding E-value state their own gaps."""
     if found["status"] != "computed":
-        return [f"- Observed-covariate E-value: not computed ({fmt(found.get('reason'))})."]
+        return []
     largest = found["largest"]
-    each = ", ".join(
-        f"{v['covariate']} {fmt(v['evalue'])}" for v in found["by_covariate"] if "gap" not in v
-    )
     return [
-        f"- Observed-covariate E-value: an unmeasured confounder would need a risk ratio of "
+        f"- Strongest measured covariate: an unmeasured confounder would need a risk ratio of "
         f"{fmt(largest['evalue'])} with both the exposure and the outcome to move the estimate as "
-        f"far as leaving out the measured covariate {largest['covariate']} does (the largest "
-        f"such shift). By covariate: {each}.",
+        f"far as leaving out {largest['covariate']} does.",
     ]
 
 
