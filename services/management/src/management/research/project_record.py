@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from logos_contract import (
     EVIDENCE_RECORDS,
+    EXPERIMENT_DESIGN_DECISIONS,
     EXPERIMENT_DESIGN_EXP_PLAN,
     HYPOTHESIS_HYPOTHESES,
     EvidenceRecords,
@@ -691,10 +692,15 @@ def note_refusal(
     return contract_note_refusal(text, known_ids, known_claims)
 
 
-#: The hand-off objects whose decision records a premise is read from.
-_RECORD_SCHEMAS = tuple(
-    HANDOFF_SCHEMAS[model]
-    for model in (DatasetSnapshot, HypothesisSet, AnalysisPlan, EvidenceBundle)
+#: The objects whose decision records a premise is read from: the hand-off objects, and the
+#: records the design stage publishes as the researcher answers, so a stage run that stops before
+#: it ends keeps them. It comes last: a plan that was published says more of its orders.
+_RECORD_SCHEMAS = (
+    *(
+        HANDOFF_SCHEMAS[model]
+        for model in (DatasetSnapshot, HypothesisSet, AnalysisPlan, EvidenceBundle)
+    ),
+    EXPERIMENT_DESIGN_DECISIONS,
 )
 
 
@@ -742,7 +748,10 @@ async def record_premise(
     if file is None:
         return False
     on = "+".join(against)
-    key = f"premise:{run.id}:{decision.id}:{on}"[:200]
+    # the records of a stage run are numbered from one, so a stage run that starts again in the
+    # run names its own answer as an earlier one did: the content tells them apart
+    said = hashlib.sha256(decision.model_dump_json().encode()).hexdigest()[:12]
+    key = f"premise:{run.id}:{decision.id}:{said}:{on}"[:200]
     if await _exists(db, key):
         return False
     subject = f"{decision.kind}:{decision.subject}" + (f"|{on}" if on else "")
@@ -806,7 +815,9 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
     """The premises the researcher settled that the hand-off object a stage run published holds
     (``settles``): one project record each, for the later runs on the same file. Only the
     researcher's records are read; an agent's or code's never become one."""
-    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED"):
+    # a stage run that failed or was stopped published no plan, but what it published as the
+    # researcher answered still counts
+    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED", "FAILED", "STOPPED"):
         return
     for schema in _RECORD_SCHEMAS:
         try:
@@ -839,10 +850,15 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
 def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     """The exposures a researcher's order of a column in a published object was settled
     against: in a plan, the exposure of each hypothesis whose timing answers hold the column; in
-    a dataset snapshot, the exposure columns of its question map. Empty when the object does not
-    say, and then the order is not carried."""
+    a dataset snapshot, the exposure columns of its question map; in the records a design stage
+    published as it went, the exposures it read the order against (``orders``, by column). Empty
+    when the object does not say, and then the order is not carried."""
     column = decision.subject
     found: list[list[str]] = []
+    orders = raw.get("orders") if isinstance(raw.get("orders"), dict) else {}
+    for exposure in orders.get(column) or []:
+        if isinstance(exposure, list) and exposure and all(isinstance(e, str) for e in exposure):
+            found.append(exposure)
     robustness = raw.get("robustness") if isinstance(raw.get("robustness"), dict) else {}
     for hypothesis in raw.get("hypotheses") or []:
         if not isinstance(hypothesis, dict):

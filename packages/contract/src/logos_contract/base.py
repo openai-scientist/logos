@@ -84,6 +84,9 @@ REVISION_RESPONSE = "revision.response/v1"
 REVISION_DIFF = "revision.diff/v1"
 HYPOTHESIS_HYPOTHESES = "hypothesis.hypotheses/v2"
 EXPERIMENT_DESIGN_EXP_PLAN = "experiment_design.exp_plan/v1"
+# The researcher's records of the design stage, published as they are written so a stage run that
+# stops before it ends keeps them.
+EXPERIMENT_DESIGN_DECISIONS = "experiment_design.decisions/v1"
 EXECUTION_RESULTS = "execution.results/v1"
 EVIDENCE_RECORDS = "evidence.records/v1"
 # The story of a stage: its facts, decisions, limitations and figures, built by code.

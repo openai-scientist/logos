@@ -11,7 +11,7 @@ viewing run's, because a stage that read a result for rows a later run will test
 test them."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from logos_contract.artifacts import (
@@ -26,10 +26,15 @@ from logos_contract.artifacts import (
     carried_ref,
 )
 from logos_contract.handoff_decisions import (
+    ASSIGNMENT,
     COLUMN_MEANING,
     COLUMN_MEASURE,
     COLUMN_TIME,
     COLUMN_UNIT,
+    COVARIATE_ROLE,
+    EXPOSURE_FORM,
+    MARGIN,
+    UNMEASURED_CAUSE,
     Decision,
 )
 from pydantic import ValidationError
@@ -58,10 +63,22 @@ EXPOSURE_SCAN = "exposure_scan"
 EXPOSURE_SCREEN = "exposure_screen"
 #: The topic of the answers that say, column by column, what the exposure could have changed.
 TIMING = "timing"
-#: The kinds of a researcher's record that state a fact of the dataset file, true for every later
-#: run on it: when a column was recorded, what it means, its unit and its measure. The role of a
-#: column is not one: it belongs to the question of a run.
-SETTLED_KINDS = (COLUMN_TIME, COLUMN_MEANING, COLUMN_UNIT, COLUMN_MEASURE)
+#: The kinds of a researcher's record a later run on the same file takes as its own: the facts of
+#: the file (when a column was recorded, what it means, its unit and its measure) and the answers
+#: to the questions of a design (the margin, whom to compare, the role of a column, the way the
+#: exposure was assigned, a cause no column measures). A later run asks none of them again; the
+#: researcher can still change one.
+SETTLED_KINDS = (
+    COLUMN_TIME,
+    COLUMN_MEANING,
+    COLUMN_UNIT,
+    COLUMN_MEASURE,
+    MARGIN,
+    EXPOSURE_FORM,
+    COVARIATE_ROLE,
+    ASSIGNMENT,
+    UNMEASURED_CAUSE,
+)
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
 
@@ -357,13 +374,16 @@ def settled_premises(
     viewer_file: str | None,
     owner: str | None,
     other_than: str | None = None,
+    own_stage_runs: Collection[str] = (),
 ) -> list[SettledPremise]:
     """The newest premise per kind, subject and exposure that the researcher ``owner`` settled
-    on the dataset file ``viewer_file`` in the runs of the project (but the run ``other_than``),
-    each as the record a later run takes: confirmed, by the researcher, citing the run and the
-    project record it came from. An order keeps the exposure it was settled against; one with no
-    exposure is never here. A premise of another owner, of another file or of no known file is
-    never here, nor anything an agent or code wrote."""
+    on the dataset file ``viewer_file`` in the runs of the project (but the run ``other_than``,
+    except what its stage runs ``own_stage_runs`` settled: the earlier stage runs of the viewing
+    stage in that run, which ended without the viewing one), each as the record a later run
+    takes: confirmed, by the researcher, citing the run and the project record it came from. An
+    order keeps the exposure it was settled against; one with no exposure is never here. A
+    premise of another owner, of another file or of no known file is never here, nor anything an
+    agent or code wrote."""
     if viewer_file is None or owner is None:
         return []
     newest: dict[tuple[str, str, tuple[str, ...]], tuple[Any, Decision]] = {}
@@ -372,7 +392,7 @@ def settled_premises(
         exposure = tuple(exposure_of(r))
         if (
             decision is None
-            or str(r.run_id) == other_than
+            or (str(r.run_id) == other_than and str(r.stage_run_id) not in own_stage_runs)
             or r.snapshot_sha256 != viewer_file
             or (r.payload or {}).get("owner") != owner
             or (decision.kind == COLUMN_TIME) != bool(exposure)
@@ -555,10 +575,13 @@ def build_views(
     lesson_min_runs: int,
     run_files: Mapping[str, str] | None = None,
     owner: str | None = None,
+    own_stage_runs: Collection[str] = (),
 ) -> ProjectViews:
     """All the views of one project for one run, from its records. ``run_files`` names the
     dataset file each run of the project was started on (``earlier_answers``); ``owner`` is the
-    user who started the viewing run, whose settled premises it takes (``settled_premises``)."""
+    user who started the viewing run, whose settled premises it takes (``settled_premises``);
+    ``own_stage_runs`` are the earlier stage runs of the viewing stage in this run, whose
+    premises it takes as well."""
     every = ordered(records)
     # a premise reaches the run as a record it takes, never as a line of the records view
     rows = [r for r in every if r.kind != "premise"]
@@ -595,6 +618,10 @@ def build_views(
         earlier_answers=answers,
         rivals=rivals,
         premises=settled_premises(
-            every, viewer_snapshot or (run_files or {}).get(run_id), owner, other_than=run_id
+            every,
+            viewer_snapshot or (run_files or {}).get(run_id),
+            owner,
+            other_than=run_id,
+            own_stage_runs=own_stage_runs,
         ),
     )
