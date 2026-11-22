@@ -400,6 +400,8 @@ class _Builder:
                         for s in specs
                     ],
                 )
+            else:
+                r.add("p", "No specifications were published for this hypothesis.")
             if specs and any(s["metric"] != specs[0]["metric"] for s in specs):
                 r.add(
                     "p",
