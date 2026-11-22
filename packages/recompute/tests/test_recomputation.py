@@ -34,6 +34,57 @@ def test_the_package_imports_no_other_package_of_the_workspace():
         probe.unlink()
 
 
+def _unseen_level_case(covariate: str | None):
+    """An exploration part that never shows q = 0 (or the covariate level z), and a confirmation
+    part with one such row among 20 complete ones."""
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, EXPLORATION, Release
+
+    explore = pd.DataFrame(
+        {
+            "q": [1, 2, 3, 4, 5] * 12,
+            "x": ["a", "b"] * 30,
+            "c": ["u", "v", "w"] * 20,
+        }
+    )
+    confirm = pd.DataFrame(
+        {"q": [1, 2, 3, 4] * 5 + [0], "x": ["a", "b"] * 10 + ["a"], "c": ["u", "v", "w"] * 7}
+    )
+    if covariate:
+        confirm.loc[20, "c"] = "z"
+    table = pd.concat([explore, confirm], ignore_index=True)
+    labels = np.array([EXPLORATION] * len(explore) + [CONFIRMATION] * len(confirm))
+    columns = [{"name": n, "kind": k} for n, k in (("q", "numeric"), ("x", "categorical"))]
+    columns.append({"name": "c", "kind": "categorical"})
+    args = {"columns": columns, "min_cell": 5, "max_levels": 10}
+    release = Release(explore, args, {"q": "ordinal"})
+    return table, labels, release
+
+
+def test_a_score_or_level_the_exploration_release_never_showed_is_kept_or_counted():
+    from logos_recompute.core import analysed_frame
+
+    base = {"exposure": ["x"], "covariates": []}
+    # an ordinal outcome read through a one-column scale_mean keeps a score only confirmation holds
+    scale = {"kind": "scale_mean", "variables": ["q"], "into": "q_score"}
+    table, labels, release = _unseen_level_case(None)
+    frame, _, dropped = analysed_frame(
+        {**base, "outcome": ["q_score"], "transforms": [scale]}, table, labels, release
+    )
+    assert (len(frame), dropped) == (21, 0)
+    # a categorical covariate level the release never showed is dropped, and counted
+    table, labels, release = _unseen_level_case("z")
+    frame, _, dropped = analysed_frame(
+        {**base, "outcome": ["q_score"], "covariates": ["c"], "transforms": [scale]},
+        table,
+        labels,
+        release,
+    )
+    assert (len(frame), dropped) == (20, 1)
+
+
 def recompute(tmp_path, sha=None, rows=None):
     path = tmp_path / "t.csv"
     path.write_bytes(CSV)

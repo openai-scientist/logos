@@ -476,14 +476,27 @@ class Release:
         level the release hides is the merged group."""
         if name not in self.kind:
             raise Unproven(f"the release does not describe the column {name}")
-        if self.kind[name] == "numeric" or (covariate and name in self.ordinal):
+        if self._as_number(name, covariate):
             numbers = pd.to_numeric(_cells(frame[name]), errors="coerce").astype(float)
             return numbers.mask(~np.isfinite(numbers))
-        text = _cells(frame[name])
-        text = text.map(lambda t: t if pd.isna(t) else _alias(t))
-        listed = set(self.shown[name])
-        hidden = text.notna() & ~text.isin(listed)
+        text = self._text(frame, name)
+        hidden = text.notna() & ~text.isin(set(self.shown[name]))
         return text.mask(hidden, _MERGED if self.merged[name] else np.nan)
+
+    def _as_number(self, name: str, covariate: bool) -> bool:
+        return self.kind[name] == "numeric" or (covariate and name in self.ordinal)
+
+    def _text(self, frame: pd.DataFrame, name: str) -> pd.Series:
+        text = _cells(frame[name])
+        return text.map(lambda t: t if pd.isna(t) else _alias(t))
+
+    def unseen(self, frame: pd.DataFrame, name: str, *, covariate: bool = False) -> pd.Series:
+        """The rows holding a level of a categorical column that the release never showed while
+        it hid nothing, so the analysis has no group to place them in and drops them."""
+        if self._as_number(name, covariate) or self.merged[name]:
+            return pd.Series(False, index=frame.index)
+        text = self._text(frame, name)
+        return text.notna() & ~text.isin(set(self.shown[name]))
 
 
 # -- one program -------------------------------------------------------------------------------
@@ -535,10 +548,11 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
 
 def analysed_frame(
     program: dict[str, Any], table: pd.DataFrame, labels: np.ndarray, release: Release
-) -> tuple[pd.DataFrame, dict[str, Any]]:
+) -> tuple[pd.DataFrame, dict[str, Any], int]:
     """The complete-case frame of a program: its part, its population, its transforms, then the
     rows with a value in every variable the program names. The program comes back with the
-    reference and event levels a binarized variable defaults to."""
+    reference and event levels a binarized variable defaults to, and the count of rows left out
+    only because a categorical column held a level the release never showed."""
     part = program.get("rows") or "confirmation"
     keep = {
         "confirmation": labels == CONFIRMATION,
@@ -564,7 +578,13 @@ def analysed_frame(
         *(n for t in transforms for n in t["variables"]),
     }
     adjusting = set(program["covariates"]) - roles
-    cols = {n: release.column(kept, n, covariate=n in adjusting) for n in sorted(needed)}
+    # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
+    # release never showed is still a score
+    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean")]
+    summed = {n for t in scales for n in t["variables"]}
+    as_number = adjusting | summed
+    cols = {n: release.column(kept, n, covariate=n in as_number) for n in sorted(needed)}
+    unseen = {n: release.unseen(kept, n, covariate=n in as_number) for n in needed}
     binarized: set[str] = set()
     for t in transforms:
         if any(n not in cols for n in t["variables"]):
@@ -580,7 +600,12 @@ def analysed_frame(
         program = {**program, "reference_level": _alias(str(program["reference_level"]))}
     if program.get("event_level") is None and program["outcome"][0] in binarized:
         program = {**program, "event_level": "1"}
-    return pd.DataFrame({n: cols[n] for n in names}).dropna(how="any"), program
+    frame = pd.DataFrame({n: cols[n] for n in names})
+    # the rows that would be complete but for an unseen level
+    none = pd.Series(False, index=kept.index)
+    missing = pd.DataFrame({n: cols[n].isna() & ~unseen.get(n, none) for n in names}).any(axis=1)
+    held = pd.DataFrame({n: unseen.get(n, none) for n in names}).any(axis=1)
+    return frame.dropna(how="any"), program, int((held & ~missing).sum())
 
 
 # -- estimators --------------------------------------------------------------------------------
@@ -1243,7 +1268,8 @@ def recompute_program(
         release = releases[hid]
         if isinstance(release, Unproven):
             raise release
-        frame, program = analysed_frame(program, table, labels, release)
+        frame, program, unseen = analysed_frame(program, table, labels, release)
+        entry["dropped_unseen_level"] = unseen
         units = _units(record, family, frame, table)
         found = (
             FAMILIES[family](frame, program)
