@@ -11,6 +11,7 @@
     "note": null,
     "option_id": null,
     "params": {},
+    "question": null,
     "selection": {
       "hypothesis_ids": [
         "H1"

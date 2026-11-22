@@ -1,19 +1,25 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
 import json
+from uuid import UUID
 
 import pytest
 from logos_contract import TokenUsage
 from sqlalchemy import select
 
+from management.research import explorations, orchestrator
+from management.research.jobs.models import ResearchSeal
 from management.research.models import (
+    ExplorationNote,
     PiConsultation,
     PiNote,
     ResearchRun,
     StageDecision,
     StageRun,
 )
+from management.research.pi import apply
 from management.research.pi.service import flush_consultations, request_consultation
+from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
     CHARTER,
@@ -380,3 +386,127 @@ async def test_directive_in_next_request(tmp_path):
             "Directive: Prefer small models"
             in env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         )
+
+
+async def _design_outcome(env):
+    """The PI accepts the hypotheses; the outcome of the experiment design stage is returned."""
+    await env.settle_charter()
+    first = next_outcome(env)
+    await env.pi.respond(
+        first, decided(first, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
+    )
+    outcome = next_outcome(env)
+    assert outcome.situation.stage_key == "experiment_design"
+    return outcome
+
+
+async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        assert {a.action: a.targets for a in outcome.allowed} == {
+            "accept": [],
+            "send_back": ["hypothesis"],
+        }
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {"action": "send_back", "target_stage_key": "hypothesis", "note": "Odd plan"},
+            ),
+        )
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "send_back")
+        assert decision.actor == "pi" and decision.payload["target_stage_key"] == "hypothesis"
+        (design,) = await env.rows(StageRun, StageRun.stage_key == "experiment_design")
+        published = design.config_snapshot["published_artifact_id"]
+        assert decision.payload["artifact_ids"] == [published]
+        feedback = env.fakes["hypothesis"].requests[-1].inputs.feedback
+        assert [(f.source_stage_key, f.artifact_ids) for f in feedback] == [
+            ("experiment_design", [published])
+        ]
+        assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 2
+
+
+async def test_auto_pi_send_back_to_an_undeclared_stage_is_refused(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {"action": "send_back", "target_stage_key": "dataset", "note": "Start over"},
+            ),
+        )
+        row = await env.consultation(outcome)
+        assert row.result["escalate"]["reason_code"] == "cannot_decide"
+        assert await env.rows(StageDecision, StageDecision.action == "send_back") == []
+        assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 1
+
+
+async def test_auto_pi_explore_stores_a_note_and_asks_again(tmp_path, monkeypatch):
+    async def explorer(db, app_state, run, user_id, question):
+        note = ExplorationNote(
+            research_run_id=run.id,
+            question=question,
+            split_digest="d" * 64,
+            status="ok",
+            rows=[{"group": "A", "mean": 1.5}],
+            row_count=1,
+            columns=["group", "mean"],
+            created_by=user_id,
+        )
+        db.add(note)
+        await db.flush()
+        return note
+
+    monkeypatch.setattr(explorations, "ask", explorer)
+    async with pi_env(tmp_path, "auto", explorer_url="http://explorer.test") as env:
+        version = (await upload_dataset(env.client, env.session, env.project["id"])).json()["data"][
+            "latest_version"
+        ]
+        await env.settle_charter()
+        async with env.harness.factory() as db:
+            (await db.get(ResearchRun, env.run_id)).dataset_version_id = UUID(version["id"])
+            await db.commit()
+        first = next_outcome(env)
+        await env.pi.respond(
+            first, decided(first, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
+        )
+        outcome = next_outcome(env)
+        assert "explore" in {a.action for a in outcome.allowed}
+        await env.pi.respond(
+            outcome, decided(outcome, {"action": "explore", "question": "Mean by group?"})
+        )
+        (note,) = await env.rows(ExplorationNote)
+        assert (note.question, note.status) == ("Mean by group?", "ok")
+        assert (await env.consultation(outcome)).status == "applied"
+        again = next_outcome(env)
+        assert again.consultation_id != outcome.consultation_id
+        assert again.situation.stage_run_id == outcome.situation.stage_run_id
+        assert [(e.question, e.rows) for e in again.explorations] == [
+            ("Mean by group?", [{"group": "A", "mean": 1.5}])
+        ]
+        assert len(await env.events("pi.explored")) == 1
+
+
+async def test_a_pi_accept_that_locks_the_plan_is_still_the_researchers(tmp_path, monkeypatch):
+    async def locks(db, run, stage_run):
+        return True
+
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        monkeypatch.setattr(apply, "seals_on_accept", locks)
+        monkeypatch.setattr(orchestrator, "seals_on_accept", locks)
+        await env.pi.respond(outcome, decided(outcome, {"action": "accept"}))
+        row = await env.consultation(outcome)
+        # The PI and then the auto fallback are refused; the researcher is left to lock.
+        assert row.result["escalate"]["reason_code"] == "cannot_decide"
+        assert row.status == "awaiting_researcher"
+        assert (
+            await env.rows(
+                StageDecision,
+                StageDecision.action == "accept",
+                StageDecision.stage_run_id == UUID(outcome.situation.stage_run_id),
+            )
+            == []
+        )
+        assert await env.rows(ResearchSeal) == []

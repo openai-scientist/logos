@@ -171,6 +171,11 @@ async def check(
         data["target_stage_key"] = target
         if not (data["note"] or "").strip():
             raise GuardError("send_back needs a note that says what must change")
+    elif action == "explore":
+        question = str(decision_raw.get("question") or "").strip()
+        if not question:
+            raise GuardError("explore needs `question`: what to ask of the exploration rows")
+        data["question"] = question
     elif action == "charter":
         charter_raw = decision_raw.get("charter")
         if isinstance(charter_raw, str):  # models sometimes pass the nested object as JSON text

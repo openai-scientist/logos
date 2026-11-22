@@ -268,6 +268,15 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             }
         ],
         "obligations": [obligation],
+        "explorations": [
+            {
+                "question": "Which group has the higher mean score?",
+                "status": "ok",
+                "columns": ["group", "mean_score"],
+                "row_count": 2,
+                "rows": [{"group": "A", "mean_score": 71.2}, {"group": "B", "mean_score": 64.8}],
+            }
+        ],
         "models": {"lead": model},
         "settings": {"llm_timeout_seconds": 180, "contact_email": "lab@example.org"},
         "token_budget": 600000,
@@ -415,6 +424,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "ConsultArtifact": consult_ref,
         "NotebookEntry": consult_request["notebook"][0],
         "Obligation": obligation,
+        "ExplorationDigest": consult_request["explorations"][0],
         "DirectiveApplied": pi_result["directives_applied"][0],
         "PIModels": consult_request["models"],
         "OversightSettings": consult_request["settings"],

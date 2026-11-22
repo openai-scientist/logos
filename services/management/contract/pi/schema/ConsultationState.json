@@ -774,7 +774,8 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"
@@ -835,6 +836,18 @@
           },
           "title": "Params",
           "type": "object"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
         },
         "selection": {
           "additionalProperties": {
