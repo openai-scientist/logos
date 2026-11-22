@@ -6142,6 +6142,17 @@
             ],
             "title": "Phase"
           },
+          "pi_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiAdvice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PI's advice on a completed stage, when the run has a PI. The researcher's accept is the only accept."
+          },
           "stage_key": {
             "title": "Stage Key",
             "type": "string"
@@ -11999,6 +12010,65 @@
         "title": "Phase",
         "type": "string"
       },
+      "PiAdvice": {
+        "description": "What the PI advises about a completed stage. It informs the researcher's accept; nothing\nwaits for it and it selects nothing.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "send_back",
+                  "explore"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the PI would do. The researcher decides.",
+            "title": "Action"
+          },
+          "consultation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consultation Id"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready",
+              "degraded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`Advice from the PI: ...` when ready; `PI advice not available (degraded)` when the PI failed or did not answer in time; null while pending.",
+            "title": "Text"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "PiAdvice",
+        "type": "object"
+      },
       "PiOverview": {
         "properties": {
           "authority": {
@@ -14426,6 +14496,13 @@
               }
             ]
           },
+          "decided_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Decided By",
+            "type": "array"
+          },
           "decisive": {
             "anyOf": [
               {
@@ -16727,6 +16804,17 @@
               }
             ],
             "title": "Phase"
+          },
+          "pi_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiAdvice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PI's advice on a completed stage, when the run has a PI. The researcher's accept is the only accept."
           },
           "previous_artifact_id": {
             "anyOf": [
