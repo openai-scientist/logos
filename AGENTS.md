@@ -385,7 +385,6 @@ projects are:
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
 | `task bench:recovery` | after a registry or judge change (about 10 minutes) |
-| `task bench:dataset` | after a change of the dataset stage's checks (about 50 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 The benches in `eval/` call real models and spend quota. Run one only when asked, and never while
