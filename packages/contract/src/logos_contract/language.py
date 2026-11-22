@@ -29,17 +29,23 @@ _VI_ONLY = frozenset("ăâđêôơư")
 _TONES = frozenset("̣̀̉̃́")
 _MIN_LETTERS = 12
 _MIN_VI_LETTERS = 2
+#: Marks no other language written in Latin letters here uses (breve, horn, hook above, dot
+#: below): French or Spanish accents alone never make a text Vietnamese.
+_VI_ONLY_MARKS = frozenset("̛̣̆̉")
 
 
 def detect_language(text: str) -> Language | None:
     """The language ``text`` is written in: ``vi`` when it carries at least two Vietnamese
-    letters (one only Vietnamese has, or a vowel with a tone mark), ``en`` for plain ASCII with
-    enough letters to tell, and None when the text is empty, too short or in neither."""
+    letters (one only Vietnamese has, or a vowel with a tone mark), at least one of them a mark or
+    letter no other language here uses; ``en`` for plain ASCII with enough letters to tell; None
+    when the text is empty, too short or in neither."""
     text = unicodedata.normalize("NFC", text.lower())
-    vi = sum(
-        c in _VI_ONLY or any(m in _TONES for m in unicodedata.normalize("NFD", c)[1:]) for c in text
-    )
-    if vi >= _MIN_VI_LETTERS:
+    vi = only = 0
+    for c in text:
+        marks = set(unicodedata.normalize("NFD", c)[1:])
+        vi += c in _VI_ONLY or bool(marks & _TONES)
+        only += c == "đ" or bool(marks & _VI_ONLY_MARKS)
+    if vi >= _MIN_VI_LETTERS and only:
         return "vi"
     letters = [c for c in text if c.isalpha()]
     if len(letters) >= _MIN_LETTERS and all(c.isascii() for c in letters):
