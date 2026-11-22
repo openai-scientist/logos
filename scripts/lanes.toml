@@ -34,6 +34,7 @@ ignore = [
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "eval/freeze/**",      # the hash record of a bench's input tables; no test reads it
     "services/runner/sandbox/**",  # the sandbox image; the images job builds it
+    "services/explorer/**",  # outside the uv workspace; its smoke script is its check
     "plans/**",            # local, gitignored working notes
     "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]
