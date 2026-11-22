@@ -54,6 +54,8 @@ services:
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+      # Set to http://mlflow:5000 to copy each run into the mlflow service below. Empty: off.
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},
@@ -220,7 +222,58 @@ services:
       timeout: 3s
       retries: 20
 
+  # MLflow keeps its own database on the same Postgres: its alembic_version table would collide
+  # with the Platform's in a shared database. This one-shot service creates the role and the
+  # database when they are missing, so it also works on a volume that already holds data.
+  mlflow-db-init:
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    restart: "no"
+    environment:
+      PGHOST: db
+      PGUSER: platform
+      PGPASSWORD: platform-local-only
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:-mlflow-local-only}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        psql -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='mlflow'" | grep -q 1 \
+          || psql -d postgres -v pw="$$MLFLOW_DB_PASSWORD" -c "CREATE ROLE mlflow LOGIN PASSWORD :'pw'"
+        psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='mlflow'" | grep -q 1 \
+          || psql -d postgres -c "CREATE DATABASE mlflow OWNER mlflow"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # The lab notebook: one experiment per project. Reached by the API as http://mlflow:5000 and
+  # published on no host port.
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.0-full
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - postgresql://mlflow:${MLFLOW_DB_PASSWORD:-mlflow-local-only}@db:5432/mlflow
+      - --serve-artifacts
+      - --artifacts-destination
+      - file:///mlartifacts
+      - --allowed-hosts
+      - mlflow,localhost
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    expose:
+      - "5000"
+    volumes:
+      - mlflow_artifacts:/mlartifacts
+    depends_on:
+      mlflow-db-init:
+        condition: service_completed_successfully
+
 volumes:
+  mlflow_artifacts:
   logos_db_data:
   logos_storage:
   logos_hypothesis_runs:
