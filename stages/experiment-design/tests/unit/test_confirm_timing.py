@@ -386,3 +386,72 @@ def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_expo
         ledger.imply_orders(ws)
         assert in_force(ledger.records(ws), COLUMN_TIME, "Country").value == "after"
         assert "Country" in ledger.order_conflicts(ws)
+
+
+@pytest.mark.parametrize(
+    ("said", "stage", "in_force_by", "asked_again"),
+    [
+        # the tier the researcher confirmed is not asked again
+        ("before", "dataset", "researcher", False),
+        # the same for a tier the researcher stated in their own words in the hypothesis stage
+        ("before", "hypothesis", "researcher", False),
+        # "cannot tell" places nothing: the agent's argued order stays in force, the answer is
+        # theirs, it is not asked again, and the plan states it as a limit
+        ("unknown", "dataset", "agent", False),
+        # the same answer given to this stage's own question holds after a redo
+        ("unknown", "experiment_design", "agent", False),
+        (None, None, "agent", True),  # the control: nothing said, it is asked
+    ],
+)
+def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
+    at_timing, said, stage, in_force_by, asked_again
+):
+    from logos_engine.decisions import note, researcher_answer
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import KEY, ranked_columns
+
+    ctx, ws = at_timing
+    ledger.agent_order(ws, "Country", "Country is fixed at birth, before the work setting.")
+    if stage == "experiment_design":
+        reply = world.timing_reply(ws)
+        reply[3]["Country"] = said
+        asked(ctx, ws, reply)
+        ws.put(KEY, None, Actor.code)  # a redo of the stage: the records stay, the question not
+    elif said:
+        note(
+            ws,
+            kind=COLUMN_TIME,
+            subject="Country",
+            value=said,
+            by="researcher",
+            reason=f"what the researcher said in the {stage} stage",
+            stage=stage,
+            evidence_refs=["said:said:8806eccac99c"],  # the shape stored in run2a
+        )
+    held = ledger.records(ws)
+    assert in_force(held, COLUMN_TIME, "Country").by == in_force_by
+    answer = researcher_answer(held, COLUMN_TIME, "Country")
+    assert (answer.value if answer else None) == said
+    with bound_workspace(ws):
+        ranked = {item.column for item in ranked_columns(ws)}
+    assert ("Country" in ranked) is asked_again
+    assert "WorkExp" in ranked
+
+    asked(ctx, ws)
+
+    assert ("Country" in ws.get(KEY)["asked"]) is asked_again
+    assert "WorkExp" in ws.get(KEY)["asked"]
+    limits = entry_of(ws).get("timing_cannot_tell") or []
+    assert ("Country" in limits) is (said == "unknown")
+
+
+def test_a_column_placed_before_that_the_set_leaves_out_is_reported(at_timing):
+    from logos_experiment_design.tools.family import placed_before_left_out
+
+    ctx, ws = at_timing
+    asked(ctx, ws, world.timing_reply(ws))  # Country is in the planned set: its word is before
+    assert ledger.researcher_tier(ws, "Country") == "before"
+
+    assert "Country" in placed_before_left_out(ws, "H1", ["WorkExp"])
+    assert "Country" not in placed_before_left_out(ws, "H1", ["Country", "WorkExp"])

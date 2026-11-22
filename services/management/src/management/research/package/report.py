@@ -326,6 +326,18 @@ class _Builder:
             if value in _WHEN_WORDS and column not in own
         ]
 
+    def _cannot_tell(self) -> list[str]:
+        """The columns whose order the researcher said they cannot tell, as the plan states them
+        (``timing_cannot_tell`` of each robustness entry). Such an answer places nothing, so the
+        record in force of the order never shows it; it is a limit the reader needs."""
+        robustness = as_dict(get(self.objects, PLAN).get("robustness"))
+        found = (
+            str(c)
+            for entry in robustness.values()
+            for c in as_list(as_dict(entry).get("timing_cannot_tell"))
+        )
+        return sorted(set(found))
+
     def _assumptions(self) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = self._order_assumptions()
         for d in self.pkg.get("decisions") or []:
@@ -556,6 +568,9 @@ class _Builder:
                 "ul",
                 [f"{plain(x.get('stage'))}: {x.get('label')}. {x.get('reason')}" for x in limits],
             )
+        if unsure := self._cannot_tell():
+            r.add("p", "The order of these columns stays unconfirmed, a limit of the claim:")
+            r.add("ul", [f"the researcher could not tell when {c} was recorded" for c in unsure])
         studies = as_list(as_dict(get(self.objects, RESULT).get("results")).get("next_study"))
         if studies:
             r.add("p", "What a next study needs:")

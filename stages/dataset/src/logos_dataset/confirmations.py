@@ -6,7 +6,13 @@ reuses it and a run on another file asks again.
 
 One more answer is asked on its own question: whether the labels of a column have the order a model
 proposed. The order is only a proposal, and code asks it when it would change how far a pair can
-carry a claim: read as ordinal levels, the pair may reach a ceiling that nominal labels cannot."""
+carry a claim: read as ordinal levels, the pair may reach a ceiling that nominal labels cannot.
+
+When each column was recorded relative to the exposure is asked on one grouped card after the
+stage dated the columns from the documentation (``ask_timing``): the proposed tiers grouped as
+before, at the same time, after and unknown, each with the passage it rests on, the outcome and
+the exposure first. The researcher accepts them all at once and types only the exceptions, never
+one column at a time. An answer is theirs: the tier in force becomes their confirmed record."""
 
 from __future__ import annotations
 
@@ -17,13 +23,14 @@ from typing import Any
 
 from logos_contract.actions import Presence
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_dataset import Confirmation
+from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
+from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 
-from logos_dataset import derived, orders, screen, words
+from logos_dataset import derived, ledger, orders, screen, time_reading, words
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
     PRIMARY,
@@ -51,6 +58,22 @@ ORDER_PROPOSALS = "order_proposals"
 GROUP_MIN = 2
 #: The lines of one card: more go on the next card, so no card is a long list.
 MAX_LINES = 4
+#: The kind of the grouped answer about when each column was recorded, and its options; the
+#: engine adds the option to type the exceptions.
+TIME_KIND = "column_time"
+TIME_HEADER = "Timing"
+TIME_ACCEPT = "time_accept_all"
+TIME_LEAVE = "time_leave"
+#: The groups of the card, earliest first, and the words an exception may give.
+TIME_WORDS = (*TIME_TIERS, "unknown")
+_TIME_GROUPS = {
+    "before": "Recorded before the exposure",
+    "concurrent": "Recorded at the same time as the exposure",
+    "after": "Recorded after the exposure (the exposure could have changed it)",
+    "unknown": "Not known from the documentation",
+}
+#: The characters of a passage the card shows.
+_QUOTE_CHARS = 100
 
 
 def _sha(ws: Workspace) -> str:
@@ -151,6 +174,19 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
                 }
             rows.append(row)
         put(ws, "dictionary", rows, Actor.user)
+    elif item["kind"] == TIME_KIND:
+        # one grouped answer: every tier on the card, the researcher's exceptions included
+        tiers, edited = item["answer"]["tiers"], set(item["answer"].get("edited") or [])
+        rows = []
+        for row in dictionary_of(ws):
+            tier = tiers.get(row["column"])
+            if tier is not None:
+                marks = {**(row.get("source_marks") or {}), "time_axis": "researcher"}
+                row = {**row, "time_axis": tier, "source_marks": marks}
+                if row["column"] in edited:
+                    row.pop("time_claim", None)  # the passage shown backed another tier
+            rows.append(row)
+        put(ws, "dictionary", rows, Actor.user)
     else:
         orders.confirm(ws, item["column"])
 
@@ -185,11 +221,11 @@ def _prior(ctx: Any, ws: Workspace) -> dict[str, dict[str, Any]]:
 
 def _reusable(item: dict[str, Any], given: dict[str, Any] | None) -> dict[str, Any] | None:
     """The suggestion as the earlier answer settles it, or None when that answer does not. A key
-    keeps the meaning the researcher confirmed, whatever words a model wrote this time; any other
-    answer counts only when it says the same."""
+    keeps the meaning the researcher confirmed, and a column the time they confirmed, whatever a
+    model wrote this time; any other answer counts only when it says the same."""
     if given is None:
         return None
-    if item["kind"] == "key_meaning":
+    if item["kind"] in ("key_meaning", TIME_KIND):
         return {**item, "answer": given["answer"], "at": given["at"]}
     return {**item, "at": given["at"]} if given["answer"] == item["answer"] else None
 
@@ -490,3 +526,197 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
         header=ORDER_HEADER,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
+
+
+# -- when each column was recorded ------------------------------------------------------------
+
+
+def time_items(ws: Workspace) -> list[dict[str, Any]]:
+    """The tier the stage proposes for each column the researcher has not answered, from the
+    timeline (``derived.timeline_of``): ``column``, the ``tier`` (``unknown`` when none is
+    proposed), the ``quote`` and ``locator`` of the passage it rests on, whether an independent
+    reading of that passage ``agrees``, and the ``end`` of the question it is. The outcome and the
+    exposure come first; a key has no time."""
+    timeline = derived.timeline_of(ws)
+    if timeline is None:
+        return []
+    exposure, outcome = time_reading.anchors(ws)
+    ends = {c: e for c, e in ((outcome, "the outcome"), (exposure, "the exposure")) if c}
+    keys = {r["column"] for r in dictionary_of(ws) if r.get("role") == "key"}
+    records = ledger.held(ws)
+    found = []
+    for column in dict.fromkeys([*ends, *timeline.columns]):
+        claim = timeline.columns.get(column)
+        if claim is None or column in keys or claim.source == "researcher":
+            continue
+        record = ledger.in_force(records, COLUMN_TIME, column)
+        reading = record.time_reading if record is not None else None
+        evidence = claim.evidence
+        found.append(
+            {
+                "column": column,
+                "tier": str(claim.value) if claim.value in TIME_TIERS else "unknown",
+                "quote": evidence.quote if evidence is not None else "",
+                "locator": evidence.locator if evidence is not None else "",
+                "agrees": reading is not None and reading.agrees,
+                "end": ends.get(column, ""),
+            }
+        )
+    return found
+
+
+def _time_line(item: dict[str, Any]) -> str:
+    end = f" ({item['end']})" if item["end"] else ""
+    if not item["quote"]:
+        return f"- {item['column']}{end}: no passage dates it"
+    quote = item["quote"]
+    quote = quote if len(quote) <= _QUOTE_CHARS else quote[: _QUOTE_CHARS - 3] + "..."
+    second = "; a second reading agrees" if item["agrees"] else ""
+    return f'- {item["column"]}{end}: "{quote}" ({item["locator"]}){second}'
+
+
+def _time_question(items: list[dict[str, Any]]) -> str:
+    """The card: what the stage read, what the answer changes, then the tiers in groups."""
+    groups = [
+        f"{label}:\n" + "\n".join(_time_line(i) for i in members)
+        for tier, label in _TIME_GROUPS.items()
+        if (members := [i for i in items if i["tier"] == tier])
+    ]
+    example = f"{items[0]['column']}: after"
+    return (
+        "When was each column recorded, relative to the exposure? The stage read the "
+        "documentation of your data and proposes a time for each column below, with the passage "
+        "it rests on; where a passage dates a column, a second reading of it checked the time. "
+        "Nothing is confirmed until you say so.\n"
+        "What your answer changes: a column you place before or after the exposure is not asked "
+        "again in the design stage, the plan adjusts only for columns recorded before the "
+        "exposure, and the paper can state when each column was known.\n\n"
+        + "\n\n".join(groups)
+        + "\n\nAccept them all, or choose to type the answer and write only the columns to "
+        'change, one "column: before, concurrent, after or unknown" per line or after a ";" '
+        f'(for example "{example}"); every column you do not name is accepted as shown.'
+    )
+
+
+def _time_options() -> list[AskOption]:
+    return [
+        AskOption(
+            id=TIME_ACCEPT,
+            label="Accept all (recommended)",
+            description="Every time shown is confirmed as yours at once.",
+        ),
+        AskOption(
+            id=TIME_LEAVE,
+            label="Leave them as proposals",
+            description="Nothing is confirmed; the design stage asks only the columns its plan "
+            "needs.",
+        ),
+    ]
+
+
+def _typed_times(text: str, columns: set[str]) -> dict[str, str] | None:
+    """The exceptions the researcher typed (``column: word`` split at ``;`` or a new line), or
+    None when a part names no listed column or no time word."""
+    found = {}
+    for part in (p.strip() for p in re.split(r"[;\n]", text)):
+        if not part:
+            continue
+        name, sep, word = part.partition(":")
+        if not sep:
+            name, sep, word = part.partition("=")
+        name, word = name.strip(), word.strip().lower()
+        if not sep or name not in columns or word not in TIME_WORDS:
+            return None
+        found[name] = word
+    return found or None
+
+
+def _time_answer(answer: Any, items: list[dict[str, Any]]) -> dict[str, str] | None:
+    """The grouped answer: the time of every column of the card, the researcher's exceptions
+    included; None when nothing is confirmed. Only the researcher confirms: an agent's answer in
+    an auto run never does."""
+    if answer is None or answer.by != "researcher" or answer.option_id == TIME_LEAVE:
+        return None
+    tiers = {i["column"]: i["tier"] for i in items}
+    if answer.option_id == TIME_ACCEPT:
+        return tiers
+    typed = _typed_times(answer.text or "", set(tiers))
+    return None if typed is None else {**tiers, **typed}
+
+
+def _apply_times(ws: Workspace, items: list[dict[str, Any]], given: dict[str, str]) -> None:
+    """Write the times the researcher gave (``_apply``); a time other than the one proposed
+    replaces it. An ``unknown`` they typed is kept as their "cannot tell": it places nothing, so
+    the order an agent argued stays in force (``in_force``), and the design stage does not ask the
+    column again. An ``unknown`` that only agrees with the proposal writes nothing."""
+    proposed = {i["column"]: i["tier"] for i in items}
+    edited = sorted(c for c, w in given.items() if w != proposed.get(c))
+    kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited}
+    if kept:
+        answer = {"tiers": kept, "edited": edited}
+        _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": answer})
+
+
+def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
+    return [{"kind": TIME_KIND, "column": c, "answer": {"tier": w}} for c, w in given.items()]
+
+
+def ask_timing(ctx: Any, ws: Workspace) -> None:
+    """Settle when each column was recorded, after the stage dated the columns: reuse the times
+    the researcher gave on this same file in an earlier run, then put the grouped card once for
+    the columns left, and write the answer as the researcher's records, kept with the file's
+    sha256 (``_record``), so a later run on the same file asks nothing and a run on another file
+    asks again. A researcher who is away is asked nothing; leaving the proposals, an agent's
+    answer and typed exceptions code cannot read confirm nothing, and the tiers stay proposals
+    the design stage may ask."""
+    asked = set(recorded(ws)["asked"])
+    items = [i for i in time_items(ws) if f"{TIME_KIND}:{i['column']}" not in asked]
+    if not items:
+        return
+    now = datetime.now(UTC).date().isoformat()
+    prior = _prior(ctx, ws)
+    reused = []
+    for i in items:
+        item = {"kind": TIME_KIND, "column": i["column"], "answer": {"tier": i["tier"]}}
+        found = _reusable(item, prior.get(_time_key(i)))
+        if found is not None and found["answer"].get("tier") in TIME_WORDS:
+            reused.append(found)
+    if reused:
+        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
+        _record(ws, reused, now, earlier=True)
+    done = {r["column"] for r in reused}
+    left = [i for i in items if i["column"] not in done]
+    if left and policy_for(ctx.request).presence is not Presence.away:
+        _ask_times(ctx, ws, left, now)
+    else:
+        left = []
+    # written after the answer: a run that stops before puts the same card again and gets the
+    # stored answer, never a second question
+    held = recorded(ws)
+    keys = [_time_key(i) for i in items if i["column"] in done or i in left]
+    put(ws, OBJECT, {**held, "asked": [*held["asked"], *keys]}, Actor.code)
+
+
+def _time_key(item: dict[str, Any]) -> str:
+    return f"{TIME_KIND}:{item['column']}"
+
+
+def _ask_times(ctx: Any, ws: Workspace, items: list[dict[str, Any]], now: str) -> None:
+    """Put the grouped card for ``items`` and write what the researcher confirmed."""
+    question, options = _time_question(items), _time_options()
+    answer = ctx.ask(
+        question,
+        options,
+        TIME_ACCEPT,
+        "only you know how and when each column was recorded; the design stage reads your "
+        "answer instead of asking each column again",
+        header=TIME_HEADER,
+        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+    )
+    given = _time_answer(answer, items)
+    if given is not None:
+        _apply_times(ws, items, given)
+        _record(ws, _time_records(given), now, earlier=False)
+    elif answer.by == "researcher" and answer.option_id not in (TIME_ACCEPT, TIME_LEAVE):
+        why = "the typed exceptions did not name a listed column and a time word"
+        ctx.assume(question, [o.label for o in options], options[1].label, why)

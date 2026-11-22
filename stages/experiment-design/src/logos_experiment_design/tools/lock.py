@@ -363,10 +363,17 @@ def premise_words(ws: Workspace) -> str:
             f"confirmed ({reasons.get(c, 'no reason recorded')})"
             for c in claim.get("assumes") or []
         ]
+        unsure = timing.cannot_tell(ws, hid)
         lines += [
             f"- {hid}: when {c} was recorded: open, no record rules it; the answer under each "
             "order is locked, and the claim says whether they agree"
             for c in open_columns(ws, hid)
+            if c not in unsure
+        ]
+        lines += [
+            f"- {hid}: the researcher could not tell when {c} was recorded; its order stays "
+            "unconfirmed, a stated limit of the plan"
+            for c in unsure
         ]
     lines += [
         f"- {column}: {why}; the order is a stated limit of the plan"

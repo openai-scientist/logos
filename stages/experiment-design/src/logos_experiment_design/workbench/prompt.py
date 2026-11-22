@@ -85,12 +85,12 @@ Choose what to adjust for by the order of each column with the exposure, never b
 design would allow: for each column that moves the estimate, state its role in parts
 (order_parts of set_adjustment): can the exposure change it, can the outcome change it, can it
 change the exposure, can it change the outcome, when it is fixed; cannot_tell is an answer.
-Code derives the role, and your order is the time the parts give. A column whose parts make it
-a common cause enters the main program on your parts, unless a second reading or the
-exploration rows contest the role or a part is cannot_tell; either way your order stays a
-proposal nobody confirmed. Which columns are open is your judgment too: each column whose parts
-tie it to both the exposure and the outcome, or that you cannot place, has the answer under
-each of its orders locked beside the main program, so a reader sees what your choice cost.
+Code derives the role, and your order is the time the parts give. Your parts are a proposal:
+the timing question shows your order to the researcher with your sentence, and a column whose
+order nobody confirmed enters the main program only once the researcher confirms it, or when it
+stands on a passage code checked. Which columns are open is your judgment too: each column whose
+parts tie it to both the exposure and the outcome, or that you cannot place, has the answer
+under each of its orders locked beside the main program, so a reader sees what your choice cost.
 When those answers agree, the claim holds under every order; when they disagree, the claim
 says so and the researcher's reply at the lock can settle it.
 A negative or a descriptive answer is a result.

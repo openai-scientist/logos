@@ -47,6 +47,7 @@ from logos_engine.harness import (
 from logos_engine.harness.derive import Derive
 
 from logos_dataset import (
+    confirmations,
     consequences,
     dating,
     describe,
@@ -579,9 +580,11 @@ def _version() -> str:
 def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     """Date the columns from the documentation against the exposure and the outcome, then read
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
-    allows it; then phrase the consequences."""
+    allows it; then put the tiers to the researcher on one grouped card, and phrase the
+    consequences."""
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
+    confirmations.ask_timing(ctx, ws)
     consequences.phrase(ctx, ws)
 
 

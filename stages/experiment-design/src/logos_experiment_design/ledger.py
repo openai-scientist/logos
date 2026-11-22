@@ -26,6 +26,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
+    TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
     RoleParts,
@@ -62,6 +63,9 @@ OBJECTIONS = "objections"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
 #: another word for ``after``.
 TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
+#: The word, and the value of the record, of a researcher who cannot tell when a column was
+#: recorded: no tier, so it places nothing.
+CANNOT_TELL = "unknown"
 CODE_SET = (
     "code's default set: the columns placed before the exposure, the columns of the confounder "
     "rivals and the confounders the hypothesis stage named that may adjust"
@@ -433,6 +437,13 @@ def role_problem(ws: Workspace, hid: str, column: str) -> str | None:
     return None
 
 
+def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
+    """Whether the researcher's own role for ``column`` on every pair of ``hid`` admits it to the
+    main program (``role_problem``); an agent's role never does."""
+    roles = _roles(ws, hid, column)
+    return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
@@ -455,9 +466,9 @@ def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
 
 def researcher_tier(ws: Workspace, column: str) -> str | None:
     """The researcher's word on ``column`` from the order in force (``before`` or ``after``),
-    when the researcher stated it; else None."""
+    when the researcher stated it; else None. A tier they said is unknown places nothing."""
     tier = in_force(records(ws), COLUMN_TIME, column)
-    if tier is None or tier.by != "researcher":
+    if tier is None or tier.by != "researcher" or tier.value not in TIME_TIERS:
         return None
     return "before" if tier.value == "before" else "after"
 
@@ -480,16 +491,17 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 def researcher_order(
     ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
 ) -> None:
-    """The researcher's word on the order of ``column`` with the exposure, as its tier. A word
-    that places no tier (they cannot tell) writes nothing: a record of theirs would outrank the
-    order an agent argues for the column, which stays a proposal."""
-    if word not in TIER_OF_WORD:
+    """The researcher's word on the order of ``column`` with the exposure, as its tier. Their
+    ``unknown`` is kept as their "cannot tell" (``CANNOT_TELL``): it places nothing, so the order
+    an agent argues for the column stays in force as a proposal, and the column is not asked
+    again. Any other word writes nothing; the caller passes ``unknown`` only when they said it."""
+    if word not in TIER_OF_WORD and word != CANNOT_TELL:
         return
     write(
         ws,
         kind=COLUMN_TIME,
         subject=column,
-        value=TIER_OF_WORD[word],
+        value=TIER_OF_WORD.get(word, CANNOT_TELL),
         by="researcher",
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,

@@ -146,9 +146,13 @@ class SetArgs(BaseModel):
 
 def placed_before_left_out(ws: Any, hid: str, columns: list[str]) -> list[str]:
     """The columns the researcher placed before the exposure of ``hid`` in the timing question
-    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set."""
-    words = ((ws.get(timing.KEY) or {}).get("words") or {}).get(hid) or {}
-    return sorted(c for c, word in words.items() if word == timing.BEFORE and c not in columns)
+    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set. The word
+    is the researcher's order in force (``timing.words_of``), for the columns the question asked."""
+    asked = set((ws.get(timing.KEY) or {}).get("asked") or [])
+    words = timing.words_of(ws, hid)
+    return sorted(
+        c for c, word in words.items() if c in asked and word == timing.BEFORE and c not in columns
+    )
 
 
 def _against_timing(left: list[str]) -> str:

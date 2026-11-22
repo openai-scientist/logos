@@ -534,11 +534,16 @@ def of_kind(records: Iterable[Decision], kind: str, subject: str | None = None) 
 def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
     """The record of ``kind`` on ``subject`` a reader acts on: of the records not overruled, the
     one with the strongest status, then the most authority, then the latest. None when there is
-    none. Every reader uses this rule; the engine's ``decisions`` module is the one writer."""
+    none. A ``column_time`` that names no tier (unknown, cannot tell) is never a position, so only
+    the records with a tier take part: the order an agent argued stays in force beside it. Every
+    reader uses this rule; the engine's ``decisions`` module is the one writer."""
     found = [
         (r, i)
         for i, r in enumerate(records)
-        if r.kind == kind and r.subject == subject and r.status != "overruled"
+        if r.kind == kind
+        and r.subject == subject
+        and r.status != "overruled"
+        and (kind != COLUMN_TIME or r.value in TIME_TIERS)
     ]
     if not found:
         return None
