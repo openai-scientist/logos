@@ -263,7 +263,7 @@ def fitness(
         lambda r: r["coverage"] in ("exact", "derived") and r.get("coverage_by") != "researcher",
     ):
         rules.append("coverage_unconfirmed")
-        reasons.append(f"the assistant read it that {read}; you have not confirmed this yet")
+        reasons.append(f"the assistant read that {read}; you have not confirmed this yet")
     populations = [r for r in question_map if r["kind"] == "population"]
     if any(r["coverage"] == "gap" for r in populations):
         rules.append("population_gap")
