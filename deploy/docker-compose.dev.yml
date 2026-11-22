@@ -56,6 +56,7 @@ services:
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       # Set to http://mlflow:5000 to copy each run into the mlflow service below. Empty: off.
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+      EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},

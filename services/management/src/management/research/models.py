@@ -883,3 +883,37 @@ class ConflictDeclaration(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class ExplorationNote(Base):
+    """One question a researcher asked of the exploration rows of a run's table, with the code the
+    explorer ran and the rows it returned. Every number in it is exploratory: the rows are the
+    exploration part of the run's split, and ``split_digest`` names that split. A failed question
+    is kept too (``status`` "error", a short ``message``)."""
+
+    __tablename__ = "exploration_notes"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'error')", name="ck_exploration_notes_status"),
+        Index("ix_exploration_notes_run", "research_run_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    research_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    code: Mapped[str | None] = mapped_column(Text)
+    # At most 200 result rows; ``row_count`` is the size of the whole result.
+    rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    columns: Mapped[list[str] | None] = mapped_column(JSON)
+    chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    split_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    df_version: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
