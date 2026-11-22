@@ -11,15 +11,13 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from logos_analysis.assignment import assigned_at_random, closed_by_assignment
 from logos_analysis.program import program_sha256
+from logos_analysis.rivals import closed_by
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_contract.handoff_decisions import (
     Decision,
-    ground_words,
-    settled_order,
     unmeasured_causes,
 )
 from logos_engine.harness import Workspace
@@ -274,21 +272,21 @@ def rivals_of(
     after: frozenset[str] = frozenset(),
     records: Sequence[Decision] = (),
 ) -> list[dict[str, Any]]:
-    """Each rival explanation the hypothesis stage named, with whether the program handles it: a
-    confounder is handled when every column it names is a covariate of the program. A reverse
-    order is handled when the decision records in force settle that each exposure came before
-    each outcome (``settled_order``); ``settled_by`` then says on what ground. Any other rival,
-    and a confounder with no column, stays open: the design has no test that tells it from the
-    hypothesis; such a cause is named by the causes the records hold (``unmeasured_causes``). A
-    confounder or a reverse order is also handled when the records hold the exposure as assigned
-    at random (``logos_analysis.assignment``); adjusting for columns never closes the cause no
-    column measures. A
+    """Each rival explanation the hypothesis stage named, with whether the design handles it, by
+    the one rule of ``logos_analysis.rivals.closed_by``: a confounder is handled when every column
+    it names is a covariate of the program; a reverse order when the decision records in force
+    settle that each exposure came before each outcome; a selection when no row rule of the
+    program filters on a column of it; a confounder or a reverse order also when the records hold
+    the exposure as assigned at random. ``settled_by`` says on what ground. A confounder with no
+    column stays open unless the exposure was assigned at random: such a cause is named by the
+    causes the records hold (``unmeasured_causes``). A mediator, a direct effect and a measurement
+    error are never handled: they do not lower the claim and are stated as limits. A
     column in ``after`` (the researcher said the exposure could have changed it) is no common
     cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
     since adjusting for such a column would bias the estimate."""
     adjusted = set((program or {}).get("covariates") or [])
+    rows_kept = {"population": program.get("population") or []} if program is not None else None
     pairs = [(e, o) for e in h.get("exposure") or [] for o in h.get("outcome") or []]
-    settled = [settled_order(records, e, o) for e, o in pairs]
     named_causes = list(
         dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
     )
@@ -299,21 +297,16 @@ def rivals_of(
         confounder = kind == "confounder"
         late = [c for c in named if c in after] if confounder else []
         columns = [c for c in named if c not in late]
-        handled = confounder and bool(columns) and set(columns) <= adjusted
+        handled, why = closed_by(
+            records,
+            str(h.get("id")),
+            {"kind": kind, "columns": columns},
+            rows_kept,
+            adjusted=adjusted,
+            pairs=pairs,
+        )
         statement = str(rival.get("statement") or "")
-        extra: dict[str, Any] = {}
-        if kind == "reverse_order" and pairs and all(settled):
-            handled = True
-            grounds = {r.id: r for r in settled if r is not None}.values()
-            extra["settled_by"] = "; ".join(
-                f"{r.subject} came after the exposure: {ground_words(r)}" for r in grounds
-            )
-        if closed_by_assignment(records, str(h.get("id")), {"kind": kind}):
-            handled = True
-            assigned = assigned_at_random(records, str(h.get("id")))
-            extra["settled_by"] = (
-                f"the exposure was assigned at random: {assigned and assigned.reason}"
-            )
+        extra: dict[str, Any] = {"settled_by": why} if why else {}
         if confounder and not named and named_causes:
             statement = (
                 "A cause of both that no column of the table measures, such as "

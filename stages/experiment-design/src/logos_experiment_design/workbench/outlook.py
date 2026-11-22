@@ -16,7 +16,7 @@ import math
 from statistics import NormalDist
 from typing import Any
 
-from logos_analysis.assignment import assigned_at_random
+from logos_analysis.rivals import assigned_at_random
 from logos_analysis.verdict import (
     CONFIRMED,
     OPEN,

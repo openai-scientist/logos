@@ -55,7 +55,7 @@ from logos_contract.handoff_finding import (
     ShapeLevel,
 )
 
-from logos_analysis.assignment import assigned_at_random, unclosed
+from logos_analysis.rivals import assigned_at_random, limit_words, unclosed
 from logos_analysis.verdict import (
     CONFIRMED,
     MARGIN_PLACE,
@@ -947,6 +947,10 @@ def _limits(
             )
         )
     hypothesis = _hypothesis(plan, hid)
+    for rival in _list(hypothesis.get("rivals")):
+        # a rival that cannot produce the relation by itself never lowers the claim: it is a limit
+        if text := limit_words(_dict(rival)):
+            found.append(FindingLimit(text=text, source="plan"))
     for text in _list(hypothesis.get("population_limitations")):
         found.append(FindingLimit(text=str(text), source="rows"))
     for text in _list(snapshot.get("table_limits")):
@@ -1253,7 +1257,7 @@ def claim_kind_of(
 ) -> tuple[str, str]:
     """The kind of claim a finding makes and why, in words. A describing or comparing question
     makes that claim and no other. An effect is claimed only on an identification the records
-    state: a random assignment of the exposure (``logos_analysis.assignment``: the researcher
+    state: a random assignment of the exposure (``logos_analysis.rivals``: the researcher
     confirmed it, or it stands on a passage code found in a document), which rules out a common
     cause and the reverse order; or an adjustment with no open order and no rival left open, a
     cause that no column measures included: that rival is closed only by a decision the records

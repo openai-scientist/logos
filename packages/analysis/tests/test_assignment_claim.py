@@ -1,12 +1,15 @@
 """The claim kind and the open rivals read one record: how the exposure was assigned."""
 
 import pytest
-from logos_contract.handoff_decisions import ASSIGNMENT, Decision
+from logos_contract.handoff_decisions import ASSIGNMENT, ROWS_KEPT, Decision
 
 from logos_analysis.assignment import unclosed
 from logos_analysis.finding import claim_kind_of
 
 UNMEASURED = {"kind": "confounder", "columns": [], "statement": "a cause no column measures"}
+NOT_ADJUSTED = {"kind": "confounder", "columns": ["age"], "statement": "age drives both"}
+MEDIATOR = {"kind": "mediator", "columns": ["age"], "statement": "age lies on the way"}
+SELECTION = {"kind": "selection", "columns": ["flag"], "statement": "rows were cut on flag"}
 PASSAGE = ["passage:codebook:codebook.pdf"]
 
 
@@ -25,24 +28,42 @@ def record(status: str, by: str = "agent", refs: list[str] | None = None) -> Dec
     )
 
 
+def rows_kept(*columns: str) -> Decision:
+    """The rows record in force: a filter on each of ``columns`` (none: every row is kept)."""
+    value = {"filters": [{"variable": c, "levels": ["1"]} for c in columns], "population": []}
+    return record("standing", refs=[]).model_copy(
+        update={"id": f"{ROWS_KEPT}:H1#1", "kind": ROWS_KEPT, "value": value, "by": "code"}
+    )
+
+
 @pytest.mark.parametrize(
-    ("records", "kind", "open_rivals"),
+    ("rival", "records", "kind", "open_rivals"),
     [
         (
+            UNMEASURED,
             [record("standing")],
             "effect",
             0,
         ),  # a passage code found: the cause no column measures closes
-        ([record("confirmed", by="researcher", refs=[])], "effect", 0),  # the researcher's word
+        (UNMEASURED, [record("confirmed", by="researcher", refs=[])], "effect", 0),  # their word
         # the positive control: the same hypothesis and rival with no assignment record
-        ([], "associates", 1),
-        ([record("proposed")], "associates", 1),  # no passage code found: it identifies nothing
-        ([record("standing", refs=[])], "associates", 1),  # standing with no passage cited
+        (UNMEASURED, [], "associates", 1),
+        (UNMEASURED, [record("proposed")], "associates", 1),  # no passage code found
+        (UNMEASURED, [record("standing", refs=[])], "associates", 1),  # no passage cited
+        # a step on the way is part of the total effect: it never lowers the kind
+        (MEDIATOR, [record("standing")], "effect", 0),
+        # a confounder column that is not adjusted stays open
+        (NOT_ADJUSTED, [rows_kept()], "associates", 1),
+        # selection lowers the kind only when the rows were cut on a column of the rival
+        (SELECTION, [], "associates", 1),  # no rows record: what was cut is unknown
+        (SELECTION, [rows_kept()], "effect", 0),
+        (SELECTION, [rows_kept("other")], "effect", 0),
+        (SELECTION, [rows_kept("flag")], "associates", 1),
     ],
 )
-def test_a_random_assignment_closes_the_rival_no_column_measures_and_only_then(
-    records, kind, open_rivals
+def test_a_rival_lowers_the_claim_kind_only_when_the_records_leave_it_open(
+    rival, records, kind, open_rivals
 ):
-    hypothesis = {"id": "H1", "claim_type": "causal", "rivals": [UNMEASURED]}
+    hypothesis = {"id": "H1", "claim_type": "causal", "rivals": [rival]}
     assert claim_kind_of(records, hypothesis, [], [], False)[0] == kind
-    assert len(unclosed(records, "H1", [UNMEASURED])) == open_rivals
+    assert len(unclosed(records, "H1", [rival])) == open_rivals
