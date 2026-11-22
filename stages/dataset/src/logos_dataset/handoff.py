@@ -296,7 +296,7 @@ def build_data_card_markdown(ws: Workspace) -> str:
         accepted_by="researcher" if accepted is not None else None,
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
-        provenance=ws.get("provenance"),
+        provenance=snapshot.origin.get("parts"),
         key_points=impact.key_points(
             snapshot.findings,
             record.question_columns(snapshot),

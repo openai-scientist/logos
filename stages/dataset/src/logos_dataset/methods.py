@@ -29,6 +29,11 @@ def _sample_sentence(attributes: Mapping[str, Any]) -> str:
             "Participants chose to take part, so the sample is self-selected and its results "
             f"describe these participants, not {larger}."
         )
+    elif sampling == "convenience":
+        said = (
+            "Participants were those within reach, so the sample is a convenience sample and "
+            f"its results describe these participants, not {larger}."
+        )
     elif sampling == "census":
         said = f"The file holds every unit of {larger}."
     elif sampling == "probability":

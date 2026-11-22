@@ -36,6 +36,7 @@ from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
 from logos_dataset import anomalies, confirmations, derived, describe, documents, kinds, progress
+from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -956,10 +957,26 @@ def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
 # -- set_source_attributes ---------------------------------------------------------------------
 
 
+Measurement = Literal["self_report", "instrument", "administrative"]
+
+
+class MeasurementGroup(BaseModel):
+    columns: list[str] = Field(min_length=1, description="Dictionary columns made the same way.")
+    measurement: Measurement
+
+
 class AttributesArgs(BaseModel):
-    measurement: Literal["self_report", "instrument", "administrative"]
+    measurement: Measurement = Field(
+        description="How the table as a whole was measured: self_report when any column is."
+    )
+    measurement_groups: list[MeasurementGroup] = Field(
+        default_factory=list,
+        description="Columns made in different ways, each group with its measurement (for "
+        "example grades from school records, the other columns from a questionnaire). Leave "
+        "empty when one way made the whole table.",
+    )
     design: Literal["cross_section", "panel", "repeated_cross_section"]
-    sampling: Literal["probability", "self_selected", "census", "unknown"]
+    sampling: Literal["probability", "self_selected", "convenience", "census", "unknown"]
     larger_set: str = Field(
         "",
         max_length=_LARGER_SET_MAX,
@@ -978,10 +995,12 @@ class AttributesArgs(BaseModel):
 
 
 _ATTRIBUTES_SUMMARY = (
-    "State how the primary source was measured (self_report, instrument or administrative), its "
-    "design and its sampling, the larger set the sample is drawn from (empty only for a census) "
-    "and whether the sample represents it (yes, no or unknown; a self-selected sample is never "
-    "yes), with where the statements come from. The fitness verdict reads them."
+    "State how the primary source was measured (self_report, instrument or administrative; "
+    "measurement_groups when columns were made in different ways), its design and its sampling "
+    "(convenience when the people were those within reach), the larger set the sample is drawn "
+    "from (empty only for a census) and whether the sample represents it (yes, no or unknown; a "
+    "self-selected or convenience sample is never yes), with where the statements come from. The "
+    "fitness verdict reads them."
 )
 _ATTRIBUTES_EXAMPLE = (
     'set_source_attributes(measurement="self_report", design="cross_section", '
@@ -1010,11 +1029,28 @@ def _attributes_quote(call: _Attributes) -> str | None:
 
 
 def _self_selected(call: _Attributes) -> str | None:
-    if call.args.sampling == "self_selected" and call.args.represents == "yes":
+    if call.args.sampling in NON_PROBABILITY and call.args.represents == "yes":
         return (
-            "a self-selected sample cannot be said to represent the larger set: use represents "
-            "no or unknown, or change the sampling"
+            "a self-selected or convenience sample cannot be said to represent the larger set: "
+            "use represents no or unknown, or change the sampling"
         )
+    return None
+
+
+def _groups(call: _Attributes) -> str | None:
+    groups = call.args.measurement_groups
+    if not groups:
+        return None
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    columns = [c for g in groups for c in g.columns]
+    if unknown := sorted({c for c in columns if c not in known}):
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
+    if twice := sorted({c for c in columns if columns.count(c) > 1}):
+        return f"a column belongs to one group: {', '.join(twice)} are in several"
+    if call.args.measurement != "self_report" and any(
+        g.measurement == "self_report" for g in groups
+    ):
+        return "a group is self-reported, so the measurement of the whole table is self_report"
     return None
 
 
@@ -1031,9 +1067,16 @@ ATTRIBUTES_RULES = (
         "copy the passage exactly from read_document, or use file or model as the source",
     ),
     ToolRule(
-        "A self-selected sample is never said to represent the larger set.",
+        "A self-selected or convenience sample is never said to represent the larger set.",
         _self_selected,
         "use represents no or unknown, or change the sampling",
+    ),
+    ToolRule(
+        "Each group of measurement names dictionary columns that no other group names, and the "
+        "measurement of the whole table is self_report when any group is.",
+        _groups,
+        "name each column once, in columns of the dictionary, and keep the whole table "
+        "self_report while a group is",
     ),
 )
 
@@ -1049,6 +1092,7 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "source_attributes",
         {
             "measurement": args.measurement,
+            "measurement_groups": [g.model_dump() for g in args.measurement_groups],
             "design": args.design,
             "sampling": args.sampling,
             "larger_set": args.larger_set.strip(),
@@ -1084,6 +1128,7 @@ _DESIGN = {
 _SAMPLING = {
     "probability": "a random draw from the larger group",
     "self_selected": "people chose to take part",
+    "convenience": "the people who were within reach",
     "census": "every unit of the group",
     "unknown": "not known",
 }
@@ -1122,6 +1167,10 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     return "\n".join(
         [
             f"Collected by: {measurement}.",
+            *[
+                f"  {', '.join(g['columns'])}: {_MEASUREMENT.get(g['measurement'])}."
+                for g in stored.get("measurement_groups") or []
+            ],
             f"Timing: {_DESIGN.get(stored.get('design'), stored.get('design'))}.",
             f"Sample: {_SAMPLING.get(stored.get('sampling'), stored.get('sampling'))}.",
             f"Larger group: {stored.get('larger_set') or 'none stated'}.",
@@ -1132,6 +1181,11 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             *how_to_answer,
         ]
     )
+
+
+def attributes_question() -> str:
+    """The stated source attributes in plain words, for a question that also asks about them."""
+    return _describe_attributes(ConfirmAttributesArgs())
 
 
 _CONFIRM_ATTRIBUTES_SUMMARY = (
@@ -1157,6 +1211,20 @@ CONFIRM_ATTRIBUTES_RULES = (
 )
 
 
+def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+    """Store the statements as the researcher's, who saw them in the question and approved them,
+    and the statements that stay open. Approving a sample that is not known makes no claim about
+    the larger group, so those statements stay open."""
+    open_ = _not_known(stored)
+    confirmed = {
+        **stored,
+        "confirmed": not open_,
+        "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
+    }
+    put(ws, "source_attributes", confirmed, Actor.user)
+    return confirmed, open_
+
+
 def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(CONFIRM_ATTRIBUTES_RULES, ws):
@@ -1169,15 +1237,7 @@ def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> 
             "confirmed": False,
             "note": "the researcher did not answer, so the statements stay a proposal",
         }
-    open_ = _not_known(stored)
-    confirmed = {
-        **stored,
-        "confirmed": not open_,
-        "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
-    }
-    # The researcher saw these statements in the question and approved them. Approving a sample
-    # that is not known makes no claim about the larger group, so those statements stay open.
-    put(ws, "source_attributes", confirmed, Actor.user)
+    confirmed, open_ = confirm_attributes(ws, stored)
     return accepted(
         confirmed=not open_,
         **({"not_known": sorted(open_)} if open_ else {}),
