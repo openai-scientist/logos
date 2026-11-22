@@ -213,6 +213,37 @@ def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_reco
     assert all((d.value, d.n, d.unit) == (0.023, 649, "share") for d in zeros)
     assert {d.analysis_id for d in zeros} <= {f"{h['id']}-analysis" for h in plan.hypotheses}
     assert check_result_package(package) == []
+    # an outcome a transform made of a column is matched through the column it reads
+    source = Finding(
+        id="screen:floor_ceiling:source",
+        check_id="floor_ceiling",
+        category="plausibility",
+        columns=["source_col"],
+        counts={"n_rows": 649, "n_at_end": 15},
+        statistic={"name": "floor_share", "value": 0.023},
+        levels=["0"],
+    )
+    renamed = [
+        {
+            **h,
+            "program": {
+                **h["program"],
+                "outcome": ["source_col_score"],
+                "transforms": [
+                    {"into": "source_col_score", "kind": "scale_mean", "variables": ["source_col"]}
+                ],
+            },
+        }
+        for h in plan.hypotheses
+    ]
+    via = built(
+        ws,
+        plan=plan.model_copy(update={"hypotheses": renamed}),
+        snapshot=snapshot.model_copy(update={"findings": [*snapshot.findings, source]}),
+    )
+    floors = [d for d in via.results.descriptives if d.descriptive_id.endswith("floor_share")]
+    assert floors
+    assert all((d.value, d.n) == (0.023, 649) for d in floors)
 
 
 def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):

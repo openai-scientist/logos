@@ -63,16 +63,18 @@ def test_an_adjusted_answer_is_called_an_effect_only_when_no_rival_stays_open(
 
 
 @pytest.mark.parametrize(
-    ("direction", "estimate_", "se", "sesoi", "predicted"),
+    ("direction", "estimate_", "se", "sesoi", "predicted", "verdict"),
     [
-        (">0", -0.765, 0.4403, 1.0, "above"),  # the run of paid tutoring and the grade
-        ("<0", 0.765, 0.4403, 1.0, "below"),
-        (">0", -0.765, 1.2, 1.0, "above"),  # a wider interval: nothing is ruled out
-        ("!=0", 0.02, 0.05, 0.5, None),  # either sign predicts no side; both are ruled out
+        (">0", -0.765, 0.4403, 1.0, "above", "inconclusive"),  # paid tutoring and the grade
+        ("<0", 0.765, 0.4403, 1.0, "below", "inconclusive"),
+        (">0", -0.765, 1.2, 1.0, "above", "inconclusive"),  # a wider interval: nothing ruled out
+        ("!=0", 0.02, 0.05, 0.5, None, "inconclusive"),  # either sign: both sides are ruled out
+        (">0", -1.2523, 0.5418, 1.0, "above", "contradicted"),  # a CI wholly on the opposite side
+        (">0", -1.2523, 2.0, 1.0, "above", "contradicted"),  # control: a CI that crosses +margin
     ],
 )
 def test_the_sides_ruled_out_are_the_one_sided_tests_against_the_margin_at_five_percent(
-    direction, estimate_, se, sesoi, predicted
+    direction, estimate_, se, sesoi, predicted, verdict
 ):
     z = stats.norm.ppf(0.95)
     found = rules_out(direction, sesoi, (estimate_ - z * se, estimate_ + z * se))
@@ -87,13 +89,17 @@ def test_the_sides_ruled_out_are_the_one_sided_tests_against_the_margin_at_five_
     assert found.predicted_size == (predicted is not None and short[predicted])
     answer = FindingAnswer(
         premise="the plan as locked",
-        verdict="inconclusive",
+        verdict=verdict,
         claim="inconclusive",
         ci90_low=estimate_ - z * se,
         ci90_high=estimate_ + z * se,
     )
-    bound = bound_of({"decision_rule": {"direction": direction, "sesoi": sesoi}}, answer)
+    rule = {"decision_rule": {"direction": direction, "sesoi": sesoi}}
+    bound = bound_of(rule, answer)
     assert (bound.ruled_out, bound.predicted, bound.margin) == (list(found.sides), predicted, sesoi)
+    # fewer than two agreeing computations: the bound says so, in data (S5)
+    assert bound_of(rule, answer, "computed once").computations == "computed once"
+    assert bound_of(rule, answer, "agreed").computations is None
 
 
 def test_an_interval_that_is_missing_or_a_direction_that_says_nothing_rules_out_nothing():

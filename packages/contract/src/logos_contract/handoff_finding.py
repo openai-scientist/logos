@@ -242,6 +242,9 @@ class FindingExposure(ContractModel):
         "not_recorded",
     ] = "not_recorded"
     reads: list[str] = Field(default_factory=list)
+    # With ``rows`` ``second_look``: whether the earlier unseal was of this same claim (True) or of
+    # another question on the same rows (False); None when ``rows`` is ``fresh``.
+    same_question: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingComparability(ContractModel):
@@ -316,6 +319,11 @@ class FindingBound(ContractModel):
         default_factory=list, exclude_if=lambda value: not value
     )
     predicted: Literal["above", "below"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # how many independent computations stand behind the interval, when it is not two that agree
+    # (S5): ``computed once`` or ``differs``; absent when the two agree
+    computations: Literal["computed once", "differs"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -602,6 +610,10 @@ def _across_words(finding: ResearchFinding) -> str:
 
 _SIDE_WORDS = {"above": "an increase", "below": "a decrease"}
 _PREDICTED_WORDS = {"above": "the predicted increase", "below": "the predicted decrease"}
+_ASSURANCE_WORDS = {
+    "computed once": " (computed once, not confirmed by a second path)",
+    "differs": " (the two independent computations differ)",
+}
 
 
 def bound_words(bound: FindingBound) -> str:
@@ -622,6 +634,7 @@ def bound_words(bound: FindingBound) -> str:
             f"{_SIDE_WORDS[sides[0]]} of up to {_n(reach[sides[0]])} and "
             f"{_SIDE_WORDS[sides[1]]} of up to {_n(reach[sides[1]])}."
         )
+    assurance = _ASSURANCE_WORDS.get(bound.computations or "", "")
 
     def clause(side: str) -> str:
         if side not in bound.ruled_out:
@@ -629,7 +642,7 @@ def bound_words(bound: FindingBound) -> str:
         said = _PREDICTED_WORDS[side] if side == bound.predicted else _SIDE_WORDS[side]
         return f"{said} of {margin} or more is ruled out"
 
-    return f"At the 90% level, {'; '.join(clause(side) for side in sides)}."
+    return f"At the 90% level, {'; '.join(clause(side) for side in sides)}{assurance}."
 
 
 def _bound_words(finding: ResearchFinding) -> str:
@@ -721,9 +734,10 @@ def computation_words(finding: ResearchFinding) -> str:
 def exposure_words(exposure: FindingExposure) -> str:
     """The exposure dimension: what the confirmation rows and the hypothesis had been through."""
     if exposure.rows == "second_look":
+        asked = "another question" if exposure.same_question is False else "this claim"
         rows = (
             f"a second look: {exposure.earlier_runs} earlier run(s) on this dataset file already "
-            "unsealed this claim on these rows"
+            f"unsealed {asked} on these rows"
         )
     else:
         rows = "fresh: no earlier run unsealed this claim on these rows"
