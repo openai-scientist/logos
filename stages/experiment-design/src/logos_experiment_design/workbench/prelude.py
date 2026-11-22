@@ -72,10 +72,9 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
     ws.put(state.KEY, {"families": chosen, "chosen_by": chosen_by}, Actor.code)
     # the family of each design is the pick once it is stored
     ledger.sync_all(ws)
-    # the researcher's earlier answers to the same questions on this file, in this run or an
-    # earlier one: used, and named in the lock question, instead of lost or asked again
-    from logos_experiment_design.tools.margin import carry_margins  # noqa: PLC0415
+    # the researcher's earlier orders on this file, in this run or an earlier one: used, and named
+    # in the lock question, instead of lost or asked again; their margin and comparison are
+    # records of the ledger from the start
     from logos_experiment_design.tools.timing import carry_timing  # noqa: PLC0415
 
     carry_timing(ctx, ws)
-    carry_margins(ctx, ws)

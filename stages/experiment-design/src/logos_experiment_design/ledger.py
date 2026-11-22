@@ -14,6 +14,8 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract import EXPERIMENT_DESIGN_DECISIONS
+from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
@@ -77,14 +79,45 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
     ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
 
 
-def earlier_answers(ctx: RunContext) -> list[Decision]:
+#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
+#: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
+#: hypothesis that has the same pair.
+HYPOTHESIS_KINDS = (MARGIN, EXPOSURE_FORM)
+_PAIR = "pair:"
+
+
+def pair_ref(hypothesis: dict[str, Any] | None) -> list[str]:
+    """The evidence ref that names the columns a record about ``hypothesis`` is about, as
+    ``pair:exposure|outcome``; none for no hypothesis."""
+    if not hypothesis:
+        return []
+    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
+    return [f"{_PAIR}{'+'.join(map(str, exposure))}|{'+'.join(map(str, outcome))}"]
+
+
+def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) -> list[Decision]:
     """The researcher's answers of ``CARRIED_KINDS`` that the Platform keeps from an earlier stage
     run of this project, each as the record this stage takes (confirmed, by the researcher,
-    citing the run and record it came from); empty without views."""
+    citing the run and record it came from); empty without views. An answer about a hypothesis is
+    taken for the hypothesis of this run with the same pair of columns, whatever its id: one with
+    no pair of its own, or whose pair no hypothesis of this run has, is not taken."""
     views = load_views(ctx)
     if views is None:
         return []
-    return [p.record for p in views.premises if p.record.kind in CARRIED_KINDS]
+    by_pair = {pair_ref(h)[0]: h["id"] for h in reversed(hypotheses)}
+    found = []
+    for p in views.premises:
+        record = p.record
+        if record.kind not in CARRIED_KINDS:
+            continue
+        if record.kind in HYPOTHESIS_KINDS:
+            pair = next((r for r in record.evidence_refs if r.startswith(_PAIR)), None)
+            hid = by_pair.get(pair or "")
+            if hid is None:
+                continue
+            record = record.model_copy(update={"subject": hid})
+        found.append(record)
+    return found
 
 
 def objected(ws: Workspace, kind: str, subject: str) -> bool:
@@ -100,12 +133,48 @@ def records(ws: Workspace) -> list[Decision]:
 
 def write(ws: Workspace, **fields: Any) -> Decision | None:
     """Write one record of this stage; the record in force afterwards, or None when the writer
-    refused it and the stronger record stays in force."""
+    refused it and the stronger record stays in force. A record of the researcher is published at
+    once (``publish``): an answer is durable the moment it is given."""
     try:
-        return note(ws, stage=STAGE, **fields)
+        found = note(ws, stage=STAGE, **fields)
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
         return None
+    if fields.get("by") == "researcher":
+        publish(ws)
+    return found
+
+
+#: The file the researcher's records of this stage are published as.
+DECISIONS_FILE = "decisions.json"
+
+
+def publish(ws: Workspace) -> None:
+    """Publish the researcher's confirmed records of this stage run (not the ones an earlier run
+    carried in) as they stand, with the exposures each order was read against, so a stage run that
+    stops before it ends keeps them: each publish is a new version and the Platform reads the
+    newest. A publish the Platform refuses is logged and does not stop the step: the answer stays
+    in the ledger and goes up with the plan."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
+    held = [
+        r
+        for r in records(ws)
+        if (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
+        and carried_from(r) is None
+    ]
+    if not held:
+        return
+    orders = {
+        r.subject: groups
+        for r in held
+        if r.kind == COLUMN_TIME and (groups := timing.exposure_groups(ws, r.subject))
+    }
+    body = {"decisions": [r.model_dump(mode="json") for r in held], "orders": orders}
+    try:
+        ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
+    except Exception:
+        logger.warning("the researcher's records could not be published", exc_info=True)
 
 
 def refusal(ws: Workspace, **fields: Any) -> str | None:

@@ -48,8 +48,6 @@ from pydantic import BaseModel
 
 from logos_experiment_design import covariates, ledger
 from logos_experiment_design.earlier import (
-    ASKED_TO_CHANGE,
-    OTHER_QUESTION,
     earlier_timing,
     offered,
     settled_for,
@@ -387,16 +385,9 @@ def _ask(
     names = [item.column for item in listed]
     kept = carried or {}
     refusal = ""
-    orders = {item.column for item in open_orders(ws)}
     found = earlier_timing(ctx)
     earlier = {
-        item.column: offered(
-            ctx,
-            answer,
-            ASKED_TO_CHANGE
-            if _about(ws, item, orders) in (answer.question or "")
-            else OTHER_QUESTION,
-        )
+        item.column: offered(ctx, answer)
         for item in listed
         if (answer := found.get(item.column)) is not None
     }
@@ -562,49 +553,32 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
     return lines
 
 
-def _about(ws: Workspace, item: Ranked, orders: set[str]) -> str:
-    """The sentence of the question that asks about ``item`` alone: the order of an exposure and
-    its outcome, or whether the exposures of the hypotheses that list the column could have
-    changed it. An answer about a column is an answer to this sentence."""
-    if item.column in orders:
-        return ORDER_SENTENCE
-    return f"Could {_exposures(ws, [item])} have changed each of these columns?"
-
-
 def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, EarlierAnswer]:
-    """The researcher's earlier answers on this file that this run can use, column by column. The
-    records in force come first: an order the researcher stated in this run (a Dataset-stage
-    answer) wins over one of an earlier run, which is then not used. Else an order they settled
-    in an earlier run against the same exposures as this column's hypotheses, whatever question
-    it answered; then a word given earlier in this run to a question that held the same sentence
-    about that column (the same exposures, or the same order). A column with none is asked: a
+    """The researcher's earlier answers on this file that this run can use, column by column,
+    keyed by the line of the question. An order the researcher stated in this run (a
+    Dataset-stage answer) wins over one of an earlier stage run or run, which is then not used.
+    Else the order they settled against the same exposures as this column's hypotheses, whatever
+    question it answered; the order of an exposure and its outcome is the outcome's order against
+    that exposure. Nothing is matched on the words of a question. A column with none is asked: a
     changed exposure or a column never asked is the researcher's to answer."""
-    earlier = earlier_timing(ctx)
     settled = settled_orders(ctx)
     orders = {item.column for item in open_orders(ws)}
     found = {}
     records = ledger.records(ws)
     for item in listed:
-        current = in_force(records, COLUMN_TIME, item.column)
+        if item.column in orders:
+            exposure, name = _order_pair(ws, item)
+            exposures = [[exposure]]
+        else:
+            name = item.column
+            exposures = [
+                list((hypothesis_of(ws, hid) or {}).get("exposure") or [])
+                for hid in item.hypotheses
+            ]
+        current = in_force(records, COLUMN_TIME, name)
         own = current is not None and current.by == "researcher" and carried_from(current) is None
-        exposures = [
-            list((hypothesis_of(ws, hid) or {}).get("exposure") or []) for hid in item.hypotheses
-        ]
-        held = (
-            None if own or item.column in orders else settled_for(settled, item.column, exposures)
-        )
-        answer = held or earlier.get(item.column)
-        if (
-            held is None
-            and answer is not None
-            and answer.record_id in {p.record_id for p in settled}
-        ):
-            answer = None  # an order settled against another exposure is shown, never used
-        if (
-            answer is not None
-            and _word(answer.word) in WORDS
-            and (held is not None or _about(ws, item, orders) in (answer.question or ""))
-        ):
+        answer = None if own else settled_for(settled, name, exposures)
+        if answer is not None and _word(answer.word) in WORDS:
             found[item.column] = answer
     return found
 
