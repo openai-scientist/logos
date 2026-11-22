@@ -13,13 +13,9 @@ from typing import Any
 from logos_contract.artifacts import DataCard
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import PairDimension, PairFitness
+from logos_contract.words import AXIS_LABELS, PLAIN_WORDS, VERDICT_WORDS
 from logos_tables.quality import names_small
 
-VERDICT_WORDS = {
-    Fitness.fit: "fit for the question",
-    Fitness.fit_with_limits: "usable, with limits",
-    Fitness.not_fit: "not fit for the question",
-}
 CEILING_WORDS = {
     "descriptive": "describe what the data shows; no association can be claimed",
     "association": "report an association; no cause can be claimed",
@@ -27,16 +23,6 @@ CEILING_WORDS = {
 }
 #: The strongest claim first.
 _CEILING_ORDER = ("causal", "association", "descriptive")
-#: The axes of a pair, in the order the table reads them, with the words for a reader.
-AXIS_LABELS = {
-    "timing": "Time order",
-    "measurement": "Measurement",
-    "sample_strength": "Enough rows",
-    "missing": "Missing answers",
-    "positivity": "Contrast between groups",
-    "cluster": "Repeated units",
-    "generalisation": "Who it speaks for",
-}
 STATUS_WORDS = {"ok": "ok", "limited": "limited", "unknown": "not known"}
 PART_WORDS = {
     "exploration": "exploration part",
@@ -60,26 +46,9 @@ _CODE_ATTRIBUTES = {
 }
 
 
-#: Names the code gives a state in a reason text, and the words a reader gets. Only these are
-#: replaced: any other word with an underscore may be the name of a column.
-_PLAIN_WORDS = {
-    "self_selected": "self-selected",
-    "cross_section": "cross-section",
-    "no_covariates": "no covariates to adjust for",
-    "not_read": "not read",
-    "fit_with_limits": "usable, with limits",
-    "not_fit": "not fit",
-    # why a screening check could not judge a pair
-    "many_levels": "a column has too many levels to compare",
-    "too_few_rows": "too few rows",
-    "check_failed": "the check could not run",
-    "not_finite": "a number could not be computed",
-}
-
-
 def plain(text: str) -> str:
     """``text`` with the code's names for a state in plain words."""
-    for name, words in _PLAIN_WORDS.items():
+    for name, words in PLAIN_WORDS.items():
         text = re.sub(rf"(?<![\w]){name}(?![\w])", words, text)
     return text
 

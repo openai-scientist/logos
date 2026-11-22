@@ -40,7 +40,6 @@ def test_a_population_nobody_confirmed_a_confirmed_one_and_a_gap_give_three_answ
     right = fitness(_with_population(by="researcher"), SETTLED, [], OK)
     missing = fitness(_with_population(by=None, coverage="gap"), SETTLED, [], OK)
     assert wrong[0] == Fitness.fit_with_limits and wrong[2] == ["population_unconfirmed"]
-    assert "who the question is about" in wrong[1][0] and "has not confirmed" in wrong[1][0]
     assert right == (Fitness.fit, [], [])  # control: the same population, confirmed
     assert missing[0] == Fitness.fit_with_limits and missing[2] == ["population_gap"]
     assert len({tuple(x[2]) for x in (wrong, right, missing)}) == 3

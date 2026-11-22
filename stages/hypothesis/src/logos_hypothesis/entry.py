@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from logos_contract import IntentKind, ResearchCase
 from logos_contract.artifacts.evidence import claim_key, pair_key
+from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -23,13 +24,7 @@ from pydantic import BaseModel, Field
 from logos_hypothesis import ledger
 from logos_hypothesis.evidence.search import LOOKUP
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
-from logos_hypothesis.hypotheses import (
-    DIRECTION_WORDS,
-    STUDENT,
-    _hypotheses,
-    known_gaps,
-    student_ids,
-)
+from logos_hypothesis.hypotheses import STUDENT, _hypotheses, known_gaps, student_ids
 from logos_hypothesis.snapshot_view import dictionary as dictionary_rows
 from logos_hypothesis.student_claim import KEY as CLAIM_KEY
 from logos_hypothesis.student_claim import RECORD_CLAIM, student_hypothesis

@@ -423,8 +423,8 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "they are ordered and not codes of a nominal scale, so confirm the measure before you use "
         "it",
         # the scripted model maps the question and no researcher confirms the columns it names
-        "the model reads that RemoteWork measures the exposure, and JobSat measures the outcome; "
-        "the researcher has not confirmed it",
+        "the assistant read that RemoteWork measures the exposure, and JobSat measures the "
+        "outcome; you have not confirmed this yet",
         # code asks who the question is about and the researcher answers, so that is no limit
         # then what every question on this source carries
         "self-reported answers",

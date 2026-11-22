@@ -87,9 +87,7 @@ def test_a_check_that_gave_no_answer_is_not_shown_as_checked(monkeypatch):
     _record(ws)
     confounder = ws.get(rivals.RIVALS)["H1"]["rivals"][0]
     assert confounder["scan_id"] == "scan-1"  # the check is logged all the same
-    assert rivals.line(ws.get(rivals.RIVALS)["H1"]).startswith(
-        " Rivals: confounder (Age; the table could tell it apart, not checked on it yet)"
-    )
+    assert rivals.UNREAD in confounder["distinguishing_note"]  # but read as not checked
 
 
 def _said(ws: Workspace, by: str, value: str, column: str = "Age") -> None:

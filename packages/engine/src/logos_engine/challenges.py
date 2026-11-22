@@ -35,6 +35,7 @@ from logos_contract.handoff_decisions import (
     parts_words,
     role_of,
 )
+from logos_contract.words import DECISION_KIND_WORDS
 from pydantic import BaseModel, Field
 
 from logos_engine import decisions
@@ -225,12 +226,6 @@ def _short(text: str, limit: int) -> str:
     return line if len(line) <= limit else line[: limit - 3].rsplit(" ", 1)[0] + "..."
 
 
-def _value(value: Any) -> str:
-    if isinstance(value, list):
-        return ", ".join(map(str, value)) or "none"
-    return str(value).replace("_", " ")
-
-
 def _about(record: Decision) -> str:
     """What a record decides, in words a researcher reads."""
     if record.kind == COVARIATE_ROLE and ":" in record.subject and "->" in record.subject:
@@ -239,6 +234,8 @@ def _about(record: Decision) -> str:
         return f"what {column} is to {exposure} and {outcome}"
     if record.kind == COLUMN_TIME:
         return f"when {record.subject} was recorded"
+    if record.kind in DECISION_KIND_WORDS:
+        return DECISION_KIND_WORDS[record.kind].format(subject=record.subject)
     return f"the {record.kind.replace('_', ' ')} of {record.subject}"
 
 
@@ -247,15 +244,18 @@ def _outcome(records: Sequence[Decision], record: Decision, raised: Any) -> str:
     settles the subject, an open challenge, a record kept, or a change, told apart from a record
     restated with the same value."""
     now = in_force(records, record.kind, record.subject)
+    held = decisions.value_words(record.value, record.kind)
     if now is not None and now.by == "researcher" and now.id != record.id:
-        return f"Settled by your answer: {_value(now.value)}."
+        return f"Settled by your answer: {decisions.value_words(now.value, now.kind)}."
     if raised.state == "open":
         return "The agent has not answered it yet."
     if raised.state == "kept":
-        return f"The agent kept {_value(record.value)}."
+        return f"The agent kept: {held}."
     if now is not None and now.value == record.value:
-        return f"The agent restated its reasons and kept {_value(record.value)}."
-    return f"The agent changed it to {_value(now.value)}." if now else "The agent changed it."
+        return f"The agent restated its reasons and kept: {held}."
+    if now:
+        return f"The agent changed it to: {decisions.value_words(now.value, now.kind)}."
+    return "The agent changed it."
 
 
 def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:

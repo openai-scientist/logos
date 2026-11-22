@@ -343,6 +343,19 @@ OTHER_OPTION = AskOption(
 WHY_LABEL = "Why you are asked"
 
 
+def without_repeated_why(prompt: str) -> str:
+    """The gate prompt with its last block (the ``WHY_LABEL`` line, in any language) dropped when
+    the text after its label is the text after a label earlier in the prompt: a text is shown
+    once."""
+    head, sep, last = prompt.rpartition("\n\n")
+    why = last.partition(": ")[2].strip()
+    if not sep or not why:
+        return prompt
+    if any(line.partition(": ")[2].strip() == why for line in head.splitlines()):
+        return head
+    return prompt
+
+
 @dataclass(frozen=True)
 class Shown:
     """A question as the gate shows it: the prompt (the question and why it is asked), every
@@ -1040,7 +1053,9 @@ class RunContext:
             raise RuntimeError("ask is only available while a run is being driven")
         default = OTHER_OPTION.id if sealed else recommended
         shown = await self._presenter.present(self, question, options, why, header)
-        given = await self._asker(shown.prompt, shown.options, default, shown.header, data)
+        given = await self._asker(
+            without_repeated_why(shown.prompt), shown.options, default, shown.header, data
+        )
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(

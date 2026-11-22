@@ -449,7 +449,8 @@ def not_read(cell: MapCell) -> str:
         return "a card with no placed effect may belong here"
     answered = cell.sources_answered
     if answered is not None and answered < MIN_SOURCES_FOR_GAP:
-        return f"{answered} source returned records for it, and a gap needs two"
+        sources = "search source" if answered == 1 else "search sources"
+        return f"{answered} {sources} returned results for it, and we need {MIN_SOURCES_FOR_GAP}"
     if cell.unscreened:
         return f"the search returned {cell.unscreened} records for it that were never screened"
     if cell.search_capped:
@@ -498,12 +499,13 @@ def cell_sentence(cell: MapCell) -> str:
     """The certainty ceiling and the risk-of-bias count of a cell in plain words for the researcher
     who approves a selection."""
     if cell.certainty is None:
-        return "no study in the cell"
+        return "no study looked at these two columns"
     appraised = sum(cell.risk_of_bias.values())
-    text = f"certainty at most {cell.certainty.replace('_', ' ')}"
+    text = f"how sure the studies make us is {cell.certainty.replace('_', ' ')} at best"
     if cell.certainty_reasons:
         text += f" ({'; '.join(cell.certainty_reasons)})"
-    return f"{text}; {cell.risk_of_bias.get('high', 0)} of {appraised} appraised cards high risk"
+    high = cell.risk_of_bias.get("high", 0)
+    return f"{text}; {high} of {appraised} studies checked for bias are at high risk"
 
 
 #: The measures whose sizes can be put side by side, with every spelling the cards use. A measure

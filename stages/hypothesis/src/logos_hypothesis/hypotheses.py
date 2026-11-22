@@ -19,6 +19,7 @@ from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
 from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import RoleParts, missing_parts
+from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
@@ -1265,12 +1266,6 @@ def _set_problems(
     return problems + coverage.problems(ws, not_studied, ids)
 
 
-DIRECTION_WORDS = {
-    "> 0": "higher exposure, higher outcome",
-    "< 0": "higher exposure, lower outcome",
-    "!= 0": "a difference in either direction",
-    "≈ 0": "no meaningful difference",
-}
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
 _PRIOR_ART_TITLE = 60
@@ -1304,7 +1299,10 @@ def _prior_art_label(h: dict[str, Any]) -> str:
     art = h.get("prior_art")
     if art:
         return f"a paper tests it ({_clip(str(art.get('title') or ''), _PRIOR_ART_TITLE)})"
-    return str(h.get("contribution_type") or "not set").replace("_", " ")
+    kind = str(h.get("contribution_type") or "")
+    if kind == ContributionType.user_defined:
+        return "none chosen, this is your own claim"
+    return CONTRIBUTION_WORDS.get(kind, "not set")
 
 
 #: The basis said in a few words; a gap basis is not said, since the chosen gaps say it.
@@ -1314,11 +1312,11 @@ BASIS_WORDS = {
     HypothesisBasis.data: "the exploration rows of the table",
 }
 MAP_WORDS = {
-    MapLabel.supported_prior: "at least half of the prior studies with a direction point the way "
-    "it expects",
-    MapLabel.contested: "the prior studies conflict, or fewer than half point the way it expects",
-    MapLabel.no_prior: "no prior study",
-    MapLabel.unmapped: "off the map",
+    MapLabel.supported_prior: "at least half of the earlier studies that show a direction point "
+    "the way it expects",
+    MapLabel.contested: "the earlier studies disagree, or fewer than half point the way it expects",
+    MapLabel.no_prior: "none found",
+    MapLabel.unmapped: "none looked at for these columns",
 }
 
 
@@ -1332,13 +1330,13 @@ def map_words(ws: Workspace, h: dict[str, Any]) -> str:
         and cell is not None
         and (why := not_read(cell_for_columns(cell, h.get("variables"))))
     ):
-        return f"none placed, and the search cannot show none exists: {why}"
+        return f"none found, and the search cannot show that none exists: {why}"
     return MAP_WORDS[label]
 
 
 #: What the selection says of the covariates: the design stage's code chooses them, whatever this
 #: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
-COVARIATES_WORDS = "covariates chosen by code at design"
+COVARIATES_WORDS = "the next stage picks which columns to hold steady"
 
 
 def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int = 1) -> str:
@@ -1349,7 +1347,8 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
         f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
-        f"{h.get('claim_type') or 'claim'}; {COVARIATES_WORDS}; prior art: {_prior_art_label(h)}."
+        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}; {COVARIATES_WORDS}; "
+        f"earlier work: {_prior_art_label(h)}."
     )
     if h.get("origin") == STUDENT:
         line += " This is the claim you stated; it is always selected."
@@ -1376,9 +1375,9 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
         line += f" Evidence: {sentence(support)}."
     if basis := BASIS_WORDS.get(h.get("basis")):
         line += f" Basis: {basis}."
-    line += f" Map: {map_words(current_workspace(), h)}."
+    line += f" Earlier studies: {map_words(current_workspace(), h)}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
-        line += f" Cell: {cell_sentence(cell)}."
+        line += f" Earlier evidence: {cell_sentence(cell)}."
         if cell.direction_unclear:
             line += (
                 " Direction unclear: the good side proposed for the outcome column differs from "

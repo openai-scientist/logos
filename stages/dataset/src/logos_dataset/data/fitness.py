@@ -220,9 +220,10 @@ def fitness(
     if confirming is not None and confirming < split.required_n:
         rules.append("underpowered")
         reasons.append(
-            f"the rows that confirm are fewer than the {split.required_n} one comparison of two "
-            "equal groups needs for the default small effect of 0.2 SD, so such a comparison has "
-            "less power for that effect; a comparison of unequal groups needs more"
+            f"the rows kept for checking your claim are fewer than the {split.required_n} that "
+            "one comparison of two equal groups needs to find a small difference (0.2 standard "
+            "deviations, the default), so it may miss a real difference of that size; a "
+            "comparison of unequal groups needs more"
         )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
@@ -251,8 +252,8 @@ def fitness(
     if stated_gaps:
         rules.append("gap_unconfirmed")
         reasons.append(
-            f"a model reports that no column covers the {' and '.join(stated_gaps)}; the "
-            "researcher has not confirmed it, so the table is not rejected for it"
+            f"the assistant reports that no column covers the {' and '.join(stated_gaps)}; you "
+            "have not confirmed this, so the table is not rejected for it"
         )
     if proxies := _by_role(question_map, lambda r: r["coverage"] == "proxy"):
         rules.append("proxy")
@@ -262,7 +263,7 @@ def fitness(
         lambda r: r["coverage"] in ("exact", "derived") and r.get("coverage_by") != "researcher",
     ):
         rules.append("coverage_unconfirmed")
-        reasons.append(f"the model reads that {read}; the researcher has not confirmed it")
+        reasons.append(f"the assistant read that {read}; you have not confirmed this yet")
     populations = [r for r in question_map if r["kind"] == "population"]
     if any(r["coverage"] == "gap" for r in populations):
         rules.append("population_gap")
@@ -290,8 +291,8 @@ def fitness(
     ):
         rules.append("population_unconfirmed")
         reasons.append(
-            f"who the question is about is the model's reading of {', '.join(unconfirmed)}; the "
-            "researcher has not confirmed it, so it narrows no claim yet"
+            f"who the question is about is the assistant's reading of {', '.join(unconfirmed)}; "
+            "you have not confirmed it, so it narrows no claim yet"
         )
     if any(r["kind"] == "covariate" and r["coverage"] == "gap" for r in question_map):
         rules.append("covariate_gap")

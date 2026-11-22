@@ -25,6 +25,7 @@ from logos_contract.handoff_dataset import (
     UNIT_BREAK,
     Timeline,
 )
+from logos_contract.words import AXIS_LABELS
 
 #: The kind of a column risk that comes from the ceiling of the pair.
 CEILING = "claim_ceiling"
@@ -149,9 +150,8 @@ def ceiling_risks(
                 )
             )
         elif limited := [side for side in _NOT_TIMING if pair[side]["status"] == "limited"]:
-            found.append(
-                (PAIR_LIMIT, f"the dataset stage limits the pair {name} on: {', '.join(limited)}")
-            )
+            named = ", ".join(AXIS_LABELS.get(side, side).lower() for side in limited)
+            found.append((PAIR_LIMIT, f"the dataset stage limits the pair {name} on: {named}"))
     return found
 
 

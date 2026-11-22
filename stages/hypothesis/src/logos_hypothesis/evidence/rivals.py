@@ -22,6 +22,7 @@ from logos_contract.handoff_decisions import (
     settled_order,
     unmeasured_causes,
 )
+from logos_contract.words import RIVAL_WORDS
 from logos_engine.harness.tool_rules import ToolRule, describe
 from pydantic import BaseModel, Field
 
@@ -31,15 +32,6 @@ from logos_hypothesis.framing import RULE
 RIVALS = "rivals"
 KINDS = tuple(kind.value for kind in RivalKind)
 _DIGIT = re.compile(r"\d")
-#: What each kind says, in the words of the prompt and the question.
-KIND_WORDS = {
-    RivalKind.direct_effect: "another column acts on the outcome directly",
-    RivalKind.confounder: "a cause of both the exposure and the outcome",
-    RivalKind.reverse_order: "the outcome comes first and shapes the exposure",
-    RivalKind.selection: "who is in the table depends on the exposure and the outcome",
-    RivalKind.measurement_error: "a column measures its concept badly",
-    RivalKind.mediator: "the exposure acts through a third column",
-}
 
 
 class RivalAnswer(BaseModel):
@@ -206,7 +198,7 @@ from the hypothesis and never says which one is right; you do not judge that eit
 gives each hypothesis (its id, statement, exposure and outcome columns, prediction and the
 surprise code found in it, if any), the columns of the dictionary and the stored cards.
 
-The kinds: {"; ".join(f"{k.value}: {w}" for k, w in KIND_WORDS.items())}.
+The kinds: {"; ".join(f"{k}: {w}" for k, w in RIVAL_WORDS.items())}.
 A confounder, a direct effect, a mediator or a selection names the columns that measure it; a
 reverse order names the exposure and outcome columns; a measurement error names a second column
 that measures the same concept when one exists. Cite a card when a study names the explanation.
@@ -418,7 +410,7 @@ def line(record: dict[str, Any] | None) -> str:
         return ""
     parts = []
     for rival in record["rivals"]:
-        named = ", ".join(rival.get("columns") or []) or "no column"
+        named = ", ".join(rival.get("columns") or []) or "no column of the table"
         if not rival["distinguishable"]:
             told = "it cannot"
         elif rival["kind"] in ADJUSTED and (
@@ -427,7 +419,8 @@ def line(record: dict[str, Any] | None) -> str:
             told = "the table could tell it apart, not checked on it yet"
         else:
             told = "the table can tell it apart"
-        parts.append(f"{rival['kind'].replace('_', ' ')} ({named}; {told})")
+        words = RIVAL_WORDS.get(rival["kind"], rival["kind"].replace("_", " "))
+        parts.append(f"{words} ({named}; {told})")
     text = f" Rivals: {'; '.join(parts)}."
     if record.get("surprise"):
         text += f" Surprise: {'; '.join(record['surprise'])}."

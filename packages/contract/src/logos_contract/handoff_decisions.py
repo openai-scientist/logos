@@ -585,8 +585,9 @@ def ground_words(record: Decision) -> str:
     reading = record.time_reading
     if reading is not None and reading.sentence:
         return f'a document of this run says "{reading.sentence}"; an independent reading agrees'
-    said = f": {record.reason}" if record.reason else ""
-    return f"{record.by} stated it{said}"
+    who = "the assistant" if record.by == "agent" else "an automatic check"
+    said = f", based on: {record.reason}" if record.reason else ""
+    return f"{who} said so{said}"
 
 
 def unmeasured_causes(records: Sequence[Decision], exposure: str, outcome: str) -> list[Decision]:
