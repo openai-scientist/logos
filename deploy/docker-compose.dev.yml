@@ -202,6 +202,24 @@ services:
       timeout: 3s
       retries: 20
 
+  explorer:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/explorer/Dockerfile
+    environment:
+      EXPLORER_HOST: 0.0.0.0
+      EXPLORER_PORT: "8004"
+      EXPLORER_TIMEOUT_SECONDS: "120"
+    expose:
+      - "8004"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/docs', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
 volumes:
   logos_db_data:
   logos_storage:
