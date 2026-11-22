@@ -44,15 +44,22 @@ async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):
     assert ran == [1] and len(ctx.asked) == 2
 
 
+@pytest.mark.parametrize("asked_now", [False, True], ids=["answered_later", "asked_now"])
 @pytest.mark.parametrize(
     ("by", "outcome", "ran"),
     [("agent", Outcome.refused, []), ("researcher", Outcome.done, [1])],
 )
-async def test_a_pinned_approval_runs_only_when_the_researcher_gave_it(pipeline, by, outcome, ran):
+async def test_a_pinned_approval_runs_only_when_the_researcher_gave_it(
+    pipeline, ctx, asked_now, by, outcome, ran
+):
     done: list = []
     lock = CATALOGUE["experiment_design.lock_plan"]
-    answer = Answer(option_id="approve", label="Approve", text="", by=by)
-    out = await pipeline.submit(lock, {}, Actor.agent, _mark(done), answer=answer)
+    if asked_now:
+        ctx.replies, ctx.by = ["approve"], by
+        out = await pipeline.submit(lock, {}, Actor.agent, _mark(done))
+    else:
+        answer = Answer(option_id="approve", label="Approve", text="", by=by)
+        out = await pipeline.submit(lock, {}, Actor.agent, _mark(done), answer=answer)
     assert out is outcome and done == ran
 
 
