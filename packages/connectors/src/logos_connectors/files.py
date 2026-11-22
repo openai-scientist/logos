@@ -82,9 +82,7 @@ def named_with_format(filename: str, fmt: str, fallback: str) -> str:
     return f"{path.stem or fallback}.{fmt}"
 
 
-def published_digests(
-    value: object, algorithm: str | None = None
-) -> tuple[str | None, str | None]:
+def published_digests(value: object, algorithm: str | None = None) -> tuple[str | None, str | None]:
     """The sha256 and md5 a source publishes for a file, as a pair of lower-case hex digests.
 
     Sources state a digest in whichever shape their API grew into: ``"md5:<hex>"``, a bare hex

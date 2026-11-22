@@ -492,6 +492,7 @@ CONTRACT = [
         at_time_limit=selection_at_limit,
         label="the choice of hypotheses",
         outcome=CLAIMS,
+        boundary="S4",
     ),
 ]
 ACTIONS = {

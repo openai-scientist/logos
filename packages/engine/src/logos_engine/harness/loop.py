@@ -786,7 +786,14 @@ def _task(
     opening = (
         f"{own}\nTask of contract item {item.key}.\n"
         if own
-        else f"Repair contract item {item.key}.\n{_RULES}"
+        else (
+            f"Task of contract item {item.key}.\n"
+            f"Take the part of the study about {item.plain_label} to a state the researcher can "
+            "use. Say what is missing where something cannot be done. If it cannot be done with "
+            "this data, call cannot_repair with the reason: "
+            "that part becomes a stated limit and the study goes on.\n"
+            f"{_RULES}"
+        )
     )
     # The text that is the same in every task comes first, so a provider that caches the start of
     # a prompt serves it from the cache; what differs per item follows.
@@ -905,19 +912,27 @@ def _members(spec: "HarnessSpec", key: str) -> list[ContractItem]:
 
 
 def _waits_outside(
-    item: ContractItem, members: set[str], status: dict[str, ItemStatus]
+    item: ContractItem,
+    members: set[str],
+    status: dict[str, ItemStatus],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> list[str]:
-    """The unmet items ``item`` requires that are not of its own outcome."""
-    met = (ItemState.green, ItemState.not_applicable)
+    """The items ``item`` requires that are not of its own outcome and not done (``_settled``)."""
+    states = {k: s.state for k, s in status.items()}
     return [
         key
         for key in item.requires
-        if key not in members and key in status and status[key].state not in met
+        if key not in members and not _settled(key, states, items, limited)
     ]
 
 
 def _scope(
-    members: Sequence[ContractItem], status: dict[str, ItemStatus], held: Collection[str]
+    members: Sequence[ContractItem],
+    status: dict[str, ItemStatus],
+    held: Collection[str],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> list[ContractItem]:
     """The items a task for an outcome owns: those of the outcome that the researcher does not
     hold (needs you, or waits for an answer), that a stage limit did not end (``held`` names the
@@ -929,7 +944,7 @@ def _scope(
         for m in members
         if status[m.key].state is not ItemState.needs_you
         and m.key not in held
-        and not _waits_outside(m, keys, status)
+        and not _waits_outside(m, keys, status, items, limited)
     ]
 
 
@@ -1310,7 +1325,7 @@ async def _repairs(
                 with journal.changing():
                     state.status = status
             _release_answered(state, pipeline, status)
-            _release_limited(state, status)
+            _release_limited(state, status, ws)
             stable.maybe_start(status)
             held_by = questions.held() if questions.background else set()
             if budgets is not None and state.pending is None and clock.over(budgets.stage_s):
@@ -1340,7 +1355,7 @@ async def _repairs(
                     if s.state is ItemState.red
                     and s.key not in state.waiting
                     and s.key not in state.limited
-                    and _ready(items[s.key], status)
+                    and _ready(items[s.key], status, items, state.limited)
                     and not set(items[s.key].needs) & computing
                     and not _waits_for_answer(items[s.key], held_by)
                 ]
@@ -1400,7 +1415,7 @@ async def _repairs(
                 | {m.key for m in members if set(m.needs) & computing}
                 | {m.key for m in members if _waits_for_answer(m, held_by)}
             )
-            scope = _scope(members, status, held) if outcome else members
+            scope = _scope(members, status, held, items, state.limited) if outcome else members
             if pending is None:
                 if spec.before_item is not None:
                     # off the event loop, as a tool runs: it may call a model
@@ -1408,7 +1423,7 @@ async def _repairs(
                         spec.before_item, ctx, ws, [m.key for m in scope if m.key in status]
                     )
                 queued_by_code = await _by_code_first(
-                    ctx, scope, status, ws, wrapped, pipeline, coded
+                    ctx, scope, status, ws, wrapped, pipeline, coded, items, state.limited
                 )
                 if queued_by_code is not None:
                     done_key, queued_actions = queued_by_code
@@ -1449,7 +1464,17 @@ async def _repairs(
                     tools=[*wrapped_now(), *builtins],
                     finish=Finish(
                         Repaired,
-                        _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),
+                        _accepted(
+                            spec,
+                            scope,
+                            ws,
+                            gave_up,
+                            pipeline,
+                            entries_before,
+                            coded,
+                            items,
+                            state.limited,
+                        ),
                     ),
                     limits=AgentLimits(
                         max_turns=pending.get("max_turns", spec.repair_turns),
@@ -1513,7 +1538,8 @@ async def _repairs(
                 red_after = []
             # a red item that code repairs next keeps its outcome from the researcher
             handover = outcome is not None and any(
-                _ready(m, status) and _code_ready(m, ws, status[m.key].reason, coded)
+                _ready(m, status, items, state.limited)
+                and _code_ready(m, ws, status[m.key].reason, coded)
                 for m in red_after
             )
             for m in red_after:
@@ -1534,8 +1560,22 @@ async def _repairs(
                     _emit_change(ctx, now, left)
                     status[m.key] = left
                     pipeline.leave_gap(m.key, ended)
+                    _record_limit(ws, m, ended)
                     continue
                 why = reasons[-1] if reasons else ""
+                if not m.boundary:
+                    # evidence only: no boundary rests on it, so it is a stated limit and the
+                    # research goes on; the researcher is not asked
+                    ended = (
+                        (m.plain_gap(ws) if m.plain_gap is not None else "")
+                        or why
+                        or now.reason
+                        or cause
+                    )
+                    state.limited[m.key] = ended
+                    pipeline.leave_gap(m.key, ended)
+                    _record_limit(ws, m, ended)
+                    continue
                 stuck = now.model_copy(
                     update={"state": ItemState.needs_you, "reason": why or now.reason}
                 )
@@ -1631,12 +1671,14 @@ async def _by_code_first(
     tools: Sequence[Tool[Any]],
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> tuple[str, list[str]] | None:
     """The call by code of the first red ready item of the task that makes one, before the agent
     task starts: that item's key and the actions the call queued. ``None`` when no item made one."""
     for item in scope:
         red = status[item.key]
-        if red.state is not ItemState.red or not _ready(item, status):
+        if red.state is not ItemState.red or not _ready(item, status, items, limited):
             continue
         queued = await _call_by_code(ctx, item, red, ws, tools, pipeline, coded)
         if queued is not None:
@@ -1851,12 +1893,37 @@ def _release_answered(
             del state.waiting[key]
 
 
-def _release_limited(state: HarnessState, status: dict[str, ItemStatus]) -> None:
+def _release_limited(
+    state: HarnessState, status: dict[str, ItemStatus], ws: Workspace | None = None
+) -> None:
     """Forget the limit of an item that is no longer red: should it turn red again, it gets a
-    task again."""
+    task again. An item that is met again leaves the ledger of limits too."""
     for key in list(state.limited):
         if key not in status or status[key].state is not ItemState.red:
             del state.limited[key]
+    if ws is not None and ws.get(LIMITS) is not None:
+        met = (ItemState.green, ItemState.not_applicable)
+        back = {k for k, s in status.items() if s.state in met}
+        if any(row.get("item") in back for row in ws.get(LIMITS)):
+            ws.update(
+                LIMITS,
+                lambda rows: [r for r in rows or [] if r.get("item") not in back],
+                Actor.code,
+            )
+
+
+#: The workspace object that lists the items left as stated limits, one row per item.
+LIMITS = "stated_limits"
+
+
+def _record_limit(ws: Workspace, item: ContractItem, reason: str) -> None:
+    """Write the one row of ``item`` in the ledger of limits, in place of an older row."""
+    row = {"item": item.key, "label": item.plain_label, "reason": reason, "boundary": ""}
+    ws.update(
+        LIMITS,
+        lambda rows: [*(r for r in rows or [] if r.get("item") != item.key), row],
+        Actor.code,
+    )
 
 
 #: The end of the reason of a red item a stage limit ended.
@@ -1882,10 +1949,34 @@ def _limit(item: ContractItem, ws: Workspace) -> str:
         return ""
 
 
-def _ready(item: ContractItem, status: dict[str, ItemStatus]) -> bool:
-    """Every item ``item`` requires is met; a red item that waits for another gets no task."""
-    met = (ItemState.green, ItemState.not_applicable)
-    return all(status[key].state in met for key in item.requires if key in status)
+def _settled(
+    key: str,
+    states: Mapping[str, ItemState],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
+) -> bool:
+    """Whether the item ``key`` is done for the items that need it: met, or left as a stated limit
+    (a gap, or with the researcher) when it protects no boundary. An item with a boundary must be
+    met."""
+    state = states.get(key)
+    if state is None or state in (ItemState.green, ItemState.not_applicable):
+        return True
+    item = items.get(key)
+    if item is None or item.boundary:
+        return False
+    return key in limited or state is ItemState.needs_you
+
+
+def _ready(
+    item: ContractItem,
+    status: dict[str, ItemStatus],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
+) -> bool:
+    """Every item ``item`` requires is done (``_settled``); a red item that waits for another
+    gets no task."""
+    states = {k: s.state for k, s in status.items()}
+    return all(_settled(key, states, items, limited) for key in item.requires)
 
 
 def _stuck_cause(
@@ -1912,6 +2003,8 @@ def _accepted(
     pipeline: ActionPipeline,
     entries_before: int,
     coded: dict[str, list[str]],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ):
     """The finish check: accepted when this task queued an action for the away researcher (its
     items wait for the answer), or when every item of the task is met or given up with
@@ -1930,13 +2023,13 @@ def _accepted(
             (row,) = peek([item], ws)
             return [] if row["state"] != "red" else [row["reason"] or f"{item.key} is red"]
         rows = {row["key"]: row for row in peek(spec.contract, ws)}
-        met = ("green", "not_applicable")
+        states = {k: ItemState(row["state"]) for k, row in rows.items()}
         left = [
             item
             for item in scope
             if rows[item.key]["state"] == "red"
             and item.key not in given
-            and all(rows[r]["state"] in met for r in item.requires if r in rows)
+            and all(_settled(r, states, items, limited) for r in item.requires)
         ]
         if any(_code_ready(item, ws, rows[item.key]["reason"], coded) for item in left):
             return []

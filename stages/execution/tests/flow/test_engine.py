@@ -126,7 +126,7 @@ class ScriptedModel:
             answer = interpretation_answer(messages[1]["content"])
             call = ToolCall("call-interpretation", "finish", json.dumps(answer))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
-        item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
+        item = re.match(r"Task of contract item (\w+)\.", messages[1]["content"]).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
             self.tasks[item] += 1
@@ -306,7 +306,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         first_tries = [m for m in model.seen if INTERPRETER[:40] in m and '"assistant"' not in m]
         assert len(first_tries) == 1
         # the Engineer saw a receipt, never an estimate, before it opened the results
-        sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
+        sealed_task = next(m for m in model.seen if "Task of contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
 
 
@@ -555,7 +555,7 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     before, after = [], []
     for seen in model.seen:
         messages = json.loads(seen)
-        if "Repair contract item unseal" in messages[1]["content"]:
+        if "Task of contract item unseal" in messages[1]["content"]:
             turns = sum(m["role"] == "assistant" for m in messages)
             (before if turns <= 2 else after).append(seen)
     # the same check finds the estimates once the Engineer reads the opened results
@@ -601,7 +601,7 @@ async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estima
     before, after = [], []
     for seen in model.seen:
         messages = json.loads(seen)
-        if "Repair contract item unseal" in messages[1]["content"]:
+        if "Task of contract item unseal" in messages[1]["content"]:
             turns = sum(m["role"] == "assistant" for m in messages)
             (before if turns <= 4 else after).append(seen)
     # the checks reached the model, and the same matchers find the estimates once it opened them

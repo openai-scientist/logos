@@ -89,7 +89,7 @@ PINNED_PROMPT = PROMPT + ' In the same turn also call select_set with ids ["a"].
 TOY = HarnessSpec(
     engine_key="toy",
     version="1",
-    contract=[ContractItem("greeting", "greeting", _check_greeting)],
+    contract=[ContractItem("greeting", "greeting", _check_greeting, boundary="S4")],
     prelude=[],
     tools=[HarnessTool(set_greeting_tool, SET_GREETING.name)],
     actions={SET_GREETING.name: SET_GREETING},

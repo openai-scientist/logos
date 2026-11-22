@@ -19,8 +19,9 @@ from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 RERUN = CATALOGUE["execution.rerun"]
-#: The items that must be green before the results may be opened.
-BEFORE_UNSEAL = ("lock", "rehearsal", "confirmatory", "robustness")
+#: The items that must be green before the results may be opened. A failed rehearsal, dry run or
+#: robustness check is a stated limit, not a refusal.
+BEFORE_UNSEAL = ("lock", "confirmatory")
 
 
 def unseal_refusal(ws: Workspace) -> str | None:
@@ -121,8 +122,8 @@ def unseal_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "request_unseal",
-                "Open the results of the confirmatory analysis, once the lock, the rehearsal and "
-                "every posted program are in order. Code then judges each hypothesis, flags and "
+                "Open the results of the confirmatory analysis, once the lock and the "
+                "confirmatory analysis are in order. Code then judges each hypothesis, flags and "
                 "grades it, runs the external validation and reruns every program to check its "
                 "hash. After this call you may explore.",
                 NoArgs,
