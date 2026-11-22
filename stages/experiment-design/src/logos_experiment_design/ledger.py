@@ -444,6 +444,38 @@ def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
     return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
 
 
+def owed_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns the researcher named a common cause of a pair of ``hid`` and placed before the
+    exposure: the plan of ``hid`` adjusts for each unless the researcher left it out
+    (``left_out_by_researcher``). An agent's role or order owes nothing."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    columns = dict.fromkeys(r.subject for r in records(ws) if r.kind == COLUMN_TIME)
+    return [
+        c
+        for c in columns
+        if c not in ends
+        and researcher_tier(ws, c) == "before"
+        and any((r.by, r.value) == ("researcher", "common_cause") for r in _roles(ws, hid, c))
+    ]
+
+
+def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
+    """Each column of ``owed_columns`` that the researcher left out of the set of ``hid``, with
+    the set they chose: its reason is theirs. A later set of theirs that holds the column takes
+    the leaving out back."""
+    owed, found = owed_columns(ws, hid), {}
+    for r in records(ws):
+        if (r.kind, r.subject, r.by) != (ADJUSTMENT_SET, hid, "researcher"):
+            continue
+        for column in owed:
+            if column in (r.value or []):
+                found.pop(column, None)
+            elif r.reason.strip():
+                found[column] = r
+    return found
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
