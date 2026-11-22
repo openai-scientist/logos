@@ -124,6 +124,97 @@ def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bou
     assert any(f"reverse of {variable.name}" in s["step"] for s in steps) is learned
 
 
+@pytest.mark.parametrize("stated", [None, "CC BY 4.0"])
+def test_an_unknown_licence_citation_and_version_are_none_never_a_placeholder(done, stated):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    sources = [
+        {**s, "licence": stated, "citation": stated, "dataset_version_id": stated}
+        for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    kept = package.provenance.data
+    assert kept
+    assert all((d.license, d.citation, d.version) == (stated,) * 3 for d in kept)
+    shown = [d.model_dump(mode="json") for d in kept]
+    assert "not provided" not in set(leaves(shown))
+    # positive control: the scan sees the placeholder when one is there
+    shown[0]["license"] = "not provided"
+    assert "not provided" in set(leaves(shown))
+
+
+@pytest.mark.parametrize(
+    ("second_path", "level"),
+    [
+        ({"status": "not_run", "reason": "no second computation"}, "E2"),
+        ({"status": "differs", "reason": "another number"}, "E2"),
+        ({"status": "equal"}, "E3"),
+    ],
+)
+def test_a_result_computed_once_never_gets_the_highest_assurance_target(done, second_path, level):
+    _, ws = done
+    plan, _, _, bundle, _ = parts(ws)
+    confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
+    assert confirmatory
+    results = [
+        {**r, "second_path": second_path} if r.get("hypothesis_id") in confirmatory else r
+        for r in bundle.confirmatory_results
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
+    # the plan holds a confirmatory hypothesis: it aimed for E3, and reached what the paths show
+    assert package.protocol.specification.assurance_target == "E3"
+    assert package.quality.assurance.target == "E3"
+    assert package.quality.assurance.achieved == level
+    lacks = [m.item for m in package.quality.validation.missing_items]
+    assert "assurance level achieved" not in lacks
+    # no estimate computed at all: the lowest level reached
+    bare = [{**r, "estimate": None} for r in bundle.confirmatory_results]
+    none = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": bare}))
+    assert none.quality.assurance.achieved == "E1"
+    # an exploratory-only plan aims for E1, and its estimates never count as confirmatory
+    exploratory = [{**h, "label": "exploratory"} for h in plan.hypotheses]
+    solo = built(ws, plan=plan.model_copy(update={"hypotheses": exploratory}), bundle=bundle)
+    assert (solo.quality.assurance.target, solo.quality.assurance.achieved) == ("E1", "E1")
+
+
+def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_records(done):
+    _, ws = done
+    plan, _, snapshot, _, _ = parts(ws)
+    lead = plan.hypotheses[0]
+    outcome = lead["program"]["outcome"]
+    outcome = outcome[0] if isinstance(outcome, list) else outcome
+    ends = Finding(
+        id=f"screen:floor_ceiling:{outcome}:zero_share",
+        check_id="floor_ceiling",
+        category="plausibility",
+        columns=[outcome],
+        counts={"n_rows": 649, "n_zero": 15},
+        statistic={"name": "zero_share", "value": 0.023},
+    )
+    other = ends.model_copy(
+        update={
+            "id": "screen:floor_ceiling:other",
+            "columns": ["other"],
+            "statistic": ends.statistic.model_copy(update={"value": 0.5}),
+        }
+    )
+    found = [*snapshot.findings, ends, other]
+    package = built(ws, snapshot=snapshot.model_copy(update={"findings": found}))
+    spec = package.protocol.specification
+    groups = {g.group_id: g for g in spec.inputs}
+    assert groups
+    assert all(g.columns == len(g.model_extra["column_names"]) for g in groups.values())
+    assert all(t.inputs and set(t.inputs) <= set(groups) for t in spec.treatments)
+    assert all(m.unit != "linear_coefficient" for m in spec.metrics)
+    cited = [a.model_extra["reference"] for a in spec.analyses if "reference" in a.model_extra]
+    assert cited
+    zeros = [d for d in package.results.descriptives if d.descriptive_id.endswith("zero_share")]
+    assert zeros
+    assert all((d.value, d.n, d.unit) == (0.023, 649, "share") for d in zeros)
+    assert {d.analysis_id for d in zeros} <= {f"{h['id']}-analysis" for h in plan.hypotheses}
+    assert check_result_package(package) == []
+
+
 def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
     _, ws = done
     bundle = handoff.build_bundle(ws)
