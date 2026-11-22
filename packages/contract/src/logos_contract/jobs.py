@@ -17,7 +17,7 @@ from .artifacts.dataset import (
 )
 from .base import ContractModel
 
-JobKind = Literal["profile", "table"]
+JobKind = Literal["profile", "table", "bundle"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 NotComputed = Literal[
     "missing_variable",
@@ -36,6 +36,7 @@ NotComputed = Literal[
     "sandbox_unavailable",
     "calibration_failed",
     "bundle_mismatch",
+    "timeout",
 ]
 Diagnostic = Literal[
     "expected_cell_below_5",
@@ -47,6 +48,13 @@ Diagnostic = Literal[
 ]
 
 __all__ = [
+    "BundleAsk",
+    "BundleControl",
+    "BundleError",
+    "BundleErrorType",
+    "BundleEstimate",
+    "BundleResult",
+    "BundleSplit",
     "Diagnostic",
     "DiagnosticResult",
     "Disclosure",
@@ -171,12 +179,48 @@ class TableAsk(ContractModel):
     split_mask_sha256: str | None = None
 
 
+class BundleSplit(ContractModel):
+    """The run's split as the stage states it. It names no part and no seed: the runner seeds it
+    with the digest of the file and hands the bundle the exploration rows and no others."""
+
+    fractions: dict[str, float]
+    unit_column: str | None = None
+    outcomes: list[str] = []
+
+
+class BundleControl(ContractModel):
+    """The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted."""
+
+    exposure: list[str] = Field(min_length=1)
+    k: int = Field(ge=1, le=200)
+    seed: int = 0
+    alpha: float = Field(0.05, gt=0, lt=1)
+
+
+class BundleAsk(ContractModel):
+    """Analysis code run in the sandbox over the exploration rows of one table.
+
+    ``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the
+    exploration rows only."""
+
+    filename: str  # the original file name; the format is detected from it
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    code: str = Field(min_length=1, max_length=200_000)
+    columns: list[str] = Field(min_length=1)
+    split: BundleSplit
+    control: BundleControl | None = None
+    # The digest of the part labels of the run's split, set by the Platform, never by the stage.
+    # The runner computes nothing unless the split the ask states labels the rows this way.
+    split_mask_sha256: str | None = None
+
+
 class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
     snapshot_sha256: str  # the file the job must find
     profile: ProfileAsk | None = None  # "profile"
     table: TableAsk | None = None  # "table"
+    bundle: BundleAsk | None = None  # "bundle"
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
@@ -186,6 +230,8 @@ class JobRequest(ContractModel):
             raise ValueError("a profile job carries its profile ask")
         if self.kind == "table" and self.table is None:
             raise ValueError("a table job carries its table ask")
+        if self.kind == "bundle" and self.bundle is None:
+            raise ValueError("a bundle job carries its bundle ask")
         return self
 
 
@@ -251,6 +297,76 @@ class NegativeControl(ContractModel):
     n_significant: int
 
 
+#: The exception types a bundle failure may name. Any other type leaves as ``Error``, so the name
+#: of an exception the bundle made up cannot carry a cell out.
+BundleErrorType = Literal[
+    "Error",
+    "BadOutput",
+    "undeclared_column",
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "ConnectionError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "ImportError",
+    "IndentationError",
+    "IndexError",
+    "KeyError",
+    "LinAlgError",
+    "LookupError",
+    "MemoryError",
+    "MissingDataError",
+    "ModuleNotFoundError",
+    "NameError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PatsyError",
+    "PerfectSeparationError",
+    "PermissionError",
+    "RecursionError",
+    "RuntimeError",
+    "StopIteration",
+    "SyntaxError",
+    "SystemExit",
+    "TimeoutError",
+    "TypeError",
+    "UnboundLocalError",
+    "ValueError",
+    "ZeroDivisionError",
+]
+
+
+class BundleEstimate(ContractModel):
+    """The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no
+    p-value, so an answer on the exploration rows cannot be read as a test."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    value: float
+    ci_low: float
+    ci_high: float
+    ci90_low: float
+    ci90_high: float
+    n_used: int = Field(ge=0)
+
+
+class BundleError(ContractModel):
+    """Where a bundle failed: the exception type, the line of the bundle and the phase only."""
+
+    type: BundleErrorType
+    line: int | None = Field(default=None, ge=1)
+    phase: Literal["load", "import", "analyze", "control"]
+
+
+class BundleResult(ContractModel):
+    n_rows: int = Field(ge=0)  # the exploration rows the bundle was given
+    estimate: BundleEstimate | None = None
+    negative_control: NegativeControl | None = None
+    error: BundleError | None = None
+
+
 class JobResult(ContractModel):
     status: JobStatus
     error: str | None = None  # exception type and phase only, e.g. "ValueError in prepare"
@@ -258,6 +374,8 @@ class JobResult(ContractModel):
     profile: ProfileResult | None = None  # "profile"
     recomputed: list[Recomputed] | None = None  # "profile" with variables
     table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
+    bundle: BundleResult | None = None  # "bundle"
+    not_computed: NotComputed | None = None  # why a "not_computed" job computed nothing
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None

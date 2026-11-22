@@ -186,6 +186,7 @@ jobs:
           - { image: oversight, dockerfile: services/oversight/Dockerfile, context: . }
           - { image: runner, dockerfile: services/runner/Dockerfile, context: . }
           - { image: sandbox, dockerfile: services/runner/sandbox/Dockerfile, context: . }
+          - { image: sandboxd, dockerfile: services/runner/sandboxd/Dockerfile, context: . }
           - { image: dataset, dockerfile: stages/dataset/Dockerfile, context: . }
           - { image: hypothesis, dockerfile: stages/hypothesis/Dockerfile, context: . }
           - { image: experiment-design, dockerfile: stages/experiment-design/Dockerfile, context: . }

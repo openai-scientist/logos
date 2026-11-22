@@ -1,5 +1,167 @@
 {
   "$defs": {
+    "BundleError": {
+      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only.",
+      "properties": {
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "phase": {
+          "enum": [
+            "load",
+            "import",
+            "analyze",
+            "control"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "Error",
+            "BadOutput",
+            "undeclared_column",
+            "ArithmeticError",
+            "AssertionError",
+            "AttributeError",
+            "ConnectionError",
+            "FileNotFoundError",
+            "FloatingPointError",
+            "ImportError",
+            "IndentationError",
+            "IndexError",
+            "KeyError",
+            "LinAlgError",
+            "LookupError",
+            "MemoryError",
+            "MissingDataError",
+            "ModuleNotFoundError",
+            "NameError",
+            "NotImplementedError",
+            "OSError",
+            "OverflowError",
+            "PatsyError",
+            "PerfectSeparationError",
+            "PermissionError",
+            "RecursionError",
+            "RuntimeError",
+            "StopIteration",
+            "SyntaxError",
+            "SystemExit",
+            "TimeoutError",
+            "TypeError",
+            "UnboundLocalError",
+            "ValueError",
+            "ZeroDivisionError"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "title": "BundleError",
+      "type": "object"
+    },
+    "BundleEstimate": {
+      "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+      "properties": {
+        "ci90_high": {
+          "title": "Ci90 High",
+          "type": "number"
+        },
+        "ci90_low": {
+          "title": "Ci90 Low",
+          "type": "number"
+        },
+        "ci_high": {
+          "title": "Ci High",
+          "type": "number"
+        },
+        "ci_low": {
+          "title": "Ci Low",
+          "type": "number"
+        },
+        "n_used": {
+          "minimum": 0,
+          "title": "N Used",
+          "type": "integer"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "value",
+        "ci_low",
+        "ci_high",
+        "ci90_low",
+        "ci90_high",
+        "n_used"
+      ],
+      "title": "BundleEstimate",
+      "type": "object"
+    },
+    "BundleResult": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleEstimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "n_rows": {
+          "minimum": 0,
+          "title": "N Rows",
+          "type": "integer"
+        },
+        "negative_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NegativeControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "n_rows"
+      ],
+      "title": "BundleResult",
+      "type": "object"
+    },
     "DataSource": {
       "properties": {
         "citation": {
@@ -280,6 +442,17 @@
     },
     "JobResult": {
       "properties": {
+        "bundle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "environment": {
           "anyOf": [
             {
@@ -306,6 +479,37 @@
           ],
           "default": null,
           "title": "Error"
+        },
+        "not_computed": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing_variable",
+                "levels",
+                "too_few_rows",
+                "not_converged",
+                "separation",
+                "disclosure",
+                "split_mismatch",
+                "snapshot_changed",
+                "unsupported",
+                "error",
+                "design_unsupported",
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch",
+                "timeout"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not Computed"
         },
         "profile": {
           "anyOf": [
@@ -369,6 +573,24 @@
         "runner_version"
       ],
       "title": "JobResult",
+      "type": "object"
+    },
+    "NegativeControl": {
+      "properties": {
+        "k": {
+          "title": "K",
+          "type": "integer"
+        },
+        "n_significant": {
+          "title": "N Significant",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "k",
+        "n_significant"
+      ],
+      "title": "NegativeControl",
       "type": "object"
     },
     "ProfileResult": {

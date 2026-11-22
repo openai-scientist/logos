@@ -63,6 +63,13 @@ async def submit(
     if body.table is not None:
         bound = await _bound_to_run(db, request, engine_key, run, body.table)
         body = body.model_copy(update={"table": bound})
+    if body.bundle is not None:
+        # The bundle reads the exploration rows of the run's split, for every stage: the digest
+        # is the Platform's, never the stage's. A run with no split gets none, and the runner
+        # computes nothing.
+        digest = await run_split_digest(db, request.app.state, run)
+        bound = body.bundle.model_copy(update={"split_mask_sha256": digest})
+        body = body.model_copy(update={"bundle": bound})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=body)
     await db.flush()
     return {"job_id": str(job.id)}

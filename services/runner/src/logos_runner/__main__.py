@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 
 import httpx
+from logos_analysis.sandbox import DockerSandbox, Sandbox
 from logos_tables.reading import TableError
 
 from logos_runner.datasets import DatasetList
 from logos_runner.register import register
+from logos_runner.sandboxd import HttpSandbox
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker, make_client
 
@@ -32,7 +34,14 @@ def _parser() -> argparse.ArgumentParser:
 def _run(settings: Settings) -> int:
     with make_client(settings) as client:
         try:
-            Worker(client, DatasetList(settings.home)).run_forever()
+            sandbox: Sandbox
+            if settings.sandbox_url:
+                sandbox = HttpSandbox(settings.sandbox_url, settings.sandbox_key)
+            else:
+                sandbox = DockerSandbox(
+                    image=settings.sandbox_image, runtime=settings.sandbox_runtime
+                )
+            Worker(client, DatasetList(settings.home), sandbox).run_forever()
         except KeyboardInterrupt:
             return 0
     return 0

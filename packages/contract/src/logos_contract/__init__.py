@@ -111,6 +111,12 @@ from .handoff import (
 )
 from .imports import EXTRA_SOURCES_PARAM, IMPORT_HOSTS, DatasetImport, ExtraSource
 from .jobs import (
+    BundleAsk,
+    BundleControl,
+    BundleError,
+    BundleEstimate,
+    BundleResult,
+    BundleSplit,
     DiagnosticResult,
     Estimate,
     IngestReport,
@@ -358,6 +364,12 @@ __all__ = [
     "CONTRACT_VERSION",
     "EVIDENCE_RECORDS",
     "EXECUTION_RESULTS",
+    "BundleAsk",
+    "BundleControl",
+    "BundleError",
+    "BundleEstimate",
+    "BundleResult",
+    "BundleSplit",
     "DiagnosticResult",
     "Disclosure",
     "Estimate",

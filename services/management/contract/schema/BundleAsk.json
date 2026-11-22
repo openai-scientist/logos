@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "BundleControl": {
+      "description": "The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted.",
+      "properties": {
+        "alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "exposure": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Exposure",
+          "type": "array"
+        },
+        "k": {
+          "maximum": 200,
+          "minimum": 1,
+          "title": "K",
+          "type": "integer"
+        },
+        "seed": {
+          "default": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exposure",
+        "k"
+      ],
+      "title": "BundleControl",
+      "type": "object"
+    },
+    "BundleSplit": {
+      "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
+      "properties": {
+        "fractions": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Fractions",
+          "type": "object"
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Outcomes",
+          "type": "array"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
+        }
+      },
+      "required": [
+        "fractions"
+      ],
+      "title": "BundleSplit",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:BundleAsk",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Analysis code run in the sandbox over the exploration rows of one table.\n\n``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the\nexploration rows only.",
+  "properties": {
+    "code": {
+      "maxLength": 200000,
+      "minLength": 1,
+      "title": "Code",
+      "type": "string"
+    },
+    "columns": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Columns",
+      "type": "array"
+    },
+    "control": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleControl"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "filename": {
+      "title": "Filename",
+      "type": "string"
+    },
+    "max_unpacked_bytes": {
+      "default": 1500000000,
+      "minimum": 1,
+      "title": "Max Unpacked Bytes",
+      "type": "integer"
+    },
+    "split": {
+      "$ref": "#/$defs/BundleSplit"
+    },
+    "split_mask_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split Mask Sha256"
+    }
+  },
+  "required": [
+    "filename",
+    "code",
+    "columns",
+    "split"
+  ],
+  "title": "BundleAsk",
+  "type": "object"
+}

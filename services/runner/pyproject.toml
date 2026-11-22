@@ -13,11 +13,13 @@ dependencies = [
     "logos-contract",
     "logos-tables",
     "logos-analysis",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.scripts]
 logos-runner = "logos_runner.__main__:main"
 runner = "logos_runner.__main__:main"
+sandboxd = "logos_runner.sandboxd:main"
 
 [build-system]
 requires = ["hatchling"]

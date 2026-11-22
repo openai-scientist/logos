@@ -1,7 +1,8 @@
 """Runs one analysis bundle inside the sandbox image.
 
-Reads ``bundle.py``, ``input.parquet`` and ``params.json`` from the input folder and writes
-``result.json`` to the output folder. The bundle defines ``analyze(frame) -> dict`` with the keys
+Reads a tar of ``bundle.py``, ``input.parquet`` and ``params.json`` on stdin, writes the bundle
+into the scratch folder (a tmpfs) and the result as JSON on stdout. While the bundle runs, its own
+output goes to stderr. The bundle defines ``analyze(frame) -> dict`` with the keys
 in ``ESTIMATE_KEYS``. It runs on the frame, and for the negative control on ``k`` frames whose
 exposure columns are permuted. The result holds the estimate, the control counts and, on a
 failure, only the exception type, the line in the bundle and the phase: never a message.
@@ -12,16 +13,21 @@ the runner."""
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import math
+import os
 import re
 import sys
+import tarfile
+import tempfile
 import traceback
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+INPUTS = ("bundle.py", "input.parquet", "params.json")
 ESTIMATE_KEYS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_value", "n_used")
 UNDECLARED_COLUMN = "undeclared_column"
 BAD_OUTPUT = "BadOutput"
@@ -90,15 +96,27 @@ def _permuted(frame: pd.DataFrame, exposure: list[str], rng) -> pd.DataFrame:
     return out
 
 
-def run(folder: Path, out: Path) -> dict:
-    """Run the bundle in ``folder`` and write ``result.json`` into ``out``; returns the result."""
-    bundle = folder / "bundle.py"
+def _members(data: bytes) -> dict[str, bytes]:
+    """The three known members of the input tar, by name; nothing else is read."""
+    found = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        for member in tar.getmembers():
+            if member.name in INPUTS and member.isfile():
+                found[member.name] = tar.extractfile(member).read()
+    return found
+
+
+def run(data: bytes, scratch: Path) -> dict:
+    """Run the bundle in the input tar ``data``, writing it into ``scratch``; returns the result."""
+    bundle = scratch / "bundle.py"
     result: dict = {"estimate": None, "negative_control": None, "error": None}
     phase = "load"
     frame = None
     try:
-        params = json.loads((folder / "params.json").read_text(encoding="utf-8"))
-        frame = pd.read_parquet(folder / "input.parquet")
+        files = _members(data)
+        bundle.write_bytes(files["bundle.py"])
+        params = json.loads(files["params.json"].decode("utf-8"))
+        frame = pd.read_parquet(io.BytesIO(files["input.parquet"]))
         phase = "import"
         analyze = _load(bundle).analyze
         phase = "analyze"
@@ -119,9 +137,21 @@ def run(folder: Path, out: Path) -> dict:
         result["error"] = _error(error, bundle, phase, frame)
     if result["error"] is not None:
         result["estimate"] = result["negative_control"] = None
-    (out / "result.json").write_text(json.dumps(result), encoding="utf-8")
     return result
 
 
+def main() -> None:
+    data = sys.stdin.buffer.read()
+    # The result leaves on the stdout the harness keeps; the bundle's fd 1 and sys.stdout are
+    # stderr, so its prints never mix with the result.
+    sys.stdout.flush()
+    result_fd = os.dup(1)
+    os.dup2(2, 1)
+    scratch = Path(tempfile.mkdtemp(prefix="work-"))
+    result = run(data, scratch)
+    with os.fdopen(result_fd, "w", encoding="utf-8") as out:
+        out.write(json.dumps(result))
+
+
 if __name__ == "__main__":
-    run(Path(sys.argv[1] if len(sys.argv) > 1 else "/work"), Path("/out"))
+    main()
