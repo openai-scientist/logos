@@ -161,13 +161,20 @@ def test_a_result_computed_once_never_gets_the_highest_assurance_target(done, se
         for r in bundle.confirmatory_results
     ]
     package = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
-    assert package.protocol.specification.assurance_target == level
-    assert package.quality.assurance.target == level
-    assert package.quality.assurance.achieved is None
-    # no estimate computed at all: the lowest level
+    # the plan holds a confirmatory hypothesis: it aimed for E3, and reached what the paths show
+    assert package.protocol.specification.assurance_target == "E3"
+    assert package.quality.assurance.target == "E3"
+    assert package.quality.assurance.achieved == level
+    lacks = [m.item for m in package.quality.validation.missing_items]
+    assert "assurance level achieved" not in lacks
+    # no estimate computed at all: the lowest level reached
     bare = [{**r, "estimate": None} for r in bundle.confirmatory_results]
     none = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": bare}))
-    assert none.protocol.specification.assurance_target == "E1"
+    assert none.quality.assurance.achieved == "E1"
+    # an exploratory-only plan aims for E1, and its estimates never count as confirmatory
+    exploratory = [{**h, "label": "exploratory"} for h in plan.hypotheses]
+    solo = built(ws, plan=plan.model_copy(update={"hypotheses": exploratory}), bundle=bundle)
+    assert (solo.quality.assurance.target, solo.quality.assurance.achieved) == ("E1", "E1")
 
 
 def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_records(done):

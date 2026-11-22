@@ -393,9 +393,17 @@ def _metric_unit(
     return unit
 
 
+def assurance_target(plan: AnalysisPlan) -> str:
+    """What the locked plan aimed for: E3 when it holds a confirmatory hypothesis (S5 plans two
+    independent computations of it), otherwise E1."""
+    return "E3" if any(_label(h) == "confirmatory" for h in plan.hypotheses) else "E1"
+
+
 def assurance_level(plan: AnalysisPlan, bundle: EvidenceBundle) -> str:
-    """The assurance the facts support, from E1 to E3; E4 is never given here because it needs
-    every quality gate cleared and the artifacts attached, which this package does not decide.
+    """The assurance reached, from E1 to E3 (``quality.assurance.achieved``); E4 is never given
+    here because it needs every quality gate cleared and the artifacts attached, which this
+    package does not decide. Only an analysis the package classes confirmatory counts: an
+    exploratory estimate, however many times computed, reaches E1.
 
     - E1: no confirmatory estimate was computed.
     - E2: a confirmatory estimate was computed, but at least one only once, or its second
@@ -1437,8 +1445,8 @@ def result_package(
         for treatment in spec["treatments"]:
             if treatment["treatment_id"].startswith(f"{hid}-"):
                 treatment["reference"] = cited
-    level = assurance_level(plan, bundle)
-    spec["assurance_target"] = level
+    target = assurance_target(plan)
+    spec["assurance_target"] = target
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
@@ -1503,16 +1511,11 @@ def result_package(
         },
     }
     missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
-    missing.add(
-        "assurance level achieved",
-        "quality.assurance",
-        "decide the level achieved once the gates are cleared",
-    )
     package["quality"] = {
         "gates": _gates(plan, snapshot, bundle, package, flags),
         "assurance": {
-            "target": level,
-            "achieved": None,
+            "target": target,
+            "achieved": assurance_level(plan, bundle),
             "unmet": [],
             "conditions": _conditions(plan, snapshot),
         },
