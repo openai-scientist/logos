@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
 from management.access.run_scope import reviewer_run_scope
 from management.audit.chain import checkpoint_forever
@@ -57,8 +56,6 @@ from management.identity.router.users import router as users_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
 from management.infra.secret_box import SecretBox
-from management.integrations.router import router as integrations_router
-from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.metrics_cache import MetricsSnapshotCache
@@ -143,7 +140,6 @@ v1_router.include_router(invitations_router)
 v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
-v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
@@ -316,7 +312,6 @@ def create_app(
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)
-    app.state.webhook_sender = WebhookSender()
     app.state.alert_webhook = alert_webhook
     # The httpx transport that downloads public dataset files; None means the network.
     app.state.public_download_transport = None

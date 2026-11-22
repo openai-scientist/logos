@@ -77,7 +77,8 @@ class Settings(BaseSettings):
     model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
-    # The AI PI service. Unset: no PI, and the pipeline runs as before.
+    # The AI PI service. A URL cannot be known here, so the code default is none; the deployments
+    # turn the PI on, and PI_SERVICE=null opts out (no PI, the pipeline runs without it).
     pi_service: EngineSettings | None = None
     default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.

@@ -1098,6 +1098,33 @@
         "title": "ApiResponse[DatasetVersionItem]",
         "type": "object"
       },
+      "ApiResponse_ExplorationOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ExplorationOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ExplorationOut]",
+        "type": "object"
+      },
       "ApiResponse_GooglePickerCredentials_": {
         "properties": {
           "data": {
@@ -1231,60 +1258,6 @@
           "meta"
         ],
         "title": "ApiResponse[HoldItem]",
-        "type": "object"
-      },
-      "ApiResponse_IntegrationCatalog_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/IntegrationCatalog"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[IntegrationCatalog]",
-        "type": "object"
-      },
-      "ApiResponse_IntegrationItem_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/IntegrationItem"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[IntegrationItem]",
         "type": "object"
       },
       "ApiResponse_IntegrityReportOut_": {
@@ -2368,33 +2341,6 @@
         "title": "ApiResponse[VerifyOut]",
         "type": "object"
       },
-      "ApiResponse_WebhookTestResult_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/WebhookTestResult"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[WebhookTestResult]",
-        "type": "object"
-      },
       "ApiResponse_list_ActivityItem__": {
         "properties": {
           "data": {
@@ -2736,37 +2682,6 @@
         "title": "ApiResponse[list[DatasetVersionItem]]",
         "type": "object"
       },
-      "ApiResponse_list_DeliveryItem__": {
-        "properties": {
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/DeliveryItem"
-            },
-            "title": "Data",
-            "type": "array"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[list[DeliveryItem]]",
-        "type": "object"
-      },
       "ApiResponse_list_EventItem__": {
         "properties": {
           "data": {
@@ -2796,6 +2711,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[EventItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_ExplorationOut__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ExplorationOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ExplorationOut]]",
         "type": "object"
       },
       "ApiResponse_list_GrantItem__": {
@@ -2920,37 +2866,6 @@
           "meta"
         ],
         "title": "ApiResponse[list[InboxItem]]",
-        "type": "object"
-      },
-      "ApiResponse_list_IntegrationItem__": {
-        "properties": {
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/IntegrationItem"
-            },
-            "title": "Data",
-            "type": "array"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[list[IntegrationItem]]",
         "type": "object"
       },
       "ApiResponse_list_InvitationItem__": {
@@ -4491,89 +4406,6 @@
           "storage"
         ],
         "title": "CaseDataset",
-        "type": "object"
-      },
-      "CatalogEvent": {
-        "properties": {
-          "default": {
-            "description": "Ticked when a new integration is added.",
-            "title": "Default",
-            "type": "boolean"
-          },
-          "description": {
-            "title": "Description",
-            "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "label",
-          "description",
-          "default"
-        ],
-        "title": "CatalogEvent",
-        "type": "object"
-      },
-      "CatalogLimits": {
-        "properties": {
-          "max_per_project": {
-            "title": "Max Per Project",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "max_per_project"
-        ],
-        "title": "CatalogLimits",
-        "type": "object"
-      },
-      "CatalogProvider": {
-        "properties": {
-          "docs_url": {
-            "title": "Docs Url",
-            "type": "string"
-          },
-          "key": {
-            "enum": [
-              "slack",
-              "teams",
-              "discord"
-            ],
-            "title": "Key",
-            "type": "string"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "setup_steps": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Setup Steps",
-            "type": "array"
-          },
-          "url_placeholder": {
-            "title": "Url Placeholder",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "label",
-          "url_placeholder",
-          "setup_steps",
-          "docs_url"
-        ],
-        "title": "CatalogProvider",
         "type": "object"
       },
       "Challenge": {
@@ -6138,53 +5970,6 @@
         "title": "CreateInfluxConnection",
         "type": "object"
       },
-      "CreateIntegration": {
-        "additionalProperties": false,
-        "properties": {
-          "enabled": {
-            "default": true,
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "events": {
-            "description": "Event keys from the catalog; at least one.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Events",
-            "type": "array"
-          },
-          "name": {
-            "maxLength": 80,
-            "minLength": 1,
-            "pattern": "^[^\\x00]+$",
-            "title": "Name",
-            "type": "string"
-          },
-          "provider": {
-            "enum": [
-              "slack",
-              "teams",
-              "discord"
-            ],
-            "title": "Provider",
-            "type": "string"
-          },
-          "webhook_url": {
-            "maxLength": 4096,
-            "title": "Webhook Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "provider",
-          "name",
-          "webhook_url",
-          "events"
-        ],
-        "title": "CreateIntegration",
-        "type": "object"
-      },
       "CreateMysqlConnection": {
         "additionalProperties": false,
         "description": "MySQL or MariaDB. The database is the only schema the connection browses.",
@@ -7216,96 +7001,6 @@
         "title": "DecisiveQuestion",
         "type": "object"
       },
-      "DeliveryItem": {
-        "properties": {
-          "attempts": {
-            "title": "Attempts",
-            "type": "integer"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "error_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Code"
-          },
-          "error_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Plain-English meaning of `error_code`.",
-            "title": "Error Message"
-          },
-          "event": {
-            "title": "Event",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "response_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Response Code"
-          },
-          "sent_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sent At"
-          },
-          "status": {
-            "enum": [
-              "pending",
-              "sending",
-              "sent",
-              "failed"
-            ],
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "event",
-          "status",
-          "attempts",
-          "response_code",
-          "error_code",
-          "error_message",
-          "created_at",
-          "sent_at"
-        ],
-        "title": "DeliveryItem",
-        "type": "object"
-      },
       "Digest": {
         "additionalProperties": false,
         "properties": {
@@ -7903,6 +7598,184 @@
           "point"
         ],
         "title": "EvidencePoint",
+        "type": "object"
+      },
+      "ExplorationIn": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "description": "What to find in the data.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "ExplorationIn",
+        "type": "object"
+      },
+      "ExplorationOut": {
+        "properties": {
+          "chart": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A chart suggestion.",
+            "title": "Chart"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The code the explorer ran.",
+            "title": "Code"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "df_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Df Version"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "exploratory",
+            "description": "Every number in a note is exploratory.",
+            "title": "Label",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "refined_goal": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refined Goal"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The size of the whole result.",
+            "title": "Row Count"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "At most 200 result rows.",
+            "title": "Rows"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "split_digest": {
+            "description": "The split whose exploration rows were read.",
+            "title": "Split Digest",
+            "type": "string"
+          },
+          "status": {
+            "description": "\"ok\", or \"error\" with a short `message`.",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "question",
+          "status",
+          "message",
+          "code",
+          "rows",
+          "row_count",
+          "columns",
+          "chart",
+          "refined_goal",
+          "split_digest",
+          "df_version",
+          "created_by",
+          "created_at"
+        ],
+        "title": "ExplorationOut",
         "type": "object"
       },
       "FailureInfo": {
@@ -9551,65 +9424,6 @@
         "title": "IngestReport",
         "type": "object"
       },
-      "IntegrationCatalog": {
-        "properties": {
-          "events": {
-            "items": {
-              "$ref": "#/components/schemas/CatalogEvent"
-            },
-            "title": "Events",
-            "type": "array"
-          },
-          "limits": {
-            "$ref": "#/components/schemas/CatalogLimits"
-          },
-          "providers": {
-            "items": {
-              "$ref": "#/components/schemas/CatalogProvider"
-            },
-            "title": "Providers",
-            "type": "array"
-          }
-        },
-        "required": [
-          "providers",
-          "events",
-          "limits"
-        ],
-        "title": "IntegrationCatalog",
-        "type": "object"
-      },
-      "IntegrationError": {
-        "properties": {
-          "at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "At"
-          },
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "at"
-        ],
-        "title": "IntegrationError",
-        "type": "object"
-      },
       "IntegrationIn": {
         "additionalProperties": false,
         "properties": {
@@ -9625,104 +9439,6 @@
           "value"
         ],
         "title": "IntegrationIn",
-        "type": "object"
-      },
-      "IntegrationItem": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "created_by_user_id": {
-            "title": "Created By User Id",
-            "type": "string"
-          },
-          "events": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Events",
-            "type": "array"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "last_delivered_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Delivered At"
-          },
-          "last_error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IntegrationError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "project_id": {
-            "title": "Project Id",
-            "type": "string"
-          },
-          "provider": {
-            "enum": [
-              "slack",
-              "teams",
-              "discord"
-            ],
-            "title": "Provider",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "active",
-              "paused",
-              "error"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          },
-          "url_hint": {
-            "description": "Host and the URL's last characters; the URL is secret.",
-            "title": "Url Hint",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "project_id",
-          "provider",
-          "name",
-          "url_hint",
-          "events",
-          "status",
-          "last_delivered_at",
-          "last_error",
-          "created_by_user_id",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "IntegrationItem",
         "type": "object"
       },
       "IntegrityRange": {
@@ -12068,7 +11784,8 @@
           "send_back",
           "stop",
           "rerun",
-          "report"
+          "report",
+          "explore"
         ],
         "title": "PIAction",
         "type": "string"
@@ -12126,6 +11843,17 @@
             },
             "title": "Params",
             "type": "object"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
           },
           "selection": {
             "additionalProperties": {
@@ -17943,66 +17671,6 @@
         "title": "UnsealResult",
         "type": "object"
       },
-      "UpdateIntegration": {
-        "additionalProperties": false,
-        "properties": {
-          "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "false pauses the integration; true turns it on again, also after an error.",
-            "title": "Enabled"
-          },
-          "events": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Events"
-          },
-          "name": {
-            "anyOf": [
-              {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^[^\\x00]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "webhook_url": {
-            "anyOf": [
-              {
-                "maxLength": 4096,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Leave out to keep the saved URL.",
-            "title": "Webhook Url"
-          }
-        },
-        "title": "UpdateIntegration",
-        "type": "object"
-      },
       "UploadResult": {
         "properties": {
           "dataset_id": {
@@ -19025,73 +18693,6 @@
           "created_at"
         ],
         "title": "VoteItem",
-        "type": "object"
-      },
-      "WebhookTest": {
-        "additionalProperties": false,
-        "properties": {
-          "provider": {
-            "enum": [
-              "slack",
-              "teams",
-              "discord"
-            ],
-            "title": "Provider",
-            "type": "string"
-          },
-          "webhook_url": {
-            "maxLength": 4096,
-            "title": "Webhook Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "provider",
-          "webhook_url"
-        ],
-        "title": "WebhookTest",
-        "type": "object"
-      },
-      "WebhookTestFailure": {
-        "properties": {
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "WebhookTestFailure",
-        "type": "object"
-      },
-      "WebhookTestResult": {
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WebhookTestFailure"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Why the provider did not take the test message."
-          },
-          "ok": {
-            "title": "Ok",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "title": "WebhookTestResult",
         "type": "object"
       },
       "Window": {
@@ -22993,38 +22594,6 @@
         "summary": "What waits for you to decide, across your projects",
         "tags": [
           "authority"
-        ]
-      }
-    },
-    "/api/v1/integrations/catalog": {
-      "get": {
-        "description": "Drives the add-integration form: providers with setup steps for finding the webhook URL, the events with their default, and the per-project limit.",
-        "operationId": "read_catalog_api_v1_integrations_catalog_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_IntegrationCatalog_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "What a project can connect to, and which events it can post",
-        "tags": [
-          "integrations"
         ]
       }
     },
@@ -28918,704 +28487,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/integrations": {
-      "get": {
-        "description": "Any project member can read. Webhook URLs are never returned, only `url_hint`.",
-        "operationId": "list_integrations_api_v1_projects__project_id__integrations_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_list_IntegrationItem__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "List the project's integrations, newest first",
-        "tags": [
-          "integrations"
-        ]
-      },
-      "post": {
-        "description": "Project Manager only. The URL must be a webhook issued by the chosen provider; it is stored encrypted and never returned.",
-        "operationId": "add_integration_api_v1_projects__project_id__integrations_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateIntegration"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_IntegrationItem_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_NAME_TAKEN, INTEGRATION_LIMIT_REACHED or PROJECT_ARCHIVED"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_INVALID, INTEGRATION_EVENTS_REQUIRED, EMPTY_UPDATE or VALIDATION_ERROR"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATIONS_NOT_CONFIGURED"
-          }
-        },
-        "summary": "Connect a chat channel",
-        "tags": [
-          "integrations"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/integrations/test": {
-      "post": {
-        "description": "Project Manager only. Posts a fixed test message at once and answers 200 with the outcome: `ok: false` is a result, with `error.code` and a message to show. It never changes the integration's status, also when the test succeeds after an error. At most 5 tests a minute per user, and 5 a minute and 30 a day per project. The message does not name the project.",
-        "operationId": "try_new_webhook_api_v1_projects__project_id__integrations_test_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebhookTest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_WebhookTestResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_NAME_TAKEN, INTEGRATION_LIMIT_REACHED or PROJECT_ARCHIVED"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_INVALID, INTEGRATION_EVENTS_REQUIRED, EMPTY_UPDATE or VALIDATION_ERROR"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_TEST_RATE_LIMITED"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATIONS_NOT_CONFIGURED"
-          }
-        },
-        "summary": "Send a test message to a webhook before saving it",
-        "tags": [
-          "integrations"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/integrations/{integration_id}": {
-      "delete": {
-        "description": "Project Manager only. Its delivery history goes with it.",
-        "operationId": "remove_integration_api_v1_projects__project_id__integrations__integration_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "integration_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Integration Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_NAME_TAKEN, INTEGRATION_LIMIT_REACHED or PROJECT_ARCHIVED"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_INVALID, INTEGRATION_EVENTS_REQUIRED, EMPTY_UPDATE or VALIDATION_ERROR"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATIONS_NOT_CONFIGURED"
-          }
-        },
-        "summary": "Remove an integration",
-        "tags": [
-          "integrations"
-        ]
-      },
-      "get": {
-        "description": "Any project member can read.",
-        "operationId": "get_integration_api_v1_projects__project_id__integrations__integration_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "integration_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Integration Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_IntegrationItem_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Get an integration",
-        "tags": [
-          "integrations"
-        ]
-      },
-      "patch": {
-        "description": "Project Manager only. Send only what changes. `enabled: false` pauses; `enabled: true` turns it on again, also after an error. A new `webhook_url` also clears an error. The provider cannot change: add a new integration instead.",
-        "operationId": "change_integration_api_v1_projects__project_id__integrations__integration_id__patch",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "integration_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Integration Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateIntegration"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_IntegrationItem_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_NAME_TAKEN, INTEGRATION_LIMIT_REACHED or PROJECT_ARCHIVED"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_INVALID, INTEGRATION_EVENTS_REQUIRED, EMPTY_UPDATE or VALIDATION_ERROR"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATIONS_NOT_CONFIGURED"
-          }
-        },
-        "summary": "Change an integration",
-        "tags": [
-          "integrations"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/integrations/{integration_id}/deliveries": {
-      "get": {
-        "description": "Project Manager only. History is kept for 30 days.",
-        "operationId": "list_deliveries_api_v1_projects__project_id__integrations__integration_id__deliveries_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "integration_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Integration Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 20,
-              "maximum": 50,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_list_DeliveryItem__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Recent messages sent through an integration, newest first",
-        "tags": [
-          "integrations"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/integrations/{integration_id}/test": {
-      "post": {
-        "description": "Project Manager only. Posts a fixed test message at once and answers 200 with the outcome: `ok: false` is a result, with `error.code` and a message to show. It never changes the integration's status, also when the test succeeds after an error. At most 5 tests a minute per user, and 5 a minute and 30 a day per project.",
-        "operationId": "try_saved_webhook_api_v1_projects__project_id__integrations__integration_id__test_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "integration_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Integration Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_WebhookTestResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Project Manager role is required"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "NOT_FOUND (project) or INTEGRATION_NOT_FOUND"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_UNREADABLE or PROJECT_ARCHIVED"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_URL_INVALID, INTEGRATION_EVENTS_REQUIRED, EMPTY_UPDATE or VALIDATION_ERROR"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATION_TEST_RATE_LIMITED"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "INTEGRATIONS_NOT_CONFIGURED"
-          }
-        },
-        "summary": "Send a test message through a saved integration",
-        "tags": [
-          "integrations"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/invite-candidates": {
       "get": {
         "description": "Whoever may invite can choose active, email-verified regular users: Project Managers, Platform Admins, and Researchers when the access setting `inviters` is `researchers` (403 INVITE_NOT_ALLOWED otherwise). With allowed `domains` set, only emails at one of them are listed. Platform Admin accounts are excluded from the candidates. Existing active members and pending invitations (including expired ones) are excluded before pagination. Removed members and cancelled or declined invitations can be invited again. Archived projects are read-only.",
@@ -32645,6 +31516,221 @@
         "summary": "SSE stream for run events",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/explorations": {
+      "get": {
+        "operationId": "list_explorations_api_v1_projects__project_id__runs__run_id__explorations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ExplorationOut__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "List the exploration notes of a run, newest first",
+        "tags": [
+          "run explorations"
+        ]
+      },
+      "post": {
+        "description": "Only the exploration rows of the run's split reach the explorer; confirmation and reserve rows never do. The answer is kept as a note, labelled exploratory. An explorer that fails or times out gives a note with `status` \"error\" and a short `message`, not a 500. Answers 503 EXPLORER_OFF when no explorer is configured, 409 SPLIT_NOT_DECIDED before the dataset stage is accepted, 409 DATASET_IS_LOCAL for a file that stays on the researcher's machine, and 409 RUN_FINISHED for an ended run.",
+        "operationId": "ask_exploration_api_v1_projects__project_id__runs__run_id__explorations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplorationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExplorationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "Ask a question about the exploration rows of a run's table",
+        "tags": [
+          "run explorations"
         ]
       }
     },
