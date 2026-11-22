@@ -13,7 +13,7 @@ import typing
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_analysis.assignment import unclosed
+from logos_analysis.rivals import unclosed
 from logos_analysis.verdict import judge_claim
 from logos_contract.handoff import AnalysisPlan
 from logos_contract.handoff_decisions import Decision
@@ -148,9 +148,10 @@ def assess(
     The rule table is ``logos_analysis.verdict.judge_claim``, the one the experiment design stage
     applies before the lock to state the foreseen claim; this function turns the confirmation
     results into its inputs. A handled rival does not close another one: an adjustment for two
-    measured causes says nothing of a step on the way or of a cause no column measures. A rival
-    the records close by a random assignment of the exposure of ``hypothesis_id`` is not open
-    (``logos_analysis.assignment``, the rule the finding's claim kind reads too)."""
+    measured causes says nothing of a cause no column measures. Only a rival that can produce the
+    relation without the exposure causing the outcome is open, and the records close one by a
+    random assignment of the exposure of ``hypothesis_id`` or by rows not cut on its columns
+    (``logos_analysis.rivals``, the rule the finding's claim kind reads too)."""
     state = status["state"]
     if state not in (*_STANDS, "blind_end", "control_failed", "not_computed"):
         raise ValueError(f"{state} is not a run status")
