@@ -14,13 +14,14 @@ here prints or writes them. Only the hand-off objects and the events are saved, 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -825,6 +826,53 @@ def sign_in(platform: Platform, email: str, code: str | None) -> None:
     platform.sign_in(email, code)
 
 
+def add_platform_flags(parser: argparse.ArgumentParser, log_container: str | None = None) -> None:
+    """The flags that say which Platform a driver signs in to and how it reads the codes."""
+    parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
+    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
+    parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
+    parser.add_argument("--code", help="the sign-in code from the Platform log")
+    parser.add_argument(
+        "--log-container",
+        default=log_container,
+        help="the Platform's docker container: the sign-in and confirmation codes are read from "
+        "its log instead of asked for (a developer machine only)",
+    )
+
+
+@contextlib.contextmanager
+def platform_session(
+    args: argparse.Namespace,
+    transport: httpx.BaseTransport | None = None,
+    cheap: dict[str, Any] | None = None,
+) -> Iterator[Platform]:
+    """A signed-in Platform client built from the platform flags. The codes are read from the
+    container log when ``--log-container`` is given. With ``cheap``, the hypothesis engine's
+    overrides are changed by it for the session and put back on exit."""
+    platform = Platform(args.url, args.origin, transport=transport)
+    platform.confirmation_code = lambda ask: read_code(
+        args.log_container, args.email, "Confirmation code", ask
+    )
+    code = args.code
+    if code is None and args.log_container:
+        code = read_code(
+            args.log_container,
+            args.email,
+            "Sign-in code",
+            lambda: platform.start_sign_in(args.email),
+        )
+    sign_in(platform, args.email, code)
+    if cheap is None:
+        yield platform
+        return
+    before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
+    platform.set_engine_settings("hypothesis", {**before, **cheap})
+    try:
+        yield platform
+    finally:
+        platform.set_engine_settings("hypothesis", before)
+
+
 def start(
     platform: Platform,
     record: Record,
@@ -892,15 +940,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--out", type=Path, required=True, help="folder for the saved run and proof"
     )
-    parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
-    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
-    parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
-    parser.add_argument("--code", help="the sign-in code from the Platform log")
-    parser.add_argument(
-        "--log-container",
-        help="the Platform's docker container: the sign-in and confirmation codes are read from "
-        "its log instead of asked for (a developer machine only)",
-    )
+    add_platform_flags(parser)
     parser.add_argument("--problem", default=DEFAULT_PROBLEM)
     parser.add_argument("--domain", action="append", default=[], help="a research domain")
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
@@ -999,39 +1039,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         pipeline=RESEARCH_PIPELINE if args.last_stage == "execution" else FULL_PIPELINE,
     )
     record = Record()
-    platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
-    platform.confirmation_code = lambda ask: read_code(
-        args.log_container, config.email, "Confirmation code", ask
-    )
     try:
-        if args.code is None and args.log_container:
-            args.code = read_code(
-                args.log_container,
-                config.email,
-                "Sign-in code",
-                lambda: platform.start_sign_in(config.email),
-            )
-        sign_in(platform, config.email, args.code)
-        for engine, overrides in args.engine_setting:
-            platform.set_engine_settings(engine, json.loads(overrides))
-        if args.resume:
-            resume(platform, record, env, args.resume)
-            saved = args.out / "run.json"
-            if saved.exists():
-                record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
-        else:
-            start(
-                platform,
-                record,
-                env,
-                args.file,
-                config,
-                tag,
-                args.validation_file,
-                args.project,
-            )
-        drive(platform, record, config, args.out)
+        with platform_session(args) as platform:
+            for engine, overrides in args.engine_setting:
+                platform.set_engine_settings(engine, json.loads(overrides))
+            if args.resume:
+                resume(platform, record, env, args.resume)
+                saved = args.out / "run.json"
+                if saved.exists():
+                    record.answers = json.loads(saved.read_text(encoding="utf-8")).get(
+                        "answers", []
+                    )
+            else:
+                start(
+                    platform,
+                    record,
+                    env,
+                    args.file,
+                    config,
+                    tag,
+                    args.validation_file,
+                    args.project,
+                )
+            drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
     except KeyboardInterrupt:
