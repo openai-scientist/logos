@@ -174,7 +174,12 @@ def publish(ws: Workspace) -> None:
     try:
         ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
     except Exception:
-        logger.warning("the researcher's records could not be published", exc_info=True)
+        logger.warning(
+            "the researcher's records of run %s could not be published (kinds: %s)",
+            ws.ctx.run_id,
+            ", ".join(sorted({r.kind for r in held})),
+            exc_info=True,
+        )
 
 
 def refusal(ws: Workspace, **fields: Any) -> str | None:
