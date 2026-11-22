@@ -372,6 +372,11 @@ def premise_words(ws: Workspace) -> str:
         f"- {column}: {why}; the order is a stated limit of the plan"
         for column, why in timing.orders_unread(ws).items()
     ]
+    lines += [
+        f"- {column}: you called it a common cause in the hypothesis stage ({role.id}) and "
+        f"said its order is {order.value} here ({order.id}); the order you gave here was used"
+        for column, (role, order) in sorted(ledger.order_conflicts(ws).items())
+    ]
     if not lines:
         return ""
     return "\n".join(
