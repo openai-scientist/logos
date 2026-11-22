@@ -9,6 +9,7 @@ uses (a family of one, or a family adjusted by Holm).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from logos_analysis.equivalence import outside_p, ruled_out_p, tost_p
@@ -16,6 +17,9 @@ from logos_analysis.equivalence import outside_p, ruled_out_p, tost_p
 #: Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 #: row of a result without an estimate.
 UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
+
+#: The parts of the line an interval can reach against a margin, and against zero without one.
+BELOW, INSIDE, ABOVE = "below", "inside", "above"
 
 
 def direction_of(rule: Mapping[str, Any]) -> str:
@@ -54,9 +58,51 @@ def outside_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> flo
     return outside_p(estimate["value"], se, sesoi, estimate.get("df"))
 
 
-#: The sign of the effect each direction predicts, which is the side of the margin whose size the
-#: data can rule out.
-_PREDICTED_SIGN = {">0": 1, "<0": -1}
+#: The side of the line each direction predicts: the side of the margin whose size the data can
+#: rule out.
+_PREDICTED_SIDE = {">0": ABOVE, "<0": BELOW}
+#: The directions ``rules_out`` reads: a sign, either sign, or no effect.
+_DIRECTIONS = (">0", "<0", "!=0", "≈0")
+
+
+@dataclass(frozen=True)
+class RuledOut:
+    """What an interval rules out against the margin. Every effect above ``above`` and below
+    ``below`` is ruled out (the ends of the interval; at the level 1 - 2 alpha they are the
+    one-sided bounds at alpha). ``sides`` are the sides on which an effect of the margin or more
+    is ruled out, ``predicted`` the side the direction predicts (None for either sign or none)."""
+
+    above: float
+    below: float
+    margin: float | None
+    predicted: str | None
+
+    @property
+    def sides(self) -> tuple[str, ...]:
+        if self.margin is None:
+            return ()
+        short = ((ABOVE, self.above < self.margin), (BELOW, self.below > -self.margin))
+        return tuple(side for side, ruled in short if ruled)
+
+    @property
+    def predicted_size(self) -> bool:
+        """Whether an effect of the margin or more on the predicted side is ruled out."""
+        return self.predicted is not None and self.predicted in self.sides
+
+
+def rules_out(
+    direction: str, sesoi: float | None, ci90: tuple[float | None, float | None]
+) -> RuledOut | None:
+    """What the equivalence interval ``ci90`` (low, high) rules out against the margin ``sesoi``
+    under ``direction``, the only place that says it; None for a direction that predicts no side
+    this reads, or an interval that is missing or runs backwards. A rejection of the one-sided
+    test at alpha that the effect reaches the margin is this interval ending short of it
+    (Lakens 2017; Lakens, Scheel and Isager 2018)."""
+    low, high = ci90
+    spec = "".join(direction.split()).replace("≠", "!=")
+    if spec not in _DIRECTIONS or low is None or high is None or low > high:
+        return None
+    return RuledOut(above=high, below=low, margin=sesoi, predicted=_PREDICTED_SIDE.get(spec))
 
 
 def ruled_out_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
@@ -64,10 +110,10 @@ def ruled_out_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> f
     from the standard error of the estimate; None when the rule has no margin or no predicted
     side (a hypothesis of either sign or of no effect), or the result has no standard error."""
     sesoi, se = rule.get("sesoi"), estimate.get("se")
-    sign = _PREDICTED_SIGN.get(direction_of(rule))
-    if sesoi is None or se is None or sign is None:
+    side = _PREDICTED_SIDE.get(direction_of(rule))
+    if sesoi is None or se is None or side is None:
         return None
-    return ruled_out_p(estimate["value"], se, sesoi, sign, estimate.get("df"))
+    return ruled_out_p(estimate["value"], se, sesoi, 1 if side == ABOVE else -1, estimate.get("df"))
 
 
 def facts(
@@ -90,10 +136,8 @@ def facts(
     has_margin = sesoi is not None
     equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
     equivalence_outside = has_margin and (low90 > sesoi or high90 < -sesoi)
-    sign = _PREDICTED_SIGN.get(direction_of(rule))
-    short_of_margin = (
-        has_margin and sign is not None and (high90 < sesoi if sign > 0 else low90 > -sesoi)
-    )
+    found = rules_out(direction_of(rule), sesoi, (low90, high90))
+    short_of_margin = found is not None and found.predicted_size
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": sign_fact(estimate["value"], direction_of(rule)),
@@ -104,8 +148,8 @@ def facts(
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
         "equivalence_interval_outside_sesoi": has_margin
         and (equivalence_outside if outside_below is None else outside_below),
-        "predicted_size_ruled_out": has_margin
-        and sign is not None
+        "predicted_size_ruled_out": found is not None
+        and found.predicted is not None
         and (short_of_margin if ruled_out_below is None else ruled_out_below),
     }
 
@@ -164,10 +208,6 @@ def same_margin_claim(first: str, second: str) -> bool:
     """Whether two verdict words place the effect at the same place against the margin; a word
     outside the table only agrees with itself."""
     return MARGIN_PLACE.get(first, first) == MARGIN_PLACE.get(second, second)
-
-
-#: The parts of the line an interval can reach against a margin, and against zero without one.
-BELOW, INSIDE, ABOVE = "below", "inside", "above"
 
 
 def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
