@@ -773,7 +773,7 @@ async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_i
     ]
     monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_timeline)
     monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
-    h, model = await start(tmp_path, {"review_depth": "brief"})
+    h, model = await start(tmp_path, {"review_depth": "brief", "brief_search_rounds": 1})
     async with h:
         await run_light(h)
         files = uploaded(h)
@@ -1225,7 +1225,8 @@ def by_code_calls(h: EngineHarness) -> list[str]:
 async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief_follows(
     tmp_path, kind, drafted
 ):
-    h, _ = await start(tmp_path)  # the fixture is a systematic review unless the intent says test
+    # the fixture is a systematic review unless the intent says test, and a brief of one round
+    h, _ = await start(tmp_path, {"brief_search_rounds": 1})
     async with h:
         case = {
             "intent": {"kind": kind, "text": "Check what I believe about remote work"},

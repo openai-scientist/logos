@@ -41,6 +41,7 @@ _CODE_ATTRIBUTES = {
     "repeated_cross_section": "different units at several points in time",
     "probability": "a random draw from the larger group",
     "self_selected": "people chose to take part",
+    "convenience": "the people who were within reach",
     "census": "every unit of the group",
     "unknown": "not known",
 }
@@ -252,10 +253,13 @@ _ORIGIN_LABELS = {
     "collected_when": "When it was collected",
     "collected_where": "Where it was collected",
     "collected_how": "How the rows were collected",
+    "sampling": "How the people were sampled",
+    "unit": "What one row is",
     "consent": "Consent of the people",
     "licence": "Licence",
     "citation": "How to cite it",
-    "measured_how": "How the exposure and outcome columns were measured",
+    "source_url": "Where it can be found",
+    "measured_how": "How each group of columns was measured",
     "measured_period": "Over what period they were measured",
 }
 FIELDS = tuple(_ORIGIN_LABELS)

@@ -22,6 +22,7 @@ from logos_tables.recipe import RecipeStep
 from logos_dataset import describe, population, sample
 from logos_dataset.card import listed_levels
 from logos_dataset.case import earlier_outcome_of
+from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import (
     CODE_ORIGIN,
@@ -618,8 +619,10 @@ def _attribute_problems(ws: Workspace) -> list[str]:
             "it is not stated whether the sample represents the larger set: state represents "
             "with set_source_attributes"
         )
-    if attributes.get("sampling") == "self_selected" and attributes.get("represents") == "yes":
-        problems.append("a self-selected sample cannot be said to represent the larger set")
+    if attributes.get("sampling") in NON_PROBABILITY and attributes.get("represents") == "yes":
+        problems.append(
+            "a self-selected or convenience sample cannot be said to represent the larger set"
+        )
     return problems
 
 

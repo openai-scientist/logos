@@ -201,7 +201,8 @@ surprise code found in it, if any), the columns of the dictionary and the stored
 The kinds: {"; ".join(f"{k}: {w}" for k, w in RIVAL_WORDS.items())}.
 A confounder, a direct effect, a mediator or a selection names the columns that measure it; a
 reverse order names the exposure and outcome columns; a measurement error names a second column
-that measures the same concept when one exists. Cite a card when a study names the explanation.
+that measures the same concept when one exists. Cite a card when a study names the explanation;
+each card lists what it found (found), lines whose quote code has found in its abstract.
 Each hypothesis lists third_columns: every column of the dictionary that is not its exposure, its
 outcome or a key, and fixed_after_exposure: the third columns the records place after the
 exposure. columns gives each one's meaning and its order: when it was fixed relative to

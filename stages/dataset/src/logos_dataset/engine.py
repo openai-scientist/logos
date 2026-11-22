@@ -294,12 +294,18 @@ withheld too.
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
-- Provenance: ask the researcher once with set_provenance, in one question: who collected the
-  data, when, where and how; whether the people consented; the licence and the citation if any;
-  how the exposure and outcome columns were measured and over what period. Every part is
-  optional and nothing waits on the answer; only their reply fills these. You never fill them
-  from the data card or a guess: a part they did not say is recorded as not stated by the
-  researcher and the snapshot states it as a limit.
+- Provenance: one question holds everything the researcher confirms of the origin. Before it, read
+  the documents and note what they say with quote_method, and state the source attributes with
+  set_source_attributes (give measurement_groups when columns were made in different ways, for
+  example grades from school records and the other columns from a questionnaire; sampling is
+  convenience when the people were those within reach). Then ask once with set_provenance: code
+  prefills from your quoted notes, the attributes and the confirmed key who collected the data,
+  when, where and how, how the people were sampled, what one row is and how each group of columns
+  was measured, and the researcher approves or corrects it. Their approval also confirms the
+  source attributes, so do not ask confirm_source_attributes as well. You add a part only in the
+  researcher's words: you never fill the others from the data card or a guess; a part they did not
+  say is recorded as not stated by the researcher and the snapshot states it as a limit. Every
+  part is optional and nothing waits on the answer.
 - Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
@@ -350,9 +356,9 @@ withheld too.
   researcher approved the map; before that it is a limit (gap_unconfirmed). Ask for the
   confirmation instead of stating more.
   A verdict of not_fit goes to the researcher. Bring it there with accept_fitness: that call is
-  refused for any other verdict. Your statements are a guess until the researcher confirms them with
-  confirm_source_attributes; ask once and go on when they are away: the data card then marks them
-  as not confirmed.
+  refused for any other verdict. Your statements are a guess until the researcher confirms them,
+  in the question of set_provenance (or confirm_source_attributes when no provenance is asked);
+  ask once and go on when they are away: the data card then marks them as not confirmed.
 
 - Public data: search_public_data searches repositories for a reason the contract names. With no
   dataset (reason no_dataset), search, then import the open candidate that best serves the

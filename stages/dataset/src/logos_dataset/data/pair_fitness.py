@@ -44,6 +44,9 @@ from logos_tables.profiling import is_merged
 from logos_dataset.data.split import detectable_effect
 from logos_dataset.settings import DatasetSettings
 
+#: The samplings that are not a draw by chance: the people who took part chose to, or were within
+#: reach. Their results describe these people, not the larger group.
+NON_PROBABILITY = ("self_selected", "convenience")
 #: The checks that say a column may not measure what it is read as. A check of the shape of a
 #: column (rounding, zero inflation, sparse levels) is left out: the plan answers it by its model.
 _MEASUREMENT_CHECKS = frozenset(
@@ -627,7 +630,7 @@ def _generalisation(outcome: str, facts: PairFacts) -> PairDimension:
             "the rows follow units over time: this stage is proven on cross-sections only"
         )
     sampling, represents = attributes.get("sampling"), attributes.get("represents")
-    self_selected = sampling == "self_selected" or represents == "no"
+    self_selected = sampling in NON_PROBABILITY or represents == "no"
     if self_selected:
         limits.append(f"the sample ({sampling}) does not stand for the larger set")
     if who := _who_answered(outcome, facts):

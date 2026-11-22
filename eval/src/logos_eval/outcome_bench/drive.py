@@ -44,6 +44,7 @@ DESIGN, EXECUTION = "experiment_design", "execution"
 #: states the stopping rule it did not meet.
 CHEAP_HYPOTHESIS = {
     "max_search_rounds": 1,
+    "brief_search_rounds": 1,
     "literature_sources": ["openalex"],
     "literature_max_results_per_query": 10,
     "max_screened_per_round": 40,
