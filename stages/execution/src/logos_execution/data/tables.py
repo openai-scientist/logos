@@ -13,7 +13,14 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
 from logos_tables.recipe import kept_words
-from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
+from logos_tables.split import (
+    CONFIRMATION,
+    EXPLORATION,
+    PART_NAMES,
+    RESERVE,
+    snapshot_labels,
+    snapshot_unit,
+)
 
 from logos_execution.data.subgroups import declare_unit_column
 
@@ -67,9 +74,7 @@ def load_validation(path: Path, filename: str) -> pd.DataFrame:
 def split_unit(snapshot: DatasetSnapshot) -> str | None:
     """The column whose units the snapshot's split kept whole; None for a split by row, which is
     what a snapshot without the key has."""
-    if snapshot.split.get("method") != "by_unit":
-        return None
-    return snapshot.split.get("unit_column") or None
+    return snapshot_unit(snapshot.split)
 
 
 def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
@@ -80,16 +85,9 @@ def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
     on the frame whether or not the split used it; a snapshot without the key leaves the column of
     the split, or the one the table's names suggest."""
     sha256 = str(primary_source(snapshot)["sha256"])
-    unit = split_unit(snapshot)
-    fractions = snapshot.split["fractions"]
-    outcomes = snapshot.split.get("outcomes") or []
-    if unit is None:
-        labels = split_labels(len(frame), sha256, fractions, None, frame, outcomes)
-    elif unit not in frame.columns:
-        raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
-    else:
+    labels = snapshot_labels(frame, snapshot.split, sha256)
+    if (unit := split_unit(snapshot)) is not None:
         declare_unit_column(frame, unit)
-        labels = split_labels(len(frame), sha256, fractions, frame[unit], frame, outcomes)
     if "analysis_unit" in snapshot.split:
         analysed = snapshot.split["analysis_unit"] or None
         if analysed is not None and analysed not in frame.columns:

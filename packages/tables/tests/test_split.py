@@ -2,6 +2,7 @@ import hashlib
 
 import numpy as np
 import pandas as pd
+import pytest
 from logos_contract.artifacts import Split
 
 from logos_tables.ops import OPS
@@ -15,6 +16,7 @@ from logos_tables.split import (
     mask_digest,
     mask_sha256,
     parts_shared,
+    snapshot_labels,
     split_labels,
 )
 
@@ -162,3 +164,19 @@ def test_the_same_file_and_seed_give_the_same_part_in_every_run_and_row_order():
     shuffled = frame.iloc[order].reset_index(drop=True)
     moved = split_labels(len(shuffled), "ab" * 32, THREE_WAY, shuffled["subject"], shuffled)
     assert np.array_equal(moved, first[order])
+
+
+def test_a_snapshot_split_labels_the_rows_as_the_stages_do():
+    frame = _people()
+    sha = "ab" * 32
+    by_unit = {"method": "by_unit", "unit_column": "subject", "fractions": THREE_WAY}
+    assert np.array_equal(
+        snapshot_labels(frame, by_unit, sha),
+        split_labels(len(frame), sha, THREE_WAY, frame["subject"], frame),
+    )
+    rows = {"method": "random_rows", "unit_column": "subject", "fractions": THREE_WAY}
+    assert np.array_equal(
+        snapshot_labels(frame, rows, sha), split_labels(len(frame), sha, THREE_WAY, None, frame)
+    )
+    with pytest.raises(ValueError):
+        snapshot_labels(frame, {**by_unit, "unit_column": "absent"}, sha)

@@ -33,6 +33,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.split import snapshot_unit
 from scipy import stats
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
@@ -83,7 +84,7 @@ def rows_arg(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     seed = _primary(snapshot).get("sha256")
     if not fractions.get(PART) or not seed:
         return None
-    unit = split.get("unit_column") if split.get("method") == "by_unit" else None
+    unit = snapshot_unit(split)
     return {
         "seed_sha256": seed,
         "fractions": dict(fractions),
