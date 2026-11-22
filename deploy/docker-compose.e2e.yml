@@ -3,5 +3,6 @@
 services:
   management:
     environment:
-      PI_SERVICE: "null"
+      # the measured arm without the lead scientist; export PI_SERVICE to measure the arm with it
+      PI_SERVICE: ${PI_SERVICE:-null}
       DATASET_MAX_UPLOAD_BYTES: ${DATASET_MAX_UPLOAD_BYTES:-268435456}

@@ -71,9 +71,10 @@ services:
          "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}]}
       # A writing run asked for without an experiment's results takes the sample ones (dev only).
       WRITING_SAMPLE_INPUT: "true"
-      # The PI is off until its value is measured. To turn it on, set PI_SERVICE to
-      # {"base_url":"http://oversight:8003","service_key":"<OVERSIGHT_SERVICE_KEY>","timeout_seconds":30}
-      PI_SERVICE: ${PI_SERVICE:-null}
+      # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
+      # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
+      PI_SERVICE: >-
+        ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}}
     depends_on:
       db:
         condition: service_healthy
