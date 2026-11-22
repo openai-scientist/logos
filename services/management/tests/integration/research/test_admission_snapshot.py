@@ -1,5 +1,7 @@
 from uuid import UUID
 
+import pytest
+
 from management.projects.settings_service import patch_section
 from management.research.admission import engine_overrides_of_run
 from management.research.platform_settings import (
@@ -91,3 +93,44 @@ async def test_the_platform_ceiling_wins_and_the_snapshot_stays_as_admitted(tmp_
                     db, "hypothesis", schema, admitted_overrides
                 )
             assert settings == {"rounds": 3}
+
+
+@pytest.mark.parametrize(
+    ("problem", "saved_general", "language"),
+    [
+        ("So sánh hai phương pháp truy xuất thông tin", False, "vi"),
+        ("So sánh hai phương pháp truy xuất thông tin", True, "en"),
+        ("Compare two retrieval methods on recall", False, "en"),
+    ],
+)
+async def test_a_project_that_never_chose_a_language_reads_in_its_problem_language(
+    tmp_path, problem, saved_general, language
+):
+    async with open_harness(tmp_path, **engine_overrides()) as harness:
+        install_fake_engines(harness)
+        async with harness.client() as client:
+            session = await login(harness, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(harness, session["user"]["id"])
+            if saved_general:
+                async with harness.factory() as db:
+                    await patch_section(
+                        db,
+                        project_id=UUID(project["id"]),
+                        section="general",
+                        version=0,
+                        values={"timezone": "Europe/Paris"},
+                        actor_user_id=UUID(session["user"]["id"]),
+                        request_id=None,
+                    )
+                    await db.commit()
+            created = await client.post(
+                f"{PROJECTS}/{project['id']}/runs",
+                json=RUN | {"problem": problem, "intent": {"kind": "compare", "text": problem}},
+                headers=mutation_headers(session["csrf_token"]),
+            )
+            assert created.status_code == 201, created.text
+            run = created.json()["data"]
+            url = f"{PROJECTS}/{project['id']}/runs/{run['id']}/config-snapshot"
+            admitted = (await client.get(url)).json()["data"]
+            assert admitted["values"]["project"]["general"]["language"] == language

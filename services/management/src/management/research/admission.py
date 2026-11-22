@@ -8,7 +8,7 @@ reads its limits from its snapshot, so a later settings change does not change a
 from typing import Any
 from uuid import UUID
 
-from logos_contract.language import DEFAULT_LANGUAGE
+from logos_contract.language import DEFAULT_LANGUAGE, detect_language
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +55,15 @@ async def admit(db: AsyncSession, run) -> ConfigSnapshot:
     platform = await load_platform_settings(db)
     project = await get_snapshot(db, run.project_id)
     sections, capped = resolve(platform, project.sections)
+    stored = await store.head(db, "project", str(run.project_id))
+    if "general" not in (stored.values if stored else {}):
+        # The project never chose a language: the run reads in the one its problem is written in.
+        case = run.research_case or {}
+        for field in ("problem", "intent"):
+            detected = detect_language(((case.get(field) or {}).get("text")) or "")
+            if detected:
+                sections["general"]["language"] = detected
+                break
     engines = await _engine_heads(db)
     values = {
         "platform": platform.model_dump(mode="json"),
