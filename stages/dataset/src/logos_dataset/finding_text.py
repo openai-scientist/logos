@@ -149,6 +149,12 @@ def _zero_inflation(f: Entry) -> str:
 
 
 def _floor_ceiling(f: Entry) -> str:
+    if f["statistic"]["name"] == "zero_share":
+        return (
+            f"{f['columns'][0]} is 0 on {_of_rows(f, 'n_zero')} ({_share(f)}); an outcome is "
+            "reported with its zeros whatever the share, so this is no defect: a 0 may mean "
+            "something different from a small amount."
+        )
     end = "lowest" if f["statistic"]["name"] == "floor_share" else "highest"
     return (
         f"{_share(f)} of the rows of {f['columns'][0]} ({_of_rows(f, 'n_at_end')}) sit at its "
