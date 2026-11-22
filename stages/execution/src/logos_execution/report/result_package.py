@@ -21,9 +21,15 @@ from typing import Any
 
 from logos_analysis.frame import card_bounds
 from logos_analysis.program import outcome_sources
+from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
-from logos_contract.artifacts import DataCard, ExperimentResultPackage, check_result_package
+from logos_contract.artifacts import (
+    AnalysisFamily,
+    DataCard,
+    ExperimentResultPackage,
+    check_result_package,
+)
 from logos_contract.artifacts.experiment_result import Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_finding import answer_words, next_step_words
@@ -33,7 +39,11 @@ from logos_tables.split import split_seed
 from logos_execution import handoff
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
-from logos_execution.report.assessment import second_path_unproven
+from logos_execution.report.assessment import (
+    computed_once,
+    second_path_differs,
+    second_path_unproven,
+)
 from logos_execution.report.claims import (
     NOT_FILTERED,
     data_limits,
@@ -43,6 +53,7 @@ from logos_execution.report.claims import (
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, SCALES_DISAGREE
+from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -117,6 +128,10 @@ def _when(text: Any) -> datetime | None:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
+def _or_none(value: Any) -> str | None:
+    return str(value) if value else None
+
+
 def _text(value: Any) -> str:
     return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
@@ -136,20 +151,71 @@ def _levels(hypothesis: Mapping[str, Any]) -> tuple[str, str]:
     return f"{name}, one unit higher", f"{name}, at the reference value"
 
 
-def _population_rule(program: Mapping[str, Any]) -> str:
+def _row_conditions(program: Mapping[str, Any]) -> list[str]:
+    """The conditions a row must meet to enter the analysis, as the program states them."""
     parts = []
     for rule in program.get("population") or []:
         if rule.get("levels"):
-            parts.append(f"{rule['variable']} in {_text(rule['levels'])}")
+            parts.append(f"{rule['variable']} is one of {_text(rule['levels'])}")
         else:
-            bounds = [
+            parts.extend(
                 f"{rule['variable']} {op} {rule[key]}"
                 for op, key in ((">=", "min"), ("<=", "max"))
                 if rule.get(key) is not None
-            ]
-            parts.extend(bounds)
-    parts.append(str(program.get("missing_data") or "complete_case").replace("_", " "))
-    return ", ".join(parts)
+            )
+    return parts
+
+
+def _population_rule(program: Mapping[str, Any]) -> str:
+    return "rows where " + "; ".join(parts) if (parts := _row_conditions(program)) else "all rows"
+
+
+def _exclusion_rule(hid: str, program: Mapping[str, Any]) -> str:
+    """Which rows the analysis of ``hid`` leaves out, in English from the program's own fields."""
+    mode = str(program.get("missing_data") or "complete_case")
+    left_out = (
+        "a row missing a value that the analysis reads is left out (complete case)"
+        if mode == "complete_case"
+        else f"missing values are handled by {mode.replace('_', ' ')}"
+    )
+    return f"{hid}: {_population_rule(program)}; {left_out}."
+
+
+def _decision_words(hid: str, label: str, rule: Mapping[str, Any], alpha: Any) -> str:
+    """How the verdict of ``hid`` is read from its interval, in English from the locked rule."""
+    direction = {"< 0": "below zero", "> 0": "above zero"}.get(str(rule.get("direction") or ""))
+    if direction is None:
+        return (
+            f"{hid} ({label}): no direction was predicted, so the interval is described and no "
+            f"verdict of support is given; alpha {alpha}."
+        )
+    margin = (
+        f" and the estimate lies at least {rule['sesoi']} beyond zero"
+        if rule.get("sesoi") is not None
+        else ""
+    )
+    return (
+        f"{hid} ({label}): the effect is predicted {direction}; alpha {alpha}. It is supported "
+        f"when the {CI_LEVEL:.0%} confidence interval lies wholly {direction}{margin}; it is "
+        "contradicted when the interval lies wholly on the other side of zero; otherwise it is "
+        "not shown."
+    )
+
+
+_PRIOR_NOT_RECORDED = (
+    "no statement of what the researcher had already seen of the data was recorded"
+)
+_PRIOR_WORDS = {
+    "recorded": "the researcher recorded what they had already seen of the data",
+    "none_seen": "the researcher stated that they had seen none of the data values",
+}
+
+
+def _prior_words(hid: str, prior: Mapping[str, Any]) -> str:
+    """The prior-knowledge status of ``hid`` in English; the researcher's own words are not
+    carried, because no English wording of them is recorded."""
+    said = _PRIOR_WORDS.get(str(prior.get("status")), _PRIOR_NOT_RECORDED)
+    return f"{hid}: {said}."
 
 
 def _spoken(said: Mapping[str, Any] | None) -> str | None:
@@ -245,6 +311,165 @@ def _preprocessing(
     ]
 
 
+def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str]) -> str | None:
+    """When the columns became known, from the timeline's confirmed tiers: the tier when they
+    share one, else the tiers in order from the earliest to the latest. None when the timeline
+    leaves one column unconfirmed (a model's reading is not a record)."""
+    timeline = snapshot.timeline
+    if timeline is None or not columns:
+        return None
+    tiers: set[str] = set()
+    for column in columns:
+        claim = timeline.columns.get(column)
+        if claim is None or claim.status != "confirmed" or claim.value is None:
+            return None
+        tiers.add(str(claim.value))
+    ordered = [t for t in timeline.tiers if t in tiers]
+    return ordered[0] if len(ordered) == 1 else f"{ordered[0]} to {ordered[-1]}"
+
+
+def _input_groups(
+    hid: str, program: Mapping[str, Any], snapshot: DatasetSnapshot, missing: _Missing
+) -> list[dict[str, Any]]:
+    """The columns the estimate of ``hid`` reads besides its outcome: the exposure and the
+    adjusters, each with the time it became known."""
+    exposure = (
+        [str(c) for c in program["exposure"]]
+        if isinstance(program["exposure"], list)
+        else [str(program["exposure"])]
+    )
+    adjusters = [str(c) for c in program.get("covariates") or []]
+    found = []
+    for suffix, name, names in (
+        ("exposure", "Exposure", exposure),
+        ("adjusters", "Adjusters", adjusters),
+    ):
+        if not names:
+            continue
+        known = _known_at(snapshot, names)
+        if known is None:
+            missing.add(
+                f"when {', '.join(names)} became known",
+                f"input group {hid}-{suffix}",
+                "confirm the time order of the columns in the dataset stage",
+            )
+        found.append(
+            {
+                "group_id": f"{hid}-{suffix}",
+                "name": f"{name}: {', '.join(names)}",
+                "columns": len(names),
+                "column_names": names,
+                "known_at": known,
+                "used": True,
+                "note": None,
+            }
+        )
+    return found
+
+
+def _metric_unit(
+    unit: str | None, family: str, rule: Mapping[str, Any], metric_id: str, missing: _Missing
+) -> str:
+    """The unit of the estimate in words. A family that estimates a difference in the outcome's
+    units takes the outcome's unit (named missing when the dictionary has none); another family
+    takes the words of its method contract."""
+    try:
+        contract = CONTRACTS[AnalysisFamily(family)]
+    except (KeyError, ValueError):
+        contract = None
+    if contract is not None and not differs_in_outcome_units(contract):
+        return contract.metric_words
+    if unit is None:
+        missing.add(
+            f"unit of the outcome of {metric_id}",
+            f"metric {metric_id}",
+            "add the unit to the data dictionary",
+        )
+        return (
+            contract.metric_words
+            if contract is not None
+            else str(rule.get("metric") or family).replace("_", " ")
+        )
+    return unit
+
+
+def assurance_level(plan: AnalysisPlan, bundle: EvidenceBundle) -> str:
+    """The assurance the facts support, from E1 to E3; E4 is never given here because it needs
+    every quality gate cleared and the artifacts attached, which this package does not decide.
+
+    - E1: no confirmatory estimate was computed.
+    - E2: a confirmatory estimate was computed, but at least one only once, or its second
+      computation gave another number or did not run (S5: computed once is never the highest).
+    - E3: every confirmatory estimate was computed on two independent paths that agree."""
+    confirmatory = {h["id"] for h in plan.hypotheses if _label(h) == "confirmatory"}
+    results = [
+        r
+        for r in bundle.confirmatory_results
+        if r.get("hypothesis_id") in confirmatory
+        and (r.get("estimate") or {}).get("value") is not None
+    ]
+    if not results:
+        return "E1"
+    if any(computed_once(r) or second_path_differs(r) for r in results):
+        return "E2"
+    return "E3"
+
+
+def _reference_of(plan: AnalysisPlan, result: Mapping[str, Any] | None) -> str | None:
+    """The published sources of the estimation method a main result shows it ran; None when the
+    result shows none that has a source."""
+    if result is None:
+        return None
+    keys = [
+        k
+        for k in methods_used(plan, {str(result.get("experiment_id")): result}, [])
+        if k in ("hc3", "cluster_cr1", "welch", "tost")
+    ]
+    cited = "; ".join(
+        f"{s['authors']} ({s['year']}). {s['title']}. {s['venue']}"
+        + (f". doi:{s['doi']}" if s.get("doi") else "")
+        for key in keys
+        for s in METHODS[key]["sources"]
+    )
+    return cited or None
+
+
+def _outcome_end_descriptives(
+    plan: AnalysisPlan, snapshot: DatasetSnapshot, run_of: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """The share of the rows at the zero, the floor and the ceiling of each outcome, from the
+    screening findings of the snapshot (read on the whole table, the outcome alone)."""
+    kinds = {
+        "zero_share": "0",
+        "floor_share": "the lowest value",
+        "ceiling_share": "the highest value",
+    }
+    found: list[dict[str, Any]] = []
+    for h in plan.hypotheses:
+        outcome = h["program"]["outcome"]
+        outcomes = outcome if isinstance(outcome, list) else [outcome]
+        for f in snapshot.findings:
+            name = f.statistic.name if f.statistic else None
+            if f.check_id != "floor_ceiling" or name not in kinds or not f.columns:
+                continue
+            if f.columns[0] not in outcomes:
+                continue
+            found.append(
+                {
+                    "descriptive_id": f"{h['id']}-outcome-{name}",
+                    "analysis_id": f"{h['id']}-analysis",
+                    "metric_id": None,
+                    "label": f"Share of rows where {f.columns[0]} is {kinds[name]} "
+                    "(all rows of the table)",
+                    "value": f.statistic.value,
+                    "n": f.counts.get("n_rows"),
+                    "unit": "share",
+                    "run_ids": [run_of[h["id"]]] if h["id"] in run_of else [],
+                }
+            )
+    return found
+
+
 def _specification(
     plan: AnalysisPlan,
     lock: Lock,
@@ -274,6 +499,7 @@ def _specification(
     rules: list[str] = []
     exclusions: list[str] = []
     prior: list[str] = []
+    inputs: list[dict[str, Any]] = []
     interval = f"{CI_LEVEL:.0%} confidence interval"
     family = plan.family_structure
     for h in planned:
@@ -287,19 +513,17 @@ def _specification(
                 f"{hid} predicts no direction ({direction or 'none'}), so its metric is shown as "
                 "higher"
             )
-        unit = _outcome_unit(snapshot, h)
-        if unit is None:
-            missing.add(
-                f"unit of {outcome}",
-                f"metric {metric_id}",
-                "add the unit to the data dictionary",
-            )
+        groups = _input_groups(hid, program, snapshot, missing)
+        inputs += groups
+        unit = _metric_unit(
+            _outcome_unit(snapshot, h), str(program["family"]), rule, metric_id, missing
+        )
         metrics.append(
             {
                 "metric_id": metric_id,
                 "name": f"{rule.get('metric') or program['family']} of {outcome}",
                 "definition": _measure(h),
-                "unit": unit or str(rule.get("metric") or ""),
+                "unit": unit,
                 "direction": "lower" if direction == "< 0" else "higher",
                 "aggregation": f"one {program['family']} estimate on the confirmation rows",
                 "granularity": "the rows analysed",
@@ -318,7 +542,7 @@ def _specification(
                     "name": name,
                     "role": role,
                     "model": program["family"],
-                    "inputs": [],
+                    "inputs": [g["group_id"] for g in groups],
                     "grid": {},
                 }
             )
@@ -370,19 +594,16 @@ def _specification(
                 "decision": decision,
             }
         )
-        rules.append(
-            f"{hid} ({_label(h)}): predicted {direction or 'no direction'}; "
-            f"alpha {rule.get('alpha')}; "
-            + (
-                f"margin {rule['sesoi']}"
-                if rule.get("sesoi") is not None
-                else "no margin stated, so only the direction is judged"
+        rules.append(_decision_words(hid, _label(h), rule, rule.get("alpha")))
+        exclusions.append(_exclusion_rule(hid, program))
+        prior_of = h.get("prior_knowledge") or {}
+        prior.append(_prior_words(hid, prior_of))
+        if prior_of.get("text"):
+            missing.add(
+                f"English wording of what the researcher had seen before {hid}",
+                "protocol.specification.prior_knowledge",
+                "record the researcher's reply in English",
             )
-        )
-        exclusions.append(f"{hid}: {_population_rule(program)}")
-        status = (h.get("prior_knowledge") or {}).get("status")
-        text = (h.get("prior_knowledge") or {}).get("text")
-        prior.append(f"{hid}: {status or 'no status'}" + (f" - {text}" if text else ""))
     for entry in plan.set_aside:
         hypotheses.append(
             {
@@ -395,9 +616,14 @@ def _specification(
                 "metric_ids": [],
             }
         )
+    if family.get("secondary_correction"):
+        rules.append(
+            f"The secondary hypotheses are adjusted by {family['secondary_correction']} across "
+            f"{len(family.get('order') or [])} hypotheses."
+        )
     rules.append(
         "The verdict of each hypothesis is decided by code from the interpretation table that "
-        "the plan locked before the results were opened. " + str(family.get("rule") or "")
+        "the plan locked before the results were opened."
     )
     missing.add("the plan as written", "protocol.specification", "attach the plan as a document")
     outcome = _outcome_definition(snapshot, lead)
@@ -416,11 +642,9 @@ def _specification(
         "question": question,
         "objective": lead["statement"],
         "population": str(
-            # what code stated the rows are, before any words a model wrote
-            _spoken(lead.get("speaks_for"))
-            or (lead.get("estimand") or {}).get("population")
-            or (lead.get("protocol") or {}).get("population")
-            or _population_rule(lead["program"])
+            # what code stated the rows are, in English; the plan's free-text population is the
+            # researcher's or a model's words in their language, so it is not carried
+            _spoken(lead.get("speaks_for")) or _population_rule(lead["program"])
         ),
         "claim_kind": claim,
         "classification": {
@@ -430,10 +654,10 @@ def _specification(
             "result_kinds": ["empirical_finding"],
             "templates": [],
         },
-        "assurance_target": None,
+        "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
         "factors": [],
-        "inputs": [],
+        "inputs": inputs,
         "treatments": treatments,
         "metrics": metrics,
         "hypotheses": hypotheses,
@@ -486,16 +710,6 @@ def _table_one_descriptives(
     """Table 1 of each program that has a run in the package, one descriptive per group count and
     per statistic of a covariate in a group, from the answer of ``table_one``."""
     units = {str(d.get("column")): str(d.get("unit") or "") for d in snapshot.dictionary}
-    read_by_model = {
-        str(d.get("column"))
-        for d in snapshot.dictionary
-        if (d.get("origin") or {}).get("unit") == "model"
-    }
-
-    def _model_unit(column: str, stat_unit: str) -> bool:
-        """Whether the unit printed with a statistic is a model's reading of the column."""
-        return column in read_by_model and stat_unit not in ("", "share", "rows")
-
     found: list[dict[str, Any]] = []
     for figure in figures:
         if figure.get("chart_key") != "table_one":
@@ -540,8 +754,7 @@ def _table_one_descriptives(
                             "descriptive_id": f"{base}-{name}-{what}",
                             "analysis_id": analysis_id,
                             "metric_id": None,
-                            "label": f"Table 1, {name} {what}: {where}"
-                            + (" (unit read by the model)" if _model_unit(name, stat_unit) else ""),
+                            "label": f"Table 1, {name} {what}: {where}",
                             "value": value,
                             "n": column["n"],
                             "unit": stat_unit,
@@ -1116,6 +1329,11 @@ def result_package(
     descriptives = [
         *flow,
         *_table_one_descriptives(bundle.tables_and_figures, snapshot, hypothesis_of, run_ids),
+        *_outcome_end_descriptives(
+            plan,
+            snapshot,
+            {hid: eid for hid, eid in main_of.items() if eid in run_ids},
+        ),
     ]
     deviations = _deviations(bundle, sorted(run_ids))
     if bundle.candidates:
@@ -1174,11 +1392,11 @@ def result_package(
             {
                 "data_id": str(source["id"]),
                 "name": str(source.get("filename") or source["id"]),
-                "version": str(source.get("dataset_version_id") or _NOT_PROVIDED),
-                "uri": str(source.get("source_url") or source.get("filename") or _NOT_PROVIDED),
+                "version": _or_none(source.get("dataset_version_id")),
+                "uri": str(source.get("source_url") or source.get("filename") or source["id"]),
                 "sha256": sha,
-                "license": str(source.get("licence") or _NOT_PROVIDED),
-                "citation": str(source.get("citation") or _NOT_PROVIDED),
+                "license": _or_none(source.get("licence")),
+                "citation": _or_none(source.get("citation")),
                 "personal_data": pii,
                 "rows": int(source.get("rows") or 0),
                 "columns": int(source.get("columns") or 0),
@@ -1204,6 +1422,23 @@ def result_package(
             {**e, "library_versions": library_versions} if library_versions else e
             for e in environments
         ]
+
+    for analysis in spec["analyses"]:
+        hid = analysis["hypothesis_ids"][0]
+        cited = _reference_of(plan, estimates.get(main_of.get(hid, "")))
+        if cited is None:
+            missing.add(
+                f"published source of the method of {hid}",
+                f"analysis {analysis['analysis_id']}",
+                "run the main estimate so that its method is known",
+            )
+            continue
+        analysis["reference"] = cited
+        for treatment in spec["treatments"]:
+            if treatment["treatment_id"].startswith(f"{hid}-"):
+                treatment["reference"] = cited
+    level = assurance_level(plan, bundle)
+    spec["assurance_target"] = level
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
@@ -1268,11 +1503,15 @@ def result_package(
         },
     }
     missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
-    missing.add("assurance level achieved", "quality.assurance", "no level is defined for the plan")
+    missing.add(
+        "assurance level achieved",
+        "quality.assurance",
+        "decide the level achieved once the gates are cleared",
+    )
     package["quality"] = {
         "gates": _gates(plan, snapshot, bundle, package, flags),
         "assurance": {
-            "target": None,
+            "target": level,
             "achieved": None,
             "unmet": [],
             "conditions": _conditions(plan, snapshot),

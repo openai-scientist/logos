@@ -715,11 +715,11 @@ class FigureData(_Open):
 class DataProvenance(_Open):
     data_id: str = Field(min_length=1)
     name: str
-    version: str
+    version: str | None = None  # None when the source states none
     uri: str
     sha256: Sha256 = _SHA
-    license: str
-    citation: str
+    license: str | None = None  # None when the documentation states none
+    citation: str | None = None  # None when the documentation states none
     personal_data: bool
     rows: int = Field(ge=0)
     columns: int = Field(ge=0)

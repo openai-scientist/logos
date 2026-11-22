@@ -191,10 +191,12 @@ def finding_id(check_id: str, columns: list[str], statistic: str | None = None) 
     return named if statistic is None else f"{named}:{statistic}"
 
 
-def _finding(entry: dict[str, Any]) -> Finding:
+def _finding(
+    entry: dict[str, Any], outcomes: Sequence[str] = (), floor_ceiling_share: float | None = None
+) -> Finding:
     statistic = (entry.get("statistic") or {}).get("name")
     named = finding_id(entry["check_id"], entry["columns"], statistic)
-    return Finding(id=named, text=sentence(entry), **entry)
+    return Finding(id=named, text=sentence(entry, outcomes, floor_ceiling_share), **entry)
 
 
 def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
@@ -243,7 +245,13 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     reason = not_run_reason(answer)
     screened = answer["screening"] if reason is None else {}
     found = screened.get("findings", [])
-    put_findings(ws, [gaps.with_reading(ws, _finding(e)) for e in found], drop_prefix=PREFIX)
+    outcomes = declared_outcomes(ws)
+    share = ws.ctx.settings.floor_ceiling_share
+    put_findings(
+        ws,
+        [gaps.with_reading(ws, _finding(e, outcomes, share)) for e in found],
+        drop_prefix=PREFIX,
+    )
     put_anomalies(
         ws,
         [_missing_anomaly(e) for e in found if e["check_id"] == _MISSING_MODEL],

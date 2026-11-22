@@ -267,6 +267,23 @@ SENTENCES: dict[str, Callable[[Entry], str]] = {
 }
 
 
-def sentence(entry: Entry) -> str:
-    """What the finding ``entry`` says, in words a reader of the data card can follow."""
-    return SENTENCES[entry["check_id"]](entry)
+def sentence(
+    entry: Entry, outcomes: Sequence[str] = (), floor_ceiling_share: float | None = None
+) -> str:
+    """What the finding ``entry`` says, in words a reader of the data card can follow. An end of
+    the scale of an outcome that holds fewer rows than ``floor_ceiling_share`` is reported only
+    because the column is an outcome, and the sentence says so."""
+    text = SENTENCES[entry["check_id"]](entry)
+    statistic = entry.get("statistic") or {}
+    if (
+        entry["check_id"] == "floor_ceiling"
+        and statistic.get("name") in ("floor_share", "ceiling_share")
+        and entry["columns"][0] in outcomes
+        and floor_ceiling_share is not None
+        and float(statistic["value"]) < floor_ceiling_share
+    ):
+        text += (
+            " An outcome is reported at each end it holds whatever the share, so a share this "
+            "small is no defect on its own."
+        )
+    return text
