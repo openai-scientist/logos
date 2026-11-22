@@ -13,11 +13,13 @@ from logos_contract.artifacts.hypothesis import (
     Construct,
     EvidenceArtifact,
     EvidenceCard,
+    EvidenceGap,
     ExplorationScan,
     Falsify,
     HypothesesArtifact,
     Hypothesis,
     HypothesisVariables,
+    Quantity,
 )
 from logos_contract.handoff import (
     DatasetSnapshot,
@@ -33,10 +35,17 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing, gaps, ledger
-from logos_hypothesis.evidence import brief
+from logos_hypothesis.evidence import brief, findings
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
-from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record, ReviewMethod
+from logos_hypothesis.evidence.models import (
+    Card,
+    EvidenceMap,
+    Prisma,
+    Protocol,
+    Record,
+    ReviewMethod,
+)
 from logos_hypothesis.evidence.screening import agreement_restrictions
 from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
@@ -135,6 +144,41 @@ def population_of(ws: Workspace) -> list[PopulationScope] | None:
 # -- hypotheses.json --------------------------------------------------------------------------
 
 
+def _margin(h: dict[str, Any]) -> list[Quantity]:
+    """The margin the cited cards suggest, with the card it comes from and the rule that sized it.
+    Nothing when the cards give no size: a margin is never made up."""
+    margin = h.get("sesoi_suggestion") or {}
+    if margin.get("value") is None:
+        return []
+    cards = margin.get("card_ids") or []
+    rule = str(margin.get("source") or "the size the cited studies report")
+    return [
+        Quantity(
+            name="margin the cited studies suggest",
+            value=f"{margin['value']:g}",
+            unit=margin.get("metric"),
+            provenance="source" if cards else "chosen",
+            ref=cards[0] if cards else None,
+            why=(
+                f"{rule}; it was suggested before the design, and the margin the study locked "
+                "is in the decision rule of the result package"
+            ),
+        )
+    ]
+
+
+def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
+    """The chosen gap on the cell of ``h``: the first one that names its exposure and outcome."""
+    return next(
+        (
+            g["id"]
+            for g in chosen_gaps_of(ws)
+            if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"])
+        ),
+        None,
+    )
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
     variables = h["variables"]
     by_researcher = h["origin"] == "user"
@@ -152,6 +196,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         ),
         falsify=Falsify(**h["falsify"]),
         evidence_refs=list(h["card_ids"]),
+        quantities=_margin(h),
+        gap_id=_gap_of(ws, h),
         claim_type=h["claim_type"],
         confounders=[c["name"] for c in h["confounders"]],
         constructs=[Construct(**c) for c in h["constructs"]],
@@ -237,7 +283,54 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 hypothesis_ids=citing.get(card.card_id, []),
             )
         )
-    return EvidenceArtifact(cards=cards)
+    protocol = _protocol(ws)
+    found, left_out = findings.of_cards(
+        [Card.model_validate(raw) for raw in ws.get("cards") or []],
+        records,
+        [*protocol.exposures, *protocol.outcomes] if protocol else [],
+    )
+    prisma = _prisma(ws)
+    return EvidenceArtifact(
+        cards=cards,
+        gaps=_evidence_gaps(ws, {c.card_id for c in cards}),
+        findings=found,
+        summary=findings.summary_of(
+            list(prisma.identified_by_source), prisma.identified, prisma.included, found, left_out
+        ),
+    )
+
+
+def _prisma(ws: Workspace) -> Prisma:
+    return build_prisma(
+        ws.get("search_log") or [],
+        ws.get("records") or [],
+        ws.get("screening") or [],
+        ws.get("not_screened") or [],
+    )
+
+
+def _evidence_gaps(ws: Workspace, known: set[str]) -> list[EvidenceGap]:
+    """The chosen gaps as the writing stage reads them: the sentences that explain a gap as its
+    text, the cards of the gap that the artifact holds, and the hypotheses on its cell."""
+    selected = _selected(ws)
+    out: list[EvidenceGap] = []
+    for gap in chosen_gaps_of(ws):
+        text = " ".join(gap.get("sentences") or [])
+        if not text:
+            continue
+        out.append(
+            EvidenceGap(
+                gap_id=gap["id"],
+                text=text,
+                card_ids=[c for c in gap.get("card_ids") or [] if c in known],
+                hypothesis_ids=[
+                    h["id"]
+                    for h in selected
+                    if (h["exposure"], h["outcome"]) == (gap.get("exposure"), gap.get("outcome"))
+                ],
+            )
+        )
+    return out
 
 
 # -- literature_base.json ---------------------------------------------------------------------

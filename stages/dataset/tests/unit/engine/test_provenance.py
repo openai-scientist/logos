@@ -62,3 +62,19 @@ def test_the_snapshot_states_what_the_researcher_said_and_a_limit_for_what_they_
     assert origin["parts"]["collected_where"] == "Four clinics of one city"
     assert origin["parts"]["licence"] == NOT_STATED
     assert origin["limits"] and "licence" in origin["limits"][0]
+
+
+def test_the_primary_source_carries_the_licence_the_citation_and_the_address_or_none(tmp_path):
+    ctx, ws = _run(tmp_path)
+    (source, *_) = handoff.build_snapshot(ws).sources
+    # nothing stated: none, never a sentence that says so
+    assert (source["licence"], source["citation"], source["source_url"]) == (None, None, None)
+    said = {
+        "licence": "CC BY 4.0",
+        "citation": "Cortez and Silva (2008)",
+        "source_url": "https://archive.ics.uci.edu/dataset/320",
+    }
+    with as_researcher():
+        call(ctx, ws, "set_provenance", **ANSWER, **said)
+    (source, *_) = handoff.build_snapshot(ws).sources
+    assert {k: source[k] for k in said} == said

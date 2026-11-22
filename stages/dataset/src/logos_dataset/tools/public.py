@@ -92,7 +92,7 @@ NOTES = {
         "carry over."
     ),
 }
-UNSAMPLED = ("self_selected", "unknown")
+UNSAMPLED = ("self_selected", "convenience", "unknown")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _REFUSALS = {
     "IMPORT_HOST_NOT_ALLOWED": "The Platform does not download from this repository.",
@@ -292,7 +292,7 @@ def _sample_unsure(call: _Search) -> str | None:
     sampling = (call.ws.get("source_attributes") or {}).get("sampling")
     if sampling in UNSAMPLED:
         return None
-    return "the sample is not recorded as self_selected or unknown"
+    return "the sample is not recorded as self_selected, convenience or unknown"
 
 
 SEARCH_RULES = (
@@ -318,7 +318,8 @@ SEARCH_RULES = (
         "name gap requirements from the question map",
     ),
     ToolRule(
-        "A representativeness search needs a sample recorded as self_selected or unknown.",
+        "A representativeness search needs a sample recorded as self_selected, convenience or "
+        "unknown.",
         _sample_unsure,
         "state the source attributes first, or search for another reason",
     ),

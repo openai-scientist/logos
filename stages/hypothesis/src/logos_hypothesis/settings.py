@@ -33,7 +33,7 @@ class HypothesisSettings(BaseModel):
 
     # -- rapid review
     #: How deep the literature review goes. ``brief`` answers what the design needs of each pair
-    #: of the question: one search round whose strings also ask for the confounding, the mechanism
+    #: of the question: search rounds whose strings also ask for the confounding, the mechanism
     #: and the size of the effect, one screener, then a brief whose claims each rest on a card.
     #: ``systematic`` is the full rapid review: two screeners with their agreement, the stopping
     #: rule over up to ``max_search_rounds`` rounds and no brief. Both appraise every card, since
@@ -50,9 +50,17 @@ class HypothesisSettings(BaseModel):
     #: says so. A study that needs a fuller review raises it.
     max_search_rounds: int = Field(2, ge=1)
 
+    #: Most search rounds of a brief. The first round runs the strings of the protocol; a round
+    #: after it starts only while fewer than ``brief_enough_included`` papers are included, and
+    #: refines the terms from what the last round found. One makes a brief a single round.
+    brief_search_rounds: int = Field(3, ge=1)
+    #: A brief stops searching once this many papers are included: the cards and the premises
+    #: need a few studies to read, not every study of the field.
+    brief_enough_included: int = Field(5, ge=1)
+
     def search_rounds(self) -> int:
-        """The rounds the review may run: one for a brief."""
-        return 1 if self.review_depth == "brief" else self.max_search_rounds
+        """The rounds the review may run: ``brief_search_rounds`` for a brief."""
+        return self.brief_search_rounds if self.review_depth == "brief" else self.max_search_rounds
 
     #: A search round after the first starts only while the stage has spent at most this share of
     #: its token cap, and screening, the first round's too, starts no new batch past it: what is

@@ -865,7 +865,10 @@ def platform_session(
     if cheap is None:
         yield platform
         return
-    before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
+    # The keys the cheap profile sets are the bench's own: a drive killed before its restore left
+    # them behind, so they are never kept as the values to restore.
+    stored = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
+    before = {key: value for key, value in stored.items() if key not in cheap}
     platform.set_engine_settings("hypothesis", {**before, **cheap})
     try:
         yield platform

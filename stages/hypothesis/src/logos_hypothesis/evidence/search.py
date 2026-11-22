@@ -333,10 +333,12 @@ def check_stopping(
     )
 
 
-def check_one_round(ws: Workspace) -> CheckResult:
-    """The search of a brief: one round that a source answered, with its records screened or
-    counted as not screened. A brief does not search for saturation; the published method says
-    so."""
+def check_one_round(ws: Workspace, enough: int = 1, max_rounds: int = 1) -> CheckResult:
+    """The search of a brief: a round that a source answered, with its records screened or counted
+    as not screened. With more than one round allowed, the search goes on, each round refining the
+    terms from what the last found, until ``enough`` papers are included; at the round limit with
+    fewer, the rule is unmet and the stage records it as a gap. A brief does not search for
+    saturation; the published method says so."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
@@ -346,7 +348,19 @@ def check_one_round(ws: Workspace) -> CheckResult:
     done |= {n["record_id"] for n in ws.get("not_screened") or []}
     if any(r["record_id"] not in done for r in ws.get("records") or []):
         return CheckResult(False, "screen the records of the round first")
-    return CheckResult(True)
+    if max_rounds <= 1:
+        return CheckResult(True)
+    verdicts = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
+    included = sum(1 for include in verdicts.values() if include)
+    if included >= enough:
+        return CheckResult(True)
+    return CheckResult(
+        False,
+        f"{included} papers are included and a brief wants {enough}; read why the screening "
+        "excluded the records (the exclusion reasons name the cause), then amend the protocol "
+        "with other English terms the field uses for a concept, or a population or design the "
+        "criteria left out, lock it, search with the new strings and screen the new records",
+    )
 
 
 def refuse_early_give_up(

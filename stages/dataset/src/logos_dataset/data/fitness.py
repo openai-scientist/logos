@@ -7,7 +7,7 @@ from typing import Any
 
 from logos_contract.handoff import Fitness
 
-from logos_dataset.data.pair_fitness import named_columns
+from logos_dataset.data.pair_fitness import NON_PROBABILITY, named_columns
 from logos_dataset.data.recipe import UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision
 
@@ -25,6 +25,7 @@ _ATTRIBUTE_LIMITS = (
     ("measurement", "self_report", "self_report", "self-reported answers"),
     ("design", "cross_section", "cross_section", "one cross-section"),
     ("sampling", "self_selected", "self_selected", "self-selected sample"),
+    ("sampling", "convenience", "convenience_sample", "convenience sample"),
     ("design", "panel", "not_independent_rows", _DECLARED_REPEATS.format("a panel")),
     (
         "design",
@@ -198,7 +199,7 @@ def fitness(
             "the answers are stated as measured by an instrument, which would lift the limit of "
             "self-reported answers, but the researcher has not confirmed it, so the limit stays"
         )
-    if sampling != "self_selected" and not stands_for:
+    if sampling not in NON_PROBABILITY and not stands_for:
         rules.append("sample_unknown")
         reasons.append(
             f"it is not shown that the sample stands for the larger set (sampling: "

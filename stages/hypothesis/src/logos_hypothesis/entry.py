@@ -70,7 +70,11 @@ def prelude_entry(ctx: RunContext, ws: Workspace) -> None:
     limits = dict(ws.get("limits") or {})
     if kind is IntentKind.test and limits.get("review_depth") != "brief":
         # a claim needs the field's answer on its pair, not a review of the whole field
-        ws.put("limits", {**limits, "review_depth": "brief", "max_search_rounds": 1}, Actor.code)
+        brief_limits = {
+            "review_depth": "brief",
+            "max_search_rounds": ctx.settings.brief_search_rounds,
+        }
+        ws.put("limits", {**limits, **brief_limits}, Actor.code)
     notes = [n.model_dump(mode="json") for n in ctx.request.inputs.exploration_notes]
     if notes:
         ws.put(NOTES, {"notes": notes}, Actor.code)

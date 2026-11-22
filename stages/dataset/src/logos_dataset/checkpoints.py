@@ -70,14 +70,15 @@ _WORDS: dict[str, Checkpoint] = {
         "card says so.",
     ),
     "dataset.set_provenance": Checkpoint(
-        decides="Tell us where your data came from: who collected it, when, where and how; the "
-        "licence and how to cite it, if any; and how the exposure and outcome columns were "
-        "measured and over what period. Answer only what you know.",
+        decides="Confirm or correct where your data came from: who collected it, when, where and "
+        "how; how the people were sampled; what one row is; the licence and how to cite it, if "
+        "any; and how each group of columns was measured. What the documents say is filled in "
+        "for you to check. Answer only what you know.",
         why="A methods section needs these, and only you know them, so the assistant must not "
         "guess. Every part is optional and nothing waits on it.",
         if_approved="Your answers are saved and printed on the data card and in the dataset "
-        "snapshot. A part you leave out is recorded as not stated by you and is listed as a "
-        "limit of the data.",
+        "snapshot, and the statements about the source shown with them are confirmed. A part you "
+        "leave out is recorded as not stated by you and is listed as a limit of the data.",
         risk="A wrong answer puts a false statement about the origin of the data on the card.",
     ),
     "dataset.state_blank_meaning": Checkpoint(

@@ -27,9 +27,9 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis import exploration, ledger, refutation, roles, snapshot_view, time_order
-from logos_hypothesis.evidence import rivals
+from logos_hypothesis.evidence import findings, rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
-from logos_hypothesis.evidence.models import GapType
+from logos_hypothesis.evidence.models import Card, GapType, Protocol, Record
 from logos_hypothesis.framing import frame, nonce_for
 from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps
 
@@ -62,12 +62,30 @@ def _offered(row: dict[str, Any], timeline: Timeline) -> dict[str, Any]:
     return fields
 
 
+def _found_by_card(ws: Workspace) -> dict[str, list[str]]:
+    """What each stored paper found, as the claims whose quote is in its abstract: a rival that
+    a paper names is read from these, so it cites a card whose line code has checked."""
+    raw = ws.get("protocol")
+    protocol = Protocol.model_validate(raw) if raw else None
+    records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
+    checked, _ = findings.of_cards(
+        [Card.model_validate(c) for c in ws.get("cards") or []],
+        records,
+        [*protocol.exposures, *protocol.outcomes] if protocol else [],
+    )
+    by_card: dict[str, list[str]] = {}
+    for f in checked:
+        by_card.setdefault(f.card_id, []).append(f.claim)
+    return by_card
+
+
 def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, Any]:
     snapshot = ws.get("snapshot") or {}
     timeline = Timeline.of_snapshot(snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
     held = ledger.held(ws)
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+    found = _found_by_card(ws)
     return {
         "hypotheses": [
             {
@@ -93,6 +111,7 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
             {
                 "card_id": c["card_id"],
                 "title": frame(titles.get(c["record_id"], ""), nonce),
+                "found": [frame(claim, nonce) for claim in found.get(c["card_id"], [])],
                 "effects": [
                     {k: e.get(k) for k in ("exposure", "outcome", "direction", "measure")}
                     for e in c.get("effects") or []
