@@ -396,6 +396,10 @@ class ResearchFinding(ContractModel):
     )
     #: Why the claim may, or may not, be stated as an effect, in words. Left out when empty.
     identification: str = Field(default="", exclude_if=lambda value: not value)
+    #: What decided the claim kind, one line each, read by code from the records: the assignment
+    #: it stands on, each rival that lowers it (closed, with the ground, or open), the order or
+    #: the question kind that limits it. Left out when empty.
+    decided_by: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The quantities a describing question asks for; empty for any other question.
     estimates: list[FindingEstimate] = Field(
         default_factory=list, exclude_if=lambda value: not value

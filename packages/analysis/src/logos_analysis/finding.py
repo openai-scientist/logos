@@ -29,6 +29,7 @@ from logos_contract.handoff_decisions import (
     ROWS_KEPT,
     Decision,
     differing_parts,
+    ground_words,
     in_force,
     part_words,
     role_of,
@@ -55,7 +56,14 @@ from logos_contract.handoff_finding import (
     ShapeLevel,
 )
 
-from logos_analysis.rivals import assigned_at_random, limit_words, unclosed
+from logos_analysis.rivals import (
+    LOWERS_KIND,
+    assigned_at_random,
+    closed_by,
+    closed_by_assignment,
+    limit_words,
+    unclosed,
+)
 from logos_analysis.verdict import (
     CONFIRMED,
     MARGIN_PLACE,
@@ -1318,6 +1326,61 @@ def claim_kind_of(
     )
 
 
+def decided_by_of(
+    records: Sequence[Decision],
+    hypothesis: Mapping[str, Any],
+    codes: Sequence[str],
+    open_columns: Sequence[str],
+    conditional: bool,
+) -> list[str]:
+    """What decided the claim kind of ``claim_kind_of``, one line each, from the same records and
+    the one rule of ``logos_analysis.rivals``: the question kind when it limits the claim to
+    describing, comparing or associating; the random assignment an effect stands on; each rival
+    that lowers the kind, closed with the ground that closed it or open by kind and columns; the
+    open order or the missing second computation that keeps an association."""
+    kind, record = question_kind(records, hypothesis)
+    if kind != "effect":
+        said = f"question kind {kind}"
+        return [
+            f"{said}: {ground_words(record)}"
+            if record is not None
+            else f"{said}: the hypothesis does not claim a cause"
+        ]
+    hid = str(hypothesis.get("id"))
+    all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
+    assigned = assigned_at_random(records, hid)
+    still_open = unclosed(records, hid, all_rivals)
+    found: list[str] = []
+    if assigned is not None:
+        where = ", ".join(ref for ref in assigned.evidence_refs if "passage:" in ref)
+        found.append(
+            f"assignment at random: {ground_words(assigned)}" + (f" ({where})" if where else "")
+        )
+    for rival in all_rivals:
+        if rival.get("kind") not in LOWERS_KIND:
+            continue
+        columns = [str(c) for c in _list(rival.get("columns"))]
+        name = f"{rival['kind']} on {', '.join(columns)}" if columns else str(rival["kind"])
+        if any(rival is r for r in still_open):
+            found.append(f"open {name}: {str(rival.get('statement') or '').strip()}".rstrip(": "))
+            continue
+        if closed_by_assignment(records, hid, rival):
+            ground = "ruled out by the random assignment"
+        else:
+            ground = closed_by(records, hid, rival)[1] or str(rival.get("settled_by") or "")
+        if not ground:
+            ground = "the columns are adjusted" if columns else "the plan handled it"
+        found.append(f"closed {name}: {ground}")
+    if assigned is None:
+        if conditional or open_columns:
+            found.append(f"open order of {', '.join(open_columns) or 'a column'} with the exposure")
+        elif not still_open and "no_diagram" in codes:
+            found.append("the causal diagram is missing or does not hold")
+        elif not still_open and "not_computed" in codes:
+            found.append("the answer was not computed twice")
+    return found
+
+
 def _mean(entry: Mapping[str, Any]) -> float | None:
     mean = _dict(entry.get("mean"))
     if _number(mean.get("abs")) is None:
@@ -1562,6 +1625,7 @@ def build_findings(
                 reading_missing=missing,
                 claim_kind=kind,  # type: ignore[arg-type]
                 identification=identification,
+                decided_by=decided_by_of(records, hypothesis, codes, held_open, bool(conditional)),
                 estimates=estimates,
             )
         )
