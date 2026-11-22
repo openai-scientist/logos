@@ -272,18 +272,27 @@ def confounders_from_rivals(
             and h.get("origin") == DATA
             and (not h.get("confounders") or h["id"] in rewritten)
         ):
+            exposure = h["variables"]["exposure"]
+            own = [
+                e
+                for e in h.get("confounders") or []
+                if e.get("source") != "dictionary"
+                and not (e.get("column") and rivals.after_exposure(held, exposure, e["column"]))
+            ]
+            taken = {e.get("column") for e in own}
             columns = dict.fromkeys(
                 c
                 for r in records[h["id"]]["rivals"]
                 if r.get("kind") == RivalKind.confounder
                 for c in r.get("columns") or []
-                if rivals.adjustable(c, h, dictionary)
-                and not rivals.after_exposure(held, h["variables"]["exposure"], c)
+                if c not in taken
+                and rivals.adjustable(c, h, dictionary)
+                and not rivals.after_exposure(held, exposure, c)
             )
             named = [
                 {"name": c, "card_ids": [], "column": c, "source": "dictionary"} for c in columns
             ]
-            h = {**h, "confounders": named} if named or h["id"] in rewritten else h
+            h = {**h, "confounders": [*own, *named]} if named or h["id"] in rewritten else h
         updated.append(h)
     if updated != found:
         ws.put("hypotheses", updated, Actor.code)

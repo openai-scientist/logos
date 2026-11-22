@@ -158,6 +158,13 @@ def test_a_rewritten_entry_refills_the_confounders_without_a_column_placed_after
 
     assert _record(ws) == ["H1"]
     assert columns() == ["Age", "RemoteWork"]
+    own = {"name": "tenure", "card_ids": ["c1"], "column": "Tenure"}  # named by the hypothesis
+    ws.put(
+        "hypotheses",
+        [{**h, "confounders": [own, *h["confounders"]]} for h in ws.get("hypotheses")],
+        "code",
+    )
     _said(ws, "researcher", "after")
     assert _record(ws) == ["H1"]
-    assert columns() == ["RemoteWork"]  # RemoteWork is kept: no record places it after
+    # RemoteWork is kept: no record places it after; so is the confounder the hypothesis named
+    assert columns() == ["Tenure", "RemoteWork"]
