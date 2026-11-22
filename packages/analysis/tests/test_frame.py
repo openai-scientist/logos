@@ -185,6 +185,12 @@ def test_a_level_the_card_does_not_list_is_dropped_when_it_has_no_merged_label(f
     analysis = build_analysis(frame, rare_level_card(merged=False), experiment(), keep_all(), 1)
     assert set(analysis.frame["group"]) == {"a", "b"}
     assert not analysis.frame.index.isin(range(5)).any()
+    # every row lost only to the unseen level is counted; with a merged label there is none
+    seen = frame.copy()
+    seen.loc[:4, "group"] = "a"
+    whole = build_analysis(seen, rare_level_card(merged=False), experiment(), keep_all(), 1)
+    assert analysis.dropped_unseen_level == int(whole.frame.index.isin(range(5)).sum()) > 0
+    assert whole.dropped_unseen_level == 0
 
 
 def test_a_population_keeps_a_named_level_the_release_hid_as_rare(frame):

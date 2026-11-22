@@ -4,7 +4,7 @@ import pytest
 from logos_contract.artifacts import AnalysisFamily
 
 from logos_execution.report.evalue import EVALUE_FAMILIES, Contrast, confounding_evalue
-from logos_execution.report.grade import grade
+from logos_execution.report.grade import grade, imprecision_reason
 from tests.report import support as s
 
 
@@ -25,6 +25,22 @@ def test_the_wire_letter_is_read_from_the_computation_and_the_limits_on_the_clai
     got = grade(verdict, computation, [], observational=True, exploratory=exploratory)
     assert got["grade"] == letter
     assert bool(got["reasons"]) == (letter != "A")
+
+
+@pytest.mark.parametrize(
+    ("direction", "low", "high", "imprecise"),
+    [
+        (">0", -2.3187, -0.186, False),  # wholly on the opposite side of the predicted margin
+        (">0", -0.5, 1.5, True),  # control: an interval that crosses +margin
+        ("<0", -2.3187, -0.186, True),  # the margin of the predicted side is -1
+        ("!=0", -2.3187, -0.186, True),  # either sign: both margins count
+    ],
+)
+def test_the_interval_is_imprecise_only_where_it_crosses_the_predicted_margin(
+    direction, low, high, imprecise
+):
+    got = imprecision_reason({"ci_low": low, "ci_high": high}, 1.0, direction)
+    assert (got is not None) == imprecise
 
 
 SD_X = Contrast("one standard deviation of x", 2.0)

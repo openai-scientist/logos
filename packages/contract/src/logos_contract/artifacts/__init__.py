@@ -44,6 +44,7 @@ from .evidence import (
     claim_key,
     claim_scope,
     pair_key,
+    program_claim_key,
 )
 from .execution import (
     EXECUTION_RESULTS,
@@ -192,6 +193,7 @@ __all__ = [
     "NextStep",
     "claim_key",
     "pair_key",
+    "program_claim_key",
     "claim_id",
     "claim_scope",
     "Suggestion",

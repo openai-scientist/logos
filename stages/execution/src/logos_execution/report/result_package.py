@@ -464,23 +464,37 @@ def _outcome_end_descriptives(
         "floor_share": "the lowest value",
         "ceiling_share": "the highest value",
     }
+    ends = {"zero_share": "", "floor_share": ", the floor", "ceiling_share": ", the ceiling"}
     found: list[dict[str, Any]] = []
     for h in plan.hypotheses:
         outcome = h["program"]["outcome"]
         outcomes = outcome if isinstance(outcome, list) else [outcome]
+        # an outcome a transform makes of table columns is read on the columns it comes from
+        transforms = h["program"].get("transforms") or []
+        outcomes = [
+            *outcomes,
+            *(v for t in transforms if t.get("into") in outcomes for v in t.get("variables") or []),
+        ]
         for f in snapshot.findings:
             name = f.statistic.name if f.statistic else None
             if f.check_id != "floor_ceiling" or name not in kinds or not f.columns:
                 continue
             if f.columns[0] not in outcomes:
                 continue
+            at = f.counts.get("n_zero" if name == "zero_share" else "n_at_end")
+            rows = f.counts.get("n_rows")
+            end = "0" if name == "zero_share" else (f.levels[0] if f.levels else None)
+            shown = f.statistic.value
+            if at is not None and rows and end is not None and shown is not None:
+                said = f"{at} of {rows} ({shown:.1%}) of {f.columns[0]} scored {end}{ends[name]}"
+            else:
+                said = f"Share of rows where {f.columns[0]} is {kinds[name]} (all table rows)"
             found.append(
                 {
                     "descriptive_id": f"{h['id']}-outcome-{name}",
                     "analysis_id": f"{h['id']}-analysis",
                     "metric_id": None,
-                    "label": f"Share of rows where {f.columns[0]} is {kinds[name]} "
-                    "(all rows of the table)",
+                    "label": said,
                     "value": f.statistic.value,
                     "n": f.counts.get("n_rows"),
                     "unit": "share",

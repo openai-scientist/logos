@@ -14,14 +14,19 @@ from logos_analysis.finding import computation_state
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
-from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from logos_analysis.verdict import direction_of
+from logos_contract.artifacts import AnalysisFamily, IndexedExperiment, program_claim_key
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, investigation, names, programs, rivals
 from logos_execution.data.controls import control_problem
-from logos_execution.data.missingness import incomplete_rows_notes, limitation_of
+from logos_execution.data.missingness import (
+    incomplete_rows_notes,
+    limitation_of,
+    unseen_level_reasons,
+)
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
@@ -298,7 +303,8 @@ def _weaknesses(
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
-        found.append(imprecision_reason(margin, sesoi))
+        rule = (hypothesis_of(plan, hid) or {}).get("decision_rule") or {}
+        found.append(imprecision_reason(margin, sesoi, direction_of(rule)))
     if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
         found.append(UNCONFIRMED_LABEL_REASON)
     found.append(
@@ -436,7 +442,10 @@ def judge_results(
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
         weaknesses = (
-            _weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks)
+            [
+                *_weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks),
+                *unseen_level_reasons(result),
+            ]
             if verdict["experiment_id"] in mains
             else []
         )
@@ -577,18 +586,27 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     plan = plan_of(ws)
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     unreadable = prior.earlier_runs("")
+    # the rows are the same whatever the claim: every earlier unsealing run on this file saw them
+    seen_ids = sorted({r for p in prior.prior_unseals for r in p.run_ids})
+    seen_count = len(seen_ids) + max((p.other_owner_count for p in prior.prior_unseals), default=0)
     verdicts = listing(ws, "verdicts")
     for verdict in verdicts:
         if verdict["experiment_id"] not in mains:
             continue
-        key = (hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_key", "")
+        hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
+        key = hypothesis.get("claim_key", "")
+        direction = (hypothesis.get("decision_rule") or {}).get("direction") or ""
+        columns_key = program_claim_key(hypothesis.get("program") or {}, direction)
         label: dict[str, Any] = {}
-        if earlier := prior.earlier_runs(key) if key else None:
+        earlier = next((e for k in (key, columns_key) if k and (e := prior.earlier_runs(k))), None)
+        if earlier:
             label |= {
                 "claim_key": key,
                 "earlier_runs": earlier.count,
                 "run_ids": earlier.run_ids,
             }
+        if seen_count:
+            label |= {"seen_runs": seen_count, "seen_run_ids": seen_ids}
         if unreadable is not None:
             label["unreadable_run_ids"] = unreadable.run_ids
         if label:

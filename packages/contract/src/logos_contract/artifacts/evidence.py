@@ -25,6 +25,7 @@ __all__ = [
     "claim_id",
     "claim_key",
     "pair_key",
+    "program_claim_key",
     "claim_scope",
 ]
 
@@ -47,6 +48,17 @@ def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
     when their keys are equal."""
     direction = "".join(direction.split()).replace("≠", "!=")
     return f"{_key_side(exposure)}|{_key_side(outcome)}|{direction}"
+
+
+def program_claim_key(program: Mapping[str, Any], direction: str) -> str:
+    """The claim key of a locked program: ``claim_key`` of the columns it reads, never of the
+    concept names a hypothesis was worded with, so a stage and the Platform read one key of one
+    claim."""
+    return claim_key(
+        [str(c) for c in program.get("exposure") or []],
+        [str(c) for c in program.get("outcome") or []],
+        direction,
+    )
 
 
 def pair_key(exposure: list[str], outcome: list[str]) -> str:

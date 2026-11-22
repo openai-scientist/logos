@@ -2,9 +2,14 @@
 assessment of its claim. Each row of the rule table of the assessment has a test; the timing of a
 column and the flags act on the assessment only, never on the verdict."""
 
+from types import SimpleNamespace
+
 import pytest
+from logos_analysis.finding import exposure_of
+from logos_contract import PriorUnseal
 from logos_contract.artifacts import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.runs import Inputs
 
 from logos_execution import judging
 from logos_execution.report.assessment import assess, execution_status, with_layers
@@ -331,6 +336,45 @@ def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_c
     assert stands["H1-main"]["verdict"] == "supported"
     assert stands["H1-main"]["assessment"]["value"] == "supported"
     assert stands["H1-main"]["assessment"]["codes"] == []
+
+
+def test_an_earlier_unseal_of_another_question_on_the_same_file_is_a_second_look(monkeypatch):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+    results = mains(None)
+
+    def main_with(unseals):
+        _, ws = assessed(monkeypatch, plan, results)
+        ctx = SimpleNamespace(request=SimpleNamespace(inputs=Inputs(prior_unseals=unseals)))
+        monkeypatch.setattr(judging, "listing", lambda _ws, name: ws[name])
+        judging.label_not_fresh(ctx, ws)
+        layered = with_layers(plan, ws["verdicts"], results, ws["deviations"], [])
+        return next(v for v in layered if v["experiment_id"] == "H1-main")
+
+    other = PriorUnseal(claim_key="another|claim|>0", claim_scope="x", run_ids=["r1"], count=1)
+    second = main_with([other])
+    seen = exposure_of(second, [], "H1")
+    assert (seen.rows, seen.same_question, seen.run_ids) == ("second_look", False, ["r1"])
+    assert "not_fresh" in second["assessment"]["codes"]
+    # positive control: no earlier unseal leaves the rows fresh and the claim without the code
+    fresh = main_with([])
+    new = exposure_of(fresh, [], "H1")
+    assert (new.rows, new.same_question) == ("fresh", None)
+    assert "not_fresh" not in fresh["assessment"]["codes"]
+
+
+def test_rows_dropped_for_an_unseen_level_are_a_weakness_of_the_grade_only_when_there_are_some(
+    monkeypatch,
+):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+
+    def weaknesses(dropped):
+        results = mains(None)
+        if dropped:
+            results["H1-main"]["dropped_unseen_level"] = dropped
+        _, ws = assessed(monkeypatch, plan, results)
+        return [b for b in ws["grades"]["H1-main"]["bearing"] if b["kind"] == "weakness"]
+
+    assert len(weaknesses(1)) == len(weaknesses(0)) + 1
 
 
 def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_computed_once(

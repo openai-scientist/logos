@@ -146,6 +146,7 @@ def floor_ceiling(table: Table) -> list[Found]:
                         [column],
                         counts,
                         {"name": name, "value": shown_share(at, len(values), a.min_cell)},
+                        levels=[f"{end:g}"],  # the value at this end
                     )
                 )
         zeros = int((values == 0).sum())
