@@ -8,6 +8,8 @@ from pydantic import SecretStr
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import iter_file
 from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.models import ResearchRun
+from management.research.seal import run_split_digest
 from tests.helpers.research import open_pipeline
 
 ENGINE_KEY = {"X-Service-Key": "test-service-key"}
@@ -201,6 +203,26 @@ async def test_a_job_takes_its_disclosure_from_the_dataset_version(queue):
     stored = JobRequest.model_validate(job.request)
     assert stored.disclosure == version.disclosure != "strict"
     assert stored.dataset_version_id == str(version.id)
+
+
+async def test_a_bundle_job_takes_its_split_digest_from_the_run_never_from_the_stage(queue):
+    harness, db, stage, version = queue
+    run = await db.get(ResearchRun, stage.research_run_id)
+    claimed = "f" * 64  # a digest the stage made for a wider split of its own
+    bundle = {
+        "filename": "d.csv",
+        "code": "def analyze(frame): ...",
+        "columns": ["a"],
+        "split": {"fractions": {"exploration": 0.9}},
+        "split_mask_sha256": claimed,
+    }
+    async with harness.client() as client:
+        sent = await submit(client, stage, version, kind="bundle", table=None, bundle=bundle)
+        assert sent.status_code == 201, sent.text
+        job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
+    stored = JobRequest.model_validate(job.request)
+    assert stored.bundle.split_mask_sha256 != claimed
+    assert stored.bundle.split_mask_sha256 == await run_split_digest(db, harness.app.state, run)
 
 
 async def test_a_result_for_a_job_that_was_never_claimed_is_refused(queue):

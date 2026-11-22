@@ -1,0 +1,42 @@
+{
+  "$id": "urn:research-contract:BundleEstimate",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+  "properties": {
+    "ci90_high": {
+      "title": "Ci90 High",
+      "type": "number"
+    },
+    "ci90_low": {
+      "title": "Ci90 Low",
+      "type": "number"
+    },
+    "ci_high": {
+      "title": "Ci High",
+      "type": "number"
+    },
+    "ci_low": {
+      "title": "Ci Low",
+      "type": "number"
+    },
+    "n_used": {
+      "minimum": 0,
+      "title": "N Used",
+      "type": "integer"
+    },
+    "value": {
+      "title": "Value",
+      "type": "number"
+    }
+  },
+  "required": [
+    "value",
+    "ci_low",
+    "ci_high",
+    "ci90_low",
+    "ci90_high",
+    "n_used"
+  ],
+  "title": "BundleEstimate",
+  "type": "object"
+}

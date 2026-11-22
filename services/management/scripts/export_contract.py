@@ -358,6 +358,28 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "filename": "data.csv",
             "calls": [{"op": "complete", "args": {"groups": [["score", "group"]]}}],
         },
+        "BundleSplit": {"fractions": {"exploration": 0.3}},
+        "BundleControl": {"exposure": ["group"], "k": 20},
+        "BundleAsk": {
+            "filename": "data.csv",
+            "code": "def analyze(frame):\n    ...\n",
+            "columns": ["score", "group"],
+            "split": {"fractions": {"exploration": 0.3}},
+            "split_mask_sha256": "2" * 64,
+        },
+        "BundleEstimate": {
+            "value": 0.4,
+            "ci_low": 0.1,
+            "ci_high": 0.7,
+            "ci90_low": 0.15,
+            "ci90_high": 0.65,
+            "n_used": 36,
+        },
+        "BundleError": {"type": "KeyError", "line": 2, "phase": "analyze"},
+        "BundleResult": {
+            "n_rows": 36,
+            "error": {"type": "KeyError", "line": 2, "phase": "analyze"},
+        },
         "EnvelopeEntry": envelope_entry,
         "EnvelopeReceipt": {"entry_id": "H1-main", "received_at": "2026-10-14T00:00:01.000000Z"},
         "UnsealRequest": {

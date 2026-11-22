@@ -11,11 +11,13 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
+from logos_analysis.sandbox import DockerSandbox, Sandbox
 from logos_contract import JobRequest, JobResult
 from logos_contract import paths as wire
 from pydantic import ValidationError
 
 from logos_runner import __version__
+from logos_runner.bundle import bundle
 from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
 from logos_runner.environment import recorded
@@ -52,9 +54,12 @@ class Worker:
     """A local runner, given the list of its ``datasets``, opens each file where it is and applies
     the dataset's disclosure level."""
 
-    def __init__(self, client: httpx.Client, datasets: DatasetList) -> None:
+    def __init__(
+        self, client: httpx.Client, datasets: DatasetList, sandbox: Sandbox | None = None
+    ) -> None:
         self.client = client
         self.datasets = datasets
+        self.sandbox = sandbox or DockerSandbox()
 
     def run_once(self) -> bool:
         """Claim and finish one job; False when the Platform had none."""
@@ -98,6 +103,8 @@ class Worker:
         try:
             if request.kind == "profile":
                 result, tails = profile(request, path)
+            elif request.kind == "bundle":
+                result = bundle(request, path, self.sandbox)
             else:
                 result, names = table(request, path)
             phase = "firewall"

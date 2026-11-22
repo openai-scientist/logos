@@ -1,6 +1,8 @@
 {
+  "bundle": null,
   "environment": null,
   "error": null,
+  "not_computed": null,
   "profile": null,
   "recomputed": null,
   "runner_version": "example",
