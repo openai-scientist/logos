@@ -656,7 +656,6 @@ def _flow(ws: Workspace) -> dict[str, Any]:
         ws.get("records") or [],
         ws.get("screening") or [],
         ws.get("not_screened") or [],
-        ws.versions("protocol"),
     ).model_dump(mode="json")
 
 

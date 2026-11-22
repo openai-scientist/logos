@@ -447,7 +447,6 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
             records,
             screening,
             ws.get("not_screened") or [],
-            ws.versions("protocol"),
         )
         .model_copy(update={"method": review_method(ws)})
         .model_dump(mode="json"),
@@ -545,7 +544,6 @@ def _entry(
     cards: list[dict[str, Any]],
     appraisals: list[dict[str, Any]],
     records: list[Decision],
-    family: int = 1,
 ) -> HypothesisEntry:
     """One hypothesis of the set; its prediction, mechanism and confounders are the records in
     force."""
@@ -589,7 +587,7 @@ def _entry(
         map_label=map_label(ws, h),
         mechanism=ledger.value_of(records, MECHANISM, h["id"]),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
-        inquiry=inquiry_of(ws, h, family),
+        inquiry=inquiry_of(ws, h),
         population=population_of(ws),
     )
 
@@ -616,7 +614,6 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
                 ws.get("cards") or [],
                 appraisals,
                 records,
-                len(selection["ids"]),
             )
             for i in selection["ids"]
         ],
