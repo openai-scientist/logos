@@ -257,6 +257,11 @@ def _section(
             f"- It shows how {outcome or 'the outcome'} differs with {exposure} in these rows. It "
             f"does not show that {exposure} causes the difference: the design is observational."
         )
+    if finding.claim_kind and finding.decided_by:
+        lines.append(
+            f"- The claim is {finding.claim_kind}. What decided it: "
+            f"{'; '.join(finding.decided_by)}."
+        )
     for rival in shown_open:
         lines.append(f"- Left open: {rival}.")
     if settled is not None:

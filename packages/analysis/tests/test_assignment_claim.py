@@ -4,7 +4,7 @@ import pytest
 from logos_contract.handoff_decisions import ASSIGNMENT, ROWS_KEPT, Decision
 
 from logos_analysis.assignment import unclosed
-from logos_analysis.finding import claim_kind_of
+from logos_analysis.finding import claim_kind_of, decided_by_of
 
 UNMEASURED = {"kind": "confounder", "columns": [], "statement": "a cause no column measures"}
 NOT_ADJUSTED = {"kind": "confounder", "columns": ["age"], "statement": "age drives both"}
@@ -67,3 +67,26 @@ def test_a_rival_lowers_the_claim_kind_only_when_the_records_leave_it_open(
     hypothesis = {"id": "H1", "claim_type": "causal", "rivals": [rival]}
     assert claim_kind_of(records, hypothesis, [], [], False)[0] == kind
     assert len(unclosed(records, "H1", [rival])) == open_rivals
+
+
+@pytest.mark.parametrize(
+    ("rival", "records", "starts", "lacks"),
+    [
+        # a random assignment on a passage decides the kind: it is named with the passage
+        (UNMEASURED, [record("standing")], ["assignment at random", "closed confounder"], "open"),
+        # the positive control: no assignment, so the open rival is named by its kind
+        (UNMEASURED, [], ["open confounder"], "assignment at random"),
+        (NOT_ADJUSTED, [rows_kept()], ["open confounder on age"], "closed"),
+        (SELECTION, [rows_kept("flag")], ["open selection on flag"], "closed"),
+        (SELECTION, [rows_kept("other")], ["closed selection on flag"], "open"),
+    ],
+)
+def test_the_finding_names_what_decided_its_claim_kind(rival, records, starts, lacks):
+    hypothesis = {"id": "H1", "claim_type": "causal", "rivals": [rival]}
+    found = decided_by_of(records, hypothesis, [], [], False)
+    assert found
+    for start in starts:
+        assert any(item.startswith(start) for item in found)
+    assert not any(item.startswith(lacks) for item in found)
+    if records and records[0].kind == ASSIGNMENT:
+        assert any(PASSAGE[0] in item for item in found)
