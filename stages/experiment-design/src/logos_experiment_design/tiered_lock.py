@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_analysis import twin
+from logos_analysis.program import outcome_sources
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import programs, releases
@@ -80,7 +81,10 @@ def rehearse(ws: Workspace, hid: str, within: list[str] | None = None) -> dict[s
     if program is None or entry is None or entry.get("program_sha256") != programs.sha(program):
         return f"{hid}: run run_diagnosis on its current program first; the twin comes from it"
     limits = limits_of(ws)
-    answer = releases.twin_answer(ws, entry["twin"]["releases"][0], list(program.outcome))
+    try:
+        answer = releases.twin_answer(ws, entry["twin"]["releases"][0], outcome_sources(program))
+    except ValueError as error:  # an outcome with no range and no labels cannot be drawn
+        return f"{hid}: the twin could not be built: {error}"
     card = twin.twin_card(answer, ws.get("variables"), limits.min_cell)
     try:
         found = science.rehearse(

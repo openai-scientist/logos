@@ -13,7 +13,7 @@ from typing import Any
 
 from logos_analysis import twin
 from logos_analysis.finding import DIAGRAM_GAPS
-from logos_analysis.program import golden
+from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import StepError
@@ -489,7 +489,11 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
         return None
     release = releases.find_release(ws, args)
     assert release is not None
-    answer = releases.twin_answer(ws, release["id"], list(program.outcome))
+    try:
+        answer = releases.twin_answer(ws, release["id"], outcome_sources(program))
+    except ValueError as error:  # an outcome with no range and no labels cannot be drawn
+        state.add_gap(ws, "diagnosis_not_done", hid, f"{hid}: the twin could not be built: {error}")
+        return None
     if made := answer.get("synthetic"):
         state.add_gap(
             ws,
@@ -812,7 +816,10 @@ def try_adjustment(
         return {"error": f"the table could not be described for this design: {reason}"}
     release = releases.find_release(ws, args)
     assert release is not None
-    answer = releases.twin_answer(ws, release["id"], list(row.get("outcome") or []))
+    try:
+        answer = releases.twin_answer(ws, release["id"], outcome_sources(row))
+    except ValueError as error:  # an outcome with no range and no labels cannot be drawn
+        return {"error": f"the table could not be described for this design: {error}"}
     card = twin.twin_card(answer, ws.get("variables"), limits_of(ws).min_cell)
     try:
         found = _exploration_estimate(ctx, ws, split, card, IndexedExperiment.model_validate(row))
