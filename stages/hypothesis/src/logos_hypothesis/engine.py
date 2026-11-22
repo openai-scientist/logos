@@ -142,6 +142,7 @@ from logos_hypothesis.hypotheses import (
 from logos_hypothesis.inquiry import rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
+from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.story import build_story
 from logos_hypothesis.student_claim import (
@@ -616,6 +617,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
+        stage_review_summary=review_lines,
+        # the counts of the search and the evidence map the researcher accepts open first
+        review_reads=(names.STORY_FILE,),
         budgets=BUDGETS,
         gaps=_stage_gaps,
         before_item=inquiry.before_item,

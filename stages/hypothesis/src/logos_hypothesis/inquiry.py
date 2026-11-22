@@ -27,7 +27,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis import exploration, ledger, refutation, roles, snapshot_view, time_order
-from logos_hypothesis.evidence import findings, rivals
+from logos_hypothesis.evidence import brief, findings, rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import Card, GapType, Protocol, Record
 from logos_hypothesis.framing import frame, nonce_for
@@ -78,6 +78,24 @@ def _found_by_card(ws: Workspace) -> dict[str, list[str]]:
     for f in checked:
         by_card.setdefault(f.card_id, []).append(f.claim)
     return by_card
+
+
+def _third_cards(ws: Workspace, h: dict[str, Any]) -> dict[str, list[str]]:
+    """The cards the brief of the cell of ``h`` names for each third variable that a column
+    measures, by column."""
+    entry = next(
+        (
+            e
+            for e in ws.get(brief.OBJECT) or []
+            if (e["exposure"], e["outcome"]) == (h["exposure"], h["outcome"])
+        ),
+        None,
+    )
+    return {
+        v["column"]: list(v["card_ids"])
+        for v in (entry or {}).get("third_variables") or []
+        if v.get("column")
+    }
 
 
 def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, Any]:
@@ -258,6 +276,7 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
             else [f"the model gave no rivals for it: {result.reason or 'no entry'}"]
         )
         kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
+        kept = rivals.with_brief_cards(kept, _third_cards(ws, h))
         written = rivals.with_line(kept) if kept else rivals.by_code(h)
         told = [_told(ctx, ws, h, r, timeline) for r in written]
         records[h["id"]] = {

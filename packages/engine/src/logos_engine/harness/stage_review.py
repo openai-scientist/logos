@@ -9,7 +9,7 @@ from logos_contract.base import Severity
 
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
-from .actions import APPROVE, InboxItem, InboxKind
+from .actions import APPROVE, ASK_SUFFIX, DecisionEntry, InboxItem, InboxKind, Outcome
 from .checkpoint import Checkpoint
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
@@ -54,6 +54,34 @@ def done_lines(items: Sequence[InboxItem], checkpoints: Mapping[str, Checkpoint]
         else _action_words(action, checkpoints)
         for action, n in counts.items()
     ]
+
+
+def pass_words(entries: Sequence[DecisionEntry], checkpoints: Mapping[str, Checkpoint]) -> str:
+    """What the tools did in one pass of the agent, from the decision log: the actions that ended
+    done, and those that were refused, each in the checkpoint words of the action with its count.
+    The agent's own account of the pass never adds to it."""
+    done: dict[str, int] = {}
+    refused: dict[str, int] = {}
+    why: dict[str, str] = {}  # the last reason a rule gave, not the researcher's own words
+    for entry in entries:
+        if entry.action.endswith(f".{ASK_SUFFIX}"):
+            continue
+        kind = {Outcome.done: done, Outcome.refused: refused}.get(entry.outcome)
+        if kind is not None:
+            kind[entry.action] = kind.get(entry.action, 0) + 1
+        if kind is refused and entry.reason and entry.answered_by != "researcher":
+            why[entry.action] = short_text(" ".join(entry.reason.split()), 120)
+
+    def line(prefix: str, action: str, n: int) -> str:
+        said = _action_words(action, checkpoints) + (f" ({n} times)" if n > 1 else "")
+        return f"- {prefix}{said}" + (f" [{why[action]}]" if prefix and action in why else "")
+
+    return "\n".join(
+        [
+            *(line("", a, n) for a, n in done.items()),
+            *(line("refused: ", a, n) for a, n in refused.items()),
+        ]
+    )
 
 
 def _open_item(text: str, width: int) -> str:
@@ -314,6 +342,7 @@ async def ask_stage_review(
             review.gaps.append(f"researcher's note not acted on, no revision is left: {note}")
             review.closed = True
             break
+        before = len(journal.state.entries)
         try:
             revision = await revise([_note_finding(review_object, note)])
         except StageCapReached:
@@ -323,6 +352,9 @@ async def ask_stage_review(
         await after_revise()
         # the question comes again with the agent's answer, whether or not anything changed:
         # the researcher reads why and decides, at most ``max_rounds`` times
-        review.reply = revision.reply
+        # code states what the tools did; the agent's words follow, after it, as its own account
+        done = pass_words(journal.state.entries[before:], checkpoints)
+        done = done or "- the tools did nothing"
+        review.reply = f"{done}\nThe agent says: {revision.reply}" if revision.reply else done
         journal.save()
     journal.save()

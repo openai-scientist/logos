@@ -5,7 +5,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 
 from logos_engine.harness import (
     Actor,
@@ -14,8 +14,9 @@ from logos_engine.harness import (
     HarnessTool,
     to_engine_spec,
 )
+from logos_engine.harness.actions import DecisionEntry, Outcome
 from logos_engine.harness.review import Revision
-from logos_engine.harness.stage_review import SEND_BACK
+from logos_engine.harness.stage_review import SEND_BACK, pass_words
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 from logos_engine.testing.backoff import Backoff
 
@@ -55,6 +56,33 @@ def _spec(
             checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
         )
     )
+
+
+def _entry(action: str, outcome: Outcome, reason: str = "") -> DecisionEntry:
+    return DecisionEntry(
+        action=action,
+        level=Level.auto,
+        policy_version="v",
+        actor=Actor.agent,
+        presence=Presence.present,
+        args_digest="d",
+        outcome=outcome,
+        reason=reason,
+    )
+
+
+def test_what_was_done_in_a_pass_is_built_from_done_and_refused_calls_only():
+    checkpoints = {"toy.search": Checkpoint("Search the literature.", "w", "a", "r")}
+    entries = [
+        _entry("toy.search", Outcome.refused, "the protocol is locked"),
+        _entry("toy.draft_greeting", Outcome.done),
+        _entry("toy.draft_greeting", Outcome.queued),  # control: a queued call is not done
+        _entry("toy.step.ask", Outcome.done),  # control: a question is not an action
+    ]
+    assert pass_words(entries, checkpoints).split("\n") == [
+        "- draft greeting",
+        "- refused: Search the literature [the protocol is locked]",
+    ]
 
 
 async def _next_gate(h, run_id, after: str | None = None):
