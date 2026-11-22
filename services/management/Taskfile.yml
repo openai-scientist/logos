@@ -11,12 +11,12 @@ tasks:
       - task --list
 
   up:
-    desc: Start or rebuild the local API, integration worker and PostgreSQL
+    desc: Start or rebuild the local API and PostgreSQL
     preconditions:
       - sh: test -f {{.DEV_ENV_FILE}}
         msg: Copy the sample settings file to the local settings file before starting.
     cmds:
-      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} up -d --build management integration-worker
+      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} up -d --build management
 
   down:
     desc: Stop local services and preserve the database volume

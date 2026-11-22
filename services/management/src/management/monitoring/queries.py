@@ -18,7 +18,7 @@ SERVICE_CODE = "platform-api"
 REQUEST_EVENT = "http.request.completed"
 RESOURCE_EVENT = "resource.sampled"
 # Telemetry source by emitting service, for events outside the core catalogue.
-SOURCE_BY_SERVICE = {SERVICE_CODE: "api", "integration-worker": "worker"}
+SOURCE_BY_SERVICE = {SERVICE_CODE: "api"}
 
 
 def event_source(service: str, event_type: str | None = None) -> str:

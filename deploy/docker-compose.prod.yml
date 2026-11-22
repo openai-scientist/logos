@@ -1,5 +1,5 @@
 # Production stack deployed by Dokploy from images on Docker Hub: the Platform (management API,
-# its migration job and integration worker), Postgres, the stage engines and oversight (the AI PI).
+# and its migration job), Postgres, the stage engines and oversight (the AI PI).
 # The web app runs on its own and reaches the API as `api` over the shared external network
 # `capstone-net`. Create the network once on the server: docker network create capstone-net
 # Environment: see deploy/.env.example.
@@ -199,27 +199,6 @@ services:
       interval: 5m
       timeout: 5s
       retries: 1
-
-  # Posts project events to Slack, Teams and Discord.
-  integration-worker:
-    <<: *service
-    image: *platform-image
-    networks:
-      - default
-    command: ["python", "-m", "management.integrations.worker"]
-    mem_limit: ${WORKER_MEMORY_LIMIT:-256m}
-    stop_grace_period: 20s
-    environment: *platform-environment
-    depends_on:
-      db:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "python", "-c", "import pathlib, time; assert time.time() - float(pathlib.Path('/tmp/integration-worker.heartbeat').read_text()) < 30"]
-      interval: 15s
-      timeout: 3s
-      retries: 4
 
   dataset:
     <<: *service
