@@ -253,6 +253,7 @@ def build_spec() -> EngineSpec:
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
+            (names.FINDING_FILE, names.FINDING, handoff.build_finding_md),
             (names.STORY_FILE, names.STORY, story.build_story),
             (
                 result_package.PACKAGE_FILE,

@@ -2,6 +2,7 @@
 repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -50,6 +51,7 @@ from .review import (
     return_blocking,
     review_before,
     review_loop,
+    review_words,
     reviewed_record,
     stable_findings,
     wire_findings,
@@ -58,6 +60,8 @@ from .schedule import Unit, chain
 from .signals import SIGNALS, add_signal, drop_signal
 from .stage_review import ask_stage_review, asks_at_the_end
 from .timing import span
+
+logger = logging.getLogger("logos_engine.harness")
 
 WORK = "work"
 REVIEW = "review"
@@ -235,6 +239,14 @@ class HarnessSpec:
     #: The topic label (at most 12 characters) of that question. Set, the question carries the
     #: full frame: a label, a description for each option and the recommended option marked.
     stage_review_header: str = ""
+    #: The outputs (names of ``outputs``) the researcher can open while that question is open:
+    #: each is built and delivered before it is asked, so what they accept can be read first.
+    review_reads: tuple[str, ...] = ()
+    #: What a researcher's own words may settle at a question of this stage, from the workspace
+    #: (``logos_engine.statements.Frame``); None, or a function that returns None, reads nothing.
+    #: Words typed when refusing a call are read into candidate records, shown back to the
+    #: researcher and recorded as theirs only on their confirmation.
+    statements: Callable[[Workspace], Any] | None = None
     #: Rewrites the question about an action that has a topic label in plainer words for a
     #: beginner, given the question, its options and the label; it returns them unchanged when it
     #: cannot. The pipeline records the words of code beside the rewritten ones.
@@ -617,6 +629,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             gaps = list(dict.fromkeys([*gaps, *h.gaps(ws)]))
         return StepResult(gaps=gaps, review_complete=complete)
 
+    async def _deliver_reads(ctx: RunContext, ws: Workspace) -> None:
+        """Build and deliver the outputs the researcher reads before they accept the stage. A
+        host that delivers nothing (a test, a replay) leaves them for the end of the stage."""
+        for out_name, _, build in h.outputs:
+            if out_name not in h.review_reads or (built := build(ws)) is None:
+                continue
+            ctx.write(out_name, _body(built))
+            try:
+                await ctx.deliver(out_name)
+            except RuntimeError:
+                logger.info("%s is delivered with the stage: this host delivers nothing", out_name)
+
     def _pinned(ws: Workspace) -> bool:
         return h.records_pinned is not None and h.records_pinned(ws)
 
@@ -677,7 +701,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             found = (reviewed_record(ws, obj_name) or {}).get("found") or []
             if await _answer(ctx, ws, found):
                 ws.put(CHANGED_BY_ANSWER, action.name, Actor.code)
-        return "\n".join(w for w in (words, _challenge_words(ws)) if w)
+        challenged = _challenge_words(ws)
+        if challenged and h.review_records is not None:
+            # a finding attached to a record shows once: in the challenge line with its answer
+            issues = {c.issue for r in h.review_records(ws) for c in r.challenges}
+            rest = [f for f in found if f.get("failure_scenario") not in issues]
+            record = reviewed_record(ws, obj_name) or {}
+            words = (
+                review_words({**record, "found": rest}, dict(ws.get(REVIEWERS_FAILED) or {}))
+                if rest or not found
+                else ""
+            )
+        return "\n".join(w for w in (words, challenged) if w)
 
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
@@ -838,6 +873,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 lines = summary(ws) if summary is not None else []
                 return [*lines, *filter(None, _challenge_words(ws).split("\n"))]
 
+            await _deliver_reads(ctx, ws)
             async with agent_tools(h, pipeline, ctx, ws):
                 await ask_stage_review(
                     ctx,
@@ -852,6 +888,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
+                    reads=h.review_reads,
                 )
         return await close(ctx, journal, ws)
 

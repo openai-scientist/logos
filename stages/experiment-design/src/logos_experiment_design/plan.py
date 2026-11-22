@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from logos_analysis.program import program_sha256
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
+from logos_contract.handoff_decisions import (
+    Decision,
+    ground_words,
+    settled_order,
+    unmeasured_causes,
+)
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import (
@@ -264,30 +271,57 @@ def _workbench_entry(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def rivals_of(
-    h: dict[str, Any], program: dict[str, Any] | None, after: frozenset[str] = frozenset()
+    h: dict[str, Any],
+    program: dict[str, Any] | None,
+    after: frozenset[str] = frozenset(),
+    records: Sequence[Decision] = (),
 ) -> list[dict[str, Any]]:
     """Each rival explanation the hypothesis stage named, with whether the program handles it: a
-    confounder is handled when every column it names is a covariate of the program. Any other
-    rival, and a confounder with no column, stays open: the design has no test that tells it
-    from the hypothesis. A column in ``after`` (the researcher said the exposure could have
-    changed it) is no common cause: it is listed apart as ``after_exposure`` and the rival is
-    judged on its other columns, since adjusting for such a column would bias the estimate."""
+    confounder is handled when every column it names is a covariate of the program. A reverse
+    order is handled when the decision records in force settle that each exposure came before
+    each outcome (``settled_order``); ``settled_by`` then says on what ground. Any other rival,
+    and a confounder with no column, stays open: the design has no test that tells it from the
+    hypothesis; such a cause is named by the causes the records hold (``unmeasured_causes``). A
+    column in ``after`` (the researcher said the exposure could have changed it) is no common
+    cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
+    since adjusting for such a column would bias the estimate."""
     adjusted = set((program or {}).get("covariates") or [])
+    pairs = [(e, o) for e in h.get("exposure") or [] for o in h.get("outcome") or []]
+    settled = [settled_order(records, e, o) for e, o in pairs]
+    named_causes = list(
+        dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
+    )
     found = []
     for rival in (h.get("inquiry") or {}).get("rivals") or []:
         named = [str(c) for c in rival.get("columns") or []]
-        confounder = rival.get("kind") == "confounder"
+        kind = str(rival.get("kind") or "")
+        confounder = kind == "confounder"
         late = [c for c in named if c in after] if confounder else []
         columns = [c for c in named if c not in late]
         handled = confounder and bool(columns) and set(columns) <= adjusted
+        statement = str(rival.get("statement") or "")
+        extra: dict[str, Any] = {}
+        if kind == "reverse_order" and pairs and all(settled):
+            handled = True
+            grounds = {r.id: r for r in settled if r is not None}.values()
+            extra["settled_by"] = "; ".join(
+                f"{r.subject} came after the exposure: {ground_words(r)}" for r in grounds
+            )
+        if confounder and not named and named_causes:
+            statement = (
+                "A cause of both that no column of the table measures, such as "
+                f"{', '.join(named_causes)}, may produce the relation."
+            )
         found.append(
             {
-                "statement": str(rival.get("statement") or ""),
-                "kind": str(rival.get("kind") or ""),
+                "statement": statement,
+                "kind": kind,
                 "columns": columns,
                 "handled": handled,
                 # absent when the researcher placed no column of the rival after the exposure
                 **({"after_exposure": late} if late else {}),
+                # absent unless the records settle a reverse order
+                **extra,
             }
         )
     return found
@@ -390,6 +424,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
                     h,
                     program.model_dump(mode="json") if program else None,
                     _changed_by_exposure(ws, h),
+                    ledger.records(ws),
                 )
             )
             else {}

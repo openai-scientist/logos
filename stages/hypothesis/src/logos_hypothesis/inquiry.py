@@ -28,7 +28,7 @@ from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import exploration, refutation, roles, snapshot_view, time_order
+from logos_hypothesis import exploration, ledger, refutation, roles, snapshot_view, time_order
 from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import GapType
@@ -269,6 +269,8 @@ def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
             told, note = rivals.distinguish(rival, h, timeline, dictionary)
             found.append({**rival, "distinguishable": told, "distinguishing_note": note})
         record = {"rivals": found}
+    # told apart as the records stand at the hand-off, not as they stood when written
+    record = rivals.as_records_stand(record, h, ledger.held(ws)) or record
     return Inquiry(
         rivals=[Rival.model_validate(r) for r in record["rivals"]],
         stakes=stakes_of(ws, h, family),

@@ -32,7 +32,7 @@ from logos_contract.handoff_decisions import (
     role_of,
     role_subject,
 )
-from logos_engine import decisions
+from logos_engine import decisions, statements
 from logos_engine.harness import Workspace
 
 STAGE = "hypothesis"
@@ -55,6 +55,36 @@ def note(ws: Workspace, **fields: Any) -> str | None:
     except decisions.DecisionRefused as refused:
         return str(refused)
     return None
+
+
+def statement_frame(ws: Workspace) -> statements.Frame | None:
+    """What the researcher's own words may settle at a question of this stage: the order of a
+    column, the role of a third column for a hypothesis's pair, a cause of both that no column
+    measures and a margin, on the columns of the snapshot and the hypotheses so far. None before
+    there is a hypothesis: no pair to speak of yet."""
+    hypotheses = [h for h in ws.get("hypotheses") or [] if h.get("variables")]
+    if not hypotheses:
+        return None
+    rows = (ws.get("snapshot") or {}).get("dictionary") or []
+    pairs = list(
+        dict.fromkeys(
+            (e, o)
+            for h in hypotheses
+            for e in h["variables"]["exposure"]
+            for o in h["variables"]["outcome"]
+        )
+    )
+    return statements.Frame(
+        stage=STAGE,
+        columns={str(r["column"]): str(r.get("meaning") or "") for r in rows if "column" in r},
+        pairs=pairs,
+        hypotheses={
+            h["id"]: (h["variables"]["exposure"][0], h["variables"]["outcome"][0])
+            for h in hypotheses
+            if len(h["variables"]["exposure"]) == len(h["variables"]["outcome"]) == 1
+        },
+        upstream=upstream,
+    )
 
 
 def readable_refs(ws: Workspace) -> set[str]:

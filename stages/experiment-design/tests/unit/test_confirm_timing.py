@@ -73,29 +73,33 @@ TYPED = "Age was fixed long before anyone worked remotely; Country I cannot say.
 
 
 @pytest.mark.parametrize(
-    ("quote", "word"),
+    ("quote", "confirmed", "word"),
     [
-        ("Age was fixed long before anyone worked remotely", "before"),  # positive control
-        ("Age came first", "unknown"),  # S4: words the researcher never typed place nothing
+        ("Age was fixed long before anyone worked remotely", "record", "before"),  # control
+        ("Age came first", "record", "unknown"),  # S4: words never typed place nothing
+        # S4: what was read is the researcher's only on their yes
+        ("Age was fixed long before anyone worked remotely", "not_meant", "unknown"),
     ],
 )
 def test_a_typed_reply_places_a_column_only_on_the_researchers_own_words(
-    at_timing, monkeypatch, quote, word
+    at_timing, monkeypatch, quote, confirmed, word
 ):
     from types import SimpleNamespace
 
-    from logos_experiment_design.tools import timing
+    from logos_engine import statements
 
     def read(ctx, name, **kwargs):
-        found = [timing._ReadColumn(column="Age", word="before", quote=quote)]
-        return SimpleNamespace(output=timing._ReadReply(columns=found))
+        found = [statements._Item(kind="order", column="Age", value="before", quote=quote)]
+        return SimpleNamespace(output=statements._Read(items=found))
 
-    monkeypatch.setattr(timing, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "run_call_blocking", read)
     ctx, ws = at_timing
-    result = asked(ctx, ws, ("researcher", "other", TYPED))
+    result = asked(ctx, ws, ("researcher", "other", TYPED), ("researcher", confirmed, ""))
     assert result["answers"]["Age"] == word
     # a column the reply does not place stays unanswered, never placed with another
     assert result["answers"]["Country"] == "unknown"
+    held = in_force(ledger.records(ws), COLUMN_TIME, "Age")
+    assert (held is not None and held.by == "researcher") == (word == "before")
 
 
 EARLIER_RUN = "run-earlier-0001"

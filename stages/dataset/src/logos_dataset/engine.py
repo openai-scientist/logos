@@ -620,6 +620,8 @@ def harness_spec() -> HarnessSpec:
         stage_review=True,
         stage_review_summary=end_of_stage_lines,
         stage_review_header=STAGE_REVIEW_HEADER,
+        # the limits the researcher accepts at that question are in the card: it opens first
+        review_reads=(names.DATA_CARD_MARKDOWN_FILE,),
         reword_question=plain.reword,
         calls=CALLS,
         budgets=BUDGETS,

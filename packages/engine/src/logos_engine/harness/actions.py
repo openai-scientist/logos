@@ -358,8 +358,10 @@ class ActionPipeline:
             asking = _pipeline_asking.set(True)
             try:
                 header = self._header(action)
-                question = self._question(action, args, text, asking=True, notes=notes)
                 shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
+                question = self._question(
+                    action, args, text, asking=True, notes=notes, options=shown
+                )
                 if header and self._reword is not None:
                     worded, shown = await self._reword(question, shown, header)
                     if worded != question:
@@ -614,6 +616,7 @@ class ActionPipeline:
         text: str | None,
         asking: bool,
         notes: str = "",
+        options: Sequence[AskOption] = _OPTIONS,
     ) -> str:
         if asking and (history := self._history(action)):
             notes = f"{notes}\n{history}" if notes else history
@@ -622,23 +625,20 @@ class ActionPipeline:
             content = text or words(args, self._content_limit)
             if notes:
                 content = f"{content}\n{notes}"
-            return render(checkpoint, content, reviewing=not asking)
+            approve = next((o.label for o in options if o.id == APPROVE), "Approve")
+            return render(checkpoint, content, reviewing=not asking, approve=approve)
         shown = text or describe(action, args)
         question = f"Allow {shown}?" if asking else f"Review {shown}"
         return f"{question}\n{notes}" if notes else question
 
     def _history(self, action: ActionType) -> str:
-        """What the researcher wrote when they refused this action before, and why the agent's
-        latest repair task said it could not meet the request: the researcher sees that their
-        words were heard and what came of them."""
-        lines: list[str] = []
+        """What the researcher wrote when they refused this action before, so they see that their
+        words were heard. Why the agent's repair task said it could not go on is the agent
+        speaking to the harness: it stays in the journal, not on the researcher's screen."""
         same = (e.typed for e in self._entries if e.action == action.name and e.typed)
         if written := list(dict.fromkeys(same)):
-            lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
-        reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason, self._note_limit, self._internal):
-            lines.append(f"The agent said it could not do this: {note}")
-        return "\n".join(lines)
+            return "You wrote earlier: " + "; ".join(f'"{w}"' for w in written)
+        return ""
 
     def add_needs_you(
         self,

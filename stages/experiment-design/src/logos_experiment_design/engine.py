@@ -37,7 +37,7 @@ from logos_experiment_design import handoff, names, story
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT, OUTCOMES, locked, workbench_contract
-from logos_experiment_design.ledger import records
+from logos_experiment_design.ledger import records, statement_frame
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
@@ -467,6 +467,7 @@ def harness_spec() -> HarnessSpec:
         # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
         guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
+        statements=statement_frame,
         system_prompt=SYSTEM_PROMPT,
         system_prompt_for=lambda ws: WORKBENCH_PROMPT if workbench.on(ws) else SYSTEM_PROMPT,
         keep_findings_as_risks=workbench.on,

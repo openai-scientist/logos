@@ -10,11 +10,18 @@ never says it. The stage never says which rival is right."""
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.handoff import RivalKind
 from logos_contract.handoff_dataset import Timeline
+from logos_contract.handoff_decisions import (
+    Decision,
+    ground_words,
+    settled_order,
+    unmeasured_causes,
+)
 from logos_engine.harness.tool_rules import ToolRule, describe
 from pydantic import BaseModel, Field
 
@@ -302,6 +309,49 @@ def with_line(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if any(unmeasured(r.get("columns") or [], r.get("card_ids") or []) for r in found):
         return found
     return [*found, dict(UNMEASURED_LINE)]
+
+
+def as_records_stand(
+    record: dict[str, Any] | None, h: dict[str, Any], records: Sequence[Decision]
+) -> dict[str, Any] | None:
+    """``record`` (the rivals of ``h``) as the decision records in force now stand: a reverse
+    order the records settle on a ground a reader can see (``settled_order``) is told apart, with
+    that ground in its note, and the cause no column measures is named by the causes the records
+    hold. The rivals were told apart when they were written; a record written later (the
+    researcher's own words) would otherwise leave them saying what no record says any more."""
+    if not record:
+        return record
+    exposure, outcome = h["variables"]["exposure"], h["variables"]["outcome"]
+    pairs = [(e, o) for e in exposure for o in outcome]
+    settled = {pair: settled_order(records, *pair) for pair in pairs}
+    named = list(
+        dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
+    )
+    found = []
+    for rival in record["rivals"]:
+        if (
+            rival["kind"] == RivalKind.reverse_order.value
+            and not rival["distinguishable"]
+            and pairs
+            and all(settled.values())
+        ):
+            grounds = "; ".join(
+                f"{r.subject} came after the exposure: {ground_words(r)}"
+                for r in {r.id: r for r in settled.values() if r is not None}.values()
+            )
+            rival = {
+                **rival,
+                "distinguishable": True,
+                "distinguishing_note": f"the order is settled: {grounds}",
+            }
+        elif named and unmeasured(rival.get("columns") or [], rival.get("card_ids") or []):
+            rival = {
+                **rival,
+                "statement": f"A cause of both that no column of the table measures, such as "
+                f"{', '.join(named)}, may produce the relation.",
+            }
+        found.append(rival)
+    return {**record, "rivals": found}
 
 
 def by_code(h: dict[str, Any]) -> list[dict[str, Any]]:

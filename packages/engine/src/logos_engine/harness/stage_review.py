@@ -82,6 +82,7 @@ def question_words(
     last: bool,
     unmet: Sequence[str] = (),
     summary: Sequence[str] = (),
+    reads: Sequence[str] = (),
     reply: str = "",
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
@@ -99,6 +100,7 @@ def question_words(
             last,
             [short_text(s, width) for s in summary[:shown_summary]],
             len(summary) - shown_summary,
+            reads,
             short_text(reply, width * 2) if reply else "",
         )
         if len(text) <= _QUESTION_BUDGET:
@@ -116,6 +118,7 @@ def _question(
     last: bool,
     summary: Sequence[str] = (),
     more_summary: int = 0,
+    reads: Sequence[str] = (),
     reply: str = "",
 ) -> str:
     parts = []
@@ -124,7 +127,9 @@ def _question(
     if summary:
         parts += [*summary]
         if more_summary > 0:
-            parts.append(f"- and {more_summary} more, in the result of this stage")
+            # the document that holds them, when the researcher can open it now
+            where = f"in {', '.join(reads)}, open now" if reads else "in the result of this stage"
+            parts.append(f"- and {more_summary} more, {where}")
     if lines:
         parts += ["The agent did this for you without asking first:", *(f"- {x}" for x in lines)]
         if more_lines > 0:
@@ -234,6 +239,7 @@ async def ask_stage_review(
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
     header: str = "",
+    reads: Sequence[str] = (),
 ) -> None:
     """Ask the researcher once, near the end of the stage, about what the agent did for them and
     what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
@@ -258,7 +264,14 @@ async def ask_stage_review(
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
             question_words(
-                lines, risks, review.rounds, last, list(unmet.values()), decided, review.reply
+                lines,
+                risks,
+                review.rounds,
+                last,
+                list(unmet.values()),
+                decided,
+                reads,
+                review.reply,
             ),
             _options(last, framed=bool(header)),
             APPROVE,

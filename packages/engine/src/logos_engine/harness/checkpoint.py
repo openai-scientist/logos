@@ -86,15 +86,25 @@ def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str
     return "\n".join(f"{label}: {text}" for label, text in parts if text)
 
 
-def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str:
-    """The question as the frame: the decision, the content in words, the suggestion (approve, and
-    what approving does), what another choice does, and why it matters with the idea behind it
-    when the checkpoint has one; then the risk. ``reviewing`` is for an action that already ran."""
+#: What marks the option code recommends in its label; the suggestion names the option without it.
+_RECOMMENDED = " (recommended)"
+
+
+def render(
+    checkpoint: Checkpoint, content: str, reviewing: bool = False, approve: str = "Approve"
+) -> str:
+    """The question as the frame: the decision, the content in words, the suggestion (the option
+    that approves, by the label the researcher sees, ``approve``, and what it does), what another
+    choice does, and why it matters with the idea behind it when the checkpoint has one; then the
+    risk. ``reviewing`` is for an action that already ran. The suggestion points to what is
+    shown only when something is."""
     matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
+    label = approve.removesuffix(_RECOMMENDED)
+    accept = f'Choose "{label}" if you accept what is shown above.' if content.strip() else ""
     text = frame(
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
         content,
-        f"Approve if you accept what is shown above. {checkpoint.if_approved}",
+        " ".join(filter(None, (accept or f'Choose "{label}".', checkpoint.if_approved))),
         REVIEWED_OTHERWISE if reviewing else checkpoint.otherwise or NOT_APPROVED_DEFAULT,
         matters,
     )
