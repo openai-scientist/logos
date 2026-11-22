@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_analysis.program import outcome_sources
+from logos_contract.artifacts import IndexedExperiment
 from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
@@ -53,6 +55,18 @@ UNTESTABLE = {
 }
 
 
+def barred_columns(main: IndexedExperiment) -> set[str]:
+    """The columns a rival may not add as a covariate: the exposure and the outcome of the main
+    program, and the columns its transforms read to make them."""
+    program = main.model_dump(mode="json")
+    return {
+        *main.exposure,
+        *main.outcome,
+        *outcome_sources(program),
+        *outcome_sources({**program, "outcome": program["exposure"]}),
+    }
+
+
 def _rival_test(
     ctx: RunContext,
     ws: Workspace,
@@ -79,7 +93,7 @@ def _rival_test(
         if "gap" in found:
             return {**entry, "test": GAP, "reason": f"no E-value: {found['gap']}"}
         return {**entry, "test": EVALUE, "evalue": found}
-    barred = {*main.exposure, *main.outcome}
+    barred = barred_columns(main)
     # a rival such as a mediator names the whole path, the exposure and the outcome with it: the
     # test holds fixed the other columns it names
     named = [c for c in columns if c in barred]

@@ -8,7 +8,6 @@ from typing import Annotated, Any, Self
 
 from jsonschema import Draft202012Validator
 from logos_contract import PI_STEPS_BY_KIND, ConsultationKind
-from logos_contract.artifacts import SignalKind
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,40 +17,6 @@ from management.core.errors import APIError
 logger = logging.getLogger(__name__)
 CACHE_KEY = "platform_settings"
 FALLBACK_KEY = "platform_settings_fallback"
-
-
-#: A route target that keeps the loop inside the stage that found the signal.
-STAY = "stay"
-
-
-class SignalRoute(BaseModel):
-    """Where an open signal of one kind goes when its stage finishes, and what bounds the loop."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    # The stage key the loop returns to, or `stay` for a loop inside the stage that found it. The
-    # Platform sends a stage back only when the target is the stage that found the signal; any
-    # other target is recorded here and left to the stage's own loop.
-    stage: str
-    # What the researcher may do about the signal in this loop (words shown with the signal).
-    actions: list[str]
-    # Send-backs this loop may make; the loop then ends and the gap is recorded.
-    max_rounds: int = Field(3, ge=1)
-    # Tokens the loop's own stage runs may spend; past it the loop ends and the gap is recorded.
-    token_cap: int = Field(2_000_000, gt=0)
-
-
-def default_signal_routes() -> dict[str, SignalRoute]:
-    """The routing table: a dataset that does not fit returns to the dataset stage. Every other
-    kind has one owner inside its stage, so it needs no route; a stored route for one changes
-    nothing, because the stage that finds it is not the stage it names."""
-    return {
-        SignalKind.dataset_fitness.value: SignalRoute(
-            stage="dataset",
-            actions=["drop the column", "change the outcome", "accept with a reason"],
-            token_cap=1_000_000,
-        )
-    }
 
 
 class PlatformSettings(BaseModel):
@@ -109,24 +74,11 @@ class PlatformSettings(BaseModel):
     # Seconds a stage over its time limit has to end on its best output after the engine is asked;
     # past that the Platform fails it with STAGE_TIME_LIMIT and cancels the engine run.
     stage_finish_grace_seconds: int = Field(300, ge=1)
-    # Where each kind of open signal goes when its stage finishes (see `SignalRoute`). Keyed by
-    # signal kind. The caps are starting values until calibration.
-    signal_routes: dict[str, SignalRoute] = Field(default_factory=default_signal_routes)
-    # A signal loop ends when this many rounds in a row leave the open signals unchanged. A starting
-    # value until calibration.
-    loop_no_change_rounds: int = Field(2, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:
         if self.run_default_token_budget > self.run_max_token_budget:
             raise ValueError("run_default_token_budget must not exceed run_max_token_budget")
-        return self
-
-    @model_validator(mode="after")
-    def validate_signal_routes(self) -> Self:
-        unknown = sorted(set(self.signal_routes) - {kind.value for kind in SignalKind})
-        if unknown:
-            raise ValueError(f"signal_routes names no signal kind: {', '.join(unknown)}")
         return self
 
 
