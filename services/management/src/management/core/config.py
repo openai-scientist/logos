@@ -71,6 +71,15 @@ class Settings(BaseSettings):
     # the writing stage can be shown without an experiment. For development only: off, such a
     # run is refused.
     writing_sample_input: bool = False
+    # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
+    # templates and writing content; the Platform reads it server to server. Without a URL or a
+    # key the admin pages for it answer "not configured".
+    writing_bank_url: str | None = "https://writingbank-worker.hyperdatalab.workers.dev"
+    writing_bank_key: SecretStr | None = None
+    writing_bank_timeout_seconds: float = Field(default=20, ge=1, le=120)
+    # How long the known bank release is trusted before the bank is asked for it again. Bodies
+    # read for one release never change, so they are kept until the release moves on.
+    writing_bank_release_ttl_seconds: int = Field(default=600, ge=0, le=86_400)
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"
@@ -156,6 +165,8 @@ class Settings(BaseSettings):
         "google_picker_app_id",
         "default_admin_email",
         "connection_secret_key",
+        "writing_bank_url",
+        "writing_bank_key",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",
         "monitoring_error_rate_alert_min_samples",
@@ -227,6 +238,8 @@ class Settings(BaseSettings):
                 raise ValueError("Production CORS origins must use HTTPS")
             if self.app_url and not self.app_url.startswith("https://"):
                 raise ValueError("Production app_url must use HTTPS")
+            if self.writing_bank_url and not self.writing_bank_url.startswith("https://"):
+                raise ValueError("Production writing_bank_url must use HTTPS")
         return self
 
     @property

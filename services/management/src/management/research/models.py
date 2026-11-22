@@ -591,3 +591,58 @@ class WritingDocumentVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
+
+
+#: Ids of writing-bank journals (`jr.*`) and paper templates (`pt.*`); short enough to be an
+#: audit resource id.
+WRITING_BANK_ID_LENGTH = 64
+
+
+class WritingBankJournal(Base):
+    """An admin's choice to offer a writing-bank journal to users. The journal itself lives in
+    the bank; without a row it is not offered."""
+
+    __tablename__ = "writing_bank_journals"
+    journal_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+
+class WritingBankContext(Base):
+    """An admin's settings for one research context (a bank paper template) of a journal.
+
+    `enabled` is empty while the admin has not chosen, and the context then counts as enabled.
+    At most one row is the default context, which also names the default journal.
+    """
+
+    __tablename__ = "writing_bank_contexts"
+    __table_args__ = (
+        Index(
+            "uq_writing_bank_contexts_default",
+            "is_default",
+            unique=True,
+            postgresql_where=text("is_default"),
+            sqlite_where=text("is_default"),
+        ),
+    )
+    journal_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    context_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    enabled: Mapped[bool | None] = mapped_column(Boolean)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )

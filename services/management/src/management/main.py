@@ -75,6 +75,7 @@ from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
+from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.frame_reviews import router as frame_reviews_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
@@ -84,6 +85,7 @@ from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.run_event_stream import RunEventHub
+from management.research.writing_bank.client import build_writing_bank_client
 
 logger = logging.getLogger("management.http")
 
@@ -120,6 +122,7 @@ v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(internal_telemetry_router)
 v1_router.include_router(admin_audit_log_router)
 v1_router.include_router(admin_models_router)
+v1_router.include_router(admin_writing_bank_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(internal_pi_router)
@@ -242,6 +245,7 @@ def create_app(
     app.state.file_store = build_file_store(settings)
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
+    app.state.writing_bank = build_writing_bank_client(settings)
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)

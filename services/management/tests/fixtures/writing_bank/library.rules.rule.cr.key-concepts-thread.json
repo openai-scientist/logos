@@ -1,0 +1,131 @@
+{
+  "release": "2026.11.8",
+  "date": "2026-11-22T11:44:19Z",
+  "notes": "Library for logos: techniques, exhibit types, style norms, phrase functions, strength and evidence levels, evidence modifiers.",
+  "includesDrafts": true,
+  "contentHash": "a5487c646d3db96bd08ad866e2e9e86b0f41b9f3dbcd2209ed5bb0910d24c7dc",
+  "collection": "rules",
+  "entry": {
+    "id": "rule.cr.key-concepts-thread",
+    "status": "draft",
+    "origin": "adapted",
+    "verification": "primary",
+    "sources": [
+      {
+        "source": "src.booth-2016",
+        "locator": "Ch. 12, 12.1.2 Identify Key Concepts That Will Run Through Your Whole Paper"
+      }
+    ],
+    "author": "ai",
+    "name": "Thread the same key terms through the paper",
+    "kind": "presence",
+    "level": "paper",
+    "sections": [
+      "any"
+    ],
+    "steps": [],
+    "statement": "Four or five key terms taken from the problem and main-point sentences recur in the title, the abstract, the last sentence of the introduction and the conclusion.",
+    "spec": {},
+    "check": {
+      "mode": "heuristic",
+      "signal": "Extract the content words of the main-point sentence and count how many reappear in each of those four places; terms naming only the general topic are ignored."
+    },
+    "rationale": "Readers feel a paper is coherent when they meet the same few specific concepts in every part.",
+    "example": null,
+    "techniques": [
+      "tq.cr-key-concepts-thread"
+    ],
+    "conflictsWith": [],
+    "evidence": "expert_advice"
+  },
+  "links": [
+    {
+      "relation": "uses_technique",
+      "gloss": "the entry draws on a writing technique",
+      "outgoing": true,
+      "other": {
+        "id": "tq.cr-key-concepts-thread",
+        "collection": "techniques",
+        "label": "Pick four or five key concepts to run through the whole paper",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.point-position.end-of-introduction",
+        "collection": "styles",
+        "label": "Point at the end of the Introduction",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.title-form.descriptive-topic",
+        "collection": "styles",
+        "label": "Descriptive topic",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.title-form.declarative-finding",
+        "collection": "styles",
+        "label": "Declarative finding",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.title-form.name-colon",
+        "collection": "styles",
+        "label": "Name and gloss",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.title-form.question",
+        "collection": "styles",
+        "label": "Question",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.abstract-pattern.context-problem-point",
+        "collection": "styles",
+        "label": "Context, problem, main point",
+        "kind": "entry"
+      }
+    },
+    {
+      "relation": "uses_rule",
+      "gloss": "a style uses a writing rule",
+      "outgoing": false,
+      "other": {
+        "id": "sty.abstract-pattern.context-problem-launch",
+        "collection": "styles",
+        "label": "Context, problem, launching point",
+        "kind": "entry"
+      }
+    }
+  ]
+}
