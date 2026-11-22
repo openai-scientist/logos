@@ -351,14 +351,17 @@ def manifest(
     answers: Sequence[Mapping[str, Any]] = (),
     premises: Sequence[SettledPremise] = (),
     run_mode: str | None = None,
+    limits: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The package manifest. ``objects`` are the parsed member objects by schema id; ``files``
     describe every member (``path``, ``schema``, ``sha256``, ``size_bytes``, ``media_type``).
     The findings carry the selection in force (``findings_of`` with the run's ``answers`` and the
     researcher's ``premises``), so a selection changes the decisions, the open questions and the
     hash. ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence
-    and one set of the researcher's answers agree. A package of an exploratory run carries
-    ``EXPLORATORY_LABEL`` on itself and on every claim of its summary."""
+    and one set of the researcher's answers agree. ``limits`` are the rows each accepted stage
+    stated for itself (``StatedLimit`` dumps); the manifest lists them when there are any.
+    A package of an exploratory run carries ``EXPLORATORY_LABEL`` on itself and on every
+    claim of its summary."""
     findings = findings_of(objects, answers, premises)
     members = sorted(
         (
@@ -388,6 +391,7 @@ def manifest(
         "summary": _summary(objects, run_mode),
         "decisions": [*_decisions(objects), *_selections(findings)],
         "open_questions": _open_questions(objects, findings),
+        **({"stated_limits": [dict(x) for x in limits]} if limits else {}),
     }
     return {
         **body,

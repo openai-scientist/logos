@@ -46,6 +46,7 @@ async def add_artifact(
     version: int | None = None,
     schema_id: str | None = None,
     stored: bool = True,
+    metadata: dict | None = None,
 ) -> UUID:
     key = f"projects/test/runs/{run_id}/artifacts/{uuid4().hex}/{filename}"
     if stored:
@@ -62,6 +63,7 @@ async def add_artifact(
             sha256=hashlib.sha256(body).hexdigest(),
             version=version,
             schema_id=schema_id,
+            **({"artifact_metadata": metadata} if metadata is not None else {}),
         )
         db.add(artifact)
         await db.commit()

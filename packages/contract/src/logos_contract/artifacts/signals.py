@@ -13,6 +13,7 @@ from logos_contract.base import ContractModel
 __all__ = [
     "BLIND_END_ACCEPTED_PARAM",
     "SIGNALS_FILE",
+    "STATED_LIMITS_FILE",
     "HandledBy",
     "InfoTier",
     "Signal",
@@ -20,11 +21,15 @@ __all__ = [
     "SignalRefs",
     "SignalSeverity",
     "SignalStatus",
+    "StatedLimit",
     "signal_id",
 ]
 
 #: The step output that holds a run's signals as a JSON list.
 SIGNALS_FILE = "signals.json"
+
+#: The step output that holds the limits a run stated as a JSON list of ``StatedLimit``.
+STATED_LIMITS_FILE = "stated_limits.json"
 
 #: The run parameter that carries the reason the student gave for accepting a run that ends before
 #: the results are opened; the stage reads it and then ends with the descriptive results.
@@ -57,6 +62,17 @@ class SignalSeverity(StrEnum):
     info = "info"
     major = "major"
     blocking = "blocking"
+
+
+class StatedLimit(ContractModel):
+    """A contract item a stage left unmet while its research went on, in plain words: the stage
+    that stated it, the item, what the item asks for and why it was not met. The stage's artifact
+    carries the list in its metadata under ``stated_limits``."""
+
+    stage: str
+    item: str
+    label: str
+    reason: str
 
 
 class SignalStatus(StrEnum):

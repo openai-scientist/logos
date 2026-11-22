@@ -34,7 +34,7 @@ from logos_contract import (
     RunUsage,
     TokenUsage,
 )
-from logos_contract.artifacts import SIGNALS_FILE
+from logos_contract.artifacts import SIGNALS_FILE, STATED_LIMITS_FILE
 
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -832,6 +832,7 @@ class Runner:
                 await self._upload(name, found[1], primary=False)
         primary = store.find_output(primary_name, manifests)
         signals = store.find_output(SIGNALS_FILE, manifests)
+        limits = store.find_output(STATED_LIMITS_FILE, manifests)
         if primary is None:
             if record.finish_gap is not None:
                 raise StepError(
@@ -852,6 +853,7 @@ class Runner:
                 "gaps": list(store.record.gaps),
                 "assumptions": [a.model_dump(mode="json") for a in store.assumptions()],
                 "signals": json.loads(signals[1]) if signals else [],
+                "stated_limits": json.loads(limits[1]) if limits else [],
             },
         )
         final = spec.final_selection(self.ctx) if spec.final_selection else None

@@ -7,6 +7,7 @@ members from the run's accepted artifacts and reads their bytes and the research
 import json
 from typing import Any
 
+from logos_contract.artifacts import StatedLimit
 from logos_contract.handoff_decisions import ANSWER_SELECTED
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -150,12 +151,32 @@ async def answered(db: AsyncSession, run: ResearchRun) -> dict[str, Any]:
     return {"answers": await run_answers(db, run), "premises": await run_premises(db, run)}
 
 
+async def stated_limits(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
+    """The limits the newest accepted run of each stage stated for itself, as the stage's
+    artifact carries them in its metadata. A row that is not a limit is left out."""
+    newest: dict[str, list[Any]] = {}
+    for artifact, stage in await newest_accepted(db, run):
+        rows = (artifact.artifact_metadata or {}).get("stated_limits")
+        if isinstance(rows, list):
+            newest[stage.stage_key] = rows
+    found: list[dict[str, Any]] = []
+    for rows in newest.values():
+        for row in rows:
+            try:
+                found.append(StatedLimit.model_validate(row).model_dump(mode="json"))
+            except ValueError:
+                continue
+    return found
+
+
 async def package_now(db: AsyncSession, store: FileStore, run: ResearchRun):
     """The package of the run now: its objects, its manifest, the bytes of each member and what
     the researcher said. The transaction ends before the files are read."""
     said = await answered(db, run)
     objects, files, blobs = await build_package(db, store, run)
-    built = manifest(objects, files, run_mode=run_posture(run), **said)
+    built = manifest(
+        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+    )
     return objects, built, blobs, said
 
 
