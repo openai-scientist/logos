@@ -252,8 +252,8 @@ def snapshot_dict(
 
 
 def set_dict() -> dict[str, Any]:
-    """The hypothesis set of the Stack Overflow fixture. Its programs are the ones in ``PROGRAMS``,
-    which adjust only the causal claim, so the claims that are not causal name no covariate."""
+    """The hypothesis set of the Stack Overflow fixture. Only the causal claim is adjusted, so the
+    claims that are not causal name no covariate."""
     body = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for h in body["hypotheses"]:
         if h["claim_type"] != "causal":
@@ -545,151 +545,7 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
 
 # -- the plan an agent would write -------------------------------------------------------------
 
-COVARIATES = ["WorkExp", "OrgSize", "Age", "EdLevel", "Country"]
-#: The default covariates code chooses for H1 and H2: every column the timeline orders before the
-#: exposure, no key, no near copy of the outcome, in dictionary order. AISelect is an exposure, so
-#: it shares the tier of RemoteWork and is not in it. The diagram of H1 (a causal claim) decides
-#: its own set, ``COVARIATES``.
-DEFAULT_H2 = [*COVARIATES]
-ESTIMANDS = {
-    "estimands": [
-        {
-            "hypothesis_id": "H1",
-            "effect_measure": "linear_coefficient",
-            "population": "employed professional developers",
-            "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
-            "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
-            "summary_measure": "adjusted difference in mean job satisfaction",
-        },
-        {
-            "hypothesis_id": "H2",
-            "effect_measure": "linear_coefficient",
-            "population": "employed professional developers",
-            "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
-            "outcome": {"variable": "ConvertedCompYearly", "transform": "log"},
-            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
-            "summary_measure": "adjusted difference in mean log yearly pay",
-        },
-        {
-            "hypothesis_id": "H3",
-            "effect_measure": "eta_squared",
-            "population": "employed professional developers",
-            "exposure": {"variable": "AISelect", "contrast": ["No", "Daily"]},
-            "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of use"},
-            "summary_measure": "difference in mean job satisfaction between groups",
-        },
-    ]
-}
-TARGET_TRIAL = {
-    "eligibility": "employed professional developers",
-    "treatment_strategies": "fully remote versus fully in-person work",
-    "assignment": "observed work setting, adjusted for the covariates",
-    "time_zero": "date of the survey response",
-    "follow_up": "none: a cross-sectional survey",
-    "outcome": "job satisfaction",
-    "causal_contrast": "average difference between the two strategies",
-    "assumptions": "no unmeasured confounding given the adjustment set",
-}
-ASSOCIATION = {
-    "population": "employed professional developers",
-    "variables": "exposure and outcome of the hypothesis",
-    "summary": "difference between the groups",
-}
-DAG = {
-    "hypothesis_id": "H1",
-    "nodes": [{"name": n, "measured": True} for n in ["RemoteWork", "JobSat", *COVARIATES]],
-    "edges": [["RemoteWork", "JobSat"]]
-    + [[c, t] for c in COVARIATES for t in ("RemoteWork", "JobSat")],
-    "adjustment_set": COVARIATES,
-}
 LEVELS = {"variables": ["RemoteWork", "AISelect"]}
-PROGRAMS = [
-    {
-        "hypothesis_id": "H1",
-        "family": "linear_regression",
-        "covariates": COVARIATES,
-        "reference_level": "In-person",
-    },
-    {
-        "hypothesis_id": "H2",
-        "family": "linear_regression",
-        "covariates": DEFAULT_H2,
-        "reference_level": "In-person",
-        "transforms": [{"kind": "log", "variables": ["ConvertedCompYearly"]}],
-    },
-    {"hypothesis_id": "H3", "family": "anova"},
-]
-RULES = [
-    {
-        "hypothesis_id": "H1",
-        "sesoi": 0.5,
-        "sesoi_source_kind": "instrument",
-        "sesoi_source": "half a point on the satisfaction scale",
-        "direction": "> 0",
-        "label": "confirmatory",
-        "label_reason": "the diagnosed power at the SESOI is high enough",
-    },
-    {
-        "hypothesis_id": "H2",
-        "sesoi": 0.1,
-        "sesoi_source_kind": "researcher",
-        "sesoi_source": "a tenth of a log point of pay",
-        "direction": "> 0",
-        "label": "confirmatory",
-        "label_reason": "the diagnosed power at the SESOI is high enough",
-    },
-    {
-        "hypothesis_id": "H3",
-        "sesoi": 0.3,
-        "sesoi_source_kind": "researcher",
-        "sesoi_source": "a third of a point on the satisfaction scale",
-        "direction": "!= 0",
-        "label": "confirmatory",
-        "label_reason": "the diagnosed power at the SESOI is high enough",
-    },
-]
-ROBUSTNESS = [
-    {
-        "hypothesis_id": "H1",
-        "forks": [
-            {
-                "name": "unadjusted",
-                "change": "drop the covariates",
-                "program": {"family": "mean_difference", "covariates": []},
-            }
-        ],
-        "negative_control_variable": "AISelect",
-        "negative_control_reason": "the use of AI tools does not follow from the work setting",
-        "sensitivity": "confounding_evalue",
-        "missing_note": "answers are assumed to be missing independently of the outcome",
-    },
-    {
-        "hypothesis_id": "H2",
-        "forks": [
-            {
-                "name": "rank test",
-                "change": "compare ranks",
-                "program": {"family": "rank_difference", "covariates": []},
-            }
-        ],
-        "none_reason": "every column is a default covariate of this claim, so none is left out",
-        "missing_note": "answers are assumed to be missing independently of the outcome",
-    },
-    {
-        "hypothesis_id": "H3",
-        "forks": [
-            {
-                "name": "rank test",
-                "change": "compare ranks across groups",
-                "program": {"family": "kruskal"},
-            }
-        ],
-        "none_reason": "no variable is plausibly unrelated to the use of AI tools",
-        "missing_note": "answers are assumed to be missing independently of the outcome",
-    },
-]
 VALIDATION = [
     {
         "hypothesis_id": "H1",
@@ -710,11 +566,6 @@ VALIDATION = [
         "column_map": {c: f"{c}_v2" for c in ("AISelect", "JobSat")},
     },
 ]
-PROTOCOLS = [
-    {"hypothesis_id": "H1", "fields": TARGET_TRIAL},
-    {"hypothesis_id": "H2", "fields": ASSOCIATION},
-    {"hypothesis_id": "H3", "fields": ASSOCIATION},
-]
 FORECASTS = {
     "forecasts": [
         {"hypothesis_id": "H1", "probability": 0.6, "reason": "the literature reports this link"},
@@ -722,23 +573,6 @@ FORECASTS = {
         {"hypothesis_id": "H3", "probability": 0.5, "reason": "the cards disagree on the sign"},
     ]
 }
-
-
-MODEL_FORMS = [{"hypothesis_id": p["hypothesis_id"], "family": p["family"]} for p in PROGRAMS]
-
-
-def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
-    """The researcher declines the generic margin of ``hid``, as the kinds researcher and
-    instrument need while code can compute it; the reply goes back to a yes after."""
-    kept = ctx.reply
-    ctx.reply = ("researcher", "reject", "I have a value of my own")
-    asked = len(ctx.asked)
-    given = next(r for r in RULES if r["hypothesis_id"] == hid)
-    convention = {k: v for k, v in given.items() if k != "sesoi"}
-    result = call(ctx, ws, "set_decision_rule", **{**convention, "sesoi_source_kind": "convention"})
-    ctx.reply = kept
-    if len(ctx.asked) > asked:
-        assert "did not accept" in result["error"], result
 
 
 def timing_reply(
@@ -757,76 +591,108 @@ def timing_reply(
     return ("researcher", ANSWER, "", words)
 
 
+def build(ctx: StubCtx, ws: Workspace, pick: dict[str, str] | None = None) -> None:
+    """The design code builds for every hypothesis at the start of the run; ``pick`` is the
+    model's answer of the family call (none keeps code's default family)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from logos_experiment_design.workbench import families  # noqa: PLC0415
+    from logos_experiment_design.workbench.prelude import prelude_workbench  # noqa: PLC0415
+
+    def answer(_ctx: Any, _spec: Any, **_kwargs: Any) -> Any:
+        return None if pick is None else SimpleNamespace(output=families.Pick(families=pick))
+
+    saved = families.call_blocking
+    families.call_blocking = answer
+    try:
+        with bound_workspace(ws):
+            prelude_workbench(ctx, ws)  # type: ignore[arg-type]
+    finally:
+        families.call_blocking = saved
+
+
+#: The parts code builds at the start of the run, in the order of the plan; the design diagnosis
+#: it makes there measures no power, which ``measure_power`` does after.
+BUILT = (
+    "comparison",
+    "estimands",
+    "protocols",
+    "adjustment",
+    "programs",
+    "decision_rules",
+    "robustness",
+)
+#: The parts written after the build, each with its tool and its calls, in the order of the plan.
+AFTER: list[tuple[str, str, list[dict[str, Any]]]] = [
+    ("levels", "show_levels", [LEVELS]),
+    ("design_diagnosis", "measure_power", [{}]),
+    ("external_validation", "set_external_validation", VALIDATION),
+    ("forecasts", "record_forecasts", [FORECASTS]),
+    ("timing", "confirm_timing", [{}]),
+    ("prior_knowledge", "record_prior_knowledge", [{}]),
+    ("premortem", "record_premortem", [{}]),
+    ("covariate_lock", "lock_covariates", [{}]),
+    ("rehearsal", "rehearse", [{}]),
+]
+#: What the researcher types as the smallest effect that matters, in the unit the question names.
+MARGINS = {"H1": "0.5", "H2": "10", "H3": "0.3"}
+ORDER = ["levels", *BUILT, *[item for item, _, _ in AFTER[1:]], "lock"]
+
+
 def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock", resume: str | None = None) -> None:
-    """Write every part of the plan, in the order of the contract, with the tools; stop before the
-    item named by ``until``. With ``resume``, the items before it are already written."""
-    steps: list[tuple[str, list[dict[str, Any]]]] = [
-        ("levels", [LEVELS]),
-        ("comparison", [{}]),
-        ("estimands", [ESTIMANDS]),
-        ("protocols", PROTOCOLS),
-        ("adjustment", [DAG]),
-        ("programs", PROGRAMS),
-        ("decision_rules", RULES),
-        ("robustness", ROBUSTNESS),
-        ("design_diagnosis", [{}]),
-        ("external_validation", VALIDATION),
-        ("forecasts", [FORECASTS]),
-        ("timing", [{}]),
-        ("prior_knowledge", [{}]),
-        ("premortem", [{}]),
-        ("covariate_lock", [{}]),
-        ("rehearsal", [{}]),
-        ("model_form", MODEL_FORMS),
-    ]
-    tool = {
-        "estimands": "define_estimands",
-        "protocols": "set_protocol",
-        "adjustment": "set_dag",
-        "levels": "show_levels",
-        "comparison": "ask_comparison",
-        "programs": "set_program",
-        "decision_rules": "set_decision_rule",
-        "robustness": "set_robustness",
-        "design_diagnosis": "run_diagnosis",
-        "external_validation": "set_external_validation",
-        "forecasts": "record_forecasts",
-        "timing": "confirm_timing",
-        "prior_knowledge": "record_prior_knowledge",
-        "premortem": "record_premortem",
-        "covariate_lock": "lock_covariates",
-        "rehearsal": "rehearse",
-        "model_form": "choose_model_form",
-    }
-    skipping = resume is not None
-    for item, calls in steps:
-        skipping = skipping and item != resume
-        if skipping:
+    """Build the design, then write each later part of the plan with its tool, in the order of
+    the plan; stop before the part named by ``until``. With ``resume``, the build and the parts
+    before it are already written."""
+    if resume is None:
+        build(ctx, ws)
+        for hid, typed in MARGINS.items():
+            margin(ctx, ws, hid, typed)
+    first = ORDER.index(resume) if resume is not None else 0
+    for item, tool, calls in AFTER:
+        if not first <= ORDER.index(item) < ORDER.index(until):
             continue
-        if item == until:
-            return
         for args in calls:
-            if item == "decision_rules":
-                decline_convention(ctx, ws, args["hypothesis_id"])
             if item in ("prior_knowledge", "premortem"):
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             if item == "timing":
                 ctx.reply = timing_reply(ws)
-            asked = len(ctx.asked)
-            result = call(ctx, ws, tool[item], **args)
+            result = call(ctx, ws, tool, **args)
             assert "error" not in result, (item, result)
-            if item == "comparison":
-                del ctx.asked[asked:]  # the tests that follow count the questions of their own tool
 
 
-_DIAGNOSED = "external_validation"  # the first item after the only costly one
+def margin(ctx: StubCtx, ws: Workspace, hid: str, typed: str) -> None:
+    """The researcher types ``typed`` as the smallest effect that matters for ``hid``."""
+    ctx.reply = ("researcher", "other", typed)
+    result = call(ctx, ws, "ask_margin", hypothesis_id=hid)
+    assert "error" not in result, result
+
+
+#: The researcher's teach-back sentence of a lock in the tests.
+TEACH_BACK = "The design compares remote and in-person developers and cannot show a cause."
+
+
+def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researcher") -> Any:
+    """The answer of ``by`` that approves the lock, with the sentence ``said``, as the pinned gate
+    passes it to the tool."""
+    from logos_engine.harness.actions import _answer_text, _answered_by  # noqa: PLC0415
+
+    # the gate passes on only the words a researcher typed
+    who, typed = _answered_by.set(by), _answer_text.set(said if by == "researcher" else "")
+    try:
+        return call(ctx, ws, "lock_plan")
+    finally:
+        _answered_by.reset(who)
+        _answer_text.reset(typed)
+
+
+_DIAGNOSED = "external_validation"  # the first part after the only costly one
 _shared: dict[str, Any] = {}
 
 
 def filled(until: str) -> tuple[StubCtx, Workspace]:
-    """What ``world`` and ``fill`` give for a default world stopped at ``until``, an item at or
-    after ``external_validation``. The design diagnosis takes nearly all the time of a fill, so
-    each process runs it once and every caller gets its own copy, with its own run id."""
+    """What ``world`` and ``fill`` give for a default world stopped at ``until``, a part at or
+    after ``external_validation``. The build takes nearly all the time of a fill, so each process
+    runs it once and every caller gets its own copy, with its own run id."""
     if not _shared:
         _shared["folder"] = tempfile.TemporaryDirectory()
         ctx, ws = world(Path(_shared["folder"].name))

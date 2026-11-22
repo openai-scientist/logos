@@ -154,10 +154,6 @@ def _record(
     return record
 
 
-#: How many of these columns the lock question names for one hypothesis; the plan lists them all.
-LOCK_NOT_BEFORE_SHOWN = 5
-
-
 def _related_late(
     ws: Workspace, asked: dict[str, str], answers: dict[str, dict[str, Any]]
 ) -> list[str]:
@@ -223,19 +219,6 @@ def _unanswered(
         elif "error" in answer:
             found[name] = f"the data host answered: {answer['error']}"
     return found
-
-
-def lock_not_before_lines(ws: Workspace, hid: str) -> list[str]:
-    """``not_before_problems`` as the lock question shows them: the strongest few and a count, so
-    that a table measured all at once does not bury the other problems."""
-    lines = not_before_problems(ws, hid)
-    if len(lines) <= LOCK_NOT_BEFORE_SHOWN:
-        return lines
-    more = len(lines) - LOCK_NOT_BEFORE_SHOWN
-    return [
-        *lines[:LOCK_NOT_BEFORE_SHOWN],
-        f"{hid}: {more} more columns like these are listed in the limitations of the plan.",
-    ]
 
 
 def not_before_problems(ws: Workspace, hid: str) -> list[str]:
@@ -362,54 +345,6 @@ def default_of(ws: Workspace, hid: str) -> list[str]:
 def added_of(ws: Workspace, hid: str) -> dict[str, str]:
     """The columns the researcher asked to add to the adjustment of ``hid``, with the reason."""
     return dict(mapping(ws, ADDITIONS).get(hid) or {})
-
-
-def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[str]:
-    """Why a column may not be added to the program of ``hid``: the claim is causal (its diagram
-    holds the extra columns), the researcher typed no request in this stage, the column breaks a
-    bar of the rule (not in the dictionary, not measured before the exposure, a key, the claim's
-    own exposure or outcome, or already in the default), or its reason does not quote them."""
-    if not added:
-        return []
-    hypothesis = hypothesis_of(ws, hid)
-    if hypothesis is None:
-        return [f"{hid}: it is not a hypothesis of the set"]
-    if hypothesis["claim_type"] == "causal":
-        return [
-            f"{hid}: a causal claim takes an extra column in the adjustment set of its diagram; "
-            "call set_dag with it instead of added_covariates"
-        ]
-    words = ws.researcher_words()
-    if not words:
-        return [
-            f"{hid}: a column joins the default covariates only at the researcher's typed "
-            "request in this stage, and they typed none"
-        ]
-    known = variables_of(ws)
-    barred = {*hypothesis["exposure"], *hypothesis["outcome"]}
-    timeline = timeline_of(ws)
-    found: list[str] = []
-    for name, reason in added.items():
-        row = known.get(name)
-        if row is None:
-            found.append(f"{hid}: {name} is not a column of the dictionary")
-        elif name in barred:
-            found.append(f"{hid}: {name} is the exposure or the outcome of the claim")
-        elif row.get("role") == "key":
-            found.append(f"{hid}: {name} is a key, so it cannot adjust")
-        elif not dated_before(timeline, name, hypothesis["exposure"]):
-            found.append(
-                f"{hid}: {name} is not measured before the exposure, so it cannot be added"
-            )
-        elif name in default_of(ws, hid):
-            found.append(f"{hid}: {name} is already a default covariate")
-        elif not programs.quotes_researcher(reason, words):
-            shown = "; ".join(f'"{w}"' for w in words)
-            found.append(
-                f"{hid}: the reason for adding {name} must quote the researcher's words "
-                f"({programs.QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
-            )
-    return found
 
 
 def chosen_for_claim(ws: Workspace, hypothesis: dict[str, Any]) -> set[str]:

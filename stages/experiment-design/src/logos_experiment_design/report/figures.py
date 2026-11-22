@@ -80,25 +80,3 @@ def figure_slots(hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
     )
     return [{"id": f"F{number}", **slot} for number, slot in enumerate(slots, start=1)]
-
-
-def figure_problems(
-    slots: list[dict[str, Any]], hypotheses: list[dict[str, Any]], min_main: int
-) -> list[str]:
-    problems: list[str] = []
-    main = [slot for slot in slots if slot.get("placement") == "main"]
-    if len(main) < min_main:
-        problems.append(f"the plan has {len(main)} main figure slots, it needs at least {min_main}")
-    flows = [slot for slot in slots if slot.get("chart_key") == "flow_diagram"]
-    if len(flows) != 1:
-        problems.append(f"the plan needs exactly one flow diagram, it has {len(flows)}")
-    ids = [slot.get("id") for slot in slots]
-    if len(set(ids)) != len(ids):
-        problems.append("figure slot ids must be distinct")
-    for item in hypotheses:
-        own = [slot for slot in main if slot.get("hypothesis_id") == item["id"]]
-        if len(own) != 1:
-            problems.append(
-                f"{item['id']}: it needs exactly one main figure slot, it has {len(own)}"
-            )
-    return problems

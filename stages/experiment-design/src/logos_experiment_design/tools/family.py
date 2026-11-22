@@ -1,4 +1,4 @@
-"""change_family: change the family of one hypothesis in a workbench run, before the lock."""
+"""change_family: change the family of one hypothesis before the lock."""
 
 from __future__ import annotations
 
@@ -328,7 +328,7 @@ def family_tools() -> list[HarnessTool]:
             Tool(
                 "set_comparison",
                 describe(
-                    "Say, in a workbench run and before the lock, which group of a categorical "
+                    "Say, before the lock, which group of a categorical "
                     "exposure the hypothesis is about and which group it is compared with. Read "
                     "it from the hypothesis's words, not from the data. Code builds the design "
                     "again, so the predicted sign is tested in the order the hypothesis means. "
@@ -350,7 +350,7 @@ def family_tools() -> list[HarnessTool]:
             Tool(
                 "set_adjustment",
                 describe(
-                    "Set, in a workbench run and before the lock, the columns the plan of one "
+                    "Set, before the lock, the columns the plan of one "
                     "hypothesis adjusts for, with your reason. The adjustment is a judgment about "
                     "what causes both the exposure and the outcome, and it is yours: code's first "
                     "set holds only the columns someone placed in time, which can be none. Use "
@@ -374,7 +374,7 @@ def family_tools() -> list[HarnessTool]:
             Tool(
                 "try_adjustment",
                 describe(
-                    "Try, in a workbench run and before the lock, the design of one hypothesis "
+                    "Try, before the lock, the design of one hypothesis "
                     "with another set of adjustment columns, on the exploration rows only. Code "
                     "returns the estimate and its interval beside the first answer of the plan, "
                     "with no p-value. The plan does not change; every design you try is listed "
@@ -392,8 +392,8 @@ def family_tools() -> list[HarnessTool]:
             Tool(
                 "change_family",
                 describe(
-                    "Change the family of one hypothesis to another family of its menu, in a "
-                    "workbench run, before the lock. Code rebuilds the estimand, protocol, "
+                    "Change the family of one hypothesis to another family of its menu, before "
+                    "the lock. Code rebuilds the estimand, protocol, "
                     "diagram, program and the first answer on the exploration rows for that "
                     "hypothesis and returns them with the state of the second path.",
                     FAMILY_RULES,

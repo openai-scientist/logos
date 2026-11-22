@@ -1,4 +1,4 @@
-"""The prelude step of a workbench run: nothing in any other mode.
+"""The prelude step that builds the design.
 
 It lists the menu of families, has the model pick one for each hypothesis in a single call, builds
 the design and the first answer of every hypothesis, and records, as named gaps, the parts of the
@@ -15,9 +15,9 @@ from logos_experiment_design import ledger
 from logos_experiment_design.workbench import build, families, state
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
 
-#: The parts the contract of the repair mode makes before the lock and code does not make in a
-#: workbench run: each gap names the tool that makes it, and the agent judges whether it is worth
-#: it. A part the agent can make leaves the list while it holds (``choices.DONE_WHEN``).
+#: The parts code does not make before the lock: each gap names the tool that makes it, and the
+#: agent judges whether it is worth it. A part the agent can make leaves the list while it holds
+#: (``choices.DONE_WHEN``).
 NOT_DONE = (
     (
         "robustness_not_done",
@@ -56,7 +56,7 @@ NOT_DONE = (
 
 
 def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
-    if getattr(ctx.settings, "mode", "repair") != "workbench" or ws.get(state.KEY) is not None:
+    if ws.get(state.KEY) is not None:
         return
     chosen = families.choose(ctx, ws, WORKBENCH_PROMPT)
     build.build_all(ctx, ws, chosen)
@@ -76,7 +76,7 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
         if g["kind"] in (state.FAMILY_NOT_CHOSEN, state.FAMILY_REPLACED)
     }
     chosen_by = {hid: {"by": "code", "words": by_code[hid]} for hid in chosen if hid in by_code}
-    ws.put(state.KEY, {"on": True, "families": chosen, "chosen_by": chosen_by}, Actor.code)
+    ws.put(state.KEY, {"families": chosen, "chosen_by": chosen_by}, Actor.code)
     # the family of each design is the pick once it is stored
     ledger.sync_all(ws)
     # the researcher's earlier answers to the same questions on this file, in this run or an

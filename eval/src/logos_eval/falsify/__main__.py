@@ -362,8 +362,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
         if not args.full_review:
             platform.set_engine_settings("hypothesis", {**before, **CHEAP_HYPOTHESIS})
-        design = platform.data("GET", "/admin/engines/experiment_design/settings")["overrides"]
-        platform.set_engine_settings("experiment_design", {**design, "mode": "workbench"})
         try:
             for pair in chosen:
                 seed = world.fresh_seed()
@@ -396,7 +394,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                         write_report(rows, truths, args.out, models)
         finally:
             platform.set_engine_settings("hypothesis", before)
-            platform.set_engine_settings("experiment_design", design)
     except (PlatformError, TruthLeak) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         if rows:

@@ -37,7 +37,8 @@ PASSAGE = "passage:codebook:codebook.csv, page 2"
 # (case, main verdict, comparisons as (kind, column or None for the set, verdict),
 #  premises (column -> "grounded" an agent's order on a passage, "reason" an agent's order on its
 #  reason alone, "confirmed" the researcher's), the columns the set comparison adds,
-#  expected (value, codes, next step, conditional columns))
+#  expected (value, codes, next step, conditional columns), and optionally the ceiling of the plan:
+#  ``sesoi`` None for a rule that states no margin, ``no_diagram`` for a causal claim without one)
 CASES = [
     (
         # the plan adjusts on the agent's order, which a codebook passage states; taking that
@@ -93,6 +94,27 @@ CASES = [
         [],
         ("supported", [], "write_paper", []),
     ),
+    (
+        # nobody stated the smallest effect that matters: the estimate stands with its interval
+        # and no verdict of supported
+        "no margin was stated",
+        "supported",
+        [],
+        {"severity": "confirmed"},
+        [],
+        ("inconclusive", ["no_margin"], "write_paper", []),
+        {"sesoi": None},
+    ),
+    (
+        # a causal claim whose diagram code could not draw: an association at most
+        "a causal claim without a diagram",
+        "supported",
+        [],
+        {"severity": "confirmed"},
+        [],
+        ("supported", ["no_diagram"], "write_paper", []),
+        {"no_diagram": True},
+    ),
 ]
 
 
@@ -121,7 +143,12 @@ def _records(premises):
     return held
 
 
-def _design(verdict, comparisons, premises, added):
+def _rule(ceiling):
+    return {**RULE, **({"sesoi": ceiling["sesoi"]} if "sesoi" in ceiling else {})}
+
+
+def _design(verdict, comparisons, premises, added, ceiling=None):
+    ceiling = ceiling or {}
     rows = [
         {
             "columns": _moved(column, added),
@@ -132,12 +159,15 @@ def _design(verdict, comparisons, premises, added):
         for _, column, word in comparisons
     ]
     states = premise_states({}, _records(premises), list(premises))
-    found = claim_of("H1", verdict, rows, states, RULE, PROGRAM)
+    found = claim_of(
+        "H1", verdict, rows, states, _rule(ceiling), PROGRAM, diagram=not ceiling.get("no_diagram")
+    )
     columns = (found.get("conditional") or {}).get("columns") or []
     return found["value"], found["codes"], found["next_step"], columns
 
 
-def _execution(verdict, comparisons, premises, added):
+def _execution(verdict, comparisons, premises, added, ceiling=None):
+    ceiling = ceiling or {}
     table = interpretation("H1", RULE, RULE["label"])
     forks = [
         {
@@ -151,7 +181,15 @@ def _execution(verdict, comparisons, premises, added):
     ]
     entry = {"forks": forks, **({"timing_unconfirmed": list(added)} if added else {})}
     plan = AnalysisPlan.model_construct(
-        hypotheses=[{"id": "H1", "program": PROGRAM, "interpretation": table}],
+        hypotheses=[
+            {
+                "id": "H1",
+                "program": PROGRAM,
+                "interpretation": table,
+                **({"decision_rule": _rule(ceiling)} if "sesoi" in ceiling else {}),
+                **({"claim_type": "causal", "dag": None} if ceiling.get("no_diagram") else {}),
+            }
+        ],
         robustness={"H1": entry},
         decisions=_records(premises),
     )
@@ -173,16 +211,16 @@ def _execution(verdict, comparisons, premises, added):
 
 
 @pytest.mark.parametrize(
-    ("verdict", "comparisons", "premises", "added", "expected"),
-    [case[1:] for case in CASES],
+    ("verdict", "comparisons", "premises", "added", "expected", "ceiling"),
+    [(*case[1:6], case[6] if len(case) > 6 else {}) for case in CASES],
     ids=[case[0] for case in CASES],
 )
 def test_the_claim_before_the_lock_and_after_the_unseal_is_one_rule(
-    verdict, comparisons, premises, added, expected
+    verdict, comparisons, premises, added, expected, ceiling
 ):
-    value, codes, step, columns = expected
-    assert _design(verdict, comparisons, premises, added) == (value, codes, step, columns)
-    assert _execution(verdict, comparisons, premises, added) == (value, codes, step, columns)
+    found = tuple(expected)
+    assert _design(verdict, comparisons, premises, added, ceiling) == found
+    assert _execution(verdict, comparisons, premises, added, ceiling) == found
 
 
 # The finding of a conditional claim asks one question per open column, and every set of

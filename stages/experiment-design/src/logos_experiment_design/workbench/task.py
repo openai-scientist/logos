@@ -1,7 +1,7 @@
 """The task of the workbench agent, and what is still open in the design, said all at once.
 
-Code builds a complete first design for every hypothesis, so the one red item of a workbench run
-is the lock. Its repair words ("repair contract item lock") made the lock the task and the lock's
+Code builds a complete first design for every hypothesis, so the one red item of a run is the
+lock. Its repair words ("repair contract item lock") made the lock the task and the lock's
 refusals the order of the work. The lock item states its own task instead: judge and improve the
 design with the researcher, then ask them to lock it. The task names what the agent is expected to
 weigh and everything still open, as information, so the agent plans its own order; an open gap is
@@ -37,7 +37,7 @@ cannot_repair with the reason, then finish."""
 def still_open(ws: Workspace) -> dict[str, str]:
     """What can still be put right before the lock, by name: a question nobody put to the
     researcher, a design that gave no answer on real rows, a population the question names and no
-    design reads. It informs and orders nothing."""
+    design reads, a power not measured. It informs and orders nothing."""
     found = {}
     if any(g["kind"] == workbench.TIMING_NOT_ASKED for g in workbench.gaps_of(ws)):
         found["timing"] = (
@@ -66,29 +66,29 @@ def still_open(ws: Workspace) -> dict[str, str]:
                 "result (the gap says what makes it compute; set_adjustment or change_family "
                 "changes the design)"
             )
+    if waits := unmeasured_words(ws):
+        found["power"] = waits
     return found
 
 
 def unmeasured_words(ws: Workspace) -> str:
-    """Why lock_plan cannot ask yet in a workbench run: the power of a design to lock is not
-    measured. Empty when every one is."""
+    """What lock_plan reminds the agent of once: the power of a design to lock is not measured,
+    so its label stays exploratory. Empty when every one is."""
     from logos_experiment_design.workbench import build  # noqa: PLC0415
 
     if not (pending := build.unmeasured(ws)):
         return ""
     return (
-        f"the power of {', '.join(pending)} at the stated smallest effect is not measured yet, and "
-        "the lock question shows it with the label it allows: call measure_power (it takes "
-        "minutes for each design), then lock_plan"
+        f"the power of {', '.join(pending)} at the stated smallest effect is not measured yet, so "
+        "the label stays exploratory; measure_power measures it (it takes minutes for each "
+        "design) and the lock question then shows the label it allows"
     )
 
 
 def open_lines(ws: Workspace) -> list[str]:
-    """Everything still open in the design, at once: what can still be put right, what lock_plan
-    waits for, and each gap of the design, which the plan states as a limit."""
+    """Everything still open in the design, at once: what can still be put right, and each gap of
+    the design, which the plan states as a limit."""
     lines = [f"- can still be put right: {text}" for _, text in sorted(still_open(ws).items())]
-    if waits := unmeasured_words(ws):
-        lines.append(f"- lock_plan waits for this: {waits}")
     gaps = [f"- {g['kind']} at {g['field']}: {g['text']}" for g in workbench.gaps_of(ws)]
     lines += gaps[:_SHOWN]
     if len(gaps) > _SHOWN:
@@ -97,9 +97,6 @@ def open_lines(ws: Workspace) -> list[str]:
 
 
 def lock_task(ws: Workspace) -> str:
-    """The task of the lock in a workbench run: what to judge, then what is open now. Empty in
-    any other run, where the lock keeps the repair words of every item."""
-    if not workbench.on(ws):
-        return ""
+    """The task of the lock: what to judge, then what is open now."""
     lines = open_lines(ws)
     return TASK + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"

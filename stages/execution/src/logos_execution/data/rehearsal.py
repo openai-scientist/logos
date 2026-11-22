@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 from logos_analysis.program import golden
-from logos_analysis.twin import draw_twin, twin_card
+from logos_analysis.twin import draw_twin, synthetic_outcomes, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot
 from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_tables.firewall import screened_call
@@ -90,8 +90,16 @@ def cards(
         answer = _ask(release["args"], primary_frame, answers)
         if "error" in answer:
             continue
+        answer = _as_twin_reads(answer, hypothesis, snapshot)
         found[hid] = twin_card(answer, snapshot.dictionary, _min_cell(release, min_cell)[0])
     return found
+
+
+def _as_twin_reads(answer: dict, hypothesis: dict, snapshot: DatasetSnapshot) -> dict:
+    """The answer as the design's twin read it: an outcome the release does not give is drawn from
+    the range or the labels the data checks and the dictionary state, as it was at design."""
+    outcomes = list((hypothesis.get("program") or {}).get("outcome") or [])
+    return synthetic_outcomes(answer, outcomes, snapshot.dictionary, snapshot.data_checks)
 
 
 def extend_card(
@@ -211,6 +219,7 @@ def _entry(
     twin = diagnosed["twin"]
     program = IndexedExperiment.model_validate(hypothesis["program"])
     try:
+        answer = _as_twin_reads(answer, hypothesis, snapshot)
         card = twin_card(answer, snapshot.dictionary, used)
         drawn = draw_twin(answer, card, twin["n"], twin["seed"])
         result["golden_sha256"] = golden(program, card, drawn, twin["seed"])["sha256"]

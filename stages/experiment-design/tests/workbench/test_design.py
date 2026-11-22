@@ -30,7 +30,6 @@ def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, dro
     tmp_path.mkdir(parents=True, exist_ok=True)
     ctx, ws = world.world(
         tmp_path,
-        settings={"mode": "workbench"},
         snapshot=snapshot or _snapshot(),
         hypothesis_set=hypothesis_set,
     )

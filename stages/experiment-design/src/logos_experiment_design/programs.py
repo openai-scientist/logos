@@ -4,7 +4,6 @@ plan requirements of the snapshot."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Collection
 from typing import Any
 
@@ -336,49 +335,6 @@ def break_limitations(ws: Workspace, hid: str, program: dict[str, Any]) -> list[
     return found
 
 
-def break_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
-    """A column with a unit break that the snapshot records may not stay in a program unless its
-    population has a filter on the context column of the break, or the program leaves it out."""
-    return [
-        f"{hid}: {b['column']} changes sharply where {b['by']} reaches {b['cut']:.0f} (a unit "
-        f"break of the snapshot), so its values on the two sides of the cut may be in different "
-        "units. "
-        f"Add a population filter on {b['by']} that keeps one side of the cut, or leave "
-        f"{b['column']} out of the program (outcome, exposure or covariate); if neither is "
-        "possible, the plan states the break as a limitation"
-        for b in break_limitations(ws, hid, program)
-        if b["how"] == "open"
-    ]
-
-
-def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
-    """Why a column of mixed units may not be kept: the researcher typed no refusal in this stage,
-    the column is not flagged, or its reason does not quote them."""
-    if not waived:
-        return []
-    words = ws.researcher_words()
-    if not words:
-        return [
-            f"{hid}: a column recorded in another unit in some rows stays out of the program "
-            "unless a population filter leaves those rows out; only a refusal the researcher "
-            "typed in this stage lets it in, and they typed none"
-        ]
-    flagged = {u["column"] for u in ws.get("unit_shifts") or []}
-    found = []
-    for name, reason in waived.items():
-        if name not in flagged:
-            found.append(
-                f"{hid}: {name} is not flagged as recorded in another unit; nothing to keep"
-            )
-        elif not quotes_researcher(reason, words):
-            shown = "; ".join(f'"{w}"' for w in words)
-            found.append(
-                f"{hid}: the reason for keeping {name} must quote the researcher's words "
-                f"({QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
-            )
-    return found
-
-
 def cluster_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
     """When the snapshot names an analysis unit (a column whose units the rows repeat), the family
     and every fallback of a program must be one that clusters its standard errors by that unit; the
@@ -606,52 +562,6 @@ def adjusted_for(ws: Workspace, hid: str) -> set[str] | None:
         return set(hypothesis.get("covariates") or [])
     dag = mapping(ws, "dags").get(hid)
     return None if dag is None else set(dag["adjustment_set"])
-
-
-def quotes_researcher(reason: str, words: Collection[str]) -> bool:
-    """Whether ``reason`` repeats ``QUOTE_WORDS`` consecutive words of something the researcher
-    typed (all of it when it is shorter), ignoring case and punctuation."""
-    said = re.findall(r"\w+", reason.lower())
-    for typed in words:
-        tokens = re.findall(r"\w+", typed.lower())
-        size = min(QUOTE_WORDS, len(tokens))
-        if size and any(
-            tokens[i : i + size] == said[j : j + size]
-            for i in range(len(tokens) - size + 1)
-            for j in range(len(said) - size + 1)
-        ):
-            return True
-    return False
-
-
-def waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
-    """Why a covariate may not be left out of the program of ``hid``: the researcher typed no
-    refusal in this stage, the claim does not adjust for it, or its reason does not quote them."""
-    if not waived:
-        return []
-    words = ws.researcher_words()
-    if not words:
-        return [
-            f"{hid}: a covariate the claim adjusts for stays in the program; only a refusal the "
-            "researcher typed in this stage lets one out, and they typed none"
-        ]
-    adjusted = adjusted_for(ws, hid)
-    if adjusted is None:
-        return [f"{hid}: draw the causal diagram first; the waiver names a covariate of its set"]
-    found = []
-    for name, reason in waived.items():
-        if name not in adjusted:
-            found.append(
-                f"{hid}: {name} is not a covariate the claim adjusts for, so there is "
-                "nothing to waive"
-            )
-        elif not quotes_researcher(reason, words):
-            shown = "; ".join(f'"{w}"' for w in words)
-            found.append(
-                f"{hid}: the reason for leaving out {name} must quote the researcher's words "
-                f"({QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
-            )
-    return found
 
 
 def fixed_variables(program: dict[str, Any]) -> set[str]:

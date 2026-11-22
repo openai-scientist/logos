@@ -13,7 +13,7 @@ from typing import Any
 from logos_analysis import twin
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import families, programs, releases
+from logos_experiment_design import programs, releases
 from logos_experiment_design.science import rehearsal as science
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.workspace import (
@@ -23,11 +23,9 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
-    variables_of,
 )
 
 COVARIATE_LOCK = "covariate_lock"
-MODEL_FORM = "model_form"
 REHEARSALS = "rehearsals"
 TIER_ONE_FIRST = (
     "lock the covariate set first (tier 1): the model form is chosen only after it, so that the "
@@ -82,7 +80,7 @@ def rehearse(ws: Workspace, hid: str, within: list[str] | None = None) -> dict[s
     if program is None or entry is None or entry.get("program_sha256") != programs.sha(program):
         return f"{hid}: run run_diagnosis on its current program first; the twin comes from it"
     limits = limits_of(ws)
-    answer = releases.answer_of(ws, entry["twin"]["releases"][0])
+    answer = releases.twin_answer(ws, entry["twin"]["releases"][0], list(program.outcome))
     card = twin.twin_card(answer, ws.get("variables"), limits.min_cell)
     try:
         found = science.rehearse(
@@ -100,59 +98,4 @@ def rehearse(ws: Workspace, hid: str, within: list[str] | None = None) -> dict[s
     found["program_sha256"] = programs.sha(program)
     found["covariates_sha256"] = ws.get(COVARIATE_LOCK)["sha256"]
     put(ws, REHEARSALS, {**mapping(ws, REHEARSALS), hid: found}, Actor.code)
-    return found
-
-
-def model_form_menu(ws: Workspace, hid: str) -> list[str]:
-    """The families the model form of ``hid`` may be: those that estimate the metric of its
-    program and fit its outcome and exposure, sorted by name; the program's own family is always
-    on it."""
-    program = mapping(ws, "programs").get(hid) or {}
-    family = program.get("family")
-    if family is None:
-        return []
-    rows = variables_of(ws)
-    outcome, exposure = (rows.get((program.get(k) or [""])[0]) for k in ("outcome", "exposure"))
-    fits = set(families.fitting(outcome, exposure)) | {family}
-    return sorted(set(families.producing(families.metric_of(family))) & fits)
-
-
-def choose_model_form(ws: Workspace, hid: str, family: str) -> str | None:
-    """Tier 2: record ``family`` as the model form of ``hid``. The reason it is refused, or None:
-    tier 1 not done, a covariate set that changed, no rehearsal of the current program under the
-    locked covariates, or a family off the menu."""
-    if not tier_one_done(ws):
-        return TIER_ONE_FIRST
-    if covariate_problems(ws):
-        return covariate_problems(ws)[0]
-    program = programs.current(ws, hid)
-    shown = mapping(ws, REHEARSALS).get(hid)
-    if (
-        program is None
-        or shown is None
-        or shown["program_sha256"] != programs.sha(program)
-        or shown["covariates_sha256"] != ws.get(COVARIATE_LOCK)["sha256"]
-    ):
-        return f"{hid}: rehearse its current program first; the model form is chosen from it"
-    menu = model_form_menu(ws, hid)
-    if family not in menu:
-        return f"{hid}: {family} is not on the menu of model forms ({', '.join(menu)})"
-    put(ws, MODEL_FORM, {**mapping(ws, MODEL_FORM), hid: {"family": family}}, Actor.code)
-    return None
-
-
-def problems(ws: Workspace) -> list[str]:
-    """What is wrong with the tiers of the plan: a model form chosen with no covariate lock, a
-    covariate set that changed after its lock, and a chosen form the program does not use."""
-    found = covariate_problems(ws)
-    chosen = mapping(ws, MODEL_FORM)
-    if chosen and not tier_one_done(ws):
-        found.append(TIER_ONE_FIRST)
-    for hid, choice in chosen.items():
-        program = mapping(ws, "programs").get(hid) or {}
-        if hypothesis_of(ws, hid) is not None and program.get("family") != choice["family"]:
-            found.append(
-                f"{hid}: the model form chosen is {choice['family']}, but the program uses "
-                f"{program.get('family')}; change the program with set_program"
-            )
     return found

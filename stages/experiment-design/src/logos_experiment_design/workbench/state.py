@@ -1,4 +1,4 @@
-"""What the workbench keeps in the workspace: whether the run is one, and the gaps of its design.
+"""What the workbench keeps in the workspace: the mark of its build, and the gaps of its design.
 
 A gap is a part of the design that code did not make or could not make before the lock. It is a
 named record with its field and a plain sentence; the plan, the lock question and the statistical
@@ -10,7 +10,7 @@ from typing import Any
 
 from logos_engine.harness import Actor, Workspace
 
-#: The workspace object that marks a workbench run; the prelude step writes it.
+#: The workspace object that marks the finished build of the design; the prelude step writes it.
 KEY = "workbench"
 #: The gaps of the design, each ``{kind, field, text}``.
 GAPS = "workbench_gaps"
@@ -70,11 +70,6 @@ CHOICE_NOT_APPLIED = "choice_not_applied"
 
 def note_margin_not_known(ws: Workspace, hid: str) -> None:
     ws.put(MARGIN_NOT_KNOWN, sorted({*(ws.get(MARGIN_NOT_KNOWN) or []), hid}), Actor.code)
-
-
-def on(ws: Workspace) -> bool:
-    """Whether this run is a workbench run."""
-    return bool((ws.get(KEY) or {}).get("on"))
 
 
 #: A part the workbench does not make by itself, and the object that holds the researcher's reply

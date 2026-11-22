@@ -15,10 +15,10 @@ from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
-from tests.flow.test_engine import ScriptedModel, create_inputs, turn, uploaded, world_spec
 from tests.support import world
+from tests.support.engine import ScriptedModel, create_inputs, turn, uploaded, world_spec
 
-SETTINGS = {**world.FAST, "mode": "workbench"}
+SETTINGS = {**world.FAST}
 POLICY = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
 SAID = (
     "It compares remote and in-person developers on what they reported, "

@@ -563,21 +563,29 @@ template output.
 Turns the selected hypotheses into an analysis plan that is locked before anyone looks at the
 data, on the stage harness (`engine.py` is the whole flow). It does not run experiments.
 
-The prelude reads the dataset snapshot and the hypothesis set. An agent repairs one contract item
-at a time; each item is a check on the workspace (`items.py`):
+The prelude reads the dataset snapshot and the hypothesis set, and code builds a complete first
+design for every hypothesis at once (`workbench/`): an estimand, a protocol, a diagram for a causal
+claim, a program, the twin and its golden output, and a first answer on the exploration rows. The
+agent judges and improves that design with the researcher, then asks them to lock it. The lock
+waits for three things only (`items.py`):
 
 | Item | Holds when |
 |---|---|
-| `estimands` | every hypothesis has an estimand the researcher approved (pinned `define_estimand`) |
-| `protocols` | every hypothesis has the protocol fields of its claim type |
-| `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
-| `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
-| `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for each linear, logistic or mean-difference claim (a gap naming the family for any other), a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict; `confirm_timing` records whether the researcher, the file or a codebook confirmed which columns came first; every column of the wide set whose timing nobody confirmed is asked, and code adds a third fork, `timing_unconfirmed_set` (the planned set plus those columns): when its verdict differs from a `supported` main verdict, execution withholds `supported`, gives the fork's word and names the columns (`timing_withheld_reason`) |
-| `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
-| `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
-| `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
-| `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
+| `estimands` | every hypothesis has an estimand |
+| `programs` | every hypothesis has a program the registry accepts and a golden output on the twin |
+| `lock` | the researcher locked the plan (pinned `lock_plan`) with a teach-back sentence |
+
+Every other part the plan lacks is a gap (`workbench/state.py`), which the plan states in
+`AnalysisPlan.open_gaps`, the lock question shows and the package carries as a limit: a protocol or
+a forecast not written, a question nobody put to the researcher (whom to compare, what they have
+seen of the data, the pre-mortem, the timing of a column), a diagram not drawn or no longer
+holding, a margin not stated, a power not measured, a twin whose outcome is synthetic. A gap lowers
+the claim and never blocks: a causal claim with no diagram that holds is an association
+(`no_diagram`), and a plan with no stated margin reports its estimate with its interval and no
+verdict of supported (`no_margin`, `logos_analysis.verdict.judge_claim`). When no release gives an
+outcome before the lock, the twin draws it from the range the data checks state (normal, mean at
+the middle, sd a sixth of the range, clipped) or from the allowed labels with equal weights, and
+reads none of its values (`twin.synthetic_outcomes`); the execution rehearsal draws it the same way.
 
 The twin is built only from aggregates the data host releases through one table call
 (`releases.py`, op `relations`): the engine answers it over the Platform's file when the run holds
@@ -589,20 +597,16 @@ calculators. A power or a bias counts against the plan only when it misses its b
 than `power_mcse_factor` Monte Carlo errors. A variable whose 1st-to-99th percentile range is
 above `tail_ratio_limit` interquartile ranges is heavy-tailed.
 
-**Margin order.** The SESOI of a hypothesis comes from, in this order: a literature card the
-hypothesis cites; the generic convention that code computes from the released spread of the
-outcome (a standardised small effect, divided by the spread of the exposure for a slope), which
-the researcher keeps with a yes or declines with a no; and only after a decline a value the
-researcher gives (kinds `researcher` and `instrument`). While code can compute the convention
-value and the researcher has not declined it, a typed value is refused. With no researcher
-present, the convention value stays and the plan states that nobody confirmed it.
+**Margin.** The smallest effect that matters is the researcher's: `ask_margin` shows them the
+value code proposes in the outcome's own units and records the number they give or approve. With
+no answer the plan states no margin, and the claim reads the estimate with its interval.
 
 **Prior unseals.** The Platform sends `prior_unseals` to this stage (see
 [The project record](#the-project-record)). The lock question names each claim that earlier runs
 on the same dataset file already unsealed. It labels the plan and refuses nothing. Code builds the family structure, the interpretation table, the figure slots and the
 paper rehearsal (`plan.py`, `report/`). The SAP and the preregistration are rendered from the plan
-and never parsed back. With the researcher away, the pinned actions wait and the run ends with the
-gap `ready_to_define_estimand` (or `ready_to_lock_plan` once the estimands exist).
+and never parsed back. With the researcher away, the pinned lock waits and the run ends with the
+gap `ready_to_lock_plan`.
 
 Published files: `exp_plan.md` (the SAP, primary, `experiment_design.exp_plan/v1`), the experiment
 index (its `plan_sha256` names those bytes), the analysis plan, the lock when locked, `sap.md`,

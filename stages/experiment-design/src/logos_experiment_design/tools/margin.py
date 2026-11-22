@@ -1,4 +1,4 @@
-"""ask_margin: ask the researcher, in a workbench run, the smallest effect that matters."""
+"""ask_margin: ask the researcher the smallest effect that matters."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from logos_experiment_design.tools.decision import (
     _typed_margin,
 )
 from logos_experiment_design.tools.lock import LOCK_PLAN
-from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, MEASURE_RULES, Call, call_of
+from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, outlook, state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
@@ -315,8 +315,6 @@ def _measure(ctx: RunContext, args: MeasureArgs) -> dict[str, Any]:
     and answer each measured power with the label it allows and each power that could not be
     measured with the reason."""
     ws = current_workspace()
-    if found := violations(MEASURE_RULES, Call(ws, "")):
-        return observation(found)
     due = build.unmeasured(ws)
     build.measure_powers(ctx, ws, due)
     rules = mapping(ws, "decision_rules")
@@ -354,15 +352,14 @@ def margin_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "measure_power",
-                describe(
+                (
                     "Measure, on simulated tables, what each design with a stated smallest "
                     "effect can detect at that effect: its power, false-positive rate, coverage "
                     "and bias. Code measures the design as it stands now and only once; a design "
                     "that changes after it is measured again. It takes up to several minutes for "
                     "each design. lock_plan waits until the designs to lock are measured, so "
                     "call it when the designs are final. The answer gives each power with the "
-                    "label it allows: tell the researcher what a low one means before the lock.",
-                    MEASURE_RULES,
+                    "label it allows: tell the researcher what a low one means before the lock."
                 ),
                 MeasureArgs,
                 _measure,
@@ -375,7 +372,7 @@ def margin_tools() -> list[HarnessTool]:
             Tool(
                 "ask_margin",
                 describe(
-                    "Ask the researcher, in a workbench run and before the lock, the smallest "
+                    "Ask the researcher, before the lock, the smallest "
                     "effect of one hypothesis that would matter, in the units of its effect "
                     "measure. You pass no value: the researcher types one number or says they do "
                     "not know yet. With a value code writes the decision rule and builds the "

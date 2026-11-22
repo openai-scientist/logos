@@ -1,30 +1,24 @@
-"""define_estimands: the estimand of every hypothesis, in one call. The researcher approves it."""
+"""The estimand of a hypothesis: its parts, its check, and how a reply of the researcher to the
+comparison question changes it. Code writes every estimand."""
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
-from logos_engine import Tool
-from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
-    HarnessTool,
     Workspace,
-    current_workspace,
-    short_text,
 )
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import answer_findings
-from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.families import EFFECT_MEASURES
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.releases import label_problems
-from logos_experiment_design.tools.common import first, refuse
+from logos_experiment_design.tools.common import first
 from logos_experiment_design.workspace import (
     digest,
-    emulation_held,
-    hypotheses_of,
     hypothesis_of,
     mapping,
     put,
@@ -32,7 +26,6 @@ from logos_experiment_design.workspace import (
     word_labels,
 )
 
-DEFINE_ESTIMAND = "experiment_design.define_estimand"
 PER_UNIT = "per unit"
 #: The workspace object that holds the researcher's reply of ask_comparison.
 COMPARISON_KEY = "comparison"
@@ -87,60 +80,6 @@ class EstimandArgs(BaseModel):
     )
 
 
-class DefineArgs(BaseModel):
-    estimands: list[EstimandArgs] = Field(
-        min_length=1, description="One estimand for every hypothesis of the set."
-    )
-
-
-def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
-    """The estimands in plain words for the researcher who approves them: what all hypotheses
-    share (the population, the reported number, the events after the exposure) once at the top,
-    then one short line for each hypothesis. A claim that is not causal reads as an association;
-    without the workspace every claim reads as an effect."""
-    estimands = effective_estimands(ws, args.estimands)[0] if ws is not None else args.estimands
-    population = _common([e.population.strip().rstrip(".") for e in estimands])
-    meaning = _common([_measure_text(e.effect_measure) for e in estimands])
-    event = _common([_event_text(e) for e in estimands])
-    shared = []
-    if population:
-        shared.append(f"group {population}")
-    if meaning:
-        shared.append(
-            f"reported as {meaning}, and the smallest effect that would matter is set in the "
-            "same unit"
-        )
-    who = "For every hypothesis" if len(estimands) > 1 else "For this hypothesis"
-    head = f"{who}: {'; '.join(shared)}." if shared else ""
-    if event:
-        head = f"{head} Events after the exposure: {event}.".strip()
-    lines = [head] if head else []
-    for e in estimands:
-        contrast = (
-            f"per one more unit of {e.exposure.variable}{_unit_text(ws, e.exposure.variable)}"
-            if e.exposure.contrast == "per unit"
-            else " compared with ".join(reversed(e.exposure.contrast))
-        )
-        outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
-        claim = hypothesis_of(ws, e.hypothesis_id) if ws is not None else None
-        if claim is not None and (
-            claim["claim_type"] != "causal" or not emulation_held(ws, e.hypothesis_id)
-        ):
-            what = f"the association between {e.exposure.variable} and {outcome} ({contrast})"
-        else:
-            what = f"the effect of {e.exposure.variable} ({contrast}) on {outcome}"
-        entry = f"{e.hypothesis_id}: {what}"
-        if not population:
-            entry += f", in the group {e.population.strip().rstrip('.')}"
-        if not meaning:
-            entry += f". Reported as {_measure_text(e.effect_measure)}"
-        entry += f". In words: {short_text(e.summary_measure.strip().rstrip('.'), _WORDS_LIMIT)}."
-        if not event and (text := _event_text(e)):
-            entry += f" Events after the exposure: {text}."
-        lines.append(entry)
-    return "\n".join(lines)
-
-
 def _body(e: EstimandArgs) -> dict[str, Any]:
     return e.model_dump(mode="json", exclude={"hypothesis_id"})
 
@@ -186,28 +125,6 @@ def effective_estimands(
             found[e.hypothesis_id] = notes
         result.append(e)
     return result, found
-
-
-#: Most characters of the model's "in words" text for one hypothesis in the question.
-_WORDS_LIMIT = 160
-
-
-def _unit_text(ws: Workspace | None, variable: str) -> str:
-    unit = str((variables_of(ws).get(variable) or {}).get("unit") or "").strip() if ws else ""
-    return f" ({unit})" if unit else ""
-
-
-def _measure_text(measure: str) -> str:
-    return measure_words(measure) or "an unknown measure"
-
-
-def _event_text(e: EstimandArgs) -> str:
-    return "" if e.intercurrent.strategy == NO_EVENT else e.intercurrent.strategy.replace("_", " ")
-
-
-def _common(values: list[str]) -> str:
-    """The one value every entry has, or an empty text when they differ."""
-    return values[0] if len(set(values)) == 1 else ""
 
 
 def _unreachable(ws: Workspace, hypothesis: dict[str, Any], measure: str) -> str | None:
@@ -349,45 +266,3 @@ def reapply_replies(ws: Workspace) -> None:
     put(ws, "estimands", changed, Actor.code)
     if approved:
         put(ws, "estimand_approval", digest(changed), Actor.code)
-
-
-def _define(ctx: RunContext, args: DefineArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    given = [e.hypothesis_id for e in args.estimands]
-    wanted = [h["id"] for h in hypotheses_of(ws)]
-    if sorted(given) != sorted(wanted):
-        return refuse(
-            "define the estimand of every hypothesis once, in this call; the hypotheses are "
-            + ", ".join(wanted)
-        )
-    effective, notes = effective_estimands(ws, args.estimands)
-    stored = {e.hypothesis_id: _body(e) for e in effective}
-    problems = [p for hid in wanted for p in estimand_problems(ws, hid, stored[hid])]
-    if problems:
-        return refuse(first(problems))
-    # The call runs only after the researcher approved it, so the digest records that approval.
-    record_findings(ws, wanted, notes)
-    put(ws, "estimands", stored, Actor.agent)
-    put(ws, "estimand_approval", digest(stored), Actor.code)
-    return {"ok": True, "estimands": wanted}
-
-
-def estimand_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                "define_estimands",
-                "Define the estimand of every hypothesis in one call: population, the exposure "
-                "and its contrast (the levels must be labels show_levels released), the outcome "
-                "and its transform, the strategy for events after the exposure (one of the five "
-                "named strategies, or no_event_recorded with the reason), the effect measure (the "
-                "metric of the effect and the scale of the SESOI) and the summary measure in "
-                "words. The researcher approves the call and sees the effect measure.",
-                DefineArgs,
-                _define,
-                mutates=True,
-            ),
-            DEFINE_ESTIMAND,
-            describe=lambda args: describe_estimands(args, current_workspace()),
-        )
-    ]

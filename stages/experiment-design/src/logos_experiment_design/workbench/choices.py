@@ -1,13 +1,13 @@
-"""The agent's choices in a workbench run: the design of a hypothesis is code's default plus the
-parts the agent set, each with its reason.
+"""The agent's choices: the design of a hypothesis is code's default plus the parts the agent
+set, each with its reason.
 
 A choice is a record in the workspace (``state.ADJUSTMENT``, ``state.COMPARISON``,
 ``state.POPULATION``, ``state.CONTROL``, ``state.FORKS``; the family is ``state.KEY``). Code
 applies each one again on every rebuild of the design, so an answer of the researcher that
 rebuilds it never loses what the agent chose. A choice that does not hold on the design as it now
 stands is not applied and not dropped: the record stays, a gap says why, and the next rebuild on
-which it holds applies it again. The checks are those of the repair mode (``fork_problems``,
-``control_problems``, ``programs.problems``); none is new and none blocks the lock."""
+which it holds applies it again. The checks are ``fork_problems``, ``control_problems`` and
+``programs.problems``; none blocks the lock."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from logos_experiment_design.workspace import (
     put,
 )
 
-#: The words of a program problem that a population filter answers: in a workbench run they are
+#: The words of a program problem that a population filter answers: they are
 #: gaps the agent can close with set_population, not a reason to refuse a design.
 REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
 
@@ -322,9 +322,9 @@ def _robustness_made(ws: Workspace) -> bool:
 
 def _tiers_made(ws: Workspace) -> bool:
     """The covariate set is locked and each current program was rehearsed under it."""
-    from logos_experiment_design.tools.tiers import tiers_pending  # noqa: PLC0415
+    from logos_experiment_design.tools.tiers import tiers_open  # noqa: PLC0415
 
-    return bool(mapping(ws, "programs")) and tiers_pending(ws) is None
+    return bool(mapping(ws, "programs")) and tiers_open(ws) is None
 
 
 #: The gaps of a part the agent can make, each with what makes it: the gap is not shown while

@@ -312,6 +312,20 @@ def answer_of(ws: Workspace, release_id: str) -> dict[str, Any]:
     return mapping(ws, "release_answers")[release_id]
 
 
+def twin_answer(ws: Workspace, release_id: str, outcomes: list[str]) -> dict[str, Any]:
+    """The answer of a release as a twin reads it: an outcome the release does not give is drawn
+    from the range or the labels the data checks and the dictionary state, never from its values
+    (``twin.synthetic_outcomes``); the answer then lists it under ``synthetic``."""
+    from logos_analysis import twin  # noqa: PLC0415
+
+    return twin.synthetic_outcomes(
+        answer_of(ws, release_id),
+        outcomes,
+        ws.get("variables") or [],
+        (ws.get("snapshot") or {}).get("data_checks") or [],
+    )
+
+
 # -- the table job ------------------------------------------------------------------------------
 
 

@@ -198,7 +198,10 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/6"
+RULE_ID = "assessment/7"
+#: The codes of the two ceilings on a supported verdict: no margin was stated, and a causal claim
+#: has no diagram that holds.
+NO_MARGIN, NO_DIAGRAM = "no_margin", "no_diagram"
 #: The state of a second computation that agrees with the first.
 AGREED = "equal"  # the status of a second computation that gives the same number
 #: The side of the exposure each stated order puts a column on: one fixed before it belongs in
@@ -279,6 +282,8 @@ def judge_claim(
     orders: Mapping[str, str] | None = None,
     estimate: Mapping[str, Any] | None = None,
     sesoi: float | None = None,
+    margin: bool = True,
+    diagram: bool = True,
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -305,7 +310,9 @@ def judge_claim(
     program, each comparison's ``covariates`` its own, and ``orders`` the order (``before``,
     ``concurrent``, ``after``) a confirmed or standing premise states for a column. ``estimate``
     (its ``ci_low`` and ``ci_high``) and ``sesoi`` place the leading answer's interval against
-    the margin in the reason's words; a comparison may carry its own ``estimate``.
+    the margin in the reason's words; a comparison may carry its own ``estimate``. ``margin`` is
+    False when the plan states no smallest effect that matters, and ``diagram`` False for a causal
+    claim whose diagram is missing or does not hold.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -331,7 +338,10 @@ def judge_claim(
        (``open_premises``) and says that they bound the size and not the claim. The answers were
        all locked before the unseal, so requiring them to agree adds no test.
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
-       ``rivals_open``.
+       ``rivals_open``. Two ceilings lie on it and never block: with no margin the claim is
+       ``inconclusive:no_margin``, the estimate stated with its interval, since no size was set
+       for the effect to matter; a causal claim with no diagram that holds keeps ``supported``
+       with ``no_diagram`` and goes no further than an association.
     6. ``trivial``: ``unsupported:trivial``; the effect lies inside the margin that matters,
        whatever direction the claim predicts.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
@@ -487,6 +497,20 @@ def judge_claim(
             parts.append(
                 "the design does not tell these rival explanations apart, so the claim does not "
                 f"go beyond an association; open: {'; '.join(open_rivals)}"
+            )
+        if not diagram:
+            codes.append(NO_DIAGRAM)
+            parts.append(
+                "the causal diagram is missing or does not hold, so the claim does not go beyond "
+                "an association"
+            )
+        if not margin:
+            value = "inconclusive"
+            codes.insert(0, NO_MARGIN)
+            parts[0] = (
+                "no smallest effect that matters was stated, so the estimate is reported with its "
+                "interval and no verdict of supported"
+                + (f": {words}" if (words := place_words(estimate, None)) else "")
             )
     elif verdict == "trivial":
         codes = ["trivial"]
