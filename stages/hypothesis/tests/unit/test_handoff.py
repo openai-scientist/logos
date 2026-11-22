@@ -275,6 +275,31 @@ def test_the_evidence_states_each_gap_on_cards_it_holds():
     assert [c.card_id for c in artifact.cards] == ["card-p-1", "card-p-2"]
 
 
+def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
+    artifact = build_evidence(workspace())
+    EvidenceArtifact.model_validate(artifact.model_dump(mode="json"))
+    first, second = artifact.findings
+    assert (first.card_id, first.quote, first.direction) == ("card-p-1", "were related", "positive")
+    assert first.claim == "Remote work: goes with higher Job satisfaction"
+    assert (first.population, second.direction) == ("developers", "negative")
+    assert artifact.summary == (
+        "Searched 4 records in 1 source (openalex); included 2 papers; what they found: "
+        "1 positive, 1 negative."
+    )
+
+
+def test_a_finding_whose_quote_is_not_in_the_abstract_is_refused_and_counted():
+    ws = workspace()
+    cards = ws.get("cards")
+    cards[1]["effects"][0]["quote"] = "were never related"
+    ws.put("cards", cards, Actor.code)
+    artifact = build_evidence(ws)
+    assert [f.card_id for f in artifact.findings] == ["card-p-1"]
+    assert artifact.summary is not None and "1 finding was left out" in artifact.summary
+    # the card itself stays: only its unbacked line is not a finding
+    assert [c.card_id for c in artifact.cards] == ["card-p-1", "card-p-2"]
+
+
 # -- literature_base.json -------------------------------------------------------------------------
 
 

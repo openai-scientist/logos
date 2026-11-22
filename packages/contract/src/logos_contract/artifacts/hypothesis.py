@@ -19,6 +19,7 @@ __all__ = [
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
+    "EvidenceFinding",
     "EvidenceGap",
     "Quantity",
     "Construct",
@@ -184,6 +185,25 @@ class EvidenceCard(_Open):
     hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values citing it
 
 
+class EvidenceFinding(ContractModel):
+    """What one included paper found, in one line a reader can check: the quote is a sentence of
+    the paper's own abstract, found there by code."""
+
+    finding_id: str = Field(min_length=1)
+    card_id: str = Field(min_length=1)  # EvidenceCard.card_id of the paper
+    claim: str = Field(min_length=1)
+    quote: str = Field(min_length=1)
+    measure: str
+    value: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    #: positive, negative, null or mixed, as the study measured the outcome.
+    direction: str
+    unit: str | None = None
+    design: str | None = None
+    population: str | None = None
+
+
 class EvidenceGap(_Open):
     """A research gap the hypothesis stage found in the cards before any experiment: what the
     prior studies leave open, and the cards that show it."""
@@ -197,6 +217,10 @@ class EvidenceGap(_Open):
 class EvidenceArtifact(_Open):
     cards: list[EvidenceCard]
     gaps: list[EvidenceGap] = Field(default_factory=list)
+    #: What the papers of the cards found, one entry per reported effect. Left out when empty.
+    findings: list[EvidenceFinding] = Field(default_factory=list, exclude_if=lambda v: not v)
+    #: One sentence: what was searched, what was included and what the papers found.
+    summary: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _gaps_rest_on_cards(self) -> "EvidenceArtifact":

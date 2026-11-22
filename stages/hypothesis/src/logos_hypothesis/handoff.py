@@ -35,10 +35,17 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing, gaps, ledger
-from logos_hypothesis.evidence import brief
+from logos_hypothesis.evidence import brief, findings
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
-from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record, ReviewMethod
+from logos_hypothesis.evidence.models import (
+    Card,
+    EvidenceMap,
+    Prisma,
+    Protocol,
+    Record,
+    ReviewMethod,
+)
 from logos_hypothesis.evidence.screening import agreement_restrictions
 from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
@@ -273,7 +280,30 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 hypothesis_ids=citing.get(card.card_id, []),
             )
         )
-    return EvidenceArtifact(cards=cards, gaps=_evidence_gaps(ws, {c.card_id for c in cards}))
+    protocol = _protocol(ws)
+    found, left_out = findings.of_cards(
+        [Card.model_validate(raw) for raw in ws.get("cards") or []],
+        records,
+        [*protocol.exposures, *protocol.outcomes] if protocol else [],
+    )
+    prisma = _prisma(ws)
+    return EvidenceArtifact(
+        cards=cards,
+        gaps=_evidence_gaps(ws, {c.card_id for c in cards}),
+        findings=found,
+        summary=findings.summary_of(
+            list(prisma.identified_by_source), prisma.identified, prisma.included, found, left_out
+        ),
+    )
+
+
+def _prisma(ws: Workspace) -> Prisma:
+    return build_prisma(
+        ws.get("search_log") or [],
+        ws.get("records") or [],
+        ws.get("screening") or [],
+        ws.get("not_screened") or [],
+    )
 
 
 def _evidence_gaps(ws: Workspace, known: set[str]) -> list[EvidenceGap]:
