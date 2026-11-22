@@ -32,7 +32,6 @@ class ExperimentDesignSettings(BaseModel):
         6.0, gt=0
     )  # 1st-to-99th percentile range over the interquartile range above which a plan records a
     # choice about the tails; a normal variable gives 3.45, a lognormal of sigma 1 about 7
-    min_main_figures: int = Field(3, ge=1)  # main figure slots the plan names before the lock
     max_levels: int = Field(30, ge=2)  # levels of a categorical column a release shows
     min_cell: int = Field(5, ge=1)  # a count below it is never released
     covariate_alpha: float = Field(
@@ -51,10 +50,6 @@ class ExperimentDesignSettings(BaseModel):
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
     # the code default
-    rehearsal_permutations: int = Field(
-        20, ge=1
-    )  # runs of the planned analysis on a twin with the exposure scrambled, before the model
-    # form is chosen; a starting value until calibration
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer
     implication_level: float = Field(
         0.05, gt=0, lt=1

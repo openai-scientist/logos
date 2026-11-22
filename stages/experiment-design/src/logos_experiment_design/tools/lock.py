@@ -82,9 +82,8 @@ TEACH_BACK_MISSING = (
 
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: a hypothesis has no estimand, or no program the registry
-    accepts with a golden output on the twin, or a render is not the same twice. Nothing else
-    waits: every other missing part is a gap the plan states, and the researcher approves the lock
-    with a teach-back sentence."""
+    accepts with a golden output on the twin. Nothing else waits: every other missing part is a gap
+    the plan states, and the researcher approves the lock with a teach-back sentence."""
     if ws.get("lock") is not None and items.check_lock(ws).ok:
         return "the plan is locked already"
     if others := items.unmet(ws):
@@ -92,8 +91,6 @@ def lock_refusal(ws: Workspace) -> str | None:
             "the lock needs an estimand of each hypothesis and a program with a golden output on "
             "the twin: " + first(others)
         )
-    if found := items.build_problems(ws):
-        return first(found)
     return None
 
 
@@ -225,12 +222,12 @@ def _forecast_words(probability: float | None) -> str:
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
-    from, the test level, the forecasts of the student and of the model, and the split of the
+    from, the test level, the forecast of the student, and the split of the
     rows. Nothing else of the plan is shown."""
     estimands = mapping(ws, "estimands")
     rules = mapping(ws, "decision_rules")
     dags = mapping(ws, "dags")
-    student, forecasts = mapping(ws, "student_forecasts"), mapping(ws, "forecasts")
+    student = mapping(ws, "student_forecasts")
     lines = []
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -260,8 +257,7 @@ def plan_words(ws: Workspace) -> str:
             *([rows] if (rows := choices.rows_line(ws, hid)) else []),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
-            f"  Your forecast: {_forecast_words(student.get(hid))}; the model's: "
-            f"{_forecast_words((forecasts.get(hid) or {}).get('probability'))}.",
+            f"  Your forecast: {_forecast_words(student.get(hid))}.",
         ]
     if not lines:
         return ""

@@ -36,7 +36,7 @@ from logos_runner.datasets import DatasetList, LocalDataset
 from logos_runner.worker import Worker
 
 from logos_experiment_design.engine import build_spec
-from logos_experiment_design.report.render import render_preregistration, render_sap
+from logos_experiment_design.report.render import render_sap
 
 _MODEL_VARIABLES = [f"LOGOS_STAGE_{s}" for s in ("BASE_URL", "MODEL", "API_KEY")]
 _needs_csv = pytest.mark.skipif(
@@ -246,10 +246,6 @@ async def _run(tmp_path: Path, presence: str) -> dict[str, Any]:
             again = AnalysisPlan.model_validate(json.loads(plan.model_dump_json()))
             sap = published["exp_plan.md"]
             summary["sap_rerender_identical"] = render_sap(plan) == sap == render_sap(again)
-            if "preregistration.md" in published:
-                summary["prereg_rerender_identical"] = (
-                    render_preregistration(plan) == published["preregistration.md"]
-                )
         if "lock.json" in files:
             lock = Lock.model_validate_json(files["lock.json"][1])
             summary["lock"] = lock.model_dump(exclude={"pinned"})

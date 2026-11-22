@@ -59,14 +59,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
         "guarantee a good result.",
     ),
-    "experiment_design.record_forecasts": Checkpoint(
-        decides="Record a model forecast of each hypothesis before the lock.",
-        why="Each forecast is how likely the model thinks it is that the data will support a "
-        "hypothesis. It is written down before any result so that it can be scored later.",
-        if_approved="The forecasts are saved with the lock. They change no verdict and no step.",
-        risk="None beyond a forecast that turns out wrong. The model has seen no result, and the "
-        "forecast decides nothing.",
-    ),
     "experiment_design.confirm_timing": Checkpoint(
         idea=(
             "A column that the exposure changed is part of its effect, not a confounder. "
@@ -89,35 +81,18 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Say what you have already seen of this data.",
         why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
         "know it, and only you can say it.",
-        if_approved="You are asked once, in your own words. Your reply is written in the plan and "
-        "in the preregistration.",
+        if_approved="You are asked once, in your own words. Your reply is written in the plan.",
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
-    ),
-    "experiment_design.lock_covariates": Checkpoint(
-        decides="Pin the set of variables each analysis adjusts for.",
-        why="The set is fixed before the plan is tried on shuffled data, so that no later look at "
-        "the data can steer which variables are adjusted for.",
-        if_approved="The sets are saved. A later change to a set blocks the lock until the sets "
-        "are pinned again.",
-        risk="A set that misses a variable that matters stays in every result.",
-    ),
-    "experiment_design.rehearse": Checkpoint(
-        decides="Try each analysis on stand-in data in which the exposure is shuffled.",
-        why="With the exposure shuffled no real relation is left, so the run shows whether the "
-        "analysis works on a table of this shape and whether it finds effects that are not there.",
-        if_approved="Code runs each analysis many times on the stand-in. It gives counts and "
-        "problems, never an estimate of your question.",
-        risk="A stand-in is only an approximation of your data.",
     ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",
         why="A guess written down before any result can be compared with the result later. The "
         "gap between your guess and the result is worth a sentence in the discussion.",
-        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock "
-        "next to the forecast of the model. They change no verdict and no step.",
-        risk="None beyond a guess that turns out wrong. You can skip, and then only the forecast "
-        "of the model is kept.",
+        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock. "
+        "They change no verdict and no step.",
+        risk="None beyond a guess that turns out wrong. You can skip, and then no forecast of "
+        "yours is kept.",
     ),
     "experiment_design.record_premortem": Checkpoint(
         decides="Say what could explain a result that is the opposite of the prediction.",
@@ -268,9 +243,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "measured has no power yet.",
         if_approved="Code runs each design on simulated tables, with no effect and with the "
         "effect, and writes the power and the label it allows.",
-        risk="It takes minutes for each design. A design changed afterwards is measured again "
-        "before the lock.",
-        otherwise="The power stays not measured, and the lock waits for it.",
+        risk="It takes minutes for each design. A design changed afterwards has to be measured "
+        "again.",
+        otherwise="The power stays not measured, the result is labelled exploratory, and the "
+        "plan states the gap.",
         header="Power",
     ),
     "experiment_design.change_family": Checkpoint(

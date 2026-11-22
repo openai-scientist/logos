@@ -397,6 +397,22 @@ def problems(
         found.append(
             f"{hid}: covariates repeat the outcome or exposure: {', '.join(sorted(repeated))}"
         )
+    # a transform that renames a column into the outcome or exposure leaves the source under its
+    # own name, and as a covariate it is the outcome or exposure itself
+    sources = {
+        v
+        for t in program.get("transforms") or []
+        if t.get("into") in ends
+        for v in t["variables"]
+        if v != t["into"]
+    }
+    renamed = set(program.get("covariates") or []) & sources
+    if renamed:
+        found.append(
+            f"{hid}: covariates include {', '.join(sorted(renamed))}, which a transform renames "
+            "into the outcome or exposure; it is that column under its own name, so it cannot "
+            "adjust the estimate: take it out of covariates"
+        )
     adjusting = sorted(f.value for f in ADJUSTING)
     if program.get("covariates") and family not in adjusting:
         found.append(
@@ -529,9 +545,9 @@ def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]
 
 
 def sha(program: IndexedExperiment) -> str:
-    """The digest of what the program computes, which a diagnosis, a compile status or a rehearsal
-    was made for: the words that say where the SESOI came from change no number, so rewording them
-    keeps that work current. The lock hashes the whole program (``plan.program_hashes``)."""
+    """The digest of what the program computes, which a diagnosis or a compile status was made for:
+    the words that say where the SESOI came from change no number, so rewording them keeps that
+    work current. The lock hashes the whole program (``plan.program_hashes``)."""
     return program_sha256(program.model_copy(update={"sesoi_source": None}))
 
 

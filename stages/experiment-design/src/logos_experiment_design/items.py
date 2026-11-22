@@ -12,7 +12,7 @@ from __future__ import annotations
 from logos_engine.harness import CheckResult, ContractItem, ContractOutcome, Workspace
 
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
-from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
+from logos_experiment_design.report.render import render_hash, render_sap
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.own_question import OWN_QUESTIONS
 from logos_experiment_design.workbench.task import lock_task
@@ -64,26 +64,9 @@ def check_programs(ws: Workspace) -> CheckResult:
     return _red(programs_problems(ws))
 
 
-def build_problems(ws: Workspace) -> list[str]:
-    """What code finds wrong with what it renders from the plan: a render that is not the same
-    twice."""
-    plan = assemble(ws)
-    return [
-        f"the {name} does not render the same twice"
-        for name, render in (
-            ("statistical analysis plan", render_sap),
-            ("preregistration", render_preregistration),
-        )
-        if render_hash(render(plan)) != render_hash(render(plan))
-    ]
-
-
 def render_hashes(ws: Workspace) -> dict[str, str]:
-    plan = assemble(ws)
-    return {
-        "sap_sha256": render_hash(render_sap(plan)),
-        "preregistration_sha256": render_hash(render_preregistration(plan)),
-    }
+    # ``sap_sha256`` is a stored name; it covers the bytes of exp_plan.md
+    return {"sap_sha256": render_hash(render_sap(assemble(ws)))}
 
 
 READY = "the plan is ready; lock_plan locks it with the researcher's approval"
@@ -115,8 +98,6 @@ def check_lock(ws: Workspace) -> CheckResult:
     if stored is None:
         if others := unmet(ws):
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
-        if found := build_problems(ws):
-            return _red(found)
         return CheckResult(False, READY)
     plan = assemble(ws)
     expected = lock_for(ws, plan, stored["locked_by"], stored["locked_at"])
@@ -171,7 +152,7 @@ OUTCOMES = (
     ),
 )
 #: The share of the stage budget and the turns of the task of the lock. The task of the lock is the
-#: whole design: reading it, the researcher's questions, the rehearsal, the power and the lock,
+#: whole design: reading it, the researcher's questions, the power and the lock,
 #: about twenty calls that each send the conversation again. It gets the budget of that work.
 LOCK_BUDGET_SHARE = 0.6
 LOCK_TURNS = 40

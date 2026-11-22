@@ -17,7 +17,7 @@ def _prior(key, *run_ids):
 
 def _diagnosed(tmp_path, **world_args):
     ctx, ws = world.world(tmp_path, **world_args)
-    world.fill(ctx, ws, until="forecasts")
+    world.fill(ctx, ws, until="timing")
     entry = ws.get("diagnosis")["H1"]
     return ctx, ws, entry
 

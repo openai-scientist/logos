@@ -38,25 +38,24 @@ def record_gaps(ws: Workspace) -> None:
 
 #: The gaps of the parts the plan locks without; code records them again from state each time the
 #: lock is asked, so a part made since leaves the list.
-PROTOCOL_MISSING, FORECAST_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED = (
+PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED = (
     "protocol_missing",
-    "forecast_missing",
     "student_forecast_missing",
     "question_not_asked",
 )
 
 
 def record_missing(ws: Workspace) -> None:
-    """Make each part the plan still lacks a gap it states: a hypothesis with no protocol or no
-    forecast, and a question nobody put to the researcher (whom to compare with whom, what they
-    have already seen of the data, what could explain a result opposite to the prediction). The
-    lock waits for none of them."""
+    """Make each part the plan still lacks a gap it states: a hypothesis with no protocol, a
+    student who gave no forecast, and a question nobody put to the researcher (whom to compare with
+    whom, what they have already seen of the data, what could explain a result opposite to the
+    prediction). The lock waits for none of them."""
     from logos_experiment_design.tools import comparison, premortem, prior  # noqa: PLC0415
     from logos_experiment_design.workspace import hypotheses_of, mapping  # noqa: PLC0415
 
-    for kind in (PROTOCOL_MISSING, FORECAST_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
+    for kind in (PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
         state.drop_gaps(ws, kind)
-    protocols, forecasts = mapping(ws, "protocols"), mapping(ws, "forecasts")
+    protocols = mapping(ws, "protocols")
     # a student asked for a forecast who gave none: before they are asked, the gap of the part not
     # done says so
     student = ws.get("student_forecasts")
@@ -70,13 +69,6 @@ def record_missing(ws: Workspace) -> None:
                 hid,
                 f"{hid}: no protocol is written, so the plan names no time zero or eligibility "
                 "for the claim",
-            )
-        if hid not in forecasts:
-            state.add_gap(
-                ws,
-                FORECAST_MISSING,
-                hid,
-                f"{hid}: the model wrote no forecast of the result before the lock",
             )
         if student is not None and hid not in student:
             state.add_gap(

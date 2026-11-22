@@ -19,7 +19,6 @@ from logos_experiment_design.tools.family import (
     TRY_ADJUSTMENT,
     family_tools,
 )
-from logos_experiment_design.tools.forecast import RECORD_FORECASTS, forecast_tools
 from logos_experiment_design.tools.implication import TEST_IMPLICATION, implication_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import REOPEN, lock_tools
@@ -35,7 +34,6 @@ from logos_experiment_design.tools.student_forecast import (
     RECORD_STUDENT_FORECASTS,
     student_forecast_tools,
 )
-from logos_experiment_design.tools.tiers import LOCK_COVARIATES, REHEARSE, tier_tools
 from logos_experiment_design.tools.timing import CONFIRM_TIMING, timing_tools
 from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
 
@@ -50,14 +48,11 @@ ACTIONS = {
         VARIABLE_ROWS,
         SET_EXTERNAL_VALIDATION,
         RUN_DIAGNOSIS,
-        RECORD_FORECASTS,
         RECORD_PRIOR_KNOWLEDGE,
         RECORD_STUDENT_FORECASTS,
         RECORD_PREMORTEM,
         CONFIRM_TIMING,
         ASK_COMPARISON,
-        LOCK_COVARIATES,
-        REHEARSE,
         CHANGE_FAMILY,
         ASK_MARGIN,
         MEASURE_POWER,
@@ -83,12 +78,10 @@ def design_tools() -> list[HarnessTool]:
         *aside_tools(),
         *validation_tools(),
         *diagnosis_tools(),
-        *forecast_tools(),
         *timing_tools(),
         *prior_tools(),
         *student_forecast_tools(),
         *premortem_tools(),
-        *tier_tools(),
         *family_tools(),
         *design_choice_tools(),
         *margin_tools(),
