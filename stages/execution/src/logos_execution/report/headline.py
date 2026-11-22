@@ -301,8 +301,8 @@ def strongest_limit(
     if moved := _margin_moves(verdict):
         return (
             "margin_sensitive",
-            f"The verdict rests on the margin: {moved}, so where the margin was put decides the "
-            "word.",
+            f"Sensitivity analysis of the margin: the verdict rests on the margin, {moved}, so "
+            "where the margin was put decides the word.",
         )
     if "not_computed" in codes and verdict.get("verdict") != "not_computed":
         return "second_path", f"Not confirmed: {assessment.get('reason')}."
