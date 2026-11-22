@@ -114,16 +114,6 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ]
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
-    # three searches spend the budget of the investigation; code keeps the leads
-    "investigation": [
-        [
-            [
-                ("investigate", {"target": "YearsCode"}),
-                ("investigate", {"target": "Pay"}),
-                ("investigate", {"target": "JobSat"}),
-            ]
-        ]
-    ],
     "data_checks": [
         [
             [
@@ -400,7 +390,6 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
     assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
-    assert states.pop("investigation") == "green"
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
