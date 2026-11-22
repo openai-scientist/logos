@@ -285,6 +285,8 @@ def rivals_of(
     cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
     since adjusting for such a column would bias the estimate."""
     adjusted = set((program or {}).get("covariates") or [])
+    # the rows record is written from this program (its chosen filter is one of the population's),
+    # so the program's population is every row rule that record could hold
     rows_kept = {"population": program.get("population") or []} if program is not None else None
     pairs = [(e, o) for e in h.get("exposure") or [] for o in h.get("outcome") or []]
     named_causes = list(
