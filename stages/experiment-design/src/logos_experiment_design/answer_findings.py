@@ -12,7 +12,6 @@ from logos_engine.harness import Actor, Workspace
 from logos_experiment_design.workspace import mapping, put
 
 KEY = "answer_findings"
-FIRST_MARGIN_KEY = "sesoi_first_proposals"
 
 
 def findings_of(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -25,32 +24,3 @@ def replace(ws: Workspace, hid: str, kind: str, found: list[dict[str, Any]]) -> 
     value stated again is judged once."""
     kept = [f for f in findings_of(ws, hid) if f["kind"] != kind]
     put(ws, KEY, {**mapping(ws, KEY), hid: [*kept, *found]}, Actor.code)
-
-
-def note_first_margin(ws: Workspace, hid: str, sesoi: float) -> None:
-    """Keep the first margin shown to the researcher for ``hid``: the agent's own proposal."""
-    first = mapping(ws, FIRST_MARGIN_KEY)
-    if hid not in first:
-        put(ws, FIRST_MARGIN_KEY, {**first, hid: sesoi}, Actor.code)
-
-
-def judge_margin(ws: Workspace, hid: str, stated: float) -> None:
-    """Compare the margin the researcher accepted with the agent's first proposal. Any
-    difference is one finding; the researcher's value is the one used."""
-    proposed = mapping(ws, FIRST_MARGIN_KEY).get(hid)
-    if proposed is None:
-        return
-    found = []
-    if stated != proposed:
-        found.append(
-            {
-                "kind": "margin",
-                "agent": proposed,
-                "researcher": stated,
-                "text": (
-                    f"The agent proposed a margin of {proposed} and the researcher stated "
-                    f"{stated}; the researcher's value is the one used."
-                ),
-            }
-        )
-    replace(ws, hid, "margin", found)

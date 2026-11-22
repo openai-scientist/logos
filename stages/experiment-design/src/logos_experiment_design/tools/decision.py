@@ -18,7 +18,7 @@ from logos_engine.harness import (
     Workspace,
 )
 
-from logos_experiment_design import answer_findings, ledger, releases
+from logos_experiment_design import ledger, releases
 from logos_experiment_design.families import measure_words, metric_of
 from logos_experiment_design.workspace import (
     hypothesis_of,
@@ -399,4 +399,3 @@ def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> 
         {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
         Actor.code,
     )
-    answer_findings.judge_margin(ws, hid, sesoi)
