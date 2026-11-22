@@ -25,7 +25,7 @@ PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper"
 BASE_URL = f"{PAPER_URL}/search"
 FIELDS = (
     "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate,"
-    "journal,publicationTypes"
+    "journal,publicationTypes,openAccessPdf"
 )
 MAX_PER_REQUEST = 100
 
@@ -119,6 +119,7 @@ def parse_paper(item: dict[str, Any]) -> Paper:
     url = str(item.get("url") or "").strip()
     record = SourceRecord(provider="semantic_scholar", source_id=source_id, url=url)
     return Paper(
+        oa_url=str((item.get("openAccessPdf") or {}).get("url") or "").strip(),
         paper_id="",
         title=str(item.get("title") or "").strip(),
         authors=authors,

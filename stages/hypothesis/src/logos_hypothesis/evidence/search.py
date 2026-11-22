@@ -416,6 +416,7 @@ def _new_records(
                 pages=paper.pages,
                 type=paper.pub_type,
                 url=paper.url,
+                oa_url=paper.oa_url,
             )
         )
     return added

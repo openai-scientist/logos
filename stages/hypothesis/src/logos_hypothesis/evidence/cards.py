@@ -1,5 +1,6 @@
-"""Structured cards: one model call per included record fills a card from the abstract. Code sets
-the ids and the scope and proves every quote and every number against the abstract."""
+"""Structured cards: one model call per included record fills a card from the abstract, and from
+the methods and results of its open-access full text when one could be read. Code sets the ids and
+the scope and proves every quote and every number against that source text."""
 
 from __future__ import annotations
 
@@ -24,7 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
-from . import concept
+from . import concept, fulltext
+from .findings import source_of
 from .models import Card, ConceptMatch, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
 from .support import check_card, store_support
 
@@ -43,7 +45,8 @@ _NUMBER = re.compile(
 
 SYSTEM = f"""\
 You fill one evidence card from the title and abstract of one study. Use only the abstract; never
-add what it does not say. Answer by calling finish.
+add what it does not say. Answer by calling finish. When the task has full_text_sections, they are
+the methods and results of the paper; a quote may come from the abstract or from those sections.
 
 Rules, all checked by code:
 - population, setting, design and sample_size each have a value and a quote. Give both, or leave
@@ -333,12 +336,17 @@ def _column_units(ws: Workspace, protocol: Protocol) -> list[dict[str, str]]:
 
 
 def _card_task(
-    record: Record, protocol: Protocol, nonce: str, units: list[dict[str, str]] | None = None
+    record: Record,
+    protocol: Protocol,
+    nonce: str,
+    units: list[dict[str, str]] | None = None,
+    sections: str | None = None,
 ) -> dict[str, Any]:
     return {
         **({"table_columns": units} if units else {}),
         "title": frame(record.title, nonce),
         "abstract": frame(record.abstract, nonce),
+        **({"full_text_sections": frame(sections, nonce)} if sections else {}),
         "review_population": protocol.peco.population,
         "concepts": [
             {
@@ -353,8 +361,23 @@ def _card_task(
     }
 
 
-def _build(card_id: str, record_id: str, draft: CardDraft) -> Card:
-    return Card(card_id=card_id, record_id=record_id, scope="abstract", **dict(draft))
+def _build(card_id: str, record_id: str, draft: CardDraft, sections: str | None) -> Card:
+    scope = "full_text" if sections else "abstract"
+    return Card(card_id=card_id, record_id=record_id, scope=scope, **dict(draft))
+
+
+async def _read_full_text(ctx: Any, record: Record) -> str | None:
+    """The methods and results of the record's open-access copy, or None (read the abstract)."""
+    cfg = ctx.settings
+    if not (cfg.read_full_text and record.oa_url):
+        return None
+    return await fulltext.fetch_sections(
+        record.oa_url,
+        allowed_hosts=cfg.full_text_hosts,
+        max_bytes=cfg.full_text_max_bytes,
+        timeout_sec=cfg.full_text_timeout_sec,
+        max_chars=cfg.full_text_max_chars,
+    )
 
 
 async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
@@ -377,6 +400,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         wanted = [r for r in included if r not in have]
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
+    read: dict[str, str] = {}  # the full-text sections of the records whose card used them
 
     async def fill(record_id: str) -> Card | str:
         """The card of the record, or the reason it has none."""
@@ -384,10 +408,12 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         if record is None:
             return "the record is not stored"
         card_id = f"card-{record_id}"
+        sections = await _read_full_text(ctx, record)
+        source = f"{record.abstract}\n\n{sections}" if sections else record.abstract
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
-            card = _build(card_id, record_id, draft)
-            return card_problems(card, record.abstract, exposures, outcomes, columns)
+            card = _build(card_id, record_id, draft, sections)
+            return card_problems(card, source, exposures, outcomes, columns)
 
         result = await run_call(
             ctx,
@@ -399,10 +425,15 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
                 protocol,
                 nonce_for(ctx, f"extract-{record_id}"),
                 _column_units(ws, protocol),
+                sections,
             ),
             finish=Finish(CardDraft, check),
         )
-        return result.reason if result.output is None else _build(card_id, record_id, result.output)
+        if result.output is None:
+            return result.reason
+        if sections:
+            read[record_id] = sections
+        return _build(card_id, record_id, result.output, sections)
 
     filled, stop = await _each(ctx, "extract", wanted, fill)
     # read in the order of ``wanted``, so the stored cards do not depend on which call ends first
@@ -415,6 +446,12 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     # With no record included, the cards are stored empty: the map then shows cells no study fills.
     first = ws.get("cards") is None and not wanted
     if new or first or len(kept) != len([c for c in cards if c.record_id not in new]):
+        # the text a card was read from is stored first, so no card is ever stored without it
+        stored = (ws.get("fulltext") or {}).items()
+        texts = {r: t for r, t in stored if r in included_set and r not in new}
+        texts.update({r: t for r, t in read.items() if r in new})
+        if texts or ws.get("fulltext") is not None:
+            ws.put("fulltext", texts, Actor.code)
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
     if stop is not None:  # the cards filled before a stop are kept
         raise stop
@@ -501,6 +538,7 @@ def check_cards(ws: Workspace) -> CheckResult:
     columns = _exposure_columns(protocol)
     records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
+    texts = ws.get("fulltext") or {}
     have = {c.record_id for c in cards}
     problems: list[str] = []
     missing = [r for r in _included_ids(ws) if r not in have]
@@ -517,9 +555,10 @@ def check_cards(ws: Workspace) -> CheckResult:
         if record is None:
             problems.append(f"{card.card_id}: its record {card.record_id} is not stored")
             continue
+        source = source_of(card, record, texts)
         problems += [
             f"{card.card_id}: {p}"
-            for p in card_problems(card, record.abstract, exposures, outcomes, columns)
+            for p in card_problems(card, source, exposures, outcomes, columns)
         ]
     if not problems:
         return CheckResult(True)

@@ -126,6 +126,7 @@ def parse_feed(xml_text: str) -> list[Paper]:
         url = f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else entry_id
         papers.append(
             Paper(
+                oa_url=f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
                 paper_id="",
                 title=title.strip(),
                 authors=authors,
