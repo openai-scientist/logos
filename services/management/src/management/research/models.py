@@ -563,3 +563,31 @@ class CostLedgerStart(Base):
     __tablename__ = "cost_ledger_start"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WritingDocumentVersion(Base):
+    """The paper of a writing run as the researcher edits it, one row per save. Version 0 is the
+    paper the engine delivered and is not stored here; each save names the version it was made
+    from, so two saves from one version cannot both land."""
+
+    __tablename__ = "writing_document_versions"
+    __table_args__ = (UniqueConstraint("run_id", "n", name="uq_writing_document_versions_run_n"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+    base_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The paper as saved: title, abstract, keywords and sections, each sentence with who wrote it.
+    paper: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    #: What this save changed, as the editor lists it (sentences edited, paragraphs moved).
+    changes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    #: A version restored from: the save copies its paper.
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
