@@ -12,7 +12,7 @@ from __future__ import annotations
 from logos_engine.harness import CheckResult, ContractItem, ContractOutcome, Workspace
 
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
-from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
+from logos_experiment_design.report.render import render_hash, render_sap
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.own_question import OWN_QUESTIONS
 from logos_experiment_design.workbench.task import lock_task
@@ -64,26 +64,8 @@ def check_programs(ws: Workspace) -> CheckResult:
     return _red(programs_problems(ws))
 
 
-def build_problems(ws: Workspace) -> list[str]:
-    """What code finds wrong with what it renders from the plan: a render that is not the same
-    twice."""
-    plan = assemble(ws)
-    return [
-        f"the {name} does not render the same twice"
-        for name, render in (
-            ("statistical analysis plan", render_sap),
-            ("preregistration", render_preregistration),
-        )
-        if render_hash(render(plan)) != render_hash(render(plan))
-    ]
-
-
 def render_hashes(ws: Workspace) -> dict[str, str]:
-    plan = assemble(ws)
-    return {
-        "sap_sha256": render_hash(render_sap(plan)),
-        "preregistration_sha256": render_hash(render_preregistration(plan)),
-    }
+    return {"sap_sha256": render_hash(render_sap(assemble(ws)))}
 
 
 READY = "the plan is ready; lock_plan locks it with the researcher's approval"
@@ -115,8 +97,6 @@ def check_lock(ws: Workspace) -> CheckResult:
     if stored is None:
         if others := unmet(ws):
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
-        if found := build_problems(ws):
-            return _red(found)
         return CheckResult(False, READY)
     plan = assemble(ws)
     expected = lock_for(ws, plan, stored["locked_by"], stored["locked_at"])

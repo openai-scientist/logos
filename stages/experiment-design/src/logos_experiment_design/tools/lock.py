@@ -82,9 +82,8 @@ TEACH_BACK_MISSING = (
 
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: a hypothesis has no estimand, or no program the registry
-    accepts with a golden output on the twin, or a render is not the same twice. Nothing else
-    waits: every other missing part is a gap the plan states, and the researcher approves the lock
-    with a teach-back sentence."""
+    accepts with a golden output on the twin. Nothing else waits: every other missing part is a gap
+    the plan states, and the researcher approves the lock with a teach-back sentence."""
     if ws.get("lock") is not None and items.check_lock(ws).ok:
         return "the plan is locked already"
     if others := items.unmet(ws):
@@ -92,8 +91,6 @@ def lock_refusal(ws: Workspace) -> str | None:
             "the lock needs an estimand of each hypothesis and a program with a golden output on "
             "the twin: " + first(others)
         )
-    if found := items.build_problems(ws):
-        return first(found)
     return None
 
 

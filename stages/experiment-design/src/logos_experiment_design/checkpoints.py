@@ -89,8 +89,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Say what you have already seen of this data.",
         why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
         "know it, and only you can say it.",
-        if_approved="You are asked once, in your own words. Your reply is written in the plan and "
-        "in the preregistration.",
+        if_approved="You are asked once, in your own words. Your reply is written in the plan.",
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
     ),

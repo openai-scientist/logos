@@ -16,7 +16,7 @@ from logos_engine.harness import Workspace
 
 from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.render import render_preregistration, render_sap
+from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workspace import hypotheses_of
 
 
@@ -26,10 +26,6 @@ def build_exp_plan(ws: Workspace) -> str:
 
 def build_sap(ws: Workspace) -> str:
     return render_sap(assemble(ws))
-
-
-def build_preregistration(ws: Workspace) -> str:
-    return render_preregistration(assemble(ws))
 
 
 def build_analysis_plan(ws: Workspace) -> AnalysisPlan:
