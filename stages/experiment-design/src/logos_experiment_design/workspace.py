@@ -184,7 +184,9 @@ def margin_said(ws: Workspace, hid: str) -> str | None:
     """The margin of ``hid`` as the researcher typed it and what code made of it, when code
     converted it: "5 percentage points on the share of >50K, which is a log odds ratio of 0.2565
     at a share of 24.1%". None when the value the test reads is the value typed."""
-    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    from logos_experiment_design.tools.margin import read  # noqa: PLC0415
+
+    statement = read(ws, hid) or {}
     said, value = statement.get("stated"), statement.get("sesoi")
     if not said or not isinstance(value, int | float):
         return None
@@ -355,7 +357,7 @@ READABLE = (
     "not_studied", "plan_requirements", "population_limitations", "population_requirements",
     "question_population",
     "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
-    "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
+    "robustness", "sensitivity_requests", "set_aside",
     "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
     "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
     "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",

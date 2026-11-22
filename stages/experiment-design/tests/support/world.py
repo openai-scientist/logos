@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
+from logos_contract.artifacts import PROJECT_VIEWS
 from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
@@ -422,10 +423,12 @@ def world(
     journal: Journal | None = None,
     jobs: Callable[[JobRequest], JobResult] | None = None,
     keep_defaults: bool = False,
+    views: dict[str, Any] | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
     Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs.
+    ``views`` is the project views file the Platform sends a run that has earlier answers.
 
     Code gives every claim all the columns the timeline orders before its exposure. H3 is an anova,
     which ignores covariates, on an exposure of three levels; with a default its plan states that
@@ -445,6 +448,8 @@ def world(
         input_file(folder, SNAPSHOT_SCHEMA, "snapshot.json", snapshot),
         input_file(folder, SET_SCHEMA, "set.json", hypothesis_set or set_dict()),
     ]
+    if views is not None:
+        files.append(input_file(folder, PROJECT_VIEWS, "views.json", views))
     params = {
         "dataset": {"dataset_version_id": "dv-1", "sha256": sha256, "original_filename": "so.csv"}
     }

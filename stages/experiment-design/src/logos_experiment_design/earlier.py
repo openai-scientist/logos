@@ -15,12 +15,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.artifacts import EarlierAnswer, SettledPremise
-from logos_contract.handoff_decisions import COLUMN_TIME
+from logos_contract.artifacts import EarlierAnswer, SettledPremise, carried_from
+from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from logos_engine.context import RunContext
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Actor, Workspace, earlier_answers_of, load_views, where_answered
 
-from logos_experiment_design.workspace import margin_said
+from logos_experiment_design import ledger
+from logos_experiment_design.workspace import hypotheses_of, margin_said
 
 TIMING = "timing"
 MARGIN = "margin"
@@ -132,6 +134,16 @@ def note_carried(
     ws.put(CARRIED, held, Actor.code)
 
 
+def where_of(ws: Workspace, record: Decision) -> str:
+    """Where the researcher gave the record they gave in an earlier run, in words: earlier in
+    this run, or in an earlier run of the project."""
+    run = carried_from(record) or ""
+    views = load_views(ws.ctx)
+    if views is not None and run == views.run_id:
+        return "earlier in this run"
+    return f"in an earlier run on this same file (run {run[:8]})"
+
+
 def carried_of(ws: Workspace, topic: str) -> dict[str, dict[str, Any]]:
     """The earlier answers code used for ``topic``, by subject."""
     return dict((ws.get(CARRIED) or {}).get(topic) or {})
@@ -157,12 +169,15 @@ def carried_lines(ws: Workspace) -> list[str]:
             f"- timing of {subject}: {entry['word']}, your answer {entry['where']} to the same "
             "question on this file"
         )
-    for subject, entry in sorted(carried_of(ws, MARGIN).items()):
+    for h in hypotheses_of(ws):
+        found = researcher_answer(ledger.records(ws), MARGIN, h["id"])
+        if found is None or found.value is None or carried_from(found) is None:
+            continue
         # the value as the researcher typed it, with its unit when code converted it
-        said = margin_said(ws, subject) or entry["word"]
+        said = margin_said(ws, h["id"]) or f"{found.value:g}"
         lines.append(
-            f"- smallest effect that matters for {subject}: {said}, your answer "
-            f"{entry['where']} to the same question on this file"
+            f"- smallest effect that matters for {h['id']}: {said}, your answer "
+            f"{where_of(ws, found)} to the same question on this file"
         )
     if not lines:
         return []

@@ -590,6 +590,17 @@ def usable(records: Sequence[Decision], kind: str, subject: str) -> Decision | N
     return current if current is not None and stands(records, current) else None
 
 
+def researcher_answer(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
+    """The researcher's confirmed record in force of ``kind`` on ``subject``, or None. A tool that
+    would ask the researcher about ``kind`` of ``subject`` calls it first and, with an answer,
+    returns it (its ``evidence_refs`` say where it was given) instead of asking again. An answer
+    of "I do not know" is one: it is a confirmed record with no value."""
+    current = in_force(records, kind, subject)
+    if current is None or (current.by, current.status) != ("researcher", "confirmed"):
+        return None
+    return current
+
+
 def open_challenges(records: Sequence[Decision]) -> list[tuple[Decision, Challenge]]:
     """Each challenge nobody answered, with its record."""
     return [(r, c) for r in records for c in r.challenges if c.state == "open"]

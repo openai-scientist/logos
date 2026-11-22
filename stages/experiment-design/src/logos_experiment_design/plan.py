@@ -125,6 +125,8 @@ def margin_unit(ws: Workspace, hid: str) -> str:
 
 
 def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
+    from logos_experiment_design.tools import margin  # noqa: PLC0415
+
     rule = mapping(ws, "decision_rules").get(hid)
     if rule is None:
         return None
@@ -141,7 +143,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):
         shown["sesoi_carried"] = rule["sesoi_carried"]
-    said = (mapping(ws, "sesoi_statements").get(hid) or {}).get("stated")
+    typed = margin.read(ws, hid) or {}
+    said = typed.get("stated")
     if said and rule["sesoi_source_kind"] == "researcher":
         # the margin on the scale the researcher stated it, before code converted it: execution
         # compares the estimate on that scale too, when the result has one
@@ -164,7 +167,7 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_card_id"] = rule["sesoi_card_id"]
     if rule.get("sesoi_revisions"):
         shown["sesoi_revisions"] = rule["sesoi_revisions"]
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
+    stated = typed.get("sesoi")
     if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
         shown["sesoi_unconfirmed"] = True
     return shown

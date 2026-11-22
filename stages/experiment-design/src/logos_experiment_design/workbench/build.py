@@ -17,7 +17,7 @@ from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import StepError
-from logos_engine.context import OTHER_OPTION, Answer, RunContext
+from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import (
@@ -403,17 +403,13 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     from logos_experiment_design.tools import margin  # noqa: PLC0415
 
     hid = h["id"]
-    if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") is None and (
-        said := ledger.researcher_margin(ws, hid)
-    ) is not None:
-        words = Answer(
-            option_id=OTHER_OPTION.id, label="your words", text=said.reason, by="researcher"
-        )
-        margin.settle(ctx, ws, hid, float(said.value), margin.event_share(ctx, ws, hid), words)
-    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    # the margin is read from the researcher's record; a build writes nothing of it
+    statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
-    if not has_margin:
+    if has_margin:
+        state.drop_gaps(ws, "sesoi_not_set", hid)
+    else:
         state.add_gap(
             ws,
             "sesoi_not_set",
@@ -450,7 +446,9 @@ def _margin_source(ws: Workspace, hid: str) -> str:
     """Where the margin comes from, in words: the researcher's value, and what code made of it
     when they stated it in another unit than the one the test reads (the share is of the rows
     read before the lock)."""
-    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    from logos_experiment_design.tools import margin  # noqa: PLC0415
+
+    statement = margin.read(ws, hid) or {}
     again = (
         f"; it is their answer {statement['carried']}, used again without asking"
         if statement.get("carried")

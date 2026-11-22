@@ -16,6 +16,7 @@ from typing import Any
 
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
+    ASSIGNMENT,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
@@ -23,6 +24,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
+    UNMEASURED_CAUSE,
     Decision,
     RoleParts,
     in_force,
@@ -31,6 +33,7 @@ from logos_contract.handoff_decisions import (
     role_subject,
 )
 from logos_engine import statements
+from logos_engine.context import RunContext
 from logos_engine.decisions import (
     OBJECT,
     DecisionRefused,
@@ -38,8 +41,9 @@ from logos_engine.decisions import (
     of_workspace,
     part_source_problems,
     record,
+    researcher_answer,
 )
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, variables_of
@@ -61,9 +65,32 @@ CODE_SET = (
 )
 
 
-def seed(ws: Workspace, upstream: Sequence[Decision]) -> None:
-    """The stage's records before its first decision: those of the hypothesis set."""
-    ws.put(OBJECT, [r.model_dump(mode="json") for r in upstream], Actor.code)
+#: The kinds of the researcher's answer that a redo takes back from the records the Platform keeps:
+#: the answers of this stage that are about the question, not facts of the file.
+CARRIED_KINDS = (MARGIN, EXPOSURE_FORM, COVARIATE_ROLE, ASSIGNMENT, UNMEASURED_CAUSE)
+
+
+def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision] = ()) -> None:
+    """The stage's records before its first decision: those of the hypothesis set, then the
+    researcher's answers of an earlier stage run of this project (``earlier``)."""
+    ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
+
+
+def earlier_answers(ctx: RunContext) -> list[Decision]:
+    """The researcher's answers of ``CARRIED_KINDS`` that the Platform keeps from an earlier stage
+    run of this project, each as the record this stage takes (confirmed, by the researcher,
+    citing the run and record it came from); empty without views."""
+    views = load_views(ctx)
+    if views is None:
+        return []
+    return [p.record for p in views.premises if p.record.kind in CARRIED_KINDS]
+
+
+def objected(ws: Workspace, kind: str, subject: str) -> bool:
+    """Whether the researcher objected, at the lock question, to the record of ``kind`` on
+    ``subject``, and the part is not chosen again yet."""
+    held = (ws.get(OBJECTIONS) or {}).values()
+    return any((s["kind"], s["subject"]) == (kind, subject) for s in held)
 
 
 def records(ws: Workspace) -> list[Decision]:
@@ -486,12 +513,11 @@ def _margin(ws: Workspace, hid: str) -> None:
     rule = mapping(ws, "decision_rules").get(hid)
     if rule is None:
         return
-    value, kind = rule.get("sesoi"), rule.get("sesoi_source_kind")
+    if researcher_answer(records(ws), MARGIN, hid) is not None:
+        return  # the researcher's own record is the margin; the rule is read from it
+    value = rule.get("sesoi")
     source = str(rule.get("sesoi_source") or "")
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if kind == "researcher" and value is not None and stated == value:
-        _part(ws, MARGIN, hid, value, "researcher", source)
-    elif value is None:
+    if value is None:
         _part(ws, MARGIN, hid, None, "code", source)
     else:
         _part(ws, MARGIN, hid, value, "agent", source)
