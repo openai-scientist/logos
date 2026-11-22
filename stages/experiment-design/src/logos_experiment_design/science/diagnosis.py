@@ -37,6 +37,8 @@ THETA_TOLERANCE = 0.01
 #: often the interval falls inside the SESOI band.
 EQUIVALENCE = "≈ 0"
 _POWER_CALCULATOR = "power_two_groups"
+#: The most rows the search for the rows a SESOI needs will try.
+_MAX_TOTAL = 10_000_000
 #: The multiples of the SESOI at which the sensitivity of the power is shown.
 SENSITIVITY_FACTORS = (0.5, 1.0, 2.0)
 _NO_INTERVAL = "no interval: coverage and bias not diagnosed"
@@ -218,13 +220,56 @@ def _power_at(effect: float, spread: float, sizes: list[int], alpha: float) -> f
     return result.power if result.status == "computed" else None
 
 
+def _split(total: int, sizes: list[int]) -> list[int]:
+    """``total`` rows split in the ratio of ``sizes``, each group with at least 2 rows."""
+    first = min(max(2, round(total * sizes[0] / sum(sizes))), total - 2)
+    return [first, total - first]
+
+
+def _required_total_at_ratio(
+    effect: float, spread: float, sizes: list[int], alpha: float, target_power: float
+) -> int | None:
+    """The smallest total of rows, split in the ratio of ``sizes``, at which the power of the
+    ``power_two_groups`` calculator reaches ``target_power``; None when it does not compute."""
+
+    def reaches(total: int) -> bool | None:
+        power = _power_at(effect, spread, _split(total, sizes), alpha)
+        return None if power is None else power >= target_power
+
+    low, high = 4, 8  # high is doubled until it reaches the target
+    while True:
+        done = reaches(high)
+        if done is None:
+            return None
+        if done:
+            break
+        low, high = high, high * 2
+        if high > _MAX_TOTAL:
+            return None
+    while high - low > 1:  # the smallest total in (low, high]; low does not reach
+        middle = (low + high) // 2
+        done = reaches(middle)
+        if done is None:
+            return None
+        low, high = (low, middle) if done else (middle, high)
+    return high
+
+
 def required_n_at_sesoi(entry: dict, target_power: float) -> int | None:
-    """The rows of both groups together that the ``independent_pooled_t`` calculator needs, with
-    equal groups, to reach ``target_power`` at the SESOI of a diagnosis entry; None when the entry
-    holds no outcome spread (no closed form) or the calculator does not compute."""
-    spread = (entry.get("sesoi_sensitivity") or {}).get("sd")
+    """The rows of both groups together needed to reach ``target_power`` at the SESOI of a
+    diagnosis entry, with the groups in the ratio the twin has. Equal groups use the
+    ``independent_pooled_t`` calculator; unequal groups use the smallest total at which the
+    ``power_two_groups`` calculator reaches the target. None when the entry holds no outcome
+    spread (no closed form) or the calculator does not compute."""
+    sensitivity = entry.get("sesoi_sensitivity") or {}
+    spread = sensitivity.get("sd")
     if not spread:
         return None
+    sizes = sensitivity.get("sizes")
+    if sizes and len(sizes) == 2 and sizes[0] != sizes[1]:
+        return _required_total_at_ratio(
+            abs(entry["sesoi"]), spread, sizes, entry["alpha"], target_power
+        )
     request = CalculationRequest(
         calculator_id="independent_pooled_t",
         model="Pooled two-sample t test",
@@ -277,7 +322,7 @@ def _sensitivity(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
                 "power": power,
             }
         )
-    return {"calculator": _POWER_CALCULATOR, "sd": spread, "points": points}
+    return {"calculator": _POWER_CALCULATOR, "sd": spread, "sizes": sizes, "points": points}
 
 
 # -- the diagnosis ------------------------------------------------------------------------------
