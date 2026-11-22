@@ -200,16 +200,19 @@ def claim_acceptance_call(ws: Workspace):
 
 
 _ITEMS = [
-    ContractItem("lock", "lock_check", check_lock),
+    ContractItem("lock", "lock_check", check_lock, boundary="S2"),
     ContractItem("rehearsal", "rehearsal", check_rehearsal, requires=("lock",)),
     ContractItem("dry_run", "dry_runs", check_dry_run, requires=("rehearsal",)),
-    ContractItem("confirmatory", "envelope", check_confirmatory, requires=("dry_run",)),
+    ContractItem(
+        "confirmatory", "envelope", check_confirmatory, requires=("dry_run",), boundary="S1"
+    ),
     ContractItem("robustness", "envelope", check_robustness, requires=("dry_run",)),
     ContractItem(
         "unseal",
         "unseal",
         check_unseal,
         requires=("lock", "rehearsal", "confirmatory", "robustness"),
+        boundary="S2",
     ),
     ContractItem("verdicts", "verdicts", check_verdicts, requires=("unseal",)),
     ContractItem("replication", "replication", check_replication, requires=("unseal",)),
@@ -220,7 +223,7 @@ _ITEMS = [
         check_packaging,
         requires=("verdicts", "replication", "exploration"),
     ),
-    ContractItem("replicator", "replicator", check_replicator, requires=("unseal",)),
+    ContractItem("replicator", "replicator", check_replicator, requires=("unseal",), boundary="S5"),
     ContractItem(
         "interpretation",
         "interpretation",
@@ -234,6 +237,7 @@ _ITEMS = [
         check_claim_acceptance,
         requires=("verdicts", "interpretation"),
         by_code=claim_acceptance_call,
+        boundary="S4",
         label="the acceptance of the final claims",
         if_stuck="No one has accepted the claim as final. The verdict and the assessment stand as "
         "code computed them, and the report says the claim is still open.",

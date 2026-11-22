@@ -245,6 +245,10 @@ class ContractItem:
     budget_share: float | None = None
     #: The most turns of one task of this item. ``None``: the stage's ``repair_turns``.
     turns: int | None = None
+    #: The name of the hard boundary this item protects ("S2"). Empty: the item is evidence only,
+    #: so when its repair ends unmet it is left as a stated limit and the items that need it go on.
+    #: An item with a boundary must be met, and goes to the researcher when it cannot be.
+    boundary: str = ""
 
     @property
     def plain_label(self) -> str:

@@ -66,7 +66,10 @@ def _a_in_centimetres(ctx: Any, ws: Workspace) -> None:
 # a is met from the start (in centimetres); b can only be met when a changes to metres
 ALONE = replace(
     TOY,
-    contract=[ContractItem("a", "a", _check_a), ContractItem("b", "b", _check_b)],
+    contract=[
+        ContractItem("a", "a", _check_a, boundary="S2"),
+        ContractItem("b", "b", _check_b, boundary="S2"),
+    ],
     prelude=[_a_in_centimetres],
     tools=[HarnessTool(_setter("a"), SET_A.name), HarnessTool(_setter("b"), SET_B.name)],
     actions={SET_A.name: SET_A, SET_B.name: SET_B},
@@ -82,7 +85,7 @@ PAIR = replace(
 def _owned(task: str) -> list[str]:
     """The items a task gives its agent: the one item it names, or every item of its outcome
     that is part of the task."""
-    if found := re.match(r"Repair contract item (\w+)\.", task):
+    if found := re.match(r"Task of contract item (\w+)\.", task):
         return [found.group(1)]
     lines = task.split("Items of the outcome:\n", 1)[1].splitlines()
     return [

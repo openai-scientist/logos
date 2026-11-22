@@ -423,6 +423,9 @@ _DRAFTS = {"data_checks": items.data_check_draft}
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.
 _PLAIN_GAP = {"cleaning_recipe": items.recipe_gap}
+#: The hard boundary an item protects; an unmet item with none is left as a stated limit. The split
+#: keeps confirmation rows apart before any lock (S2); disclosure keeps private cells in (S3).
+_BOUNDARY = {"split": "S2", "disclosure": "S3"}
 #: What the researcher calls an item whose key is not plain words.
 _LABELS = {
     "table_model": "the model of the tables",
@@ -542,6 +545,7 @@ CONTRACT = [
             last_resort=_LAST_RESORT.get(key),
             outcome=_OUTCOME_OF.get(key, ""),
             plain_gap=_PLAIN_GAP.get(key),
+            boundary=_BOUNDARY.get(key, ""),
             draft=_DRAFTS.get(key),
             needs=(
                 *(() if key in _NOT_DESCRIBED else _DESCRIPTION),
