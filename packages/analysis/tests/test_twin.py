@@ -228,3 +228,35 @@ def test_a_synthetic_rating_stays_in_its_range_around_its_middle():
     ]
     with pytest.raises(ValueError, match="no synthetic outcome"):
         synthetic_column("other", OUTCOME_CHECKS, {}, 1_000)
+
+
+def test_a_twin_of_an_outcome_a_transform_makes_draws_the_range_of_its_source():
+    from logos_contract.artifacts import Transform
+
+    from logos_analysis.program import golden, outcome_sources
+    from logos_analysis.twin import synthetic_outcomes
+    from tests.helpers import experiment
+
+    chain = [
+        Transform(kind="reverse", variables=["sat"], into="sat_reversed"),
+        Transform(kind="zscore", variables=["sat_reversed"], into="sat_score"),
+    ]
+    program = experiment(
+        family="linear_regression",
+        outcome=["sat_score"],
+        covariates=["age"],
+        reference_level="control",
+        transforms=chain,
+    )
+    sources = outcome_sources(program)
+    assert sources == ["sat"]
+    # positive control: an outcome no transform makes is its own source
+    assert outcome_sources(experiment(outcome=["passed"])) == ["passed"]
+
+    answer = relations(source(), BLIND_ARGS)
+    answer = synthetic_outcomes(answer, sources, OUTCOME_DICTIONARY, OUTCOME_CHECKS)
+    assert answer["synthetic"] == ["sat"]
+    card = twin_card(answer, OUTCOME_DICTIONARY, MIN_CELL)
+    frame = draw_twin(answer, card, 4_000, 11)
+    assert numbers(frame, "sat").between(0, 10).all()
+    assert "not_computed" not in golden(program, card, frame, 11)["estimate"]

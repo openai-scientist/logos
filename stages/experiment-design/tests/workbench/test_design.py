@@ -162,3 +162,28 @@ def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
     assert built.get("programs")[hid]["family"] == family
     sap = render_sap(assemble(built))
     assert "computed once" in sap and "no claim on it can be assessed as supported" in sap
+
+
+def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform_reads(tmp_path):
+    from logos_engine.harness import Actor
+
+    from logos_experiment_design.workbench import build
+
+    ctx, ws, _ = _built(tmp_path)
+    program = ws.get("programs")["H1"]
+    scored = {
+        **program,
+        "outcome": ["JobSat_score"],
+        "transforms": [
+            *program["transforms"],
+            {"kind": "zscore", "variables": ["JobSat"], "levels": [], "into": "JobSat_score"},
+        ],
+    }
+    ws.put("programs", {**ws.get("programs"), "H1": scored}, Actor.code)
+    state.drop_gaps(ws, "diagnosis_not_done", "H1")
+    with bound_workspace(ws):
+        made = build._light_diagnosis(ctx, ws, "H1")
+    assert made is not None
+    held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
+    assert "diagnosis_not_done" not in {g["kind"] for g in held}
+    assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None

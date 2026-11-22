@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from logos_analysis import twin
-from logos_analysis.program import compile_program, prepare
+from logos_analysis.program import compile_program, outcome_sources, prepare
 from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import StepError, Tool
@@ -276,7 +276,10 @@ def _diagnose_one(
 
     def twin_of(args: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, Any], int]:
         release = _release_for(ws, args)
-        answer = releases.twin_answer(ws, release["id"], list(program.outcome))
+        try:
+            answer = releases.twin_answer(ws, release["id"], outcome_sources(program))
+        except ValueError as error:  # an outcome with no range and no labels cannot be drawn
+            raise science.DiagnosisError(f"the twin could not be built: {error}") from error
         card = twin.twin_card(answer, variables, limits.min_cell)
         return release, card, answer, twin_size(ws, int(answer["complete"]))
 

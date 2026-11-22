@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 import pandas as pd
-from logos_analysis.program import golden
+from logos_analysis.program import golden, outcome_sources
 from logos_analysis.twin import draw_twin, synthetic_outcomes, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot
 from logos_contract.artifacts import DataCard, IndexedExperiment
@@ -98,7 +98,7 @@ def cards(
 def _as_twin_reads(answer: dict, hypothesis: dict, snapshot: DatasetSnapshot) -> dict:
     """The answer as the design's twin read it: an outcome the release does not give is drawn from
     the range or the labels the data checks and the dictionary state, as it was at design."""
-    outcomes = list((hypothesis.get("program") or {}).get("outcome") or [])
+    outcomes = outcome_sources(hypothesis.get("program") or {})
     return synthetic_outcomes(answer, outcomes, snapshot.dictionary, snapshot.data_checks)
 
 
