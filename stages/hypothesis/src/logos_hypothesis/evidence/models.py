@@ -169,66 +169,6 @@ class Record(_Record):
     url: str = Field("", exclude_if=lambda text: not text)
 
 
-#: What the capture-recapture estimate assumes, printed with every estimate.
-CAPTURE_ASSUMPTION = (
-    "Chapman's capture-recapture estimate assumes that the two sources search independently. "
-    "Literature sources index the same journals and favour the same papers, so they do not: the "
-    "estimate is a lower bound of the eligible records the search missed."
-)
-
-
-class CaptureEstimate(_Record):
-    """Chapman's form of the Lincoln-Petersen estimate over two sources: the eligible records
-    each found, the ones both found, and the eligible records neither found. ``total`` and
-    ``missed`` are None when the estimate is not defined, and ``undefined`` says why."""
-
-    sources: list[str] = Field(default_factory=list)
-    first: int = Field(0, ge=0)
-    second: int = Field(0, ge=0)
-    both: int = Field(0, ge=0)
-    #: Eligible records either source found.
-    found: int = Field(0, ge=0)
-    total: float | None = None
-    missed: float | None = None
-    undefined: str = ""
-    assumption: str = CAPTURE_ASSUMPTION
-
-
-class SourceOverlap(_Record):
-    """Eligible records that both sources of a pair returned."""
-
-    sources: list[str] = Field(min_length=2, max_length=2)
-    both: int = Field(ge=0)
-
-
-class Coverage(_Record):
-    """What the search reached, counted by code from the search log and the screening. Only a
-    screened, included record is eligible; a found record with no screening is counted in
-    ``unscreened``, never as eligible."""
-
-    hits_by_source: dict[str, int] = Field(default_factory=dict)
-    eligible_by_source: dict[str, int] = Field(default_factory=dict)
-    overlap: list[SourceOverlap] = Field(default_factory=list)
-    estimate: CaptureEstimate = Field(default_factory=CaptureEstimate)
-    #: Found records that are not screened (left out by code, or not screened yet).
-    unscreened: int = Field(0, ge=0)
-
-
-class CellCoverage(Coverage):
-    """The coverage of the search strings of one exposure x outcome cell."""
-
-    exposure: str
-    outcome: str
-
-
-class RoundCoverage(Coverage):
-    """The coverage of the search up to and including one round, over every search string, with
-    the coverage of each cell."""
-
-    round: int = Field(ge=1)
-    cells: list[CellCoverage] = Field(default_factory=list)
-
-
 class ReviewMethod(_Record):
     """How deep the review went: the setting, the screeners per record, the rounds, the sources
     and, in plain sentences, what it did not do."""
@@ -267,11 +207,6 @@ class Prisma(_Record):
     #: ``excluded_by_reason["no_abstract"]`` is a part of this count, not a second count of it;
     #: the rest were excluded on their title for another reason.
     title_only: int = Field(0, ge=0, exclude_if=lambda count: not count)
-    #: The coverage of the search after each round; left out when empty, so a flow stored
-    #: before the field existed reads the same.
-    coverage: list[RoundCoverage] = Field(
-        default_factory=list, exclude_if=lambda rounds: not rounds
-    )
     #: How the review was run and what it did not do; set in the published base, left out in the
     #: workspace.
     method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)

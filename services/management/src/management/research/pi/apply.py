@@ -54,6 +54,7 @@ from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
     add_note,
+    advises,
     emit_attention,
     end_failed_run,
     fail_consultation,
@@ -64,6 +65,7 @@ from management.research.pi.service import (
     result_tokens,
     result_usage_parts,
     run_active,
+    set_advice,
 )
 from management.research.project_record import record_pi_note
 from management.research.seal import seals_on_accept
@@ -808,22 +810,23 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
     auto = run_mode(run) == "auto"
     if consultation.authority != "pi" or (not auto and stops):
         _hand_over(db, run, consultation, stage_run, result)
-        if (
-            consultation.authority != "pi"
-            and result.escalate is None
-            and result.decision.action in ("send_back", "explore")
-        ):
-            await emit_attention(
-                db,
-                run,
+        if advises(consultation) and stage_run is not None:
+            # The PI advises the researcher's accept; nothing waits for it.
+            proposes = result.escalate is None and result.decision.action in (
+                "send_back",
+                "explore",
+            )
+            body = (
+                proposal_words(await run_language(db, run), result)
+                if proposes
+                else result.brief or result.rationale
+            )
+            set_advice(
                 stage_run,
-                {
-                    "consultation_id": str(consultation.id),
-                    "kind": consultation.kind,
-                    "reason": "pi_proposal",
-                    "action": result.decision.action,
-                    "text": proposal_words(await run_language(db, run), result),
-                },
+                "ready",
+                text=f"Advice from the PI: {body}" if body else None,
+                consultation_id=consultation.id,
+                action=result.decision.action if result.escalate is None else None,
             )
         if consultation.authority == "pi":
             await emit_attention(

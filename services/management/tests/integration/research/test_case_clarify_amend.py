@@ -37,13 +37,12 @@ async def charter_rows(env) -> list[PiConsultation]:
 
 
 async def settled_run(env, **body):
-    """A light run without a dataset, its charter endorsed: the case is settled and the first
-    stage runs."""
+    """An auto run without a dataset, its charter written by the PI: the case is settled and the
+    first stage runs."""
     await env.start(
-        problem=PROBLEM, intent=TEST_INTENT, dataset_version_id=None, domains=["ml"], **body
+        "auto", problem=PROBLEM, intent=TEST_INTENT, dataset_version_id=None, domains=["ml"], **body
     )
     await answer_charter(env)
-    assert (await env.endorse(env.pi.of_kind("charter")[-1])).status_code == 200
 
 
 # --- Part A: the PI reads the chosen question -----------------------------------------------
@@ -51,7 +50,7 @@ async def settled_run(env, **body):
 
 async def test_the_researcher_writes_the_charter_while_the_stage_waits(tmp_path):
     async with case_env(tmp_path) as env:
-        await env.start()
+        await env.start("auto")
         await finish_stage(env, "dataset")
         written = await env.client.put(
             env.url("/pi/charter"),
@@ -67,7 +66,7 @@ async def test_the_researcher_writes_the_charter_while_the_stage_waits(tmp_path)
 
 async def test_a_charter_posture_must_fit_the_intent(tmp_path):
     async with case_env(tmp_path) as env:
-        await env.start()  # explore_dataset: a confirmatory posture does not fit
+        await env.start("auto")  # explore_dataset: a confirmatory posture does not fit
         await finish_stage(env, "dataset")
         refused = await env.client.put(
             env.url("/pi/charter"),

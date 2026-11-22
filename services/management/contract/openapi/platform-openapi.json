@@ -6142,6 +6142,17 @@
             ],
             "title": "Phase"
           },
+          "pi_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiAdvice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PI's advice on a completed stage, when the run has a PI. The researcher's accept is the only accept."
+          },
           "stage_key": {
             "title": "Stage Key",
             "type": "string"
@@ -11999,6 +12010,65 @@
         "title": "Phase",
         "type": "string"
       },
+      "PiAdvice": {
+        "description": "What the PI advises about a completed stage. It informs the researcher's accept; nothing\nwaits for it and it selects nothing.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "send_back",
+                  "explore"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the PI would do. The researcher decides.",
+            "title": "Action"
+          },
+          "consultation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consultation Id"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready",
+              "degraded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`Advice from the PI: ...` when ready; `PI advice not available (degraded)` when the PI failed or did not answer in time; null while pending.",
+            "title": "Text"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "PiAdvice",
+        "type": "object"
+      },
       "PiOverview": {
         "properties": {
           "authority": {
@@ -12158,12 +12228,6 @@
             "title": "Engine Run Retention Days",
             "type": "integer"
           },
-          "loop_no_change_rounds": {
-            "default": 2,
-            "minimum": 1.0,
-            "title": "Loop No Change Rounds",
-            "type": "integer"
-          },
           "max_active_runs_per_engine": {
             "default": 3,
             "minimum": 1.0,
@@ -12277,13 +12341,6 @@
             "exclusiveMinimum": 0.0,
             "title": "Run Max Token Budget",
             "type": "integer"
-          },
-          "signal_routes": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/SignalRoute"
-            },
-            "title": "Signal Routes",
-            "type": "object"
           },
           "stage_finish_grace_seconds": {
             "default": 300,
@@ -14426,6 +14483,13 @@
               }
             ]
           },
+          "decided_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Decided By",
+            "type": "array"
+          },
           "decisive": {
             "anyOf": [
               {
@@ -16480,41 +16544,6 @@
         "title": "SignInLinkInfo",
         "type": "object"
       },
-      "SignalRoute": {
-        "additionalProperties": false,
-        "description": "Where an open signal of one kind goes when its stage finishes, and what bounds the loop.",
-        "properties": {
-          "actions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Actions",
-            "type": "array"
-          },
-          "max_rounds": {
-            "default": 3,
-            "minimum": 1.0,
-            "title": "Max Rounds",
-            "type": "integer"
-          },
-          "stage": {
-            "title": "Stage",
-            "type": "string"
-          },
-          "token_cap": {
-            "default": 2000000,
-            "exclusiveMinimum": 0.0,
-            "title": "Token Cap",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "stage",
-          "actions"
-        ],
-        "title": "SignalRoute",
-        "type": "object"
-      },
       "SpendingUsage": {
         "properties": {
           "as_of": {
@@ -16727,6 +16756,17 @@
               }
             ],
             "title": "Phase"
+          },
+          "pi_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiAdvice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PI's advice on a completed stage, when the run has a PI. The researcher's accept is the only accept."
           },
           "previous_artifact_id": {
             "anyOf": [

@@ -265,7 +265,7 @@ def charter_for(run) -> Charter | None:
     why = (
         "No charter exists yet: the PI writes it once the dataset stage has chosen the question."
         if run.charter_status == "pending"
-        else "No charter exists: the PI could not write one. Only the case is known."
+        else "No charter was written for this run. Only the case is known."
     )
     return Charter(
         objectives=[case.problem.text if case.problem else case.intent.text],

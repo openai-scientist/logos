@@ -15,7 +15,6 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.capture import search_coverage
 from logos_hypothesis.evidence.models import (
     ExclusionReason,
     NotScreenedReason,
@@ -68,11 +67,9 @@ def build_prisma(
     records: list[dict[str, Any]],
     screening: list[dict[str, Any]],
     not_screened: list[dict[str, Any]] | None = None,
-    protocols: list[dict[str, Any]] | None = None,
 ) -> Prisma:
-    """The PRISMA counts of the run, all taken from the stored objects, with the coverage of the
-    search after each round. ``not_screened`` holds the records code left out of the screening,
-    each with its reason; ``protocols`` (every version) tells which cell a search string is of."""
+    """The PRISMA counts of the run, all taken from the stored objects. ``not_screened`` holds the
+    records code left out of the screening, each with its reason."""
     left_out = not_screened or []
     identified = sum(entry["hits"] for entry in search_log)
     by_source: dict[str, int] = {}
@@ -90,7 +87,6 @@ def build_prisma(
         identified_by_source=by_source,
         not_screened=len(left_out),
         not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
-        coverage=search_coverage(search_log, screening, protocols),
     )
 
 
@@ -192,7 +188,6 @@ def _prisma_from(ws: Workspace) -> Prisma:
         ws.get("records") or [],
         ws.get("screening") or [],
         ws.get("not_screened") or [],
-        ws.versions("protocol"),
     )
 
 
@@ -436,7 +431,7 @@ def found_ids(
     report: SearchReport, records: list[dict[str, Any]]
 ) -> dict[tuple[str, str], list[str]]:
     """For each query and source, the ids of the stored records the source returned for it, in
-    its rank order, each once: the captures that the coverage of the search counts."""
+    its rank order, each once."""
     by_key = {key: r["record_id"] for r in records for key in _keys(r["doi"], r["title"])}
     found: dict[tuple[str, str], list[str]] = {}
     for query, by_source in report.ranked.items():

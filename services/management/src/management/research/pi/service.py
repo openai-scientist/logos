@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from logos_contract import ConsultationRequest, PIModels
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
@@ -28,6 +28,7 @@ from management.research.pi import context
 from management.research.pi.authority import authority_for, run_mode
 from management.research.pi.client import PIError, PIUnavailable
 from management.research.purges import prune_spent_rows, purge_pending, queue_retention_purges
+from management.research.service import ADVICE_KEY
 from management.research.stage_runs import append_run_event
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ AUTO_RETRIED_KINDS = ("charter", *AUTO_SETTLED_KINDS)
 AUTO_FAILURE_RERUNS = 2
 #: The wait before the retry. The sweep runs the retry, so it starts within one sweep interval.
 CHARTER_RETRY_DELAY = timedelta(seconds=30)
+#: What the stage shows in place of the PI's advice when the PI failed or did not answer in time.
+ADVICE_DEGRADED = "PI advice not available (degraded)"
 
 
 def pi_active(app_state, run) -> bool:
@@ -55,6 +58,24 @@ def run_active(run) -> bool:
     return run.status in ACTIVE_RUN_STATUSES or (
         run.status == "budget_exceeded" and run.pipeline_key is not None
     )
+
+
+def set_advice(stage_run, state, *, text=None, consultation_id=None, action=None) -> None:
+    """Keep the PI's advice on the stage run the researcher accepts. It only informs: no step of
+    the Platform waits for it."""
+    stage_run.config_snapshot = (stage_run.config_snapshot or {}) | {
+        ADVICE_KEY: {
+            "state": state,
+            "text": text,
+            "consultation_id": str(consultation_id) if consultation_id else None,
+            "action": action,
+        }
+    }
+
+
+def advises(consultation) -> bool:
+    """The PI's answer at this point is advice for the researcher, not a decision it applies."""
+    return consultation.kind == "stage_outcome" and consultation.authority != "pi"
 
 
 def add_note(db, run, kind, text, actor, *, consultation_id=None, stage_key=None):
@@ -214,7 +235,9 @@ async def request_consultation(
         "pi.consultation_requested",
         {"consultation_id": str(consultation_id), "kind": kind, "authority": authority},
     )
-    if authority == "researcher":
+    if advises(consultation) and stage_run is not None:
+        set_advice(stage_run, "pending", consultation_id=consultation_id)
+    elif authority == "researcher":
         await emit_attention(
             db,
             run,
@@ -237,11 +260,12 @@ async def flush_consultations(db, app_state, run_id) -> None:
 
 
 def _late_filter(cutoff):
-    """Asked long ago, no result, in auto, where no human would retry it."""
+    """Asked long ago, no result: in auto, where no human would retry it, and the advice at a
+    stage outcome, which shows as degraded rather than wait."""
     return (
         PiConsultation.status.in_(("queued", "sent")),
         PiConsultation.created_at < cutoff,
-        ResearchRun.interaction_mode == "auto",
+        or_(ResearchRun.interaction_mode == "auto", PiConsultation.kind == "stage_outcome"),
     )
 
 
@@ -449,6 +473,12 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
             from management.research.pi.apply import fallback_after_pi_failure  # noqa: PLC0415
 
             await fallback_after_pi_failure(db, app_state, run, consultation, stage_run)
+        return
+    if advises(consultation) and stage_run is not None:
+        # Advice only: the stage shows it as degraded and the researcher accepts as usual.
+        set_advice(
+            stage_run, "degraded", text=ADVICE_DEGRADED, consultation_id=consultation.id
+        )
         return
     await emit_attention(
         db,

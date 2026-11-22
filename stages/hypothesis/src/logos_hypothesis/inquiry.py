@@ -1,5 +1,4 @@
-"""The inquiry of each hypothesis: the explanations that compete with it and what a confirmation
-test of it can show.
+"""The inquiry of each hypothesis: the explanations that compete with it.
 
 Before the selection is made (and again before the hand-off, for any hypothesis still without
 them), code finds what is surprising in each (a pair from the
@@ -11,9 +10,7 @@ rival whose columns code can adjust for, runs that check on the exploration rows
 logged as a scan, so the project record counts it. An answer that still fails its checks after
 one retry gives way, for that hypothesis, to the two rivals code writes itself, and the failure is
 kept as a gap. The call names third columns and gives them no role: the role of each column of a
-confounder rival is read in its parts (``roles``). The stakes are computed by code at the
-selection question and at the hand-off (``evidence.stakes``). No step says which rival is
-right."""
+confounder rival is read in its parts (``roles``). No step says which rival is right."""
 
 from __future__ import annotations
 
@@ -34,7 +31,7 @@ from logos_hypothesis.evidence import rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import GapType
 from logos_hypothesis.framing import frame, nonce_for
-from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps, stakes_of
+from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps
 
 #: The most dictionary columns and cards the model reads.
 _COLUMNS, _CARDS = 200, 40
@@ -328,8 +325,8 @@ def rival_findings(ws: Workspace) -> list[str]:
     ]
 
 
-def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
-    """The inquiry the hand-off carries for ``h`` in a set of ``family`` hypotheses. A hypothesis
+def inquiry_of(ws: Workspace, h: dict[str, Any]) -> Inquiry:
+    """The inquiry the hand-off carries for ``h``. A hypothesis
     whose rivals were never written gets the rivals code writes, told apart without a check on
     the rows."""
     record = (ws.get(rivals.RIVALS) or {}).get(h["id"])
@@ -343,7 +340,4 @@ def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
         record = {"rivals": found}
     # told apart as the records stand at the hand-off, not as they stood when written
     record = rivals.as_records_stand(record, h, ledger.held(ws)) or record
-    return Inquiry(
-        rivals=[Rival.model_validate(r) for r in record["rivals"]],
-        stakes=stakes_of(ws, h, family),
-    )
+    return Inquiry(rivals=[Rival.model_validate(r) for r in record["rivals"]])

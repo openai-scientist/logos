@@ -160,14 +160,6 @@ Order of work:
   redesigns of a run, and a redesign past the cap is refused. It is a candidate with a tier from
   code and is never a verdict. Its adjusted p is its one-sided p times the tests the reserve rows
   may see: explore_max_candidates plus redesigns_on_reserve plus the earlier runs' tests.
-- dominance, after the unseal, names between 2 and 8 blocks of columns and has code report which
-  block explains most of one outcome on the exploration rows. It is exploratory and post hoc,
-  never a verdict. Then call propose_dominance with one sentence that names the block with the
-  largest weight as a hypothesis for a later study. The sentence holds no number and no word
-  that states a cause, such as cause, drive, determine, influence, affect, increase or reduce.
-  When the interval of that block overlaps the next block, the sentence says the two blocks
-  cannot be told apart. Code prints the fit, the unexplained share and every overlap in the
-  report.
 - interpret writes a scientific reading of each main result in one model call. Code calls it
   once the exploration is done; call it yourself only when code has not. The reference of an
   explanation names a record of its own hypothesis, and no explanation holds a number outside a
