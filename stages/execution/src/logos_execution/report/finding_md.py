@@ -33,8 +33,11 @@ from logos_contract.handoff_decisions import (
     unmeasured_causes,
 )
 from logos_contract.handoff_finding import ResearchFinding
-from logos_contract.words import CLAIM_KIND_WORDS
+from logos_contract.words import CLAIM_KIND_WORDS, RIVAL_WORDS
 
+#: A line of ``ResearchFinding.decided_by``: a rival, closed or open, by kind and columns.
+_DECIDED_RIVAL = re.compile(r"^(open|closed) ([a-z_]+)(?: on (.+?))?(?:: (.*))?$")
+_DECIDED_STATE = {"open": "still open", "closed": "ruled out"}
 #: How the claim reads to a researcher, from the claim value and its codes; never a bare
 #: "supported" beside an association.
 _CLAIM = {
@@ -208,6 +211,23 @@ def _reading(finding: ResearchFinding, facts: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _decided_words(line: str) -> str:
+    """One line of ``decided_by`` in plain words: the finding keeps the kinds as data, the report
+    words them."""
+    if line.startswith("question kind "):
+        kind, _, ground = line.removeprefix("question kind ").partition(": ")
+        return f"the question asks for {CLAIM_KIND_WORDS.get(kind, kind)}: {ground}".rstrip(": ")
+    if line.startswith("assignment at random: "):
+        return f"the exposure was assigned at random: {line.removeprefix('assignment at random: ')}"
+    found = _DECIDED_RIVAL.match(line)
+    if found is None:
+        return line
+    state, kind, columns, ground = found.groups()
+    words = RIVAL_WORDS.get(kind, kind.replace("_", " "))
+    named = f" ({columns})" if columns else ""
+    return f"{_DECIDED_STATE[state]}: {words}{named}" + (f": {ground}" if ground else "")
+
+
 def _section(
     bundle: Mapping[str, Any], records: Sequence[Decision], finding: ResearchFinding
 ) -> list[str]:
@@ -262,7 +282,7 @@ def _section(
         lines.append(
             f"- The claim is {CLAIM_KIND_WORDS.get(finding.claim_kind, finding.claim_kind)}. "
             "What decided it: "
-            f"{'; '.join(finding.decided_by)}."
+            f"{'; '.join(map(_decided_words, finding.decided_by))}."
         )
     for rival in shown_open:
         lines.append(f"- Left open: {rival}.")
