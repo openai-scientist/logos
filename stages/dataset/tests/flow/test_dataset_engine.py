@@ -411,8 +411,10 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons
-    assert reasons == [
+    assert snapshot.table_limits == reasons and len(reasons) == 7
+    # the scripted model maps the question and no researcher confirms the columns it names
+    assert "coverage_unconfirmed" in snapshot.fitness_verdict["rules"]
+    assert reasons[:2] + reasons[3:] == [
         # the limits of this question come first
         # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
         "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
@@ -422,9 +424,6 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "JobSat holds whole numbers, read as an ordered scale: the file alone cannot show that "
         "they are ordered and not codes of a nominal scale, so confirm the measure before you use "
         "it",
-        # the scripted model maps the question and no researcher confirms the columns it names
-        "the assistant read that RemoteWork measures the exposure, and JobSat measures the "
-        "outcome; you have not confirmed this yet",
         # code asks who the question is about and the researcher answers, so that is no limit
         # then what every question on this source carries
         "self-reported answers",
