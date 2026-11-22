@@ -17,7 +17,7 @@ from typing import Any
 
 from logos_contract import Inputs, PriorUnseal
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
-from logos_contract.handoff_decisions import settled_order
+from logos_contract.handoff_decisions import COLUMN_TIME, grounded_time, settled_order
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
@@ -149,8 +149,10 @@ def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
     researcher answered, a column they placed before an exposure and a column they said the
     exposure could have changed, and the order of an exposure and its outcome that a decision
-    record in force settles on a ground a reader can see (``settled_order``). Nothing else
-    confirms an order, a model's proposed tier least of all."""
+    record in force settles on a ground a reader can see (``settled_order``). The order in force
+    of a column on such a ground (``grounded_time``) counts too, wherever it was said; it names
+    no exposure, so it is read against the exposure when every hypothesis has the same one.
+    Nothing else confirms an order, a model's proposed tier least of all."""
     timing = ws.get(TIMING) or {}
     said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
     held = of_workspace(ws)
@@ -161,6 +163,14 @@ def timeline_of(ws: Workspace) -> Timeline:
         for o in h.get("outcome") or []
         if settled_order(held, e, o) is not None
     ]
+    exposures = list(dict.fromkeys(e for h in hypotheses_of(ws) for e in h.get("exposure") or []))
+    if len(exposures) == 1:
+        for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
+            found = None if column == exposures[0] else grounded_time(held, column)
+            if found is not None and found.value == "before":
+                said.append([column, exposures[0]])
+            elif found is not None and found.value == "after":
+                said.append([exposures[0], column])
     return _AnsweredTimeline(
         **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
     )

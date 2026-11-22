@@ -557,12 +557,14 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
     said = mapping(ws, "teach_back")
     return Lock(
         forecasts=[
-            Forecast(
-                hypothesis_id=h["id"], student_probability=student.get(h["id"]), **stored[h["id"]]
-            )
+            Forecast(hypothesis_id=h["id"], **stored[h["id"]])
             for h in hypotheses_of(ws)
             if h["id"] in stored
         ],
+        # the student's number stands whether or not the model wrote a forecast for the claim
+        student_forecasts={
+            h["id"]: student[h["id"]] for h in hypotheses_of(ws) if h["id"] in student
+        },
         id=LOCK_ID,
         version=1,
         pinned={plan.id: content_hash(plan)},

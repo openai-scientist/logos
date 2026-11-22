@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
-from logos_contract.handoff_decisions import settled_order
+from logos_contract.handoff_decisions import COLUMN_TIME, settled_order
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, ledger, premises, programs
@@ -50,7 +50,11 @@ CONFIRMED_NOTES = {
 }
 #: The word of a recorded reply that places a column, or an exposure, first.
 BEFORE = "before"
-#: The word of a recorded reply that says the exposure could have changed the column.
+#: The word of a recorded reply that places a column after the exposure: the exposure could have
+#: changed it.
+AFTER = "after"
+#: Another word for ``AFTER`` that a reply may still carry; it is read as ``AFTER``, never stored
+#: or shown.
 CHANGED = "changed"
 #: Ranks the order of an exposure and outcome above every column: a p value is never below it.
 ORDER_RANK = -1.0
@@ -245,9 +249,18 @@ def unscreened_columns(ws: Workspace, hid: str) -> dict[str, str]:
 
 
 def words_of(ws: Workspace, hid: str) -> dict[str, str]:
-    """The word the researcher gave for each column listed for ``hid``, ``before`` or ``changed``.
-    It is written once; whether the plan matches it is read from the plan (``settled``)."""
-    return dict(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {})
+    """The word the researcher gave for each column other than an end of ``hid``, ``before`` or
+    ``after``, from the order in force of the column when it is the researcher's: wherever they
+    said it, at this question, at the lock or in their own words. Whether the plan matches it is
+    read from the plan (``settled``)."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    columns = dict.fromkeys(r.subject for r in ledger.records(ws) if r.kind == COLUMN_TIME)
+    return {
+        c: word
+        for c in columns
+        if c not in ends and (word := ledger.researcher_tier(ws, c)) is not None
+    }
 
 
 def settled(ws: Workspace, hid: str) -> set[str]:
