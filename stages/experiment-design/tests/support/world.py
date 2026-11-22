@@ -321,6 +321,8 @@ class StubCtx:
         self.reply: tuple[Any, ...] = ("researcher", "approve", "")
         #: The activity events the run emitted: ``(type, payload)``.
         self.events: list[tuple[str, dict[str, Any]]] = []
+        #: The artifacts published while the run went: ``(name, schema, body)``.
+        self.uploads: list[tuple[str, str, Any]] = []
 
     def ask(
         self,
@@ -373,6 +375,11 @@ class StubCtx:
 
     def write(self, name: str, value: Any) -> None:
         self.files[name] = encode(value)
+
+    def upload_blocking(self, name: str, schema_id: str, body: Any, primary: bool = False) -> str:
+        """An artifact the run published while it ran: ``(name, schema, body)``, in order."""
+        self.uploads.append((name, schema_id, body))
+        return f"artifact-{len(self.uploads)}"
 
     def checkpoint(self) -> None:
         return None

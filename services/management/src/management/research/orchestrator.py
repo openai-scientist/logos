@@ -765,7 +765,10 @@ async def start_stage(
         return row
     inputs = without_views(inputs)
     # a manuscript run sees the project as the run it writes up does: that run is not another run
-    views = await build_project_views(db, app_state, await package_source(db, run) or run)
+    source = await package_source(db, run)
+    views = await build_project_views(
+        db, app_state, source or run, stage_key=row.stage_key if source is None else None
+    )
     if views is not None:
         stored = await store_project_views(db, app_state, run, row, views)
         ref = artifact_ref(app_state, stage.engine, stored, primary=False)

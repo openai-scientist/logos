@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import math
-import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.artifacts import carried_from, carried_ref
+from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import MARGIN
 from logos_engine import AskOption, Tool
 from logos_engine.context import OTHER_OPTION, RunContext
@@ -18,14 +17,12 @@ from logos_engine.harness import (
     QuestionRefused,
     current_workspace,
     frame,
-    keep_answer,
-    same_question,
 )
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel
 
 from logos_experiment_design import ledger, releases
-from logos_experiment_design.earlier import earlier_margins, where_of
+from logos_experiment_design.earlier import where_of
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import (
     MARGIN_MATTERS,
@@ -37,7 +34,7 @@ from logos_experiment_design.tools.decision import (
 )
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, outlook, state
-from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping
+from logos_experiment_design.workspace import hypothesis_of, mapping
 
 ASK_MARGIN = ActionType(name="experiment_design.ask_margin", group=ActionGroup.read_compute)
 MEASURE_POWER = ActionType(name="experiment_design.measure_power", group=ActionGroup.read_compute)
@@ -122,16 +119,6 @@ class MarginArgs(BaseModel):
     hypothesis_id: str
 
 
-def pair_of(ws: Any, hid: str) -> str | None:
-    """The ``exposure|outcome`` columns of the program of ``hid``: what a margin is about across
-    runs, since a hypothesis id follows the order of a run's hypotheses."""
-    program = mapping(ws, "programs").get(hid) or {}
-    exposure, outcome = program.get("exposure") or [], program.get("outcome") or []
-    if not exposure or not outcome:
-        return None
-    return f"{'+'.join(map(str, exposure))}|{'+'.join(map(str, outcome))}"
-
-
 def _question_lines(
     ctx: RunContext, ws: Any, hid: str, event: tuple[str, float] | None
 ) -> list[str]:
@@ -145,20 +132,6 @@ def _question_lines(
                     lines.append(f"For scale: {name} has a standard deviation of {spread:.3g}.")
         return lines
     return _sealed_margin_lines(ctx, ws, hid)
-
-
-def _unnamed(question: str) -> str:
-    """The question without the hypothesis id it starts with (``For H1: ...``): an id follows the
-    order of a run's hypotheses, the rest of the question names the columns and the units."""
-    return re.sub(r"^For [^:\s]+: ", "", question)
-
-
-def _asked_about(question: str) -> str:
-    """What a margin question asks, for telling whether an earlier answer replied to it: without
-    the hypothesis id and without the words for the unit of the exposure. Those words are a
-    model's reading of the dictionary and change from run to run; the answers are matched on one
-    file, where a unit of the column is the same step of the same stored numbers."""
-    return re.sub(r" \(one unit is [^)]*\)", "", _unnamed(question))
 
 
 def as_test_reads(
@@ -213,7 +186,7 @@ def _write(ws: Any, hid: str, value: float | None, quote: str) -> bool:
         value=value,
         by="researcher",
         reason=quote if value is not None else "not known",
-        evidence_refs=[f"said:{MARGIN}:{hid}"],
+        evidence_refs=[f"said:{MARGIN}:{hid}", *ledger.pair_ref(hypothesis_of(ws, hid))],
     )
     return written is not None
 
@@ -222,40 +195,6 @@ def _rebuild(ctx: RunContext, ws: Any, hid: str) -> None:
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     build.rebuild(ctx, ws, hypothesis)
-
-
-def carry_margins(ctx: RunContext, ws: Any) -> list[str]:
-    """Take the researcher's earlier margin as their answer for each hypothesis that has none,
-    when it answered the same question about the same pair of columns on this file; ask nothing.
-    Returns the hypotheses that got one."""
-    earlier = earlier_margins(ctx)
-    done = []
-    for h in hypotheses_of(ws):
-        hid = h["id"]
-        if hid not in mapping(ws, "programs") or (
-            researcher_answer(ledger.records(ws), MARGIN, hid) is not None
-        ):
-            continue
-        found = earlier.get(pair_of(ws, hid) or "")
-        if found is None or not NUMBER.fullmatch(found.word.strip()):
-            continue
-        event = event_share(ctx, ws, hid)
-        question = _asked_about(_question_lines(ctx, ws, hid, event)[0])
-        if not same_question(_asked_about(found.question or ""), question):
-            continue
-        written = ledger.write(
-            ws,
-            kind=MARGIN,
-            subject=hid,
-            value=float(found.word),
-            by="researcher",
-            reason=found.word,
-            evidence_refs=[carried_ref(found.run_id, found.record_id)],
-        )
-        if written is not None and as_test_reads(ws, hid, float(found.word), event) is not None:
-            _rebuild(ctx, ws, hid)
-            done.append(hid)
-    return done
 
 
 def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
@@ -333,8 +272,6 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
             note="the researcher stated no value; the plan keeps the gap and the result will "
             "say a direction only",
         )
-    if (pair := pair_of(ws, hid)) is not None:
-        keep_answer(ctx, MARGIN, pair, f"{typed:g}", decision)
     return accepted(
         hypothesis_id=hid,
         stated=True,

@@ -131,7 +131,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
-    ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx))
+    ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
     put(ws, "hypotheses", hypotheses, Actor.code)
     ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)

@@ -158,23 +158,27 @@ def _listed(ws: Workspace, h: dict[str, Any]) -> set[str]:
     }
 
 
-def exposures_for(ws: Workspace, column: str) -> list[str]:
-    """The exposures an order of ``column`` is read against: those of every hypothesis that lists
-    it. A record of an order names no exposure. When no hypothesis lists the column, the one
-    exposure of the plan if it has only one; else none, and the order stays open
-    (``orders_unread`` says why)."""
-    hypotheses = hypotheses_of(ws)
-    found = [
-        e
+def exposure_groups(ws: Workspace, column: str) -> list[list[str]]:
+    """The exposures an order of ``column`` is read against, one group for each hypothesis that
+    lists it (or has it as its outcome). A record of an order names no exposure. When no
+    hypothesis lists the column, the one exposure of the plan if it has only one; else none, and
+    the order stays open (``orders_unread`` says why)."""
+    hypotheses = [h for h in hypotheses_of(ws) if h.get("exposure")]
+    found = {
+        tuple(sorted(h["exposure"]))
         for h in hypotheses
-        if column in _listed(ws, h)
-        for e in h.get("exposure") or []
-        if e != column
-    ]
-    if found:
-        return list(dict.fromkeys(found))
-    every = list(dict.fromkeys(e for h in hypotheses for e in h.get("exposure") or []))
-    return every if len(every) == 1 and every[0] != column else []
+        if column not in h["exposure"]
+        and (column in _listed(ws, h) or column in (h.get("outcome") or []))
+    }
+    if not found:
+        every = {tuple(sorted(h["exposure"])) for h in hypotheses}
+        found = {e for e in every if column not in e} if len(every) == 1 else set()
+    return [list(e) for e in sorted(found)]
+
+
+def exposures_for(ws: Workspace, column: str) -> list[str]:
+    """The exposures an order of ``column`` is read against (``exposure_groups``), flat."""
+    return list(dict.fromkeys(e for group in exposure_groups(ws, column) for e in group))
 
 
 def column_orders(ws: Workspace) -> tuple[list[list[str]], list[list[str]]]:

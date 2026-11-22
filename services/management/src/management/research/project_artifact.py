@@ -24,9 +24,13 @@ logger = logging.getLogger(__name__)
 FILENAME = "project_views.json"
 
 
-async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews | None:
+async def build_project_views(
+    db, app_state, run: ResearchRun, stage_key: str | None = None
+) -> ProjectViews | None:
     """The views of the run's project; None when no other run of the project left a record. A
-    failure gives empty views with a gap."""
+    stage run that starts again in the run also takes what the researcher settled in the earlier
+    runs of ``stage_key`` in it that ended (superseded, failed or stopped), as it has lost them.
+    A failure gives empty views with a gap."""
     try:
         async with db.begin_nested():
             await backfill_project(db, app_state, run.project_id)
@@ -35,11 +39,29 @@ async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews |
                 select(ProjectRecord).where(ProjectRecord.project_id == run.project_id)
             )
         ).all()
+        own: set[str] = set()
+        if stage_key is not None:
+            own = {
+                str(i)
+                for i in await db.scalars(
+                    select(StageRun.id).where(
+                        StageRun.research_run_id == run.id,
+                        StageRun.stage_key == stage_key,
+                        StageRun.status.in_(("SUPERSEDED", "FAILED", "STOPPED")),
+                    )
+                )
+            }
         if all(r.run_id == run.id for r in records):
             # a run reads its own work from the hand-off objects; only the tests it has already
             # tried count, since a later stage of the run reads them as tried on the same rows,
-            # and the researcher's answers, since a stage run that starts again has lost them
-            records = [r for r in records if r.kind in ("test", "answer")]
+            # the researcher's answers and what its own earlier stage runs settled, since a stage
+            # run that starts again has lost them
+            records = [
+                r
+                for r in records
+                if r.kind in ("test", "answer")
+                or (r.kind == "premise" and str(r.stage_run_id) in own)
+            ]
             if not records:
                 return None
         settings = await load_platform_settings(db)
@@ -63,6 +85,7 @@ async def build_project_views(db, app_state, run: ResearchRun) -> ProjectViews |
             brief_chars=settings.project_brief_chars,
             lesson_min_runs=settings.project_lesson_min_runs,
             owner=str(run.created_by_user_id),
+            own_stage_runs=own,
         )
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)

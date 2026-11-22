@@ -243,7 +243,7 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
             else None,
             by="researcher",
             reason=(said.text.strip() or said.label) if known else "not known",
-            evidence_refs=[f"said:{EXPOSURE_FORM}:{h['id']}"],
+            evidence_refs=[f"said:{EXPOSURE_FORM}:{h['id']}", *ledger.pair_ref(h)],
         )
         ledger.settle_objection(ws, EXPOSURE_FORM, h["id"])
     reapply_replies(ws)
