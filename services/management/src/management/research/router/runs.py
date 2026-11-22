@@ -227,7 +227,7 @@ async def create_run(
                 )
             sample_input = True
     if sample_input:
-        case = sample_case()
+        case = sample_case(settings.writing_sample)
         cleaned_domains = list(case.domains)
     else:
         if body.intent is None:

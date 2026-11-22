@@ -43,7 +43,6 @@ from logos_writing.steps.common import (
     ISSUES,
     PAPER,
     PAPER_JSON,
-    UNCHECKED,
     ask,
     brief,
     case_of,
@@ -52,6 +51,7 @@ from logos_writing.steps.common import (
     sources_brief,
     stage_event,
     statements_brief,
+    unchecked,
 )
 from logos_writing.steps.draft import figure_titles, neutralize
 from logos_writing.steps.guard import faults_of
@@ -676,7 +676,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 frame.sources,
                 tabs,
                 figs,
-                banner=UNCHECKED,
+                banner=unchecked(ctx),
                 polish=frame.polish,
             ),
             CHANGE_LOG: {"rounds": log},

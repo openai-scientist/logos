@@ -14,13 +14,14 @@ from logos_writing.engine import build_spec
 from logos_writing.steps.common import STAGE_OF
 
 from .support.author import AuthorFactory, Script
-from .support.data import FakeSources, case_dict, erp_bytes
+from .support.data import FakeSources, case_dict, erp_above_ceiling_bytes, erp_bytes
 
 pytestmark = pytest.mark.slow
 
 STAGE_ARTIFACTS = [
     "IntakeChecks.json",
     "IntakeIssues.json",
+    "WritingFrame.json",
     "DataReport.json",
     "ClaimCeiling.json",
     "LinkChain.json",
@@ -35,6 +36,7 @@ STAGE_ARTIFACTS = [
     "GraphEvidenceMap.json",
     "EvaluationLabels.json",
     "FrozenGraph_v1.json",
+    "JoinReport.json",
     "JournalWritingContract.json",
     "PlacementMap.json",
     "ManuscriptBlueprint.json",
@@ -125,7 +127,8 @@ def _recommended(gate: dict) -> dict:
 async def test_auto_runs_all_seventeen_stages_and_every_value_and_citation_traces(tmp_path):
     h = await _start(tmp_path)
     try:
-        files = await _published(h, await _create(h, "auto"))
+        # The package as first built, with the ceiling run t18 passes.
+        files = await _published(h, await _create(h, "auto", erp_above_ceiling_bytes()))
         assert [n for n in STAGE_ARTIFACTS if n not in files] == []
         conflicts = json.loads(files["IntakeIssues.json"][1])["issues"]
         assert [i["id"] for i in conflicts if i["kind"] == "source_data_conflict"] == [
@@ -141,6 +144,17 @@ async def test_auto_runs_all_seventeen_stages_and_every_value_and_citation_trace
         assert {k: v["status"] for k, v in manifest["approvals"].items() if k.startswith("P")} == {
             k: "approved" for k in ("P1", "P2", "P3", "P4", "P5")
         }
+        # The writing frame and its join with the argument are checkpoints of their own.
+        assert manifest["approvals"]["F"]["status"] == "approved"
+        assert manifest["approvals"]["J"]["status"] == "approved"
+        frame = json.loads(files["WritingFrame.json"][1])
+        assert frame["profile"]["generic"] and frame["values"]["structure"] == "telegraphed OCAR"
+        join = json.loads(files["JoinReport.json"][1])
+        assert join["coverage"]["failed_hard"] == 0
+        # No cards reached this run: the join says the comparison is left to the authors.
+        assert any(
+            f["rule"] == "comparison-has-sources" and not f["passed"] for f in join["findings"]
+        )
         assert any(e["action"] == "approve" for e in manifest["ledger"])
         # No literature cards reached the run: the authors write what prior studies report, and
         # the sources the run could not read are listed for them, never cited.
@@ -351,7 +365,9 @@ async def test_reviewers_who_disagree_are_settled_and_the_other_comment_kept(tmp
 
 
 async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_path):
-    h = await _start(tmp_path)
+    # The method reviewer asks every round for an analysis the record does not hold: a major
+    # issue still open at sign-off, where the researcher decides it.
+    h = await _start(tmp_path, Script(open_major=True))
     try:
         run_id = await _create(h, "light")
 
@@ -391,7 +407,10 @@ async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_p
         # The story and the sections are checkpoints the researcher approves in the run.
         assert any(p.startswith("Which story should the paper tell?") for p in prompts)
         approved = {g["gate"] for g in ledger["gates"] if g["action"] == "approve"}
-        assert {"P2", "P3", "P4", "P5"} <= approved
+        assert {"F", "J", "P2", "P3", "P4", "P5"} <= approved
+        assert any(
+            p.startswith("Is this the frame the paper should be written in") for p in prompts
+        )
         # Each section is the researcher's to keep; a writing that breaks a hard rule is taken
         # but not approved, so the paper cannot be ready on it.
         decided = {g["gate"]: g["action"] for g in ledger["gates"] if g.get("by") == "researcher"}
@@ -399,7 +418,9 @@ async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_p
         assert sections <= set(decided)
         assert {decided[k] for k in sections} <= {"approve", "take"}
         state = json.loads(files["GateState.json"][1])
-        assert all(state[k]["status"] == "approved" for k in ("P1", "P2", "P3", "P4", "P5"))
+        assert all(
+            state[k]["status"] == "approved" for k in ("F", "P1", "J", "P2", "P3", "P4", "P5")
+        )
     finally:
         await h.stop()
 
@@ -509,7 +530,11 @@ async def test_the_verifier_checks_every_model_sentence_and_rejects_every_plante
         assert gate["status"] == "passed", gate["problems"]
         rows = json.loads(files["VerificationSheet.json"][1])["rows"]
         body = [r for r in rows if r["section"] == "results"]
-        assert body and all(r["check"] == "entailed" for r in body)
+        # The report of each planned result is code's core sentence; the rest are checked.
+        assert body and all(
+            r["check"] == ("code" if r["origin"] == "code" else "entailed") for r in body
+        )
+        assert any(r["origin"] == "code" for r in body)
         assert all(r["check"] == "code" for r in rows if r["section"] == "methods")
     finally:
         await h.stop()
@@ -528,13 +553,15 @@ async def test_a_verifier_that_passes_a_planted_false_sentence_makes_the_run_unr
 
 
 async def test_an_unsupported_sentence_is_rewritten_until_it_follows(tmp_path):
-    script = Script(unsupported=("The analysis gives {{A1}}",))
+    # Planted in a sentence the writer writes: the result's own sentence is code's, which the
+    # verifier trusts and never asks to fix.
+    script = Script(unsupported=("analysis gives {{A3-course}}",))
     h = await _start(tmp_path, script)
     try:
         files = await _published(h, await _create(h, "auto"))
         assert script.calls.count("stage:fix_sentences") == 1  # one call for the whole batch
         paper = files["paper.md"][1].decode()
-        assert "The study reports" in paper
+        assert "analysis now gives" in paper
         report = json.loads(files["VerifierReport.json"][1])
         assert not [c for c in report["checks"].values() if c["check"] == "failed"]
     finally:
@@ -542,12 +569,12 @@ async def test_an_unsupported_sentence_is_rewritten_until_it_follows(tmp_path):
 
 
 async def test_a_rewrite_that_still_prints_a_new_value_after_its_last_try_is_not_taken(tmp_path):
-    script = Script(unsupported=("The analysis gives {{A1}}",), fix_adds=" ({{A2}})")
+    script = Script(unsupported=("analysis gives {{A3-course}}",), fix_adds=" ({{A2}})")
     h = await _start(tmp_path, script)
     try:
         files = await _published(h, await _create(h, "auto"))
         assert script.calls.count("stage:fix_sentences") >= 2  # asked again in the next attempt
-        assert "The study reports" not in files["paper.md"][1].decode()
+        assert "analysis now gives" not in files["paper.md"][1].decode()
         report = json.loads(files["VerifierReport.json"][1])
         held = [c for c in report["checks"].values() if "still broke a rule" in " ".join(c["why"])]
         assert held, report["checks"]
@@ -622,6 +649,64 @@ async def test_a_run_set_to_stop_after_the_contracts_publishes_the_manuscript_tr
         assert labels["contracts-introduction"] == "Paragraph plan: Introduction"
         steps = {e.step_key for e in h.platform.of_type("run.step_changed")}
         assert "contracts" in steps and not any(s.startswith("draft") for s in steps)
+    finally:
+        await h.stop()
+
+
+async def test_a_run_set_to_stop_after_the_draft_publishes_it_unchecked(tmp_path):
+    from logos_writing.steps.draft import SECTION_STRATEGIES
+
+    h = await _start(tmp_path, stop_after="draft")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        primary = [meta for meta, _ in h.platform.artifacts.values() if meta.primary]
+        assert [m.schema_id for m in primary] == ["writing.paper/v1"]
+        assert "Draft_1.md" in files and "SentenceProvenance.json" in files
+        # The tables and figures a reader of the draft sees, from the record, before any section.
+        shown = json.loads(files["Exhibits.json"][1])
+        assert {t["key"] for t in shown["tables"]} == {"tab:main", "tab:models"}
+        assert all(t["header"] and t["rows"] for t in shown["tables"])
+        assert shown["figures"] and all(f["png"] and f["caption"] for f in shown["figures"])
+        # Nothing reads the draft back: the run ends before the read-back and the review.
+        steps = {e.step_key for e in h.platform.of_type("run.step_changed")}
+        assert "draft" in steps and not steps & {"readback", "journal_fit", "review"}
+        told = h.platform.of_type("writing.draft_published")
+        assert len(told) == 1 and told[0].payload["paragraphs"] > 0
+        assert {"S:results", "S:front"} <= set(told[0].payload["checkpoints"])
+        # Each writing of a section goes up as it is written, the earlier ones kept beside it.
+        drafts = _drafts(h, "SectionDraft.json")
+        assert [m.version for m, _ in drafts] == list(range(1, len(drafts) + 1))
+        assert not any(m.primary for m, _ in drafts)
+        results = [d for _, d in drafts if d["section_id"] == "results"]
+        assert [len(d["versions"]) for d in results] == list(range(1, len(SECTION_STRATEGIES) + 2))
+        assert [v["option_id"] for v in results[-1]["versions"]] == ["built", "A", "B"]
+        assert all(d["planned"] == len(SECTION_STRATEGIES) + 1 for d in results)
+        assert all(v["paragraphs"] for v in results[-1]["versions"])
+        sections = {d["section_id"] for _, d in drafts}
+        written = {
+            json.loads(b)["section_id"]
+            for m, b in h.platform.artifacts.values()
+            if m.filename == "Section.json"
+        }
+        assert sections <= written
+        # A writing a hard rule of which fails is not offered, and the options say which and why.
+        opts = json.loads(files["Options_S-results.json"][1])
+        offered = {o["option_id"] for o in opts["options"]}
+        withheld = {o["option_id"] for o in opts["withheld"]}
+        assert offered | withheld == {"built", "A", "B"} and not offered & withheld
+        assert all(o["scorecard"]["h_failed"] for o in opts["withheld"])
+        # The title and abstract go up the same way, and the paper as an object beside its text.
+        fronts = [d for _, d in _drafts(h, "FrontDraft.json")]
+        assert [len(d["versions"]) for d in fronts] == [1, 2]
+        assert all(v["title"] and v["abstract"] for v in fronts[-1]["versions"])
+        paper = json.loads(files["paper.json"][1])
+        assert paper["title"] in {v["title"] for v in fronts[-1]["versions"]}
+        # Each source comes with its entry of the reference list, as the printed paper writes it.
+        refs = json.loads(files["EvidenceLedger.json"][1])["references"]
+        assert refs and all(
+            f"({r['cited_as'].rsplit(', ', 1)[-1]})" in r["reference"] for r in refs
+        )
+        assert {"results", "discussion"} <= {s["section_id"] for s in paper["sections"]}
     finally:
         await h.stop()
 
@@ -769,12 +854,14 @@ async def test_the_limitations_take_one_paragraph_per_threat_ordered_by_the_main
             for p in limits["paragraphs"]
         ]
         slots = [slot for slot, _ in told]
-        # The scope of every claim first, the questions the plan put off last.
-        assert slots[0] == "limit scope" and slots[-1] == "limit deferred", slots
+        # The scope of every claim first. The questions the plan put off are no threat of the
+        # Limitations: the Methods say why each waited, the Conclusion asks each again (v128 told
+        # them again in a paragraph of their own).
+        assert slots[0] == "limit scope" and "limit deferred" not in slots, slots
+        assert not any(x.startswith("LIM-H") for _, said in told for x in said)
         assert slots.index("limit independence") < slots.index("limit deviation")
         together = {slot: said for slot, said in told}
         assert {"LIM-independence", "LIM-independence-A3"} <= together["limit independence"]
-        assert {"LIM-H3", "LIM-H5", "LIM-H6"} <= together["limit deferred"]
         assert len(slots) == len(set(slots))
     finally:
         await h.stop()
@@ -815,21 +902,52 @@ async def test_a_limitation_given_as_a_claim_s_data_goes_back_to_the_graph_build
 
 
 async def test_each_paragraph_is_planned_with_a_key_term_and_the_writer_is_given_it(tmp_path):
+    from logos_writing.tree import fitting_term
+
     script = Script()
     h = await _start(tmp_path, script)
     try:
         files = await _published(h, await _create(h, "auto"))
         tree = json.loads(files["ManuscriptTree.json"][1])
         planned = [p for s in tree["sections"] for p in s["paragraphs"] if p["state"] == "planned"]
-        assert planned and all(p["key_term"] for p in planned)
+        # A paragraph has the key term its statements belong to, and none when they say no key
+        # term whole.
+        story = json.loads(files["StoryPlan.json"][1])
+        texts = {
+            s["statement_id"]: s["text"]
+            for s in json.loads(files["StatementRegistry.json"][1])["statements"]
+        }
+        keys = story.get("key_terms") or []
+        keyed = [p for p in planned if p["key_term"]]
+        assert keyed and all(p["key_term"] in keys for p in keyed)
+        for p in planned:
+            if p["key_term"] is None:
+                said = " ".join(texts.get(x, "") for s in p["sentences"] for x in s["statements"])
+                assert fitting_term(said, keys, None) is None, p["paragraph_id"]
         p5 = json.loads(files["Scorecard_P5.json"][1])
         link = next(r for r in p5["rows"] if r["rule"] == "link-in")
         assert link["passed"] and link["threshold"] is None and link["measure"] is not None
         written = [t for t in script.tasks if t["kind"] == "section"]
-        assert written and all(t["threads"] for t in written)
+        # Threads go to each writer of a section with a term or a link to give; a section none of
+        # whose paragraphs says a key term whole has none (the Limitations here).
+        assert written and any(t["threads"] for t in written)
         for t in written:
             ids = {c["paragraph_id"] for c in t["contracts"]}
             assert set(t["threads"]) <= ids
+        # A key term the paragraph's statements say apart is reminded where the plan put it,
+        # never opened on.
+        reminded = [x["remind"] for t in written for x in t["threads"].values() if "remind" in x]
+        assert all(x["sentence"] > 1 and x["term"] for x in reminded)
+        # Each acknowledgment opens with the words code chose from its level, none twice in a row.
+        acked = [
+            [x["acknowledge_with"] for x in t["threads"].values() if "acknowledge_with" in x]
+            for t in written
+        ]
+        # An objection a limitation answers with its own check is said there, not in the
+        # Discussion as well: openers go with the objections the Discussion keeps.
+        if any(a["place"] == "discussion" for a in story["acknowledgments"]):
+            assert any(acked)
+        assert all(a != b for one in acked for a, b in zip(one, one[1:], strict=False))
     finally:
         await h.stop()
 
@@ -879,6 +997,19 @@ async def test_the_planner_is_told_a_paragraph_does_nothing_and_the_checkpoint_p
         await h.stop()
 
 
+async def test_a_plan_that_still_breaks_a_hard_rule_is_sent_back_to_the_planner(tmp_path):
+    h = await _start(tmp_path, Script(stubborn_plan=True), stop_after="contracts")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        card = json.loads(files["Scorecard_P4.json"][1])
+        assert card["h_failed"] == 0
+        tree = json.loads(files["ManuscriptTree.json"][1])
+        jobs = [p["job"] for s in tree["sections"] for p in s["paragraphs"]]
+        assert "Say what the ranking means for the tutoring team." not in jobs
+    finally:
+        await h.stop()
+
+
 async def test_a_statement_prints_a_verdict_by_its_mark_never_typed(tmp_path):
     h = await _start(tmp_path, Script(conclusion_verdict=True), stop_after="contracts")
     try:
@@ -886,6 +1017,28 @@ async def test_a_statement_prints_a_verdict_by_its_mark_never_typed(tmp_path):
         registry = json.loads(files["StatementRegistry.json"][1])["statements"]
         c1 = next(s for s in registry if s["statement_id"] == "C1")
         assert "{{H1.verdict}}" in c1["text"] and "was supported" not in c1["text"]
+    finally:
+        await h.stop()
+
+
+async def test_a_conclusion_is_one_sentence_so_it_can_be_approved(tmp_path):
+    h = await _start(tmp_path, Script(two_sentence_conclusion=True), stop_after="contracts")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        c1 = next(s for s in registry if s["statement_id"] == "C1")
+        assert "every split" not in c1["text"]
+    finally:
+        await h.stop()
+
+
+async def test_an_implication_that_leaves_a_question_open_is_reworded(tmp_path):
+    h = await _start(tmp_path, Script(open_implication=True), stop_after="contracts")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        imp = next(s for s in registry if s["statement_id"] == "IMP1")
+        assert "remains untested" not in imp["text"]
     finally:
         await h.stop()
 
@@ -906,6 +1059,32 @@ async def test_a_gap_worded_from_a_deferred_hypothesis_is_reworded_from_the_ques
         registry = json.loads(files["StatementRegistry.json"][1])["statements"]
         gap = next(s for s in registry if s["statement_id"] == "GAP1")
         assert "cohorts" not in gap["text"]
+    finally:
+        await h.stop()
+
+
+async def test_the_gap_is_worded_from_the_gaps_the_hypothesis_stage_found(tmp_path):
+    from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
+
+    from .support.data import cards_bytes
+
+    script = Script(unrooted_gap=True)
+    h = await _start(tmp_path, script, stop_after="contracts")
+    try:
+        erp = h.platform.add_input(PLATFORM_EXPERIMENT_RESULT, erp_bytes(), "erp-1")
+        cards = h.platform.add_input(HYPOTHESIS_EVIDENCE, cards_bytes(gaps=True), "ev-1")
+        run_id = await h.create(
+            "auto", inputs={"artifacts": [erp, cards], "params": {"case": case_dict()}}
+        )
+        files = await _published(h, run_id)
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        gap = next(s for s in registry if s["statement_id"] == "GAP1")
+        # Told to name the gap it is worded from, it does; a second reader holds it to that gap.
+        assert gap["from_gaps"] == ["G2"]
+        asked = [t for t in script.tasks if t["kind"] == "statements"]
+        assert [g["gap_id"] for g in asked[0]["research_gaps"]] == ["G2"]
+        pairs = [p for t in script.tasks if t["kind"] == "source_check" for p in t["pairs"]]
+        assert any(p["span_id"] == "GAP:G2" and p["statement_id"] == "GAP1" for p in pairs)
     finally:
         await h.stop()
 
@@ -976,5 +1155,379 @@ async def test_a_check_that_breaks_holds_its_sentences_and_the_run_still_publish
         held = [c for c in report["checks"].values() if c["check"] == "pending"]
         assert held and "a check failed on it" in held[0]["why"][0]
         assert json.loads(files["verification.json"][1])["status"] == "draft"
+    finally:
+        await h.stop()
+
+
+async def _with_cards(h) -> str:
+    from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
+
+    from .support.data import cards_bytes
+
+    erp = h.platform.add_input(PLATFORM_EXPERIMENT_RESULT, erp_bytes(), "erp-1")
+    cards = h.platform.add_input(HYPOTHESIS_EVIDENCE, cards_bytes(), "ev-1")
+    return await h.create(
+        "auto", inputs={"artifacts": [erp, cards], "params": {"case": case_dict()}}
+    )
+
+
+async def test_a_gap_rests_on_the_sentences_of_the_study_it_cites(tmp_path):
+    script = Script(ungrounded_gap=True)
+    h = await _start(tmp_path, script, stop_after="contracts")
+    try:
+        files = await _published(h, await _with_cards(h))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        gap = next(s for s in registry if s["statement_id"] == "GAP1")
+        # Told it said what is not known without what the study found, it opens on that finding
+        # and names the sentence it rests on.
+        assert gap["text"].startswith("Prior studies found that")
+        assert gap["spans"] and all(x.startswith(gap["sources"][0] + "#") for x in gap["spans"])
+        background = next(s for s in registry if s["statement_id"] == "BG1")
+        assert {x.split("#")[0] for x in background["spans"]} == set(background["sources"])
+        # The ledger lists the very sentences the statements name, card sentences included.
+        listed = {x["span_id"] for x in json.loads(files["EvidenceLedger.json"][1])["spans"]}
+        named = [x for s in registry for x in s["spans"]]
+        assert any("#states." in x for x in named) and set(named) <= listed
+        # The critics read what each source states, to hold a gap to its sentences.
+        critics = [t for t in script.tasks if t["kind"] == "critic"]
+        assert critics and all(t["source_sentences"] for t in critics)
+    finally:
+        await h.stop()
+
+
+async def test_a_gap_a_second_reader_finds_already_answered_is_narrowed(tmp_path):
+    script = Script(known_gap=True)
+    h = await _start(tmp_path, script, stop_after="contracts")
+    try:
+        files = await _published(h, await _with_cards(h))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        gap = next(s for s in registry if s["statement_id"] == "GAP1")
+        assert "a fifth of students" in gap["text"]  # narrowed to what its sentence leaves open
+        assert set(gap["span_checks"].values()) == {"supported"}
+        assert script.calls.count("review:source_check") == 2
+        assert any("GAP1" in f for t in script.tasks for f in t.get("source_findings", []))
+    finally:
+        await h.stop()
+
+
+async def test_a_change_to_the_paper_is_checked_again_on_the_rules_of_its_section(tmp_path):
+    h = await _start(tmp_path, stop_after="draft")
+    try:
+        # The package as first built, with the ceiling run t18 passes: the line names it.
+        run_id = await _create(h, "auto", erp_above_ceiling_bytes())
+        files = await _published(h, run_id)
+        paper = json.loads(files["paper.json"][1])
+        results = next(s for s in paper["sections"] if s["section_id"] == "results")
+
+        async def check(section):
+            r = await h.client.post(
+                f"/runs/{run_id}/tools/check_document",
+                json={"sections": [section]},
+                headers=h.headers,
+            )
+            assert r.status_code == 200, r.text
+            return r.json()["sections"][0]["rows"]
+
+        as_kept = await check(results)
+        assert not [r for r in as_kept if r["kind"] == "H"]
+        # A value typed in by hand, not printed from the ledger, breaks a hard rule where it is.
+        edited = json.loads(json.dumps(results))
+        first = edited["paragraphs"][0]["sentences"][0]
+        first["text"] = first["text"].rstrip(".") + ", or 0.777 of them."
+        first["origin"] = "user"
+        rows = await check(edited)
+        where = f"{edited['paragraphs'][0]['paragraph_id']}.s1"
+        assert any(r["kind"] == "H" and r["locator"].startswith(where) for r in rows), rows
+        # The page shows the words as the paper prints them, and the line the draft opens with.
+        shown = await h.client.post(
+            f"/runs/{run_id}/tools/print_view",
+            json={"texts": ["The enrolment data covered five splits."]},
+            headers=h.headers,
+        )
+        view = shown.json()
+        assert view["texts"] == ["The enrollment data covered 5 splits."], view
+        # The record contradicts itself (a run above the ceiling it states): the line names it,
+        # for the experiment to resolve.
+        assert view["banner"].startswith("Draft — not checked"), view
+        assert "1 critical issue: run t18 records" in view["banner"], view
+        # The printed draft opens on the same line.
+        assert files["paper.md"][1].decode().startswith(f"> **{view['banner']}**"), view
+        # Paragraphs moved out of the plan's order are named, and nothing refuses the change.
+        if len(results["paragraphs"]) > 1:
+            moved = json.loads(json.dumps(results))
+            moved["paragraphs"] = moved["paragraphs"][::-1]
+            rows = await check(moved)
+            assert any("out of its order" in r["note"] for r in rows), rows
+    finally:
+        await h.stop()
+
+
+async def test_a_paper_moved_about_is_told_what_its_new_order_breaks(tmp_path):
+    h = await _start(tmp_path, stop_after="draft")
+    try:
+        run_id = await _create(h, "auto")
+        files = await _published(h, run_id)
+        paper = json.loads(files["paper.json"][1])
+        body = paper["sections"]
+        ids = [s["section_id"] for s in body]
+
+        async def order(sections):
+            r = await h.client.post(
+                f"/runs/{run_id}/tools/check_document",
+                json={"sections": [], "paper": sections},
+                headers=h.headers,
+            )
+            assert r.status_code == 200, r.text
+            return r.json()["order"]
+
+        # As written, the order holds.
+        assert await order(body) == []
+        # Results put before Methods: the venue's order is named, and nothing is refused.
+        moved = [s for s in body if s["section_id"] != "results"]
+        moved.insert(ids.index("methods"), next(s for s in body if s["section_id"] == "results"))
+        rows = await order(moved)
+        assert any(r["rule"] == "section-order" and r["kind"] == "H" for r in rows), rows
+        # A Discussion paragraph moved into Results: the Discussion no longer makes its move, and
+        # Results holds a paragraph that makes none of its own.
+        again = json.loads(json.dumps(body))
+        discussion = next(s for s in again if s["section_id"] == "discussion")
+        results = next(s for s in again if s["section_id"] == "results")
+        gone = next(
+            p for p in discussion["paragraphs"] if p["paragraph_id"].startswith("discussion")
+        )
+        discussion["paragraphs"].remove(gone)
+        results["paragraphs"].append(gone)
+        rows = await order(again)
+        assert any(r["rule"] == "moves" and r["section_id"] == "results" for r in rows), rows
+        # A sentence that names a section by its number, once that number names another.
+        intro = next(s for s in again if s["section_id"] == "introduction")
+        last = intro["paragraphs"][-1]["sentences"][-1]
+        n = ids.index("results") + 1
+        last["text"] = f"Section {n} reports the results."
+        rows = await order([*again[: n - 2], again[n - 1], again[n - 2], *again[n:]])
+        assert any(r["rule"] == "roadmap" for r in rows), rows
+        # An opener that answered the paragraph before it, once another stands there.
+        lim = next(s for s in json.loads(json.dumps(body)) if s["section_id"] == "limitations")
+        if len(lim["paragraphs"]) > 2:
+            lim["paragraphs"][2]["sentences"][0]["text"] = (
+                "However, " + lim["paragraphs"][2]["sentences"][0]["text"]
+            )
+            lim["paragraphs"].insert(0, lim["paragraphs"].pop(2))
+            rows = await order([lim if s["section_id"] == "limitations" else s for s in body])
+            assert any(r["rule"] == "opener" for r in rows), rows
+        # A paragraph that builds to its point, moved to the middle of Results, where the story
+        # neither opens, turns nor resolves: it must open with its point there.
+        tree = json.loads(files["ManuscriptTree.json"][1])
+        built = [
+            p["paragraph_id"]
+            for s in tree["sections"]
+            for p in s["paragraphs"]
+            if p["shape"] in ("LDR", "OCAR") and p["pattern"] != "PP12-W"
+        ]
+        assert built, "the run plans a paragraph that builds to its point"
+        third = json.loads(json.dumps(body))
+        home = next(s for s in third if built[0] in [p["paragraph_id"] for p in s["paragraphs"]])
+        results = next(s for s in third if s["section_id"] == "results")
+        para = next(p for p in home["paragraphs"] if p["paragraph_id"] == built[0])
+        home["paragraphs"].remove(para)
+        results["paragraphs"].insert(1, para)
+        rows = await order(third)
+        assert any(
+            r["rule"] == "point-last" and r["kind"] == "H" and r["locator"] == built[0]
+            for r in rows
+        ), rows
+    finally:
+        await h.stop()
+
+
+async def test_the_paper_is_read_whole_and_mended_before_its_title_is_written(tmp_path):
+    rounds: list[str] = []
+
+    def found(task):
+        rounds.append(task["paper"])
+        if len(rounds) > 1:
+            return []
+        out = []
+        for line in task["paper"].splitlines():
+            m = re.match(r"<(results-\d+\.s[2-9])> (\S+ \S+ \S+)", line)
+            if m:
+                out.append(
+                    {
+                        "sentence_id": m[1],
+                        "fault": "restates",
+                        "words": m[2],
+                        "why": "It says again what the paragraph said.",
+                        "action": "cut",
+                    }
+                )
+        return out
+
+    script = Script(whole_findings=found)
+    h = await _start(tmp_path, script, stop_after="draft")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        calls = script.calls
+        # The body is read whole, then verified, before the title and abstract are written;
+        # those are then verified in their turn.
+        front = calls.index("stage:front")
+        follows = [i for i, c in enumerate(calls) if c.endswith(":verify_follows")]
+        assert calls.index("review:whole_read") < max(i for i in follows if i < front)
+        assert max(follows) > max(i for i, c in enumerate(calls) if c.endswith(":front"))
+        whole = json.loads(files["WholeRead.json"][1])
+        assert whole["rounds"][0] and {r["done"] for r in whole["rounds"][0]} <= {
+            "cut",
+            "rewritten",
+            "kept",
+        }
+        assert "cut" in {r["done"] for r in whole["rounds"][0]}
+        # The second reading saw the paper as it stood after the first was acted on.
+        assert rounds[0] != rounds[1] and len(rounds) == 2
+        # The works the methods are taken from are cited in the paper and listed at its end.
+        paper = json.loads(files["paper.json"][1])
+        methods = " ".join(
+            s["text"]
+            for sec in paper["sections"]
+            if sec["section_id"] == "methods"
+            for p in sec["paragraphs"]
+            for s in p["sentences"]
+        )
+        assert "[@pedregosa2011]" in methods and "[@efron1994]" in methods
+        assert "Pedregosa" in files["Draft_1.md"][1].decode().split("## References")[1]
+    finally:
+        await h.stop()
+
+
+async def test_a_gap_that_keeps_printing_a_value_the_ledger_lacks_is_blocked_and_the_run_goes_on(
+    tmp_path,
+):
+    script = Script(gap_invents_mark=True)
+    h = await _start(tmp_path, script, stop_after="contracts")
+    try:
+        # A gap is written only from the literature cards.
+        files = await _published(h, await _with_cards(h))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        gap = next(s for s in registry if s["type"] == "gap")
+        assert gap["status"] == "blocked" and "kemper-recall" in gap["blocked_reason"]
+        assert "{{kemper-recall}}" not in gap["text"]
+        # The writer was asked afresh, told what it could not mend, before the statement was held.
+        asked = [t for t in script.tasks if t.get("kind") == "statements"]
+        assert any("is not a ledger key" in " ".join(t.get("source_findings", [])) for t in asked)
+    finally:
+        await h.stop()
+
+
+async def test_the_whole_plan_is_read_and_a_paragraph_that_adds_nothing_is_planned_again(tmp_path):
+    rounds: list[list[dict]] = []
+
+    def found(task):
+        rounds.append(task["paragraphs"])
+        if len(rounds) > 1:
+            return []
+        pid = next(
+            p["paragraph_id"] for p in task["paragraphs"] if p["paragraph_id"] == "discussion-1"
+        )
+        return [
+            {
+                "paragraph_id": pid,
+                "fault": "only_repeats_results",
+                "other": None,
+                "why": "Say what the result means for the question.",
+            }
+        ]
+
+    script = Script(outline_findings=found)
+    h = await _start(tmp_path, script, stop_after="contracts")
+    try:
+        files = await _published(h, await _create(h, "auto"))
+        assert all(p["adds"] for p in rounds[0])
+        told = [t for t in script.tasks if t.get("kind") == "contracts" and t.get("problems")]
+        assert [t["section"]["section_id"] for t in told] == ["discussion"]
+        assert "only_repeats_results" in told[0]["problems"][0] and told[0]["revise"]["paragraphs"]
+        read = json.loads(files["OutlineRead.json"][1])
+        assert read["rounds"][0]["planned_again"] == ["discussion"]
+    finally:
+        await h.stop()
+
+
+REVIEW_TITLES = (
+    "What the experiment handed over",
+    "The study described and its evidence",
+    "Every statement labelled",
+    "The claims argued and drawn",
+)
+
+
+async def test_a_guided_run_reviews_each_group_of_stages_and_hands_a_note_on(tmp_path):
+    script = Script()
+    h = await _start(tmp_path, script, stage_reviews=True)
+    note = "Look closely at the week-level robustness check before labelling."
+
+    def decide(gate: dict) -> dict:
+        prompt = gate["prompt"]
+        if prompt.startswith(REVIEW_TITLES[1]):
+            return {"action": "answer", "option_id": "other", "text": note}
+        if prompt.startswith("The critics have spoken"):
+            draft = json.loads(_artifacts(h)["DebateRecordDraft.json"][1])
+            x = draft["exchanges"][-1]
+            objections = [
+                {
+                    "claim_id": x["claim_id"],
+                    "cq_id": x["cq_id"],
+                    "text": "Another cohort of students may not show the same gain.",
+                },
+                {"claim_id": "NOPE", "cq_id": "x", "text": "Not a claim of this debate at all."},
+            ]
+            return {"action": "answer", "option_id": "add", "params": {"objections": objections}}
+        if "no source states" in prompt:
+            return {"action": "answer", "option_id": "endorse"}
+        return _recommended(gate)
+
+    try:
+        seen = await _drive(h, await _create(h, "light"), decide)
+        prompts = [g["prompt"].split("\n")[0] for g in seen]
+        for title in REVIEW_TITLES:
+            assert any(p.startswith(title) for p in prompts), title
+        files = _artifacts(h)
+        record = json.loads(files["StageReview_record.json"][1])
+        assert record["note"] == note and record["handed_to"][0] == "axis"
+        assert record["did"] and record["becomes"]
+        # The note reaches the model steps after the review, and no step before it.
+        labelled = [t for t in script.tasks if t["kind"] == "statements"]
+        assert labelled[0]["researcher_notes"] == [{"after": "S01–S02", "note": note}]
+        assert not any("researcher_notes" in t for t in script.tasks if t["kind"] == "data_report")
+        # The researcher's objection is argued like a critic's; the bad one is refused with why.
+        debate = json.loads(files["DebateRecord.json"][1])
+        mine = [x for x in debate["exchanges"] if x["critic"] == "researcher"]
+        assert len(mine) == 1 and mine[0]["reply"] and mine[0]["by"] == "judge"
+        assert any("NOPE" in r for r in debate["refused_objections"])
+        cards = json.loads(files["ToulminCards.json"][1])["cards"]
+        assert all(c["endorsed"] for c in cards if c["reconstructed"])
+    finally:
+        await h.stop()
+
+
+async def test_a_guided_run_stops_only_at_decisions_once_asked_to(tmp_path):
+    h = await _start(tmp_path, stage_reviews=True)
+
+    def decide(gate: dict) -> dict:
+        if gate["prompt"].startswith(REVIEW_TITLES[0]):
+            return {"action": "answer", "option_id": "fade"}
+        return _recommended(gate)
+
+    try:
+        seen = await _drive(h, await _create(h, "light"), decide)
+        prompts = [g["prompt"].split("\n")[0] for g in seen]
+        assert sum(any(p.startswith(t) for t in REVIEW_TITLES) for p in prompts) == 1
+    finally:
+        await h.stop()
+
+
+async def test_a_light_run_without_reviews_never_stops_for_one(tmp_path):
+    h = await _start(tmp_path)
+    try:
+        seen = await _drive(h, await _create(h, "light"), _recommended)
+        prompts = [g["prompt"].split("\n")[0] for g in seen]
+        assert not any(p.startswith(t) for p in prompts for t in REVIEW_TITLES)
+        assert not any(p.startswith("The critics have spoken") for p in prompts)
     finally:
         await h.stop()

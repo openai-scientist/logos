@@ -12,6 +12,7 @@ from logos_contract import (
     is_compatible,
     paths,
 )
+from pydantic import BaseModel, ConfigDict
 
 from management.core.engine_settings import EngineSettings
 from management.core.service_client import ServiceClient
@@ -36,6 +37,12 @@ class EngineRejected(EngineError):
 
 class EngineContractMismatch(EngineError):
     pass
+
+
+class ToolAnswer(BaseModel):
+    """What an engine's tool answers: its own JSON, kept as it came."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 class EngineClient(ServiceClient):
@@ -125,3 +132,12 @@ class EngineClient(ServiceClient):
         return await self._request(
             "POST", paths.ENGINE_RUN_CANCEL.format(engine_run_id=engine_run_id), RunState
         )
+
+    async def tool(self, engine_run_id: str, name: str, body: dict) -> dict:
+        answer = await self._request(
+            "POST",
+            paths.ENGINE_RUN_TOOL.format(engine_run_id=engine_run_id, name=name),
+            ToolAnswer,
+            json=body,
+        )
+        return answer.model_dump()

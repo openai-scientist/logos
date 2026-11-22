@@ -98,6 +98,19 @@ class Source(BaseModel):
 Fetch = Callable[[str, dict[str, str]], httpx.Response]
 
 
+#: From how many authors a citation names only the first, "et al." (the author-year default).
+ET_AL_FROM = 3
+
+
+def short_authors(source: Source) -> str:
+    """How a citation names a source's authors: one name, two joined by "and", or the first
+    and "et al." from three."""
+    families = [a.split(",")[0].strip() for a in source.authors] or [source.title.split(":")[0]]
+    if len(families) >= ET_AL_FROM:
+        return f"{families[0]} et al."
+    return " and ".join(families)
+
+
 #: Statuses a lookup service answers when it is busy: the request is sent again after a wait.
 BUSY = (429, 503)
 #: Times a busy answer is asked again, and the longest wait between two tries, in seconds.
@@ -119,6 +132,39 @@ def http_fetch(client: httpx.Client, sleep: Callable[[float], None] = time.sleep
         return response
 
     return fetch
+
+
+#: A lookup that failed because the service was busy or did not answer, not because the work
+#: is unknown: it is looked up once more, after a pause, when the others are done.
+BUSY_FAILURE = re.compile(
+    r"HTTP (?:429|503)\b|did not answer the lookup in time|could not be reached", re.I
+)
+#: The pause, in seconds, before a busy lookup is asked once more.
+BUSY_PAUSE = 30.0
+
+
+def looked_up_again(
+    found: list[Source],
+    refs: list[Reference],
+    look: Callable[[Reference], Source],
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[Source]:
+    """The sources with each lookup a busy service failed asked once more, after
+    ``BUSY_PAUSE``: a reference left unresolved by a rate limit was printed as a placeholder,
+    though the service knows it. What fails again stays unresolved, never invented.
+    ``refs``: the reference each source was looked up from, in order."""
+    busy = [
+        i
+        for i, s in enumerate(found)
+        if s.status == "unresolved" and BUSY_FAILURE.search(s.reason or "")
+    ]
+    if not busy:
+        return found
+    sleep(BUSY_PAUSE)
+    out = list(found)
+    for i in busy:
+        out[i] = look(refs[i]).model_copy(update={"card_id": found[i].card_id})
+    return out
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -239,11 +285,7 @@ def _from_crossref(ref: Reference, work: dict[str, Any], doi: str) -> Source:
         via="crossref",
         kind=kinds.get(work.get("type", ""), "misc"),  # type: ignore[arg-type]
         title=_plain((work.get("title") or [""])[0]),
-        authors=[
-            f"{a.get('family', '').strip()}, {a.get('given', '').strip()}".strip(", ")
-            for a in work.get("author", [])
-            if a.get("family")
-        ],
+        authors=_crossref_authors(work.get("author", [])),
         year=issued[0][0],
         venue=_plain(container[0]) if container else "",
         volume=str(work.get("volume", "")),
@@ -254,6 +296,27 @@ def _from_crossref(ref: Reference, work: dict[str, Any], doi: str) -> Source:
         url=f"https://doi.org/{doi}",
         abstract=_plain(work.get("abstract", ""))[:ABSTRACT_CHARS],
     )
+
+
+def _crossref_authors(authors: list[dict[str, Any]]) -> list[str]:
+    """Each author as "Family, Given". Some deposits put every whole name in "given" and copy
+    one of them into "family" (given "Reza Malekian", family "Jessica Quach"): a family that is
+    some author's whole given name marks such a record, and each name is then read from its
+    given, its last word the family."""
+    named = [
+        (a.get("family", "").strip(), a.get("given", "").strip())
+        for a in authors
+        if a.get("family")
+    ]
+    givens = {g for _, g in named}
+    if any(" " in f and f in givens for f, _ in named):
+        return [
+            f"{g.rsplit(' ', 1)[-1]}, {g.rsplit(' ', 1)[0]}"
+            if " " in g
+            else f"{f}, {g}".strip(", ")
+            for f, g in named
+        ]
+    return [f"{f}, {g}".strip(", ") for f, g in named]
 
 
 def _arxiv(ref: Reference, arxiv_id: str, fetch: Fetch) -> Source:
@@ -322,8 +385,16 @@ def _matches(found: str, citation: str) -> bool:
 
 
 def _openalex(ref: Reference, fetch: Fetch, mailto: str) -> Source:
+    title = re.sub(r"[,|:]", " ", title_of(ref.citation))[:300].strip()
+    if not title:
+        return Source(
+            citation=ref.citation,
+            note=ref.note,
+            status="unresolved",
+            reason="the citation gives no title to search for",
+        )
     params = {
-        "filter": "title.search:" + re.sub(r"[,|:]", " ", title_of(ref.citation))[:300],
+        "filter": "title.search:" + title,
         "per-page": "5",
     }
     if mailto:
@@ -403,8 +474,30 @@ def _crossref_search(ref: Reference, fetch: Fetch, mailto: str) -> Source:
 
 
 def _family_first(name: str) -> str:
-    given, _, family = name.strip().rpartition(" ")
+    name = name.strip()
+    if " " not in name:
+        # Some records give a name as family and given name run together ("PedregosaFabian",
+        # "DuchesnayÉdouard"): one lower-to-upper turn inside one word is where they meet.
+        turns = [i for i in range(1, len(name)) if name[i].isupper() and name[i - 1].islower()]
+        if len(turns) == 1:
+            return f"{name[: turns[0]]}, {name[turns[0] :]}"
+    given, _, family = name.rpartition(" ")
     return f"{family}, {given}".strip(", ")
+
+
+def _with_abstract(found: Source, fetch: Fetch, mailto: str) -> Source:
+    """Many publishers deposit no abstract at Crossref; OpenAlex often holds it under the same
+    DOI. Without it the run has none of the work's words and may only list it. A failed lookup
+    leaves the source as Crossref verified it."""
+    if found.status != "verified" or found.abstract.strip() or not found.doi:
+        return found
+    try:
+        response = fetch(f"{OPENALEX}/doi:{found.doi}", {"mailto": mailto} if mailto else {})
+        work = response.json() if response.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError, KeyError):
+        return found
+    abstract = _plain(_abstract_of(work)) if isinstance(work, dict) else ""
+    return found.model_copy(update={"abstract": abstract}) if abstract else found
 
 
 def _published(ref: Reference, found: Source, fetch: Fetch, mailto: str) -> Source:
@@ -452,7 +545,7 @@ def resolve(ref: Reference, fetch: Fetch, mailto: str = "") -> Source:
     try:
         doi = doi_of(ref.citation)
         if doi:
-            found = _crossref(ref, doi, fetch, mailto)
+            found = _with_abstract(_crossref(ref, doi, fetch, mailto), fetch, mailto)
         else:
             arxiv = ARXIV_ID.search(ref.citation)
             found = _arxiv(ref, arxiv[1], fetch) if arxiv else _openalex(ref, fetch, mailto)
@@ -512,7 +605,11 @@ def names_source(citation: str, s: Source) -> bool:
     year."""
     head = citation.split(" ")[0].strip(",").lower()
     first = (s.authors[0] if s.authors else "").split(",")[0].split(" ")[-1].lower()
-    return bool(head) and first == head and bool(s.year) and str(s.year) in citation
+    # The year as the record resolved it, or as the researcher cited it (a reprint's record may
+    # carry a later year than the edition cited: Efron and Tibshirani, 1993, resolved as 1994).
+    years = {str(s.year)} if s.year else set()
+    years |= set(re.findall(r"\b(?:19|20)\d{2}\b", s.citation or ""))
+    return bool(head) and first == head and any(y in citation for y in years)
 
 
 def data_sources(citations: list[str], sources: list[Source]) -> list[Source]:

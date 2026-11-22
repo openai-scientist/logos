@@ -8,12 +8,14 @@ from logos_engine.testing import EngineHarness
 
 from .live.bench import BENCH, bench_spec
 from .support.author import AuthorFactory
-from .support.data import case_dict, erp_bytes
+from .support.data import FakeSources, case_dict, erp_bytes
 from .test_engine import _published
 
 
 async def test_the_bench_plants_errors_and_reports_what_slipped(tmp_path):
-    spec = bench_spec(tmp_path / "runs", per_class=3, repeat=2)
+    spec = bench_spec(
+        tmp_path / "runs", per_class=3, repeat=2, fetch_factory=lambda ctx: FakeSources()
+    )
     h = EngineHarness(spec, tmp_path / "runs", client_factory=AuthorFactory())
     await h.start()
     try:

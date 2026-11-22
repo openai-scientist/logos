@@ -31,6 +31,8 @@ StatementType = Literal[
     "conclusion",
     "implication",
     "limitation",
+    # This study's finding set beside the same measure's result in a prior study, with its source.
+    "comparison",
     # What the story adds for the Discussion to argue with: an objection a reader would raise
     # with the paper's answer, and a warrant the paper states. Never in the graph.
     "acknowledgment",
@@ -51,7 +53,7 @@ Status = Literal[
     "blocked",
 ]
 #: Statements that are argued: the paper asserts them, so each must survive the debate.
-CLAIM_TYPES = ("gap", "finding", "conclusion", "implication")
+CLAIM_TYPES = ("gap", "finding", "conclusion", "implication", "comparison")
 #: Statements outside the argument graph: they frame it, they are not true or false.
 CONTEXT_TYPES = ("question", "objective")
 
@@ -63,6 +65,13 @@ class Statement(BaseModel):
     text: str = ""
     keys: list[str] = Field(default_factory=list)  # ledger keys the statement rests on
     sources: list[str] = Field(default_factory=list)  # citation keys
+    #: The sentences of those sources it rests on, by span id ("smith2020#abstract.3").
+    spans: list[str] = Field(default_factory=list)
+    #: What a reader who never wrote it found each of those sentences to say of it, by span id:
+    #: supported, partial, unsupported, contradicted or already_known (a gap's question answered).
+    span_checks: dict[str, str] = Field(default_factory=dict)
+    #: For a gap: the hypothesis stage's gaps it is worded from, by id ("G2").
+    from_gaps: list[str] = Field(default_factory=list)
     links_from: list[str] = Field(default_factory=list)  # the lifecycle: what it follows from
     hypothesis_id: str | None = None
     analysis_ids: list[str] = Field(default_factory=list)
@@ -80,7 +89,8 @@ class Statement(BaseModel):
 
 
 # ---------- schemes and their critical questions ----------
-Critic = Literal["method", "statistics", "scope", "sources"]
+#: The four critics, and the researcher, who may raise objections of their own in a guided run.
+Critic = Literal["method", "statistics", "scope", "sources", "researcher"]
 
 
 @dataclass(frozen=True)
@@ -88,6 +98,43 @@ class CriticalQuestion:
     cq_id: str
     text: str
     critic: Critic
+
+
+#: Each critical question as the doubt a reader holds who asks it: the view the paper
+#: acknowledges before it answers (The Craft of Research, 10.5.1: "It is easy to think that
+#: <the view>, but <the answer>"). A question is not a view, and turned around by a writer it
+#: can come out as its opposite ("… that the analysis was fixed before the outcomes …").
+DOUBTS: dict[str, str] = {
+    "search": "the search for prior work missed studies that answer the question",
+    "counter": "a prior study already answers the question",
+    "measure": "the conditions were not measured the same way",
+    # Units may depend on one another through a group they share or through time; the record's
+    # violated assumption says which, so the doubt names neither.
+    "independence": "the comparison is unreliable because its units are not independent of one "
+    "another",
+    "alternative": "leakage, confounding or a deviation explains the result",
+    "prespecified": "the analysis was chosen after the outcome data were seen",
+    "definition": "the outcome or the key term means something else than this study takes it to "
+    "mean",
+    "power": "the test could not have found a difference of the size that matters",
+    "framing": "no clear difference means that there is no effect",
+    "representative": "the sample is unlike the population the claim speaks of",
+    "subgroups": "parts of the sample behave differently from the whole",
+    "size": "the sample is too small for the claim",
+    "follows": "the action does not follow from the conclusion",
+    "risks": "the action could cause harm or side effects",
+    "alternatives": "a simpler action would serve the same use",
+    "warrant_reasonable": "the claim does not follow whenever the reason holds",
+    "warrant_limited": "the warrant has exceptions that take in the reason or the claim",
+    "warrant_competing": "a stronger warrant leads to another claim",
+    "warrant_field": "readers of the field would ask for more than this kind of warrant",
+    "warrant_covers": "the reason and the claim are not cases of the warrant's condition and "
+    "consequence",
+    "same_measure": "the two results rest on different measures, or on one measure taken "
+    "differently",
+    "same_population": "the two studies speak of different populations",
+    "same_setting": "the two results were reached in settings too unlike to set side by side",
+}
 
 
 SCHEMES: dict[str, tuple[str, list[CriticalQuestion]]] = {
@@ -161,6 +208,28 @@ SCHEMES: dict[str, tuple[str, list[CriticalQuestion]]] = {
             ),
         ],
     ),
+    # A result of this study set beside a prior study's result on the same measure: the two agree
+    # or differ only when they measure the same thing on like people in a like setting (The Craft
+    # of Research, 6.3).
+    "comparison": (
+        "Comparison with a prior study",
+        [
+            CriticalQuestion(
+                "same_measure",
+                "Do the two results rest on the same measure, taken the same way?",
+                "method",
+            ),
+            CriticalQuestion(
+                "same_population", "Do the two studies speak of the same population?", "scope"
+            ),
+            CriticalQuestion(
+                "same_setting",
+                "Were the two results reached in a like setting: the data, the split and the "
+                "operating point?",
+                "sources",
+            ),
+        ],
+    ),
     "practical": (
         "Practical reasoning",
         [
@@ -207,6 +276,26 @@ WARRANT_QUESTIONS = [
 WARRANTED = ("conclusion", "implication")
 
 
+def rested_on(statements, roots) -> tuple[set[str], set[str]]:
+    """The ledger keys and analysis ids a claim rests on, down the argument: its own, and those
+    of every statement it is drawn from (a conclusion said in words prints no value of its own;
+    the findings it is drawn from do)."""
+    keys: set[str] = set()
+    analyses: set[str] = set()
+    seen: set[str] = set()
+    todo = list(roots)
+    while todo:
+        sid = todo.pop()
+        st = statements.get(sid)
+        if sid in seen or st is None:
+            continue
+        seen.add(sid)
+        keys |= set(getattr(st, "keys", None) or [])
+        analyses |= set(getattr(st, "analysis_ids", None) or [])
+        todo += list(getattr(st, "links_from", None) or [])
+    return keys, analyses
+
+
 def questions_of(s: Statement) -> list[CriticalQuestion]:
     """The critical questions a claim is argued under: those of its scheme, and the tests of its
     warrant when the claim reaches past the record."""
@@ -220,6 +309,8 @@ def scheme_of(s: Statement) -> str:
         return "negative" if s.status == "inconclusive" else "evidence"
     if s.type == "conclusion":
         return "generalisation"
+    if s.type == "comparison":
+        return "comparison"
     return "practical"
 
 
@@ -246,6 +337,20 @@ class Exchange(BaseModel):
 
 
 # ---------- Toulmin ----------
+#: What backs a warrant: the protocol locked before the first run, a check of the record that
+#: the analysis met, a verified source of a method the record names, or a verified source.
+BackingKind = Literal["lock", "check", "method", "source"]
+
+
+class Concession(BaseModel):
+    """A limit the debate added to a claim, said once: the exchange whose words it keeps, and the
+    exchanges whose qualifiers said nothing it does not."""
+
+    exchange_id: str
+    qualifier: str
+    merged: list[str] = Field(default_factory=list)
+
+
 class ToulminCard(BaseModel):
     claim_id: str
     claim: str
@@ -253,11 +358,19 @@ class ToulminCard(BaseModel):
     warrant: str
     warrant_source: str | None = None  # a source key that states the warrant
     reconstructed: bool = True  # no source states the warrant: drawn dashed, never quoted
+    #: The researcher holds the reconstructed warrant as the study's own assumption (or reworded
+    #: it). It still has no source: the paper states it as the study's assumption, never a fact.
+    endorsed: bool = False
     backing: list[str] = Field(default_factory=list)  # source keys, check ids, "lock"
-    qualifier: str  # the card's qualifier and every concession's, as the debate recorded them
+    #: What each backing is: the lock, a met check, a method's verified source, or a source.
+    backing_kinds: dict[str, BackingKind] = Field(default_factory=dict)
+    #: The card's own qualifier, then each concession the debate added that says something new.
+    qualifier: str
     #: The limit the claim's own sentence carries, the one readers would think of (8.3.1); the
     #: other concessions are acknowledged where the paper discusses them.
     main_qualifier: str = ""
+    #: The concessions, apart from the claim's own scope: those that say the same limit are one.
+    concessions: list[Concession] = Field(default_factory=list)
     rebuttals: list[str] = Field(default_factory=list)
     from_exchanges: list[str] = Field(default_factory=list)
 
@@ -332,9 +445,13 @@ def build_graph(
         if card.claim_id not in live:
             continue
         premises = []
-        # A gap and a background statement rest on the sources that show them.
+        # A gap, a background statement and a comparison rest on the sources that show them.
         claim = live[card.claim_id]
-        extra = [f"S:{k}" for k in claim.sources] if claim.type in ("gap", "background") else []
+        extra = (
+            [f"S:{k}" for k in claim.sources]
+            if claim.type in ("gap", "background", "comparison")
+            else []
+        )
         for d in [x for x in [*card.data, *extra] if x != card.claim_id]:
             if d in live:
                 premises.append(d)

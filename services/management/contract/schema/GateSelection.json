@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.1.0:GateSelection",
+  "$id": "urn:research-contract:4.4.0:GateSelection",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "What the researcher may pick at a gate: the Platform checks ids against ``valid_ids`` and\nwords its records with the nouns; it never opens the artifact. ``key`` names the id list in\nthe accept selection (for example ``hypothesis_ids``).",
   "properties": {

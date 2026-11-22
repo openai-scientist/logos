@@ -7,16 +7,27 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Literal
 
 from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
 
 from logos_writing.argument import Statement, StatementType, Status
+from logos_writing.craft import NEAR_REPEAT, content_words
 from logos_writing.evidence import COMPARED, Evidence, ceiling_of_package, treatment_means
 from logos_writing.feedback import Feedback
 from logos_writing.frame import BOUNDING
-from logos_writing.paper import typed_verdict_problems
-from logos_writing.prompts import STATEMENTS
+from logos_writing.paper import (
+    STILL_OPEN,
+    foreign_verdict_problems,
+    own_words,
+    shared_verdict_problems,
+    source_spans,
+    source_statement_problems,
+    typed_verdict_problems,
+    untested_use_problems,
+)
+from logos_writing.prompts import SOURCE_CHECK, STATEMENTS
 from logos_writing.steps.common import (
     DATA_REPORT,
     DECISIONS,
@@ -35,7 +46,10 @@ from logos_writing.steps.common import (
     STATEMENTS as REGISTRY,
 )
 from logos_writing.story import deferred_gap
-from logos_writing.style import CAUSAL
+from logos_writing.structure import IMPLICATION_LAST, left_open
+from logos_writing.style import CAUSAL, plain, split_sentences
+from logos_writing.synthesis import SETS_BESIDE, comparable_results, untested_measures
+from logos_writing.tokens import TOKEN, UNRESOLVED, token_keys
 
 GATE = "lock_claims"
 NEW_PREFIX = {
@@ -44,6 +58,7 @@ NEW_PREFIX = {
     "conclusion": "C",
     "implication": "IMP",
     "limitation": "LIM",
+    "comparison": "CMP",
 }
 STATUS_OF = {"supported": "supported", "not_shown": "inconclusive", "contradicted": "contradicted"}
 #: A claim about other sites or everyone, which one site cannot carry.
@@ -54,11 +69,136 @@ WIDER = re.compile(
 )
 
 
-def deferred_text(hypothesis_id: str, reason: str) -> str:
+#: The study's own setting, as the researchers' case states it: the statement the paper opens on.
+CASE_BACKGROUND = "BG-case"
+#: How much of the case's own words the setting keeps: it says the case's situation, not another.
+CASE_KEPT = 0.3
+
+
+def reanchored(registry: dict[str, Statement]) -> dict[str, Statement]:
+    """Each implication drawn from the conclusions the paper keeps. One linked only to a blocked
+    conclusion (a claim beyond the record's one site) would be labelled out with it, and the
+    Discussion and the Conclusion would lose the point they end on; what the study can conclude
+    is what any use of it follows from, so it is linked to the conclusions that stand instead."""
+    kept = [
+        s.statement_id
+        for s in registry.values()
+        if s.type == "conclusion" and s.status != "blocked"
+    ]
+    out = dict(registry)
+    for sid, s in registry.items():
+        if s.type != "implication" or s.status == "blocked":
+            continue
+        links = [x for x in s.links_from if x in registry and registry[x].status != "blocked"]
+        if not any(registry[x].type == "conclusion" for x in links):
+            links = [*links, *(c for c in kept if c not in links)]
+        if links != s.links_from:
+            out[sid] = s.model_copy(update={"links_from": links})
+    return out
+
+
+#: How many prior studies the paper reviews before what they show together is a statement of its
+#: own: with fewer, each is said on its own.
+REVIEWED_TOGETHER = 3
+
+
+#: A background that sets one study's finding beside another's lists them, whatever it cites:
+#: "One study reported …, while another reported …" (v128), joined by "whereas" or a semicolon.
+LISTED = re.compile(
+    r"\b(?:one|a first|the first)\s+(?:study|paper|report|analysis)\b.*\b(?:another|the other|"
+    r"a second|the second)\b|\b(?:while|whereas)\b|;",
+    re.I,
+)
+
+
+def reviewed_together_problems(statements, reviewed: list[str]) -> list[str]:
+    """What the reviewed studies show together is a background statement, locked with the claims:
+    the Introduction's sentence on them all rests on it. Without one, every sentence that said
+    how they stand together was taken by the verifier for a claim nothing supports and dropped,
+    and the paragraph was left a list of studies. ``reviewed``: the keys of the readable prior
+    studies."""
+    if len(reviewed) < REVIEWED_TOGETHER:
+        return []
+    together = [
+        s
+        for s in statements
+        if s.type == "background"
+        and s.status != "blocked"
+        and len(set(s.sources) & set(reviewed)) > 1
+    ]
+    if together and not all(LISTED.search(getattr(s, "text", "") or "") for s in together):
+        return []
+    if together:
+        return [
+            f"statement {together[0].statement_id}: it sets the studies' findings side by side "
+            "(“one study reported …, while another …”), a list in one sentence; say in one claim "
+            "what the studies share, about them all (what each found that the others found "
+            "too, or what none of them reports), citing each"
+        ]
+    return [
+        "add one background statement (BG…) that says how the reviewed studies stand together on "
+        "the paper's question (what they measured or studied, and what none of them reports), "
+        "citing at least two of them, each resting on a sentence of its own (spans)"
+    ]
+
+
+def case_background(case) -> Statement | None:
+    """The situation the study serves, from the researchers' own case: who decides what, and
+    when (its context), and the decision the answer informs (its intent). It is the opening of
+    the paper's story (Schimel, Writing Science, 4.3: the opening names the problem and its
+    characters), a fact of the study's own case that cites no source; the writer words it."""
+    said = " ".join(x.strip() for x in (case.context, case.intent.text) if x and x.strip())
+    if not said:
+        return None
+    return Statement(
+        statement_id=CASE_BACKGROUND, type="background", status="established", text=said
+    )
+
+
+def case_background_problems(text: str, case_text: str, others: dict[str, str]) -> list[str]:
+    """The study's own setting is one sentence, a fact of its case: it reports no prior work
+    and keeps the case's own words; no other background that cites no source says it again.
+    ``others``: each new background that cites no source, with its words."""
+    where = f"statement {CASE_BACKGROUND}"
+    out = []
+    if len(split_sentences(text)) > 1:
+        out.append(
+            f"{where}: word the study's setting in one sentence: who decides what, and when, and "
+            "the decision the study serves"
+        )
+    out += [
+        f"{where}: {p}" for p in source_statement_problems("background", text, [], [], {}, set())
+    ]
+    case = own_words(case_text)
+    if case and len(case & own_words(text)) < CASE_KEPT * len(case):
+        out.append(
+            f"{where}: say the setting the case states, in its words (who decides what, when, "
+            "and the decision the study serves)"
+        )
+    mine = content_words(text)
+    for sid, other in others.items():
+        theirs = content_words(other)
+        if mine and theirs and len(mine & theirs) >= NEAR_REPEAT * min(len(mine), len(theirs)):
+            out.append(
+                f"statement {sid}: it says the study's own setting again, which {CASE_BACKGROUND} "
+                "states; a new background reports what prior studies or the data's own source "
+                "report, and cites it"
+            )
+    return out
+
+
+def deferred_text(hypothesis_id: str, reason: str, statement: str = "") -> str:
     """A deferred hypothesis with why, its verdict printed from its mark as in every text a
-    writer copies; a reason that opens with the verdict word goes on from the mark ("H5 was
-    {{H5.verdict}} in the plan")."""
-    mark = f"{hypothesis_id} was {{{{{hypothesis_id}.verdict}}}}"
+    writer copies; a reason that opens with the verdict word goes on from the mark ("… was
+    {{H5.verdict}} in the plan"). The hypothesis is named by what it says ("The hypothesis that
+    … was {{H5.verdict}}"), which a reader follows wherever the sentence is copied; the Methods
+    introduce its label too, with why it was put off."""
+    said = statement.strip().rstrip(".")
+    head = said.split(" ", 1)[0]
+    if head and not (len(head) > 1 and head[1].isupper()):
+        said = said[:1].lower() + said[1:]
+    subject = f"The hypothesis that {said}" if said else "A planned hypothesis"
+    mark = f"{subject} was {{{{{hypothesis_id}.verdict}}}}"
     rest = re.sub(r"^\s*deferred\b\s*", "", reason, flags=re.I)
     if rest != reason:
         return f"{mark} {rest}".rstrip()
@@ -89,7 +229,7 @@ def model_means(evidence: Evidence) -> list[str]:
 
 
 #: Seeds whose text code writes from figures it computed.
-WORDED_BY_CODE = ("N-ceiling", "LIM-ceiling")
+WORDED_BY_CODE = ("N-ceiling", "LIM-ceiling", "LIM-near-ceiling")
 
 
 def ceiling_statements(evidence: Evidence, left_out: Iterable[str] = ()) -> list[Statement]:
@@ -156,12 +296,46 @@ def ceiling_statements(evidence: Evidence, left_out: Iterable[str] = ()) -> list
                 # The bound holds for the mean over the splits; an interval that resamples
                 # students may pass it, since the number of dropouts changes with the resample.
                 text=f"The ceiling leaves {{{{{mean}.room}}}} above the mean of {top}, so the mean "
-                f"gain of {names} over the splits could not pass it, whatever the models.",
+                f"gain of {names} over the splits could not exceed that amount, whatever the "
+                "models.",
                 keys=[f"{mean}.room"],
                 analysis_ids=[c.analysis_id for c in bounded],
             )
         )
+    # A result this close to the most the data allow asks what brings it there; when no analysis
+    # of the record looks at which inputs the model relies on, the paper says that it is not
+    # shown, rather than leave the reader to take it as understood, and what would show it: the
+    # next inquiry, never a mechanism the record does not hold (an external review of v126 asked
+    # for the ablation as the next step, not as an explanation).
+    share = evidence.ledger.get(f"{mean}.of-ceiling")
+    looked = any(
+        INPUTS_LOOKED_AT.search(f"{a.analysis_id} {getattr(a, 'estimand', '') or ''}")
+        for a in [*spec.analyses, *pkg.results.added_analyses]
+    )
+    if share is not None and share.value >= NEAR_CEILING and not looked:
+        out.append(
+            Statement(
+                statement_id="LIM-near-ceiling",
+                type="limitation",
+                status="bounded",
+                text=f"{top} came within {{{{{mean}.room}}}} of the highest {metric} the data "
+                "allow, and no analysis of the study looked at which single inputs bring it this "
+                "close, so what drives that result within its inputs is not shown; leaving out "
+                "each input in turn would show it.",
+                keys=[f"{mean}.room"],
+            )
+        )
     return out
+
+
+#: How much of the ceiling a mean reaches before what brings it there needs saying.
+NEAR_CEILING = 0.95
+#: An analysis that looks at which inputs a model relies on.
+INPUTS_LOOKED_AT = re.compile(
+    r"\b(?:importance|ablation|ablated|contribution|attribution|shap|permutation|without the|"
+    r"leave-one-out|removing|removed)\b",
+    re.I,
+)
 
 
 def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
@@ -194,23 +368,25 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             )
         )
         if j.verdict == "deferred":
-            out.append(
-                Statement(
-                    statement_id=f"LIM-{h.hypothesis_id}",
-                    type="limitation",
-                    status="bounded",
-                    text=deferred_text(h.hypothesis_id, h.reason or ""),
-                    keys=[f"{h.hypothesis_id}.verdict"],
-                    hypothesis_id=h.hypothesis_id,
-                    obligations=[f"report-{h.hypothesis_id}"],
-                )
-            )
+            # A hypothesis put off is reported once, where the Methods says why (code writes it,
+            # with its verdict mark), and asked again in the Conclusion as research left open: no
+            # Limitations paragraph tells the reader again what it was and why it waited.
             continue
         if j.verdict == "untested":
             continue
         findings += 1
         o = ob.get(f"report-{h.hypothesis_id}")
         keys = [k for group in (o.requires if o else []) for k in group[:1]]
+        # The parts a difference is taken between (the gain below and above a median): the
+        # finding is read through them, which way each went, so it keeps their keys.
+        keys += [
+            c.comparison_id
+            for c in pkg.results.comparisons
+            if c.analysis_id in j.analysis_ids
+            and c.role == "component"
+            and c.comparison_id in evidence.ledger
+            and c.comparison_id not in keys
+        ]
         out.append(
             Statement(
                 statement_id=f"F{findings}",
@@ -320,7 +496,7 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             )
         )
     for o in evidence.obligations:
-        if o.kind in ("condition", "missing_item", "failure"):
+        if o.kind in ("condition", "missing_item", "failure", "overlap"):
             out.append(
                 Statement(
                     statement_id=f"LIM-{o.obligation_id}",
@@ -336,13 +512,12 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
 def stated_by_record(code: str, groups: str | None, pkg) -> bool:
     """A data-report bound the record already states in its own words, so the paper says it
     once: units that share a group, when a violated assumption of the record belongs to an
-    analysis whose robustness check resamples by that group."""
+    analysis with an interval (its own or its robustness check's) that resamples by that
+    group."""
     if code != "groups-checked" or not groups:
         return False
     by_group = {
-        c.analysis_id
-        for c in pkg.results.comparisons
-        if c.role == "robustness" and groups.lower() in (c.method or "").lower()
+        c.analysis_id for c in pkg.results.comparisons if groups.lower() in (c.method or "").lower()
     }
     return any(c.status == "violated" and c.analysis_id in by_group for c in pkg.results.checks)
 
@@ -366,8 +541,8 @@ def library_statements(pkg) -> list[Statement]:
         "sanctions.",
         "LIB-harm-1": f"A {unit} wrongly flagged may receive unneeded contact, and a {unit} "
         "wrongly not flagged may miss support.",
-        "LIB-fair-1": f"Performance may differ between groups of {unit}s; the groups examined "
-        "here are listed, and others were not examined.",
+        "LIB-fair-1": f"Performance may differ between groups of {unit}s that this study did not "
+        "compare.",
     }
     return [
         Statement(statement_id=sid, type="limitation", status="bounded", text=t, origin="library")
@@ -382,12 +557,265 @@ class StatementOut(BaseModel):
     text: str = Field(min_length=1)
     keys: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
+    spans: list[str] = Field(
+        default_factory=list,
+        description="For a gap or background that cites sources: the ids of the source "
+        "sentences it rests on (e.g. smith2020#abstract.3), at least one of each cited source.",
+    )
+    from_gaps: list[str] = Field(
+        default_factory=list,
+        description="For a gap, when the task gives research_gaps: the ids of the research gaps "
+        "it is worded from (e.g. G2).",
+    )
     links_from: list[str] = Field(default_factory=list)
     blocked_reason: str | None = None
 
 
+#: How many content words a new limitation may share with one the record states before it
+#: says that limitation again.
+RESTATED_LIMIT = 5
+
+
+def restated_limit_problems(text: str, seeds: dict) -> list[str]:
+    """A limitation the model adds says what no limitation of the record says: one that shares
+    most of its words with a record limitation is that limitation again, and the paper would
+    state it twice (in the Limitations, two paragraphs on later cohorts)."""
+    words = own_words(text)
+    same = [
+        sid
+        for sid, x in seeds.items()
+        if x.type == "limitation" and len(words & own_words(x.text)) >= RESTATED_LIMIT
+    ]
+    return (
+        [f"it says again what the record's {same[0]} says; leave it out, the record states it"]
+        if same
+        else []
+    )
+
+
+def from_gap_problems(s: StatementOut, research: dict, pkg=None) -> list[str]:
+    """A gap says only what the study answers: every measure it names is one a confirmatory
+    analysis of a tested hypothesis reports (``pkg``: the package that says which), known by its
+    protocol name or by the fixed families of measures (discrimination, calibration, error), so
+    a reader is never promised what no result of the paper speaks to. With ``research``, the
+    gaps the hypothesis stage found before the study, a gap is worded from them: it names them,
+    each known, and cites only sources of the cards that show them."""
+    out: list[str] = []
+    named = untested_measures(s.text, pkg) if pkg is not None else []
+    if named:
+        out.append(
+            f"it names {', '.join(f'“{m}”' for m in named)}, which no confirmatory analysis of "
+            "a tested hypothesis reports: a gap promises only what the study answers, so name "
+            "only the measures its tested hypotheses are judged on"
+        )
+    if not research:
+        return out
+    return out + _from_research(s, research)
+
+
+def _from_research(s: StatementOut, research: dict) -> list[str]:
+    if not s.from_gaps:
+        return [
+            f"word it from research_gaps, the gaps found before the study: name in from_gaps the "
+            f"ones it states ({', '.join(sorted(research))})"
+        ]
+    unknown = [g for g in s.from_gaps if g not in research]
+    if unknown:
+        return [f"from_gaps names {unknown}, which are not research gaps ({sorted(research)})"]
+    allowed = {k for g in s.from_gaps for k in research[g].keys}
+    outside = [k for k in s.sources if k not in allowed]
+    if outside:
+        return [
+            f"it cites {outside}, which the gaps it is worded from ({', '.join(s.from_gaps)}) do "
+            f"not rest on; cite only {sorted(allowed) or 'their sources'}"
+        ]
+    return []
+
+
+#: A claim that says what its evidence does not show ("do not establish a larger gain", "were
+#: not demonstrated").
+NOT_SHOWN = re.compile(
+    r"\b(?:do|does|did)\s+not\s+(?:establish|show|demonstrate)\b|"
+    r"\b(?:was|were|is|are)\s+not\s+(?:demonstrated|shown|established)\b|\buntested\b",
+    re.I,
+)
+
+
+#: A claim that speaks of answering the question instead of giving the answer ("…, answering
+#: affirmatively whether …", "the findings answer that …").
+META_ANSWER = re.compile(
+    r"\banswer(?:s|ed|ing)?\b(?:\s+\w+){0,4}?\s+(?:that|whether|the\s+(?:\w+\s+)?question)\b|"
+    r"\banswering\s+affirmatively\b|\bthe\s+question\s+of\s+whether\b",
+    re.I,
+)
+
+
+def open_in_conclusion_problems(text: str) -> list[str]:
+    """A conclusion says what the findings answer about the question. What they leave open (a
+    finding with no clear difference, a question not tested) is said by those findings and the
+    limitations: a conclusion that says it too carries it into every sentence that states the
+    main point, from the Introduction to the Conclusion, and the paper says it five times."""
+    text = plain(TOKEN.sub(" ", text))
+    out = []
+    open_ = STILL_OPEN.search(text) or NOT_SHOWN.search(text)
+    if open_:
+        out.append(
+            f"a conclusion says what the findings answer, not what they leave open "
+            f"(“{open_[0]}”): the findings with no clear difference and the limitations say "
+            "that; keep here what the findings show about the question"
+        )
+    meta = META_ANSWER.search(text)
+    if meta:
+        out.append(
+            f"a conclusion says the answer, never that the findings answer the question "
+            f"(“{meta[0]}”): say what is so, in the question's own words (“the first set of "
+            "inputs adds to the second for …”)"
+        )
+    return out
+
+
+#: A source named by no one: "The source reported …", "A prior study found …".
+ANONYMOUS = re.compile(
+    r"^\s*(?:the|a|one|this|that|another)\s+(?:prior\s+)?(?:source|study|paper|report|work)\b", re.I
+)
+
+
+#: Words that say how two studies' results stand to each other: a comparison statement sets the
+#: two side by side and leaves the stance to the synthesis plan, which reads it from the
+#: direction of both ("while" joins two results as if they parted, whatever each found).
+STANCE_WORDS = re.compile(
+    rf"{SETS_BESIDE.pattern}|\b(?:while|so did|confirm\w*|replicat\w*)\b", re.I
+)
+
+
+def comparison_statement_problems(
+    s: StatementOut, given: dict[str, StatementOut], pairs: list[dict]
+) -> list[str]:
+    """A comparison sets one prior study's result beside one finding of this study, on the same
+    metric: it cites the one source, links from the one finding, and is one of the prior results
+    the task gave for that finding. Two studies that only share the population or the outcome
+    are never compared."""
+    findings = [x for x in s.links_from if given.get(x) and given[x].type == "finding"]
+    if len(s.sources) != 1 or len(findings) != 1:
+        return [
+            "a comparison cites the one prior study it sets beside this study (sources) and links "
+            "from the one finding it is set beside (links_from)"
+        ]
+    if ANONYMOUS.search(plain(s.text)):
+        return [
+            "a comparison names the source by its authors, as the paper cites it (“Smith et al. "
+            "(2020) reported …”), never “the source” or “a study”"
+        ]
+    stance = STANCE_WORDS.search(plain(s.text))
+    if stance:
+        return [
+            "a comparison says what the source reported and what this study found, joined by a "
+            "semicolon (“X et al. reported …; this study found …”), with no word on how the two "
+            f"stand (“{stance[0]}”): whether they run the same way or apart is read from both "
+            "results in the synthesis plan and said in the Discussion"
+        ]
+    if not any(p["finding"] == findings[0] and p["source"] == s.sources[0] for p in pairs):
+        offered = sorted({f"{p['source']} for {p['finding']}" for p in pairs})
+        return [
+            f"{s.sources[0]} reports no result on the metric of {findings[0]}, so the two are not "
+            "compared: a comparison is only one of comparable_results ("
+            + ("; ".join(offered) if offered else "none was given")
+            + "); leave it out"
+        ]
+    return []
+
+
 class RegistryOut(BaseModel):
     statements: list[StatementOut] = Field(min_length=1)
+
+
+class SpanCheck(BaseModel):
+    statement_id: str
+    span_id: str
+    label: Literal["supported", "partial", "unsupported", "contradicted", "already_known"]
+    reason: str = Field(min_length=1, description="One sentence, quoting the words that decide")
+
+    def finding(self) -> str:
+        return (
+            f"statement {self.statement_id}: {self.span_id} {self.label.replace('_', ' ')}: "
+            f"{self.reason}"
+        )
+
+
+class SpanChecks(BaseModel):
+    checks: list[SpanCheck]
+
+
+#: What a source sentence says of a statement that sends the statement back to be worded again.
+OFF_SOURCE = ("unsupported", "contradicted", "already_known")
+
+
+def source_checks(
+    ctx: RunContext,
+    name: str,
+    statements: list[StatementOut],
+    spans: dict[str, dict],
+    research: dict[str, str] | None = None,
+) -> tuple[list[SpanCheck], list[str]]:
+    """Each pair of a gap or background and a source sentence it rests on, as a reader who never
+    wrote it judges it, and what that reading left unlabelled. A gap worded from the hypothesis
+    stage's gaps (``research``: their words by id) is also read against each of them: it may
+    call unknown no more than they do."""
+    research = research or {}
+    pairs = [
+        {
+            "statement_id": s.statement_id,
+            "type": s.type,
+            "statement": s.text,
+            "span_id": x,
+            "source_sentence": spans[x]["text"],
+        }
+        for s in statements
+        if s.type in ("gap", "background", "comparison") and s.status != "blocked"
+        for x in s.spans
+        if x in spans
+    ]
+    pairs += [
+        {
+            "statement_id": s.statement_id,
+            "type": s.type,
+            "statement": s.text,
+            "span_id": f"GAP:{g}",
+            "source_sentence": research[g],
+        }
+        for s in statements
+        if s.type == "gap" and s.status != "blocked"
+        for g in dict.fromkeys(s.from_gaps)
+        if g in research
+    ]
+    if not pairs:
+        return [], []
+    types = {p["statement_id"]: p["type"] for p in pairs}
+    want = {(p["statement_id"], p["span_id"]) for p in pairs}
+
+    def check(out: SpanChecks, final: bool) -> list[str]:
+        got = [(c.statement_id, c.span_id) for c in out.checks]
+        problems = [f"label {sid} against {x}" for sid, x in sorted(want - set(got))]
+        problems += [f"{sid} against {x} is not a pair given" for sid, x in set(got) - want]
+        problems += [
+            f"{c.statement_id} against {c.span_id}: only a gap is already known"
+            for c in out.checks
+            if c.label == "already_known" and types.get(c.statement_id) != "gap"
+        ]
+        return problems
+
+    out, left = ask(
+        ctx,
+        name,
+        role="review",
+        system=SOURCE_CHECK,
+        task={"kind": "source_check", "pairs": pairs},
+        schema=SpanChecks,
+        check=check,
+    )
+    return [c for c in out.checks if (c.statement_id, c.span_id) in want], [
+        f"source check: {p}" for p in left
+    ]
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
@@ -410,6 +838,12 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # the researcher approves their words with the claims.
     for st in library_statements(evidence.pkg):
         seeds[st.statement_id] = st
+    # The situation the study serves opens the paper: the case states it, so the plan never
+    # lacks an opening the record holds.
+    case = case_of(ctx)
+    setting = case_background(case)
+    if setting is not None:
+        seeds[setting.statement_id] = setting
     # Statements code words itself, from figures it computed or a rule it applied: the model
     # sees them but never rewords them.
     worded = {
@@ -434,6 +868,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if h.status == "deferred"
     }
     comments = feedback.load(ctx, GATE) or []
+    # The sentences each source states: a gap or a background rests on them one by one.
+    spans = {x["span_id"]: x for x in source_spans(frame.sources)}
+    unreadable = {x.key for x in frame.sources if x.unreadable}
+    reviewed = [x.key for x in frame.sources if x.card_id and x.key not in unreadable]
+    # The gaps the hypothesis stage found before the study: the paper's gap is worded from them,
+    # those whose cards the paper may cite (a gap cites at least one source).
+    research = {g.gap_id: g for g in frame.research_gaps if g.keys}
+    # The prior results on the metric of one of the findings: the only ones a comparison sets
+    # beside this study's.
+    pairs = comparable_results(frame.atoms, seeds, evidence.pkg) if frame.cards else []
 
     def check(out: RegistryOut, final: bool) -> list[str]:
         problems: list[str] = []
@@ -448,6 +892,19 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             where = f"statement {s.statement_id}"
             problems += frame.text_problems(where, s.text)
             problems += [f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)]
+            problems += [f"{where}: {p}" for p in shared_verdict_problems(s.text, frame.ledger)]
+            problems += [f"{where}: {p}" for p in foreign_verdict_problems(s.text, frame)]
+            if s.type in ("conclusion", "implication") and len(split_sentences(s.text)) > 1:
+                # The claim is approved, and printed, as one sentence under one claim verb.
+                problems.append(
+                    f"{where}: a {s.type} is one sentence, since it is approved and printed as "
+                    "one under its claim verb; join its parts in one sentence, or make each a "
+                    f"{s.type} of its own"
+                )
+            if s.type == "implication" and left_open(s.text):
+                problems.append(f"{where}: “{left_open(s.text)}” {IMPLICATION_LAST}")
+            if s.type == "implication" and s.status != "blocked":
+                problems += [f"{where}: {p}" for p in untested_use_problems(s.text, seeds)]
             if s.statement_id in seeds:
                 continue
             prefix = NEW_PREFIX.get(s.type)
@@ -459,6 +916,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             bad = [k for k in s.sources if k not in frame.keys]
             if bad:
                 problems.append(f"{where}: {bad} are not verified sources")
+            if s.type == "limitation":
+                problems += [f"{where}: {p}" for p in restated_limit_problems(s.text, seeds)]
             if s.type == "gap" and s.status != "blocked":
                 for hid, words in deferred_gap(s.text, asked, deferred).items():
                     problems.append(
@@ -467,18 +926,28 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                         "and the main point resolves (The Craft of Research, 16.4); what the "
                         f"study left untested is a limitation, stated as LIM-{hid}"
                     )
+            if s.type == "gap" and s.status != "blocked":
+                problems += [f"{where}: {p}" for p in from_gap_problems(s, research, evidence.pkg)]
+            if s.type == "comparison" and s.status != "blocked":
+                problems += [
+                    f"{where}: {p}" for p in comparison_statement_problems(s, given, pairs)
+                ]
+            if s.type == "conclusion" and s.status != "blocked":
+                problems += [f"{where}: {p}" for p in open_in_conclusion_problems(s.text)]
             if s.type == "gap" and not frame.cards and s.status != "blocked":
                 problems.append(
                     f"{where}: no gap without literature cards: what prior studies leave open is "
                     "written by the authors"
                 )
-            elif (
-                s.type in ("gap", "background")
-                and frame.cards
-                and not s.sources
-                and s.status != "blocked"
-            ):
-                problems.append(f"{where}: a {s.type} cites at least one verified source")
+            elif s.type == "gap" and frame.cards and not s.sources and s.status != "blocked":
+                problems.append(f"{where}: a gap cites at least one verified source")
+            if s.type in ("gap", "background", "comparison") and s.status != "blocked":
+                problems += [
+                    f"{where}: {p}"
+                    for p in source_statement_problems(
+                        s.type, s.text, s.sources, s.spans, spans, unreadable
+                    )
+                ]
             if (
                 s.type == "conclusion"
                 and s.status != "blocked"
@@ -496,32 +965,91 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             bad_keys = [k for k in s.keys if k not in frame.ledger]
             if bad_keys:
                 problems.append(f"{where}: {bad_keys} are not ledger keys")
+        problems += reviewed_together_problems(out.statements, reviewed)
         unknown = sorted({x for s in out.statements for x in s.links_from} - set(given))
         if unknown:
             problems.append(f"links from unknown statements {unknown}")
+        if setting is not None and (worded_setting := given.get(setting.statement_id)):
+            problems += case_background_problems(
+                worded_setting.text,
+                setting.text,
+                {
+                    s.statement_id: s.text
+                    for s in out.statements
+                    if s.type == "background"
+                    and s.statement_id not in seeds
+                    and not s.sources
+                    and s.status != "blocked"
+                },
+            )
         return problems
 
+    task = {
+        "kind": "statements",
+        "fixed": [s.model_dump(mode="json", exclude={"origin"}) for s in seeds.values()],
+        "obligations": [o.as_json() for o in evidence.obligations],
+        "ceiling": ceiling.model_dump(mode="json"),
+        "study": brief(evidence, case_of(ctx)),
+        "ledger": ledger_lines(evidence),
+        "sources": sources_brief(frame.sources),
+        "source_sentences": list(spans.values()),
+        "literature_cards": frame.cards,
+        "research_gaps": [
+            {"gap_id": g.gap_id, "text": g.text, "sources": g.keys} for g in research.values()
+        ],
+        "comparable_results": pairs,
+        "researcher_comments": comments,
+    }
+    name = f"statements-{len(comments)}"
     out, left = ask(
-        ctx,
-        f"statements-{len(comments)}",
-        role="stage",
-        system=STATEMENTS,
-        task={
-            "kind": "statements",
-            "fixed": [s.model_dump(mode="json", exclude={"origin"}) for s in seeds.values()],
-            "obligations": [o.as_json() for o in evidence.obligations],
-            "ceiling": ceiling.model_dump(mode="json"),
-            "study": brief(evidence, case_of(ctx)),
-            "ledger": ledger_lines(evidence),
-            "sources": sources_brief(frame.sources),
-            "literature_cards": frame.cards,
-            "researcher_comments": comments,
-        },
-        schema=RegistryOut,
-        check=check,
+        ctx, name, role="stage", system=STATEMENTS, task=task, schema=RegistryOut, check=check
     )
+    # A second reader, who never wrote them, reads each source sentence and then what a
+    # statement says of it; a statement its sentences do not bear out is worded again once.
+    words = {g.gap_id: g.text for g in research.values()}
+    checks, unchecked = source_checks(
+        ctx, f"source-check-{len(comments)}", out.statements, spans, words
+    )
+    # What the writer could not mend in its repairs, or the reader found, is put to it afresh.
+    if left or any(c.label in OFF_SOURCE for c in checks):
+        told = [*left, *(c.finding() for c in checks if c.label in OFF_SOURCE)]
+        out, left = ask(
+            ctx,
+            f"{name}-sources",
+            role="stage",
+            system=STATEMENTS,
+            task={**task, "source_findings": told},
+            schema=RegistryOut,
+            check=check,
+        )
+        checks, unchecked = source_checks(
+            ctx, f"source-check-{len(comments)}-again", out.statements, spans, words
+        )
+    labels: dict[str, dict[str, str]] = {}
+    for c in checks:
+        labels.setdefault(c.statement_id, {})[c.span_id] = c.label
+    left = [*left, *(c.finding() for c in checks if c.label in OFF_SOURCE), *unchecked]
     registry: dict[str, Statement] = dict(seeds)
     for s in out.statements:
+        # A mark the ledger does not hold prints no value: no later step can read the statement.
+        invented = [
+            k for k, _ in token_keys(s.text) if k not in frame.ledger and k not in frame.labels
+        ]
+        if invented and s.statement_id in seeds:
+            continue
+        if invented:
+            s = s.model_copy(
+                update={
+                    "text": TOKEN.sub(
+                        lambda m, gone=tuple(invented): (
+                            m[0] if m[1] not in gone else UNRESOLVED.format(m[1])
+                        ),
+                        s.text,
+                    ),
+                    "status": "blocked",
+                    "blocked_reason": f"it prints {invented}, which the ledger does not hold",
+                }
+            )
         if s.statement_id in seeds:
             fixed = seeds[s.statement_id]
             registry[s.statement_id] = fixed.model_copy(
@@ -546,7 +1074,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             )
         else:
             status = s.status
-            if s.type in ("conclusion", "implication") and status != "blocked":
+            if s.type in ("conclusion", "implication", "comparison") and status != "blocked":
                 status = "proposed"
             if s.type in ("gap", "background") and status != "blocked":
                 status = "established"
@@ -559,6 +1087,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 text=s.text,
                 keys=[k for k in s.keys if k in frame.ledger],
                 sources=[k for k in s.sources if k in frame.keys],
+                spans=[x for x in s.spans if x in spans],
+                span_checks=labels.get(s.statement_id, {}),
+                from_gaps=[g for g in dict.fromkeys(s.from_gaps) if g in research]
+                if s.type == "gap"
+                else [],
                 links_from=s.links_from,
                 origin="model",
                 blocked_reason=s.blocked_reason,
@@ -576,6 +1109,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             reason = "the data report is blocked, so nothing may be concluded"
         if reason:
             registry[sid] = s.model_copy(update={"status": "blocked", "blocked_reason": reason})
+    registry = reanchored(registry)
 
     decisions = []
     asked = 0

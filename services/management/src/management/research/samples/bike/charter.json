@@ -1,0 +1,42 @@
+{
+  "objectives": [
+    "Produce a preregistered, leakage-controlled comparison of hourly rental predictions with calendar inputs only and with calendar and weather inputs, under a time-ordered evaluation.",
+    "Formulate at least two falsifiable hypotheses on predictive error and incremental value, with explicit data, baselines, metrics, validation design and analysis contrasts.",
+    "Deliver a reviewed analysis plan that documents dataset provenance and limits, the timing of every input, model choices and uncertainty estimation for dependent hours.",
+    "Separate the statistical result from the operational decision to add weather to the team's predictions."
+  ],
+  "scope_in": [
+    "The Capital Bikeshare hourly records of 2011 and 2012 (UCI record 275), if the source dataset is verified and usable.",
+    "Hourly rental-count prediction for the next day, comparing calendar inputs with calendar and weather inputs.",
+    "Public, reproducible tabular baselines (Poisson regression) and gradient boosting.",
+    "Time-ordered evaluation, the timing of inputs, error metrics in rentals per hour, and uncertainty that respects dependent hours."
+  ],
+  "scope_out": [
+    "Causal claims about why people rent bikes or how weather changes behaviour.",
+    "The casual and registered counts as inputs: they add up to the outcome.",
+    "Station-level or trip-level prediction, rebalancing optimisation and deployment.",
+    "A claim that observed weather equals what a forecast would give."
+  ],
+  "success_criteria": [
+    "The reviewed plan holds at least two falsifiable hypotheses, each naming its inputs, comparator, primary metric and prespecified contrast.",
+    "The plan specifies a time-ordered validation in which every test period is later than the data the models are fit on.",
+    "The plan prespecifies metrics, an interval for each planned contrast and an interpretation rule for positive, negative and inconclusive results."
+  ],
+  "kill_criteria": [
+    "No public dataset records hourly rentals with the calendar and weather of each hour.",
+    "The data cannot separate inputs known in advance from inputs known only during the hour."
+  ],
+  "risk_posture": "exploratory",
+  "assumptions": [
+    "The UCI hourly file is the Capital Bikeshare system's own counts, aggregated by the dataset's authors.",
+    "The weather columns are the weather observed in the hour, not a forecast.",
+    "Mean absolute error in rentals per hour is a measure the operations team can read."
+  ],
+  "open_questions": [
+    "What reduction in error would the team need before it changes how it plans a rebalancing trip?"
+  ],
+  "profile": {
+    "domain": "transportation",
+    "research_type": "comparative_benchmark"
+  }
+}

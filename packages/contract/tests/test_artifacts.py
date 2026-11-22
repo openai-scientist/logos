@@ -47,6 +47,22 @@ def test_minimal_payloads_validate():
         is None
     )
     assert EvidenceArtifact.model_validate({"cards": []}).cards == []
+    assert EvidenceArtifact.model_validate({"cards": []}).gaps == []
+    assert doc.hypotheses[0].gap_id is None
+
+
+def test_a_gap_names_the_cards_it_rests_on_and_the_hypotheses_narrowing_it():
+    evidence = EvidenceArtifact.model_validate(
+        {
+            "cards": [{"card_id": "c", "title": "t"}],
+            "gaps": [{"gap_id": "G2", "text": "open", "card_ids": ["c"], "hypothesis_ids": ["H1"]}],
+        }
+    )
+    assert evidence.gaps[0].card_ids == ["c"] and evidence.gaps[0].hypothesis_ids == ["H1"]
+    doc = HypothesesArtifact.model_validate(
+        {"hypotheses": [{"id": "H1", "statement": "s", "gap_id": "G2"}]}
+    )
+    assert doc.hypotheses[0].gap_id == "G2"
 
 
 @pytest.mark.parametrize(
@@ -67,6 +83,14 @@ def test_minimal_payloads_validate():
         (EvidenceArtifact, {}),
         (EvidenceArtifact, {"cards": [{"title": "t"}]}),
         (EvidenceArtifact, {"cards": [{"card_id": "c"}]}),
+        (
+            EvidenceArtifact,
+            {
+                "cards": [{"card_id": "c", "title": "t"}],
+                "gaps": [{"gap_id": "G1", "text": "open", "card_ids": ["missing"]}],
+            },
+        ),
+        (EvidenceArtifact, {"cards": [], "gaps": [{"gap_id": "G1", "text": ""}]}),
     ],
 )
 def test_invalid_payload_fails(model, body):

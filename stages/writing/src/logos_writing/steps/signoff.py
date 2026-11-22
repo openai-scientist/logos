@@ -450,6 +450,7 @@ def render_files(
         profile_of(ctx),
         banner=banner,
         polish=frame.polish,
+        sources=frame.sources,
     ).encode()
     files["references.bib"] = bibtex(frame.sources, cited_keys(paper)).encode()
     compiled = compile_pdf(

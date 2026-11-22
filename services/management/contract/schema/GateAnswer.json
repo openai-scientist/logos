@@ -138,7 +138,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:4.1.0:GateAnswer",
+  "$id": "urn:research-contract:4.4.0:GateAnswer",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "action": {

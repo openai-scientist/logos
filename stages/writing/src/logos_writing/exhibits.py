@@ -12,11 +12,13 @@ import io
 import re
 import textwrap
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
 from logos_writing.evidence import VERDICT_WORDS, Evidence
+from logos_writing.style import PROPER
 from logos_writing.tokens import MINUS
 
 
@@ -104,8 +106,8 @@ def main_table(evidence: Evidence) -> Table | None:
 def _lowered(text: str) -> str:
     """A name lowered to sit inside a sentence; one that opens on an id or acronym keeps it."""
     head = text.split(" ", 1)[0]
-    if len(head) > 1 and (head[1].isupper() or "-" in head):
-        return text
+    if len(head) > 1 and (head[1].isupper() or "-" in head) or PROPER.match(text):
+        return text  # an id, an acronym or a person's name ("Poisson regression") keeps it
     return text[:1].lower() + text[1:]
 
 
@@ -259,6 +261,38 @@ def repeated_figures(evidence: Evidence) -> list[str]:
     seen = shown(evidence)
     in_tables = set().union(*(seen[k] for k in tables(evidence))) if tables(evidence) else set()
     return [k for k in figure_keys(evidence.pkg) if seen.get(k) and seen[k] <= in_tables]
+
+
+def exhibits_file(evidence: Evidence, spell: Callable[[str], str] = str) -> dict:
+    """The tables and figures the paper may show, as a reader of the draft sees them: each
+    table's caption, header and rows, and each figure's caption with its image (PNG, base64).
+    A figure every value of which a table already shows is left out, as in the paper.
+    ``spell``: the paper's one spelling, which its text is printed in too."""
+    import base64
+
+    pkg = evidence.pkg
+    left_out = set(repeated_figures(evidence))
+    return {
+        "tables": [
+            {
+                "key": t.key,
+                "caption": spell(t.caption),
+                "header": [spell(h) for h in t.header],
+                "rows": [[spell(c) for c in row] for row in t.rows],
+                "align": t.align,
+            }
+            for t in tables(evidence).values()
+        ],
+        "figures": [
+            {
+                "key": f"fig:{f.figure_id}",
+                "caption": spell(figure_caption(f, pkg)),
+                "png": base64.b64encode(draw(f, "png")).decode(),
+            }
+            for f in pkg.figures
+            if f.chart != "table" and f"fig:{f.figure_id}" not in left_out
+        ],
+    }
 
 
 def draw(figure: FigureData, fmt: str = "pdf") -> bytes:

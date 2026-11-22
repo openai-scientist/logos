@@ -4,6 +4,7 @@ named, never filled in."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -12,7 +13,14 @@ from logos_contract import Reference
 from logos_engine import RunContext, StepResult
 
 from logos_writing.evidence import VERDICT_WORDS, build_evidence, source_conflicts
-from logos_writing.sources import Fetch, Source, assign_keys, http_fetch, resolve
+from logos_writing.sources import (
+    Fetch,
+    Source,
+    assign_keys,
+    http_fetch,
+    looked_up_again,
+    resolve,
+)
 from logos_writing.steps.common import (
     EVIDENCE,
     INTAKE_CHECKS,
@@ -49,6 +57,12 @@ def _check(part: str, check_id: str, text: str, ok: bool | None, evidence: str) 
         "status": status,
         "evidence": evidence,
     }
+
+
+def card_citation(card) -> str:
+    """What a literature card's paper is looked up by: its DOI, else its title with its link. A
+    link alone names nothing to search for."""
+    return card.doi or " ".join(x for x in (card.title, card.url) if x)
 
 
 def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]:
@@ -274,7 +288,11 @@ def issues(pkg, sources: list[Source]) -> list[dict[str, Any]]:
     return out
 
 
-def run(ctx: RunContext, fetch_factory: FetchFactory = live_fetch) -> StepResult:
+def run(
+    ctx: RunContext,
+    fetch_factory: FetchFactory = live_fetch,
+    pause: Callable[[float], None] = time.sleep,
+) -> StepResult:
     case = case_of(ctx)  # a run without a settled case ends here, before any work
     pkg = package_of(ctx)
     evidence = build_evidence(pkg)
@@ -287,9 +305,11 @@ def run(ctx: RunContext, fetch_factory: FetchFactory = live_fetch) -> StepResult
         )
     fetch = fetch_factory(ctx)
     found: list[Source] = []
+    asked: list[Reference] = []
     for ref in case.references:
         ctx.checkpoint()
         found.append(resolve(ref, fetch, ctx.settings.contact_email))
+        asked.append(ref)
     # The paper of each literature card is looked up like any reference: the card's summary is
     # not the source, so only what the source itself states can be cited.
     for card in cards_of(ctx):
@@ -300,11 +320,16 @@ def run(ctx: RunContext, fetch_factory: FetchFactory = live_fetch) -> StepResult
             found[found.index(same)] = same.model_copy(update={"card_id": card.card_id})
             continue
         ref = Reference(
-            citation=card.doi or card.url or card.title,
+            citation=card_citation(card),
             note=f"Literature card {card.card_id} of the hypothesis stage: {card.title}",
         )
         source = resolve(ref, fetch, ctx.settings.contact_email)
         found.append(source.model_copy(update={"card_id": card.card_id}))
+        asked.append(ref)
+    ctx.checkpoint()
+    found = looked_up_again(
+        found, asked, lambda ref: resolve(ref, fetch, ctx.settings.contact_email), pause
+    )
     found = assign_keys(found)
     checks = package_checks(pkg, evidence, found)
     cannot = issues(pkg, found)

@@ -8,11 +8,14 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import Reply, ToolCall, Usage, UsageMeter
+
+from logos_writing.paper import SHOWED
 
 FILLER = (
     "Each step of the study is stated so that another team can repeat it on the same open data, "
@@ -21,6 +24,18 @@ FILLER = (
 
 
 _FILLED = itertools.count()
+#: How a compliant writer reads a result it could not settle, worded anew each time: which way
+#: the estimate went and why that does not settle it, never one clause said twice.
+_UNSETTLED = itertools.cycle(
+    (
+        "; the estimate went in one direction, but its interval was wide.",
+        "; it leaned higher, yet its range stayed too wide to settle.",
+        "; the gap favoured one side but remained uncertain in size.",
+        "; it pointed toward one model, though its spread stayed broad.",
+        "; its sign was positive, and still the bounds left it open.",
+        "; the shift ran lower, with bounds too loose to decide it.",
+    )
+)
 
 
 def _filler() -> str:
@@ -28,6 +43,206 @@ def _filler() -> str:
     n = next(_FILLED)
     tag = "".join("abcdefghijklmnopqrstuvwxyz"[int(d)] for d in str(n))
     return FILLER.replace("Each step", f"Each step ({tag})")
+
+
+#: Sentences that carry nothing a plan gives (a transition, a qualification in plain words): a
+#: subject and a predicate, paired so that no two sentences of a run share both, and so a paper
+#: never says the same thing twice.
+SUBJECTS = (
+    "This part",
+    "The reading here",
+    "Each claim in it",
+    "Its wording",
+    "The comparison",
+    "The account",
+    "This passage",
+    "The point here",
+    "The text",
+    "The summary",
+    "The argument here",
+    "The section",
+)
+PREDICATES = (
+    "keeps to the evaluated comparison",
+    "rests on the planned analyses",
+    "stays within what the intervals allow",
+    "names results without printing them again",
+    "stays inside the evaluated data",
+    "lets others check it openly",
+    "reports what was compared",
+    "stays with the setting studied",
+    "uses the same inputs throughout",
+    "follows what the planned analyses allow",
+    "matches the scope of the record",
+    "keeps the terms the methods defined",
+)
+
+#: The predicates of the second and later turns, once every predicate above has met every
+#: setting: new words, so no sentence of a later turn says one of the first again.
+LATER_PREDICATES = (
+    "draws on the locked protocol",
+    "uses only the recorded runs",
+    "gives each estimate its interval",
+    "treats every split alike",
+    "leaves the deferred questions open",
+    "states which inputs were known",
+    "separates planned from added work",
+    "points to the supplementary tables",
+    "describes the flagged students plainly",
+    "avoids any reading beyond the data",
+    "notes where the data stop",
+    "credits the public data release",
+)
+
+
+#: The setting a plain sentence names; thirteen, so no two sentences share two parts.
+TAILS = (
+    "for the tutoring office",
+    "across the January intake",
+    "within the polytechnic",
+    "under the fixed flag rate",
+    "for first-year students",
+    "over the evaluated splits",
+    "at the decision point",
+    "for the advisers",
+    "in the enrolment records",
+    "for each course group",
+    "at the end of term",
+    "for the student services team",
+    "in this cohort",
+)
+
+
+#: What a plain sentence adds once every predicate has met every setting.
+FURTHER = (
+    "as planned",
+    "as encoded",
+    "as locked",
+    "as recorded",
+)
+
+
+#: How each paragraph of a section opens: no three of a section alike.
+#: Words a sentence opens with when two of its section already open as it would.
+TURNS = (
+    "Moreover,",
+    "In turn,",
+    "Likewise,",
+    "Separately,",
+    "Beyond this,",
+    "For its part,",
+    "In addition,",
+    "Equally,",
+    "Similarly,",
+    "Meanwhile,",
+    "Elsewhere,",
+    "Besides,",
+    "Alongside,",
+    "Over and above,",
+    "Taken alone,",
+    "Seen apart,",
+)
+LEADS = (
+    "The",
+    "Here the",
+    "In this part the",
+    "Next the",
+    "Then the",
+    "After that the",
+    "Further on the",
+    "At this point the",
+    "Below the",
+    "Later the",
+    "Again the",
+    "Once more the",
+)
+HELD = tuple(
+    f"{w}, the result held as planned"
+    for w in (
+        "First",
+        "Next",
+        "Then",
+        "After that",
+        "Further",
+        "Below",
+        "Here",
+        "Again",
+        "Once more",
+        "Later",
+        "In turn",
+        "Last",
+    )
+)
+
+
+def _bare(script) -> str:
+    """A plain sentence of its own: a subject, a predicate and a setting; no two sentences share
+    their subject and predicate, so none says another again."""
+    script.bare += 1
+    n = script.bare - 1
+    predicates = PREDICATES + LATER_PREDICATES
+    pairs = len(SUBJECTS) * len(predicates)
+    k, turn = n % pairs, n // pairs
+    who, row = k % len(SUBJECTS), k // len(SUBJECTS)
+    subject = SUBJECTS[who]
+    predicate = predicates[(row + who) % len(predicates)]
+    tail = TAILS[(row + turn) % len(TAILS)]
+    further = f", {FURTHER[(turn - 1) % len(FURTHER)]}" if turn else ""
+    # A word of its own between the predicate and the setting: no two plain sentences share a
+    # run of words as long as the paper's check reads as one thing said twice.
+    tag = "".join("abcdefghijklmnopqrstuvwxyz"[int(d)] for d in str(n + 10))
+    return f"{subject} {predicate}, {tag} {tail}{further}."
+
+
+def _alike(a: str, b: str) -> bool:
+    """Two sentences the repeats rule would read as one said twice."""
+    from logos_writing.style import REPEAT_OVERLAP, REPEAT_WORDS, _content
+
+    x, y = _content(a), _content(b)
+    return min(len(x), len(y)) >= REPEAT_WORDS and len(x & y) / len(x | y) >= REPEAT_OVERLAP
+
+
+def _said(task: dict, plan: dict, said: dict[str, set[str]]) -> str:
+    """A sentence with no value to print says its statement in the statement's words, so no two
+    sentences of a section say the same thing."""
+    from logos_writing.style import split_sentences
+
+    section = task["section"]["section_id"]
+    told = [
+        first
+        for st in task.get("statements", [])
+        # Said as the researcher approved it: a gap with the scope code gave it. An objection's
+        # sentence says the objection; its answer is the next sentence's.
+        for words in [
+            (st.get("approved_text") or st["text"])
+            .removeprefix("A reader may object: ")
+            .split(" The paper's answer: ")[0]
+        ]
+        if st["statement_id"] in plan["statements"] and "{{" not in words
+        for first in split_sentences(words.strip())[-1:]
+        if not first.endswith("?")
+        and not first.startswith("The study reports")
+        and not any(_alike(first, x) for sid, xs in said.items() if sid != section for x in xs)
+        # Within its section a statement is said once: its second sentence words it otherwise.
+        and first not in said.get(section, set())
+    ]
+    # A statement said in one section is not said again word for word in another; a section
+    # written again says its own again.
+    if told:
+        said.setdefault(section, set()).add(told[0])
+    if not told:
+        return ""
+    # A sentence that states a hypothesis gives its label where it states it, as the writer is
+    # told to.
+    labels = [
+        st["statement_id"]
+        for st in task.get("statements", [])
+        if st["statement_id"] in plan["statements"] and st.get("type") == "hypothesis"
+    ]
+    text = told[0]
+    if labels and not all(h in text for h in labels):
+        text = f"{text.rstrip('.')} ({', '.join(labels)})."
+    return text
 
 
 def _told(p: dict) -> set[str]:
@@ -73,30 +288,111 @@ def _fit_skeleton(
                 }
                 for r in slot["sentences"]
             ]
-            held = {"job": "Leave room for the authors.", "moves": slot["moves"][:1]}
+            held = {
+                "job": "Leave room for the authors.",
+                "adds": "What the authors will say.",
+                "moves": slot["moves"][:1],
+            }
             ranked.append((i, -1, {**held, "sentences": plan, "obligations": [], "needs": []}))
     # The comparison with prior studies: its comparison sentence cites a card's paper. In the
     # Introduction, what prior studies report: its topic and evidence sentences cite one.
     for i, slot in enumerate(slots):
         if slot.get("cites"):
             citing = ("comparison",) if "comparison" in slot["moves"] else ("topic", "evidence")
+            # Every other sentence says the slot's statement, else what the source states; a
+            # comparison opens on the claim of this study it bears on.
+            own = (slot.get("recalls_finding") or slot.get("statements", []))[:1]
             plan = [
                 {
                     "role": r,
-                    "statements": [],
+                    # A comparison rests on both sides: the source cited, this study's claim.
+                    "statements": own if r not in citing or r == "comparison" else [],
                     "keys": [],
-                    "cites": slot["cites"][:1] if r in citing else [],
+                    "cites": slot["cites"][:1] if r in citing or not own else [],
                 }
                 for r in slot["sentences"]
             ]
+            # Where the slot opens on a statement of its own (the study's setting), the topic
+            # sentence says it, citing nothing; the evidence sentences cite the prior studies.
+            if "comparison" not in slot["moves"] and own and plan and plan[0]["role"] == "topic":
+                plan[0].update(statements=list(own), cites=[])
+                keys = list(slot.get("cites") or [])
+                spare = []
+                for x in plan[1:]:
+                    if x["statements"] == list(own):
+                        # What a prior study reports, each sentence citing one of them; a
+                        # sentence no study is left for goes.
+                        if keys:
+                            x.update(statements=[], role="evidence", cites=[keys.pop(0)])
+                        else:
+                            spare.append(x)
+                plan = [x for x in plan if x not in spare]
+            # The claim is stated once: a later sentence with nothing new defines the words.
+            stated = False
+            for x in plan:
+                if x["statements"] and stated and x["role"] != "comparison":
+                    x.update(role="definition", statements=[])
+                stated = stated or bool(x["statements"])
+            # The slot's other statements (what the prior studies report, after the study's own
+            # setting) go in its citing sentences, and in no other paragraph.
+            rest = [
+                x
+                for x in slot.get("statements", [])
+                if not x.startswith("⟦") and x not in own and "comparison" not in slot["moves"]
+            ]
+            if rest:
+                where = next(
+                    (x for x in plan if x["role"] in citing and x["role"] != "topic"), None
+                )
+                if where is not None:
+                    where["statements"] = [*where["statements"], *rest]
+                    held = set(rest) | set(own)
+                    ranked = [
+                        (r, n, q) for r, n, q in ranked if not (_told(q) and _told(q) <= held)
+                    ]
             job = (
                 "Compare with prior studies."
                 if "comparison" in slot["moves"]
                 else ("Say what prior studies report.")
             )
-            compared = {"job": job, "moves": slot["moves"][:1]}
+            # Each hypothesis the synthesis compares gets a comparison citing one of its studies.
+            cited = {k for x in plan if x["role"] == "comparison" for k in x["cites"]}
+            for keys in (slot.get("compare_each") or {}).values():
+                if not cited & set(keys):
+                    at = max(n for n, x in enumerate(plan) if x["role"] == "comparison") + 1
+                    plan.insert(
+                        at,
+                        {"role": "comparison", "statements": own, "keys": [], "cites": keys[:1]},
+                    )
+                    cited.add(keys[0])
+            compared = {"job": job, "adds": job, "moves": slot["moves"][:1]}
             ranked.append((i, -1, {**compared, "sentences": plan, "obligations": [], "needs": []}))
     out = [p for _, _, p in sorted(ranked, key=lambda x: (x[0], x[1]))]
+    # A slot whose statements go in one paragraph of their own (code joined short slots, as the
+    # gap with its answer): the paragraphs that carry only its statements are one, the first
+    # sentence of each later one a sentence of its body.
+    for slot in slots:
+        own = {x for x in slot.get("statements", []) if not x.startswith("⟦")}
+        if not slot.get("together") or len(own) < 2 or slot.get("cites") or slot.get("opens_with"):
+            continue
+        # A paragraph that cites a prior study is the comparison's, whatever claim it bears on.
+        parts = [
+            q
+            for q in out
+            if _told(q)
+            and _told(q) <= own
+            and not any(x["role"] == "comparison" for x in q["sentences"])
+        ]
+        if len(parts) < 2:
+            continue
+        home = parts[0]
+        for q in parts[1:]:
+            for n, x in enumerate(q["sentences"]):
+                if n == 0 and x["role"] == "topic":
+                    x = {**x, "role": "qualification" if x["statements"] else "definition"}
+                home["sentences"].append(x)
+            home["moves"] = list(dict.fromkeys([*home["moves"], *q["moves"]]))
+        out = [q for q in out if q not in parts[1:]]
     # A paragraph that opens on a warrant: the warrant first, the claim it licenses last.
     for slot in slots:
         if not slot.get("opens_with"):
@@ -113,9 +409,109 @@ def _fit_skeleton(
             *home["sentences"],
             {"role": "summary", "statements": [claim], "keys": [], "cites": []},
         ]
+    # A hypothesis the study could not settle is read after the sentence that opens the
+    # paragraph of its slot (the answer, when the outline left it out of the section).
+    for slot in slots:
+        for own in (slot.get("interpret") or {}).values():
+            home = next((p for p in out if _told(p) & set(own)), None) or next(
+                (p for p in out if _told(p) & set(slot["statements"])), None
+            )
+            if home is None:
+                continue
+            opened = set(home["sentences"][0]["statements"])
+            fresh = [x for x in own if x not in opened]
+            if not fresh:
+                continue
+            for plan in home["sentences"][1:]:
+                plan["statements"] = [x for x in plan["statements"] if x not in fresh]
+            home["sentences"].insert(
+                1, {"role": "qualification", "statements": fresh, "keys": [], "cites": []}
+            )
+    # A slot that reads a hypothesis the study could not settle is one paragraph: the doubts
+    # about that result (what it is, which way it went) join the paragraph that reads it.
+    for slot in slots:
+        doubts = {x for x in slot["statements"] if x.startswith("ACK-")}
+        if not (slot.get("together") and doubts):
+            continue
+        # The paragraph that reads the result, else the first that says one of the doubts.
+        read = {x for own in (slot.get("interpret") or {}).values() for x in own} or doubts
+        home = next((p for p in out if _told(p) & read), None)
+        joined = [p for p in out if p is not home and _told(p) and _told(p) <= doubts]
+        if home is None:
+            continue
+        for p in joined:
+            home["sentences"] += p["sentences"]
+        out = [p for p in out if p not in joined]
+    # The objection that an unsettled result shows no effect, then code's answer, the one
+    # sentence that carries both the objection and the result it reads.
+    for slot in slots:
+        for ack, target in (slot.get("answer_by_code") or {}).items():
+            home = next((p for p in out if _told(p) & {ack, target}), None)
+            if home is None:
+                continue
+            kept = [home["sentences"][0]]
+            for plan in home["sentences"][1:]:
+                had = bool(plan["statements"])
+                plan["statements"] = [x for x in plan["statements"] if x not in (ack, target)]
+                if plan["statements"] or not had:
+                    kept.append(plan)
+            # Before the sentence that closes the paragraph on its claim, when one does.
+            closing = (
+                kept[-1:] if len(kept) > 1 and kept[-1]["role"] in ("summary", "point") else []
+            )
+            home["sentences"] = [
+                *kept[: len(kept) - len(closing)],
+                {"role": "qualification", "statements": [ack], "keys": [], "cites": []},
+                {"role": "qualification", "statements": [ack, target], "keys": [], "cites": []},
+                *closing,
+            ]
+    # One objection raised against two results is raised once, in one sentence carrying both
+    # acknowledgments; each answer follows.
+    for p in out:
+        raised: dict[str, dict] = {}
+        kept = []
+        for plan in p["sentences"]:
+            told = plan["statements"]
+            if len(told) == 1 and told[0].startswith("ACK-") and "." in told[0]:
+                kind = told[0].rsplit(".", 1)[1]
+                if kind in raised and told[0] not in raised[kind]["statements"]:
+                    raised[kind]["statements"].append(told[0])
+                    continue
+                raised.setdefault(kind, plan)
+            kept.append(plan)
+        p["sentences"] = kept
     for n, p in enumerate(out, start=1):
         p["paragraph_id"] = f"{sid}-{n}"
     return out
+
+
+def _locked(text: str, terms: list[str]) -> str:
+    """The text with each variant of a key term written as the term."""
+    from logos_writing.craft import term_variants
+
+    for variant, term in term_variants(text, terms):
+        text = re.sub(
+            re.escape(variant),
+            lambda m, t=term: t[:1].upper() + t[1:] if m[0][:1].isupper() else t,
+            text,
+            flags=re.I,
+        )
+    return text
+
+
+def _defined(text: str, names: dict[str, str], defined: set[str]) -> str:
+    """The text with each study id written as "long form (ID)" where it is first used."""
+    parts = re.split(r"(\{\{.*?\}\})", text)
+    for i, part in enumerate(parts):
+        if part.startswith("{{"):
+            continue
+        for token in re.findall(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b", part):
+            if token in names and token not in defined:
+                defined.add(token)
+                long = f"{names[token]} ({token})"
+                part = re.sub(rf"\b{re.escape(token)}\b", long, part, count=1)
+        parts[i] = part
+    return "".join(parts)
 
 
 def _pad(sentences: list[str], words: int) -> list[str]:
@@ -133,6 +529,16 @@ class Script:
     opposite advice. ``deadlock``: the judge cannot rule on the first exchange."""
 
     review_blocking: int = 0
+    #: Every wording of the gap prints a value of a prior study by a mark the ledger lacks.
+    gap_invents_mark: bool = False
+    #: What the reader of the whole plan finds, from its task: none by default.
+    outline_findings: Callable[[dict], list] = lambda task: []
+    #: What the reader of the whole paper finds, from its task: none by default.
+    whole_findings: Callable[[dict], list] = lambda task: []
+    #: The statements the sections said in their own words so far.
+    said: dict = field(default_factory=dict)
+    #: How many plain sentences the sections have written so far.
+    bare: int = 0
     typed_number: bool = False
     #: The verifier passes the planted false sentences too (an unreliable verifier).
     lenient_verifier: bool = False
@@ -161,6 +567,9 @@ class Script:
     writing_critical: bool = False
     #: A reviewer raises a new major issue on text that did not change since the last round.
     late_major: bool = False
+    #: The method reviewer asks, every round, for an analysis the record does not hold: a major
+    #: issue no revision closes, which the researcher decides at sign-off.
+    open_major: bool = False
     first_reading: dict[str, str] = field(default_factory=dict)
     #: The first Toulmin answer gives each card a limitation among its data.
     limitation_as_data: bool = False
@@ -172,10 +581,25 @@ class Script:
     #: The Discussion's plan ends on a paragraph that carries nothing until told it does
     #: nothing for the argument.
     idle_paragraph: bool = False
+    #: The Discussion's plan keeps a paragraph that carries nothing, whatever it is told, until it
+    #: is sent back to be revised.
+    stubborn_plan: bool = False
     #: The gap is worded from a hypothesis the study deferred until told what a gap is.
     deferred_gap: bool = False
+    #: The gap cites a study it can read without what that study found, and rests on none of its
+    #: sentences, until told.
+    ungrounded_gap: bool = False
+    #: The gap calls unknown what its source sentence already answers, until a second reader
+    #: says so; then it is narrowed to what the sentence leaves open.
+    known_gap: bool = False
+    #: Given the hypothesis stage's gaps, the gap names none of them until told.
+    unrooted_gap: bool = False
     #: The main conclusion types its hypothesis's verdict until told it is printed by its mark.
     conclusion_verdict: bool = False
+    #: The main conclusion is two sentences until told a conclusion is one.
+    two_sentence_conclusion: bool = False
+    #: The implication leaves its question open until told it is said last.
+    open_implication: bool = False
     #: The data report types a hypothesis's verdict until told it is printed by its mark.
     typed_verdict: bool = False
     #: Every Toulmin answer gives each finding its own hypothesis among its data.
@@ -195,6 +619,14 @@ NUMBER_WORDS = {"two", "three", "four", "five", "six", "seven", "eight", "nine",
 
 def _digit(word: str) -> bool:
     return any(ch.isdigit() for ch in word) or word.lower().strip(",.;") in NUMBER_WORDS
+
+
+def printed_marks(keys: list[str]) -> str:
+    """Each key as a mark; a verdict is said in a clause of its own."""
+    return " ".join(
+        f"and the hypothesis was {{{{{k}}}}}" if k.endswith(".verdict") else f"{{{{{k}}}}}"
+        for k in keys
+    )
 
 
 def _ledger_keys(task: dict) -> list[str]:
@@ -221,6 +653,15 @@ class Author:
             id=f"c{len(self.script.calls)}", name="finish", arguments=json.dumps(answer)
         )
         return Reply(content="", tool_calls=(call,), usage=Usage(100, 50))
+
+    # -- the whole paper --------------------------------------------------------------------
+    def _outline_read(self, task: dict) -> dict:
+        """A reader of the plan that finds what its script planted, else nothing."""
+        return {"findings": self.script.outline_findings(task)}
+
+    def _whole_read(self, task: dict) -> dict:
+        """A reader that finds what its script planted, else nothing."""
+        return {"findings": self.script.whole_findings(task)}
 
     # -- data -------------------------------------------------------------------------------
     def _data_report(self, task: dict) -> dict:
@@ -256,15 +697,70 @@ class Author:
         }
 
     # -- argue ------------------------------------------------------------------------------
+    def _gap(self, task: dict, sources: list[str]) -> dict:
+        """The gap: what a study it can read found, then what is not known. A script that words
+        it from a deferred hypothesis, or without the sentences it rests on, does so until told."""
+        if self.script.gap_invents_mark:
+            text = "One study found {{kemper-recall}} recall; what the rest would add is not known."
+            return {"text": text, "sources": sources[:2], "spans": []}
+        if self.script.deferred_gap and "which this study deferred" not in self.told:
+            text = (
+                "It is not known whether the gain holds when earlier cohorts train and later "
+                "cohorts test, because the data have no entry year."
+            )
+            return {"text": text, "sources": sources[:2], "spans": []}
+        found = [x for x in task.get("source_sentences", []) if "alone" in x["text"]]
+        if not found:
+            text = "No study tested first-semester records against enrolment data under a plan."
+            return {"text": text, "sources": sources[:2], "spans": []}
+        if self.script.ungrounded_gap and "without what the cited studies found" not in self.told:
+            text = "It is not known whether first-semester records add to enrolment data."
+            return {"text": text, "sources": [found[0]["source"]], "spans": []}
+        text = (
+            "Prior studies found that predictions from the first semester alone were less "
+            "accurate; it is not known whether first-semester records add to enrolment data."
+        )
+        if any("GAP1" in f for f in task.get("source_findings", [])):
+            text = text.replace(
+                "add to enrolment data.",
+                "add to enrolment data when only a fifth of students can be flagged.",
+            )
+        return {"text": text, "sources": [found[0]["source"]], "spans": [found[0]["span_id"]]}
+
+    def _source_check(self, task: dict) -> dict:
+        """A second reader: each sentence bears out its statement, but for a script whose gap
+        calls unknown what its sentence answers, until the gap is narrowed."""
+        checks = []
+        for p in task["pairs"]:
+            known = (
+                self.script.known_gap
+                and p["type"] == "gap"
+                and "a fifth of students" not in p["statement"]
+            )
+            checks.append(
+                {
+                    "statement_id": p["statement_id"],
+                    "span_id": p["span_id"],
+                    "label": "already_known" if known else "supported",
+                    "reason": "The sentence answers it: first-semester predictions were compared."
+                    if known
+                    else "The sentence says it.",
+                }
+            )
+        return {"checks": checks}
+
     def _statements(self, task: dict) -> dict:
         out = []
         sources = [s["key"] for s in task["sources"]]
         finding = None
         for s in task["fixed"]:
             text = s["text"]
+            if s["statement_id"] == "BG-case":
+                # The study's setting, worded in one sentence in the case's words.
+                text = re.sub(r"\.\s+(?=\S)", "; ", text.strip())
             if s["type"] == "finding":
                 finding = finding or s["statement_id"]
-                marks = " ".join(f"{{{{{k}}}}}" for k in s["keys"])
+                marks = printed_marks(s["keys"])
                 text = f"The planned comparison for {s['hypothesis_id']} gave {marks}."
             if not text:
                 text = f"The study reports {s['statement_id']}."
@@ -278,36 +774,52 @@ class Author:
                 }
             )
         cards = task.get("literature_cards", True)
+        rooted = task.get("research_gaps") and not (
+            self.script.unrooted_gap and "word it from research_gaps" not in self.told
+        )
         out += [
             {
                 "statement_id": "GAP1",
                 "type": "gap",
                 "status": "established",
-                "text": "It is not known whether the gain holds when earlier cohorts train and "
-                "later cohorts test, because the data have no entry year."
-                if self.script.deferred_gap and "which this study deferred" not in self.told
-                else "No study tested first-semester records against enrolment data under a "
-                "locked plan.",
-                "sources": sources[:2],
+                **self._gap(task, sources),
+                "from_gaps": [task["research_gaps"][0]["gap_id"]] if rooted else [],
                 "links_from": [],
                 "keys": [],
             }
         ] * cards + [
-            {
-                "statement_id": "BG1",
-                "type": "background",
-                "status": "established",
-                "text": "Dropout prediction from administrative records is well studied."
+            # Without the literature cards the only background is the study's own setting, which
+            # the fixed statement of the case states: no new background says it again.
+            *(
+                [
+                    {
+                        "statement_id": "BG1",
+                        "type": "background",
+                        "status": "established",
+                        "text": "Dropout prediction from administrative records is well studied.",
+                        # A background statement cites the papers of the literature
+                        # cards, each for a sentence of its own.
+                        "sources": [x["key"] for x in task["sources"] if x.get("states")][:2]
+                        if cards
+                        else [],
+                        "spans": [
+                            next(
+                                y["span_id"]
+                                for y in task["source_sentences"]
+                                if y["source"] == x["key"]
+                            )
+                            for x in task["sources"]
+                            if x.get("states")
+                        ][:2]
+                        if cards
+                        else [],
+                        "links_from": [],
+                        "keys": [],
+                    },
+                ]
                 if cards
-                else "Advisers at one polytechnic contact about a fifth of first-year students "
-                "each January.",
-                # A background statement cites the papers of the literature cards.
-                "sources": [x["key"] for x in task["sources"] if x.get("states")][:2]
-                if cards
-                else [],
-                "links_from": [],
-                "keys": [],
-            },
+                else []
+            ),
             {
                 "statement_id": "C1",
                 "type": "conclusion",
@@ -320,6 +832,11 @@ class Author:
                     if "printed by its mark" in self.told
                     else "; H1 was supported"
                 )
+                + (
+                    ". The gain held in every split"
+                    if self.script.two_sentence_conclusion and "is one sentence" not in self.told
+                    else ""
+                )
                 + ".",
                 "sources": [],
                 "links_from": [finding] if finding else [],
@@ -329,7 +846,14 @@ class Author:
                 "statement_id": "IMP1",
                 "type": "implication",
                 "status": "proposed",
-                "text": "Advisers can plan outreach from the ranking each January.",
+                "text": "Advisers can plan outreach from the ranking each January, if the gain "
+                "holds on later cohorts"
+                + (
+                    ", but its value for later cohorts remains untested"
+                    if self.script.open_implication and "leaves a question open" not in self.told
+                    else ""
+                )
+                + ".",
                 "sources": [],
                 "links_from": ["C1"],
                 "keys": [],
@@ -411,7 +935,11 @@ class Author:
                 {
                     "claim_id": c["statement_id"],
                     "data": data,
-                    "warrant": "The measure answers the question the claim is about.",
+                    # A conclusion's warrant goes a step past its findings' warrant.
+                    "warrant": "When a result holds across planned splits, it bears on the "
+                    "practice the question serves."
+                    if c["type"] in ("conclusion", "implication")
+                    else "The measure answers the question the claim is about.",
                     "warrant_source": None,
                     "backing": c["sources"][:1] or ["lock"],
                     "qualifier": "within the population the data cover",
@@ -516,11 +1044,26 @@ class Author:
                 keys += [g[0] for g in obligations[o]["requires"] if not set(g) & set(keys)]
             plan = [{"role": "topic", "statements": [st], "keys": keys, "cites": s["sources"]}]
             if sid == "limitations":
-                # A limit ends on the claim it bears on.
-                plan.append({"role": "qualification", "statements": [], "keys": [], "cites": []})
+                # A limit ends on the claim it bears on: a statement the paragraph has not said.
+                claim = next(
+                    (
+                        x
+                        for x, y in statements.items()
+                        if y.get("type") in ("conclusion", "finding") and x != st
+                    ),
+                    st,
+                )
+                plan.append(
+                    {"role": "qualification", "statements": [claim], "keys": [], "cites": []}
+                )
             if s.get("type") == "acknowledgment":
-                # The objection, then the paper's answer: both carry the acknowledgment.
-                plan.append({"role": "summary", "statements": [st], "keys": [], "cites": []})
+                # The objection, then the paper's answer: both carry the acknowledgment; a limit
+                # still ends on what of the claim it bears on.
+                answer = {"role": "summary", "statements": [st], "keys": [], "cites": []}
+                if sid == "limitations":
+                    plan.insert(1, answer)
+                else:
+                    plan.append(answer)
             if n == 1 and pointers:
                 # The first sentence that names an exhibit says what it shows: it carries a claim.
                 plan[0:0] = [{**x, "statements": [st]} for x in pointers]
@@ -528,6 +1071,7 @@ class Author:
                 {
                     "paragraph_id": f"{sid}-{n}",
                     "job": f"Carry {st}.",
+                    "adds": f"What {st} says.",
                     "moves": moves[:1],
                     "sentences": plan,
                     "obligations": mine,
@@ -552,8 +1096,17 @@ class Author:
                 {
                     "paragraph_id": f"{sid}-1",
                     "job": "Frame the section.",
+                    "adds": "The frame of the section.",
                     "moves": moves[:1],
-                    "sentences": (pointers or [topic])
+                    # A Conclusion opens on its point, which the story adds below.
+                    "sentences": (
+                        pointers
+                        or (
+                            []
+                            if sid == "conclusion" and (task.get("story") or {}).get("main_point")
+                            else [topic]
+                        )
+                    )
                     + [
                         {"role": "evidence", "statements": [], "keys": [g[0]], "cites": []}
                         for o in left
@@ -609,10 +1162,47 @@ class Author:
             home = next((p for p in paragraphs if claim in _told(p)), None)
             if home is not None and bounds:
                 paragraphs = [p for p in paragraphs if not _told(p) & set(bounds)]
+                # The implication is stated once, last: the paragraph opens on how the model is
+                # meant to be used, then the cost of a wrong flag.
+                topic = home["sentences"][0]
+                topic["statements"] = [bounds[0] if x == claim else x for x in topic["statements"]]
                 home["sentences"] += [
                     {"role": "qualification", "statements": [x], "keys": [], "cites": []}
-                    for x in bounds
+                    for x in bounds[1:]
                 ] + [{"role": "summary", "statements": [claim], "keys": [], "cites": []}]
+        # A possible reason code words for a finding follows the finding, in its paragraph.
+        if sid == "discussion":
+            for x, st in statements.items():
+                if not x.startswith("EXP-"):
+                    continue
+                links = set(st.get("links_from") or [])
+                home = next((p for p in paragraphs if links & _told(p)), None)
+                if home is None or x in _told(home):
+                    continue
+                for p in paragraphs:
+                    p["sentences"] = [y for y in p["sentences"] if x not in y["statements"]]
+                paragraphs = [p for p in paragraphs if p["sentences"]]
+                home["sentences"].append(
+                    {"role": "qualification", "statements": [x], "keys": [], "cites": []}
+                )
+                # What the skeleton reads beside the reason (an analysis added on the same model)
+                # follows it, in its paragraph.
+                slot = next((s for s in slots if x in s["statements"]), None)
+                for y in slot["statements"][slot["statements"].index(x) + 1 :] if slot else []:
+                    if y in _told(home):
+                        continue
+                    for p in paragraphs:
+                        p["sentences"] = [
+                            {**z, "statements": [w for w in z["statements"] if w != y]}
+                            for z in p["sentences"]
+                            if z["statements"] != [y]
+                        ]
+                    paragraphs = [
+                        p for p in paragraphs if any(z["statements"] for z in p["sentences"])
+                    ]
+                    home["sentences"].append(
+                        {"role": "qualification", "statements": [y], "keys": [], "cites": []}
+                    )
         # One paragraph for each threat of the Limitations: its topic sentence states every
         # limit of that threat, with their values.
         if sid == "limitations":
@@ -627,6 +1217,48 @@ class Author:
                 topic["statements"] += rest
                 topic["keys"] += [k for p in gone for x in p["sentences"] for k in x["keys"]]
                 home["obligations"] += [o for p in gone for o in p["obligations"]]
+                # A sentence states two limits at most: each further limit of the threat is a
+                # sentence of its own after the topic sentence; the deferred ones are one.
+                # Limits of one assumption stay in one sentence: the others go first.
+                limits = sorted(
+                    (
+                        x
+                        for x in topic["statements"]
+                        if statements.get(x, {}).get("type") == "limitation"
+                        and not statements.get(x, {}).get("hypothesis_id")
+                    ),
+                    key=lambda x: not x.startswith("LIM-independence"),
+                )
+                for n, x in enumerate(limits[2:], start=1):
+                    topic["statements"].remove(x)
+                    home["sentences"].insert(
+                        n, {"role": "evidence", "statements": [x], "keys": [], "cites": []}
+                    )
+        # One paragraph for each hypothesis of the Results: its finding, then its robustness
+        # check, then its values (components, the difference in cases), each a sentence.
+        if sid == "results":
+            for slot in slots:
+                if not slot["slot"].startswith("hypothesis "):
+                    continue
+                home = next((p for p in paragraphs if slot["statements"][0] in _told(p)), None)
+                if home is None:
+                    continue
+                gone = [
+                    p for p in paragraphs if p is not home and _told(p) & set(slot["statements"])
+                ]
+                paragraphs = [p for p in paragraphs if p not in gone]
+                home["sentences"] += [
+                    {**x, "role": "evidence" if x["keys"] else "summary"}
+                    for p in gone
+                    for x in p["sentences"][:1]
+                ]
+                home["obligations"] += [o for p in gone for o in p["obligations"]]
+                planned = {k for x in home["sentences"] for k in x["keys"]}
+                values = [k for k in slot.get("values", []) if k not in planned]
+                if values:
+                    home["sentences"].append(
+                        {"role": "evidence", "statements": [], "keys": values, "cites": []}
+                    )
         paragraphs = _fit_skeleton(
             paragraphs,
             task.get("skeleton") or {},
@@ -638,13 +1270,24 @@ class Author:
         story = task.get("story") or {}
         point = (story.get("main_point") or {}).get("statement_id")
 
-        def said(role: str, statement: str | None) -> dict:
+        def said(role: str, statement: str | None, cites: list[str] = ()) -> dict:
             return {
                 "role": role,
                 "statements": [statement] if statement else [],
                 "keys": [],
-                "cites": [],
+                "cites": [] if statement else list(cites)[:1],
             }
+
+        def cited(p: dict) -> list[str]:
+            return [c for plan in p["sentences"] for c in plan["cites"]][:1]
+
+        def grown(role: str, p: dict) -> dict:
+            # A sentence that develops the paragraph carries what it has not said yet: once the
+            # paragraph has stated its statement or cited its source, it defines what the
+            # paragraph's words mean.
+            if not any(plan["statements"] or plan["cites"] for plan in p["sentences"]):
+                return said(role, None, [])
+            return {"role": "definition", "statements": [], "keys": [], "cites": []}
 
         if sid == "introduction":
             if (story.get("problem") or {}).get("consequence"):
@@ -661,15 +1304,156 @@ class Author:
                 if not any(x["role"] == "consequence" for x in gap["sentences"]):
                     gap["sentences"].append(said("consequence", None))
             if point:
-                paragraphs[-1]["sentences"].append(said("point", point))
+                # The response paragraph closes the Introduction on the main point.
+                # One response paragraph: the question, the objective and the hypotheses, then
+                # the main point, last in the Introduction.
+                held = {
+                    x for slot in slots if slot["slot"] == "response" for x in slot["statements"]
+                }
+                parts = [p for p in paragraphs if _told(p) & held] or paragraphs[-1:]
+                response = parts[0]
+                for other in parts[1:]:
+                    response["sentences"] += other["sentences"]
+                    response["obligations"] += other["obligations"]
+                    response["moves"] = list(dict.fromkeys(response["moves"] + other["moves"]))
+                paragraphs = [p for p in paragraphs if p not in parts] + [response]
+                # The hypotheses in one method sentence, the approach in brief.
+                tested = [
+                    x
+                    for x in response["sentences"]
+                    if x["statements"]
+                    and all(
+                        statements.get(y, {}).get("type") == "hypothesis" for y in x["statements"]
+                    )
+                ]
+                for x in tested[1:]:
+                    tested[0]["statements"] += x["statements"]
+                    tested[0]["keys"] += x["keys"]
+                # The Introduction says what was tested; the verdicts are the Results'.
+                for x in tested[:1]:
+                    x["keys"] = [k for k in x["keys"] if not k.endswith(".verdict")]
+                response["sentences"] = [x for x in response["sentences"] if x not in tested[1:]]
+                response["sentences"].append(said("point", point))
         if sid == "conclusion":
-            tail = [said("point", point)] if point else []
-            if story.get("significance"):
-                tail.append(said("significance", story["significance"]["statement_id"]))
+            # The claims with their verdicts, the research left open, then what the study
+            # learned, which it ends on: the main point, said once, for the question; never the
+            # implication.
+            if point:
+                for q in paragraphs:
+                    for x in q["sentences"]:
+                        x["statements"] = [y for y in x["statements"] if y != point]
+                    q["sentences"] = [
+                        x
+                        for x in q["sentences"]
+                        if x["statements"] or x["keys"] or x["cites"] or x["role"] != "topic"
+                    ]
+                    # It opens on the first claim it gives with its verdict.
+                    if q["sentences"] and q["sentences"][0]["role"] != "topic":
+                        q["sentences"][0]["role"] = "topic"
+                    if not q["sentences"]:
+                        found = [
+                            s["statement_id"]
+                            for s in task.get("statements", [])
+                            if s.get("type") == "finding"
+                        ]
+                        q["sentences"] = [said("topic", found[0] if found else None)]
+            tail = []
             further = [f for f in story.get("further_research") or [] if f]
             if further:
                 tail.append(said("further_research", further[0]["statement_id"]))
+            if point:
+                tail.append(said("summary", point))
             paragraphs[-1]["sentences"] += tail
+        # Each paragraph takes its pattern's required slots, in order, and develops its point;
+        # every sentence it adds says the paragraph's own statement.
+        for p in paragraphs:
+            told = {x for plan in p["sentences"] for x in plan["statements"]}
+            own = next((x for plan in p["sentences"] for x in plan["statements"]), None)
+            slot = next((x for x in slots if told & set(x["statements"])), None)
+            shape = (task.get("patterns") or {}).get(slot["slot"]) if slot else None
+            for role in (shape or {}).get("required", []):
+                roles = [x["role"] for x in p["sentences"]]
+                if role in roles or role in ("point", "topic"):
+                    continue
+                if role == "evidence":
+                    # The topic states the finding; the evidence sentence gives its numbers, or
+                    # says what the table that holds them shows of it.
+                    topic = p["sentences"][0]
+                    shown = topic["keys"] or [e["key"] for e in task.get("exhibits", [])][:1]
+                    numbers = any(not k.startswith(("fig:", "tab:")) for k in shown)
+                    p["sentences"].insert(
+                        1, {**said("evidence", None if numbers else own), "keys": shown}
+                    )
+                    topic["keys"] = []
+                else:
+                    # Before the claim the paragraph closes on, if it closes on one.
+                    end = len(p["sentences"])
+                    while end > 1 and p["sentences"][end - 1]["role"] in ("summary", "point"):
+                        end -= 1
+                    p["sentences"].insert(
+                        end,
+                        grown(role, p) if role == "qualification" else said(role, own, cited(p)),
+                    )
+            # A body paragraph develops its point in three sentences at least.
+            while len(p["sentences"]) < 3 and "placeholder" not in {
+                x["role"] for x in p["sentences"]
+            }:
+                end = len(p["sentences"])
+                while end > 1 and p["sentences"][end - 1]["role"] in (
+                    "summary",
+                    "point",
+                    "significance",
+                    "further_research",
+                    *(("qualification",) if sid == "limitations" else ()),
+                ):
+                    end -= 1
+                p["sentences"].insert(end, grown("qualification", p))
+        # The section reaches the length the journal expects: its paragraphs develop further,
+        # each before the claim or story sentences it closes on.
+        low = (section["spec"].get("words") or [0])[0]
+        grow = [p for p in paragraphs if "placeholder" not in {x["role"] for x in p["sentences"]}]
+        closing = ("summary", "point", "significance", "further_research", "consequence")
+        if sid == "limitations":
+            closing += ("qualification",)  # a limit ends on the claim it bears on
+        while grow and sum(len(p["sentences"]) for p in paragraphs) * 10 < low:
+            for p in grow:
+                own = next((x for plan in p["sentences"] for x in plan["statements"]), None)
+                if sid == "conclusion":
+                    # The point first, then its limits, before its significance (PP14); never
+                    # a limit last.
+                    roles = [x["role"] for x in p["sentences"]]
+                    at = roles.index("point") + 1 if "point" in roles else 1
+                    p["sentences"].insert(
+                        min(at, len(roles) - 1) if len(roles) > 1 else 0,
+                        grown("qualification", p),
+                    )
+                    continue
+                end = len(p["sentences"])
+                while end > 1 and p["sentences"][end - 1]["role"] in closing:
+                    end -= 1
+                p["sentences"].insert(end, grown("qualification", p))
+        if sid == "limitations" and paragraphs:
+            # Only the section's last paragraph closes on what of the claim still stands; every
+            # other ends on what its own threat bounds, carrying that threat, never the claim.
+            claims = {
+                x
+                for x, y in statements.items()
+                if y.get("type") in ("finding", "conclusion", "implication")
+            }
+            for p in paragraphs[:-1]:
+                threat = next((x for x in p["sentences"][0]["statements"] if x not in claims), None)
+                for x in p["sentences"]:
+                    if set(x["statements"]) & claims:
+                        x["statements"] = [threat] if threat else []
+            last = paragraphs[-1]["sentences"]
+            if not set(last[-1]["statements"]) & claims:
+                claim = next(
+                    (x for x, y in statements.items() if y.get("type") == "conclusion"), None
+                )
+                if claim:
+                    last.append(
+                        {"role": "qualification", "statements": [claim], "keys": [], "cites": []}
+                    )
         # Every move of the section is made by a paragraph that needs no missing fact.
         writable = [p for p in paragraphs if not p["needs"]]
         made = {m for p in writable for m in p["moves"]}
@@ -679,55 +1463,141 @@ class Author:
             self.script.idle_paragraph
             and sid == "discussion"
             and "does nothing for the argument" not in self.told
-        ):
+        ) or (self.script.stubborn_plan and sid == "discussion" and "revise" not in task):
             paragraphs.append(
                 {
                     "paragraph_id": f"discussion-{len(paragraphs) + 1}",
                     "job": "Say what the ranking means for the tutoring team.",
+                    "adds": "What the ranking means for the tutoring team.",
                     "moves": [],
                     "sentences": [{"role": "topic"}, {"role": "qualification"}],
                     "obligations": [],
                     "needs": [],
                 }
             )
+        # A sentence that cites a source rests on its first sentence, unless a statement it
+        # carries rests on one already.
+        # Each sentence of the section that cites a source rests on a sentence of it no other
+        # sentence of the section reports: the next one not yet taken, nor one a statement the
+        # section carries rests on.
+        spans_of: dict[str, list[str]] = {}
+        for x in task.get("source_sentences", []):
+            spans_of.setdefault(x["source"], []).append(x["span_id"])
+        taken = {
+            y
+            for p in paragraphs
+            for plan in p["sentences"]
+            for x in plan.get("statements", [])
+            for y in statements.get(x, {}).get("spans", []) or []
+        }
+
+        def next_span(key: str) -> str | None:
+            pool = spans_of.get(key, [])
+            span = next((y for y in pool if y not in taken), pool[0] if pool else None)
+            if span:
+                taken.add(span)
+            return span
+
+        cited_so_far: set[str] = set()
+        for p in paragraphs:
+            for plan in p["sentences"]:
+                # A comparison carries this study's claim and rests on the source's sentence.
+                if plan.get("cites") and (
+                    not plan.get("statements") or plan.get("role") == "comparison"
+                ):
+                    plan["spans"] = [y for k in plan["cites"] if (y := next_span(k))]
+                # A gap is open among the studies reviewed: by its sentence, each is cited.
+                if any(
+                    statements.get(x, {}).get("type") == "gap" for x in plan.get("statements", [])
+                ):
+                    missing = [k for k in task.get("reviewed", []) if k not in cited_so_far]
+                    plan["cites"] = list(dict.fromkeys([*plan["cites"], *missing]))
+                cited_so_far.update(plan.get("cites", []))
         return {"paragraphs": paragraphs}
 
     def _section(self, task: dict) -> dict:
         contracts = task["contracts"]
         section = task["section"]["section_id"]
-        low = task["section"]["words"][0]
-        per = max(20, low // max(len(contracts), 1) + 5)
         exploratory = {
             line.split(" = ", 1)[0]
             for line in task.get("ledger", [])
             if line.rstrip().endswith("; exploratory)")
         }
         paragraphs = []
+        reported: set[str] = set()
+        names = task.get("abbreviations", {})
+        defined: set[str] = set()
+        # Each writing of a section starts afresh: it may say what an earlier writing said.
+        self.script.said[section] = set()
         for c in contracts:
             sentences = []
             for plan in c["sentences"]:
                 # At most four keys a sentence: more values belong in a table. Each verdict is
-                # stated in a sentence of its own, so two equal verdicts never share one.
-                verdicts = [[k] for k in plan["keys"] if k.endswith(".verdict")]
+                # stated in a sentence of its own, so two unequal verdicts never share one;
+                # hypotheses of one verdict share the sentence that prints it ("H3, H5 and H6
+                # were {{H3.verdict}}").
+                worded = {
+                    line.split(" = ", 1)[0]: line.split(" = ", 1)[1].split(" (", 1)[0]
+                    for line in task.get("ledger", [])
+                    if " = " in line
+                }
+                by_word: dict[str, list[str]] = {}
+                for k in plan["keys"]:
+                    if k.endswith(".verdict"):
+                        by_word.setdefault(worded.get(k, k), []).append(k)
+                verdicts = [ks[:1] for ks in by_word.values()]
+                together = {ks[0]: ks for ks in by_word.values() if len(ks) > 1}
                 rest = [k for k in plan["keys"] if not k.endswith(".verdict")]
                 chunks = [rest[i : i + 4] for i in range(0, len(rest), 4)] + verdicts or [[]]
+                # A sentence code writes (its "core") states the result and its verdict, so the
+                # writer writes it alone, as told, and states neither again.
+                if plan.get("core"):
+                    chunks = [rest[:4]]
                 for n, keys in enumerate(chunks):
-                    marks = " ".join(f"{{{{{k}}}}}" for k in keys)
+                    marks = printed_marks(keys)
+                    if len(keys) == 1 and keys[0] in together:
+                        named = [k.removesuffix(".verdict") for k in together[keys[0]]]
+                        marks = (
+                            f"{', '.join(named[:-1])} and {named[-1]}, which were {{{{{keys[0]}}}}}"
+                        )
                     cites = f" [@{'; @'.join(plan['cites'])}]" if plan["cites"] and n == 0 else ""
                     # A deviation's rerun is always called the rerun, an exploratory value
                     # exploratory.
                     rerun = any(re.match(r"D\d+\.", k) for k in keys)
                     explored = any(k in exploratory for k in keys)
                     kind = "rerun as planned" if rerun else "analysis"
+                    # A plan's values over several sentences: each sentence opens its own way.
+                    # Paragraphs of a section open their own way, never three alike.
+                    lead = LEADS[len(paragraphs) % len(LEADS)]
+                    opener = (
+                        f"{lead} {'exploratory ' if explored else ''}{kind} gives"
+                        if n == 0
+                        else ("Beside these it reports", "It further records", "Last it lists")[
+                            (n - 1) % 3
+                        ]
+                    )
                     text = (
-                        f"The {'exploratory ' if explored else ''}{kind} gives {marks}{cites}"
+                        f"{opener} {marks}{cites}"
                         f"{'' if section == 'results' else f' in the {section}'}."
                         if marks or cites
-                        else _filler()
-                        .split(",")[0]
-                        .replace("Each step", "The section states each step")
-                        + "."
+                        else _said(task, plan, self.script.said) or _bare(self.script)
                     )
+                    # A Results paragraph opens on what it found, before its numbers.
+                    found = {
+                        st["statement_id"]
+                        for st in task.get("statements", [])
+                        if st.get("type") in ("finding", "note")
+                    }
+                    if (
+                        section == "results"
+                        and plan is c["sentences"][0]
+                        and n == 0
+                        and found & set(plan["statements"])
+                        and not SHOWED.search(text)
+                    ):
+                        lead = text[:1].lower() + text[1:] if text[1:2].islower() else text
+                        held = HELD[len(paragraphs) % len(HELD)]
+                        text = f"{held}, and {lead}"
                     # A comparison names what the planned source states, in its words.
                     planned = [c for c in task.get("synthesis", []) if c["cites"] in plan["cites"]]
                     if plan["role"] == "comparison" and planned and n == 0:
@@ -742,17 +1612,42 @@ class Author:
                             f"[@{planned[0]['cites']}] matches the discussion here."
                         )
                     # What a prior study reports, in the Introduction: what its paper states.
+                    # Each sentence of it reports another thing its source states: a source
+                    # cited twice is never said twice.
                     states = [
-                        x["states"][0]
+                        st
                         for x in task.get("sources", [])
-                        if x["key"] in plan["cites"] and x.get("states")
+                        if x["key"] in plan["cites"]
+                        for st in x.get("states", [])
+                        if st not in reported
                     ]
                     if section == "introduction" and plan["cites"] and states and n == 0:
+                        reported.add(states[0])
                         plain = " ".join(w for w in states[0].rstrip(".").split() if not _digit(w))
                         text = f"{plain} [@{plan['cites'][0]}]."
+                    # The gap is said in its approved words, with the scope code gave it, and
+                    # cites the studies it is open among.
+                    gaps = {
+                        st["statement_id"]
+                        for st in task.get("statements", [])
+                        if st.get("type") == "gap"
+                    }
+                    if n == 0 and gaps & set(plan["statements"]):
+                        words = _said(task, plan, self.script.said)
+                        if words:
+                            text = f"{words.rstrip('.')}{cites}."
                     if plan["role"] == "consequence":
                         span = task["story"]["problem"]["consequence"]["span"]
-                        text = f"Without this answer, the team cannot {span[:1].lower()}{span[1:]}."
+                        # The span's words, not its run: the setting's sentence already says
+                        # the decision in the case's own order.
+                        words = f"{span[:1].lower()}{span[1:]}".rstrip(".").split()
+                        breaks = iter(("still,", "as yet,", "now,", "here,"))
+                        spaced = []
+                        for i, w in enumerate(words):
+                            if i % 5 == 4:
+                                spaced.append(next(breaks, "then,"))
+                            spaced.append(w)
+                        text = f"Without this answer, the team cannot {' '.join(spaced)}."
                     # The story's own sentences say their statement in its words.
                     told = [
                         st["text"]
@@ -762,20 +1657,47 @@ class Author:
                     if plan["role"] in ("point", "significance", "further_research") and told:
                         text = told[0].strip()
                         if section == "conclusion":  # summed up, not copied
-                            text = f"In sum, {text[:1].lower()}{text[1:]}"
+                            clause = text.split(",")[0].split(";")[0].rstrip(".")
+                            text = f"In sum, {clause[:1].lower()}{clause[1:]}."
                             if plan["role"] == "point" and "{{" not in text:
                                 text = text[:-1] + " by {{A1}}."
+                        # An open question is named by its hypothesis's label.
+                        labels = [x for x in plan["statements"] if re.fullmatch(r"H\d+", x)]
+                        if plan["role"] == "further_research" and labels:
+                            text = text[:-1] + f" ({', '.join(labels)})."
                         if section in ("introduction", "conclusion") and plan["role"] == "point":
                             terms = task["story"].get("key_terms", [])[:2]
                             missing = [t for t in terms if t.lower() not in text.lower()]
                             if missing:
                                 text = text[:-1] + f", for {' and '.join(missing)}."
+                    # A compliant writer reads a result it could not settle: which way the
+                    # estimate went, and why that does not settle it.
+                    # A possible reason code worded is said as it gives it.
+                    reason = any(x.startswith("EXP-") for x in plan["statements"])
+                    if reason and told and n == 0:
+                        text = told[0].strip()
+                    unsettled = {
+                        st["statement_id"]
+                        for st in task.get("statements", [])
+                        if st.get("type") == "finding" and st.get("status") != "supported"
+                    }
+                    if (
+                        section == "discussion"
+                        and plan["role"] == "qualification"
+                        and set(plan["statements"]) & unsettled
+                        and n == 0
+                        and not reason
+                    ):
+                        text = text.rstrip(".") + next(_UNSETTLED)
                     # A warrant no source states is the study's assumption.
                     if any(x.startswith("W-") for x in plan["statements"]) and n == 0:
                         text = f"We assume that {text[:1].lower()}{text[1:]}"
                     if self.script.typed_number and not self.script.typed:
                         self.script.typed = True
                         text = text[:-1] + " with a gain of 0.1113."
+                    # A compliant writer keeps the locked key terms word for word, whatever
+                    # wording a statement it carries was approved in.
+                    text = _locked(text, task.get("story", {}).get("key_terms", []))
                     sentences.append(
                         {
                             "text": text,
@@ -791,18 +1713,23 @@ class Author:
             }
             for oid in c.get("obligations", []):
                 if oid in conditions and sentences:
+                    # It carries the planned statement that states the condition.
+                    held = [
+                        st["statement_id"]
+                        for st in task.get("statements", [])
+                        if oid in st.get("obligations", [])
+                        and any(st["statement_id"] in x["statements"] for x in c["sentences"])
+                    ]
                     sentences.insert(
                         1,
                         {
                             "text": f"The study is limited: {conditions[oid].rstrip('.')}.",
                             "role": "qualification",
-                            "statements": [],
+                            "statements": held[:1],
                         },
                     )
-            texts = _pad([s["text"] for s in sentences], per)
-            padding = [
-                {"text": t, "role": "evidence", "statements": []} for t in texts[len(sentences) :]
-            ]
+            # A section says what its plan gives it: it is never padded to a word count.
+            padding: list[dict] = []
             # The paper opens on a key term, and its last paragraph closes on one.
             terms = (task.get("story") or {}).get("key_terms", [])[:1]
             first = section == "introduction" and not paragraphs
@@ -825,12 +1752,54 @@ class Author:
             else:
                 sentences += padding
             paragraphs.append({"paragraph_id": c["paragraph_id"], "sentences": sentences})
+        # No more than two sentences of a section open alike: a later one opens its own way.
+        from logos_writing.paper import SAME_OPENINGS, opening_of
+
+        seen: dict[str, int] = {}
+        turns = iter(TURNS)
+        for p in paragraphs:
+            for x in p["sentences"]:
+                words = opening_of(x["text"])
+                seen[words] = seen.get(words, 0) + 1
+                if words and seen[words] > SAME_OPENINGS:
+                    text = x["text"]
+                    low = text[:1].lower() + text[1:] if text[1:2].islower() else text
+                    x["text"] = f"{next(turns, 'Still,')} {low}"
+        # A term the paper must explain ends the sentence the plan has define it, with what it
+        # means.
+        threads = task.get("threads", {})
+        for p in paragraphs:
+            for d in threads.get(p["paragraph_id"], {}).get("define", []):
+                at = d["sentence"] - 1
+                if at >= len(p["sentences"]):
+                    continue
+                text = p["sentences"][at]["text"]
+                if d["term"].lower() not in text.lower():
+                    means = d["means"][:1].lower() + d["means"][1:]
+                    p["sentences"][at]["text"] = (
+                        text.rstrip(".") + f", as judged by {d['term']}, {means.rstrip('.')}."
+                    )
+        # An abbreviation is defined where the reader first meets it.
+        for sentence in (s for p in paragraphs for s in p["sentences"]):
+            sentence["text"] = _defined(sentence["text"], names, defined)
         return {"paragraphs": paragraphs}
 
     def _synthesis(self, task: dict) -> dict:
-        """Each card set beside the first hypothesis, on the first of its atoms."""
+        """Each card set beside the first hypothesis, on the first of its atoms; its direction
+        is read from its first finding, and is not reported without one."""
         first = task["hypotheses"][0]["hypothesis_id"]
         cards = list(dict.fromkeys(a["card_id"] for a in task["atoms"]))
+        found = {
+            card: next(
+                (
+                    a["atom_id"]
+                    for a in task["atoms"]
+                    if a["card_id"] == card and a.get("kind") == "finding" and a.get("quote")
+                ),
+                "n/r",
+            )
+            for card in cards
+        }
         return {
             "comparisons": [
                 {
@@ -845,7 +1814,8 @@ class Author:
                             "same": False,
                         }
                     ],
-                    "direction": "same",
+                    "finding": found[card],
+                    "direction": "same" if found[card] != "n/r" else "n/r",
                     "relation": "wider_application",
                     "warrant": "none",
                 }
@@ -865,22 +1835,30 @@ class Author:
                     "text": "Its answer rests on the records of the first months.",
                     "statements": given[:1],
                 },
-                {"text": "The result holds for this one school only.", "statements": given[-1:]},
+                {
+                    "text": "The result holds for this one school only, and is still to be "
+                    "tested on later students.",
+                    "statements": given[-1:],
+                },
             ]
         }
 
     def _front(self, task: dict) -> dict:
         terms = task.get("key_terms") or ["student dropout"]
         gap = task.get("gap", "").rstrip(".")
+        # The abstract opens on who needs to know what, never on a measure; the key term
+        # comes later in the sentence.
         start = (
-            f"For {terms[0]}, {gap[:1].lower()}{gap[1:]}. "
-            if gap
-            else f"For {terms[0]}, "
-            "whether the first-semester record adds to enrolment data is not known. "
+            "Advisers who decide each term which students to contact first need to know, for "
+            + (
+                f"{terms[0]}, {gap[:1].lower()}{gap[1:]}. "
+                if gap
+                else f"{terms[0]}, whether the first-semester record adds to enrolment data. "
+            )
         ) + (
             "We compared early-warning models of student dropout under a locked plan. "
-            "The first-semester record raised recall by {{A1}} {{A1.ci}}, and the hypothesis "
-            "that it would was {{H1.verdict}}."
+            "The difference in recall from adding the first-semester record was {{A1}} "
+            "{{A1.ci}}, and the hypothesis that it would raise recall was {{H1.verdict}}."
         )
         # Each verdict in its own clause, with what its hypothesis was.
         for line in task.get("ledger", []):
@@ -890,9 +1868,12 @@ class Author:
                 start += f" The planned hypothesis on {name} was {{{{{key}}}}}."
         abstract = " ".join(_pad([start], task["abstract_words"][0] + 5))
         return {
-            "title": f"Early warning of student dropout from first-semester records: {terms[0]}",
-            "abstract": abstract,
-            "keywords": ["student dropout", "early warning", "preregistration"],
+            "title": _locked(
+                f"Early warning of student dropout from first-semester records: {terms[0]}", terms
+            ),
+            "abstract": _locked(abstract, terms),
+            # Phrases the paper uses: a keyword is how a reader finds what it is about.
+            "keywords": ["student dropout", "early warning", *terms[:1]],
         }
 
     def _readback(self, task: dict) -> dict:
@@ -978,7 +1959,7 @@ class Author:
                 {
                     "sentence_id": s["sentence_id"],
                     "text": s["sentence"]
-                    .replace("The analysis gives", "The study reports")
+                    .replace("analysis gives", "analysis now gives")
                     .replace(".", f"{self.script.fix_adds}.", 1),
                 }
                 for s in task["sentences"]
@@ -1031,7 +2012,10 @@ class Author:
                 "evidence_refs": [sid],
             }
 
-        if task["pass"] == "A" and task["block"] == "discussion" and lines:
+        # The reviewer's blocking comment falls on the Discussion; where the revision is to
+        # interpret the Results, on the Results, so the revision has them to rewrite.
+        blocked = "results" if self.script.revision_interprets else "discussion"
+        if task["pass"] == "A" and task["block"] == blocked and lines:
             self.script.reviews += 1
             if self.script.reviews <= self.script.review_blocking:
                 issues.append(
@@ -1072,6 +2056,15 @@ class Author:
                 {
                     **raised(*lines[0], "major", "Part of what this criterion asks is missing."),
                     "criterion": levels[0]["criterion"],
+                }
+            )
+        if self.script.open_major and task["pass"] == "A" and task["block"] == "results" and lines:
+            issues.append(
+                {
+                    **raised(
+                        *lines[0], "major", "Report how well the ranking is calibrated by group."
+                    ),
+                    "needs": "record",
                 }
             )
         if self.script.conflict and task["pass"] == "A" and lines:
@@ -1192,6 +2185,15 @@ class Author:
             }
             for p in paragraphs
         ]
+        # A paragraph with no step to name gets its scope said instead, so the patch changes it.
+        for p, before in zip(paragraphs, task["paragraphs"], strict=True):
+            if (p["paragraph_id"] in named or whole) and p == before and p["sentences"]:
+                first = p["sentences"][0]["text"]
+                low = first if first[1:2].isupper() else first[:1].lower() + first[1:]
+                p["sentences"] = [
+                    {**p["sentences"][0], "text": f"Within the evaluated data, {low}"},
+                    *p["sentences"][1:],
+                ]
         if self.script.revision_interprets and task["section_id"] == "results":
             told = {
                 "role": "summary",

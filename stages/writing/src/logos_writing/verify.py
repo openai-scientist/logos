@@ -12,8 +12,9 @@ The verifier is itself tested on every run: code writes false sentences from the
 values (canaries) and mixes them in; one that passes makes the run's verification unreliable.
 And a sample of passed sentences is asked again with the premise they rest on removed; one that
 still passes does the same. A sentence that fails is rewritten from its problem; one that fails
-again is dropped, or kept as ``failed`` when its paragraph has nothing else, so the paper stays a
-draft. Nothing the verifier could not check counts as checked.
+again is dropped, or kept as ``failed`` when its paragraph has nothing else or the paper without
+it breaks a rule it kept, so the paper stays a draft. Nothing the verifier could not check counts
+as checked.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -28,6 +30,8 @@ from logos_engine import RunContext
 from pydantic import BaseModel, Field
 
 from logos_writing import craft
+from logos_writing.argument import Statement
+from logos_writing.cards import NOT_REPORTED
 from logos_writing.edits import Faults, broken_form, with_text
 from logos_writing.evidence import COMPARED, VERDICT_WORDS
 from logos_writing.paper import (
@@ -41,15 +45,31 @@ from logos_writing.paper import (
     Paper,
     Sentence,
     WrittenSection,
+    _ack_parts,
     abstract_verdict_problems,
+    analysis_id_problems,
+    analysis_ids,
     front_problems,
+    hypothesis_label_problems,
+    introduced_hypotheses,
     new_problems,
     one_sentence_problems,
+    reviewed_keys,
+    reviewed_scope,
     stated_verdicts,
     story_sentence_problems,
 )
-from logos_writing.style import split_sentences, strength_of, words
+from logos_writing.style import (
+    FUNCTION_WORDS,
+    SPECULATION,
+    split_sentences,
+    stems,
+    strength_of,
+    words,
+)
 from logos_writing.tokens import VALUE_KINDS, cite_keys, render, render_value, token_keys
+from logos_writing.verbalize import result_sentence as core_result
+from logos_writing.verbalize import without_ids
 
 Check = Literal["code", "entailed", "speculative", "template", "dropped", "failed", "pending"]
 KEPT = ("code", "entailed", "speculative", "template", "dropped")
@@ -59,18 +79,15 @@ WIDE = re.compile(
     r"other (?:institutions|universities|countries|settings|cohorts)|everywhere)\b",
     re.I,
 )
-SPECULATION = re.compile(
-    r"\b(one possible (?:reason|explanation) is|a possible explanation is|this may reflect|"
-    r"we cannot rule out|it is possible that)\b",
-    re.I,
-)
 SPECULATE_SECTIONS = ("discussion", "limitations")
 #: A widening word inside a denial ("does not establish ... other institutions") widens nothing.
 DENIED = re.compile(
     r"\b(not|no|cannot|never|nor|without|rather than|whether|unknown|untested|beyond)\b", re.I
 )
 #: A rewrite that talks about the check instead of the study.
-META = re.compile(r"\b(premises?|shared record|verifier|read-?back)\b|\b[MSRVX]:[A-Za-z0-9]", re.I)
+META = re.compile(
+    r"\b(premises?|shared record|verifier|read-?back)\b|\b[MSRVXBK]:[A-Za-z0-9]", re.I
+)
 
 
 # ---------- what the model answers ----------
@@ -84,12 +101,22 @@ class PassA(BaseModel):
     sentences: list[Followed]
 
 
+class Support(BaseModel):
+    premise: str
+    support_span: str
+
+
 class Claim(BaseModel):
     claim: str
     label: Literal["supported", "contradicted", "insufficient_evidence", "not_assessable"]
     relation: Literal["restate", "aggregate", "compare", "generalize", "explain", "speculate"]
     premise: str = Field(description="The id of the premise the claim rests on, e.g. M:A1 or R:1")
     support_span: str = Field(description="Three or more words copied exactly from that premise")
+    also: list[Support] = Field(
+        default_factory=list,
+        description="For what several cited sources share or where they differ, a range of two "
+        "values, or a claim held within a limit: each other premise and its span",
+    )
 
 
 class Claims(BaseModel):
@@ -121,9 +148,21 @@ does not follow; compare what the sentence calls each value with its premise's l
 word (below or above, target or control, as run or rerun, a part or the whole). A sentence about
 the article itself (what a figure or table shows, what comes next) follows when the premise of
 that exhibit or the record holds what it names; a transition that claims nothing about the study
-follows. What a sentence says a cited source ([@key]) shows follows only from that source's
-premise (C:key). If it does not follow, copy the words that do not
-follow.
+follows; so does the doubt a sentence raises only to answer it ("At first sight, it can seem
+that X, but Y"): X is the reader's doubt, not a claim of the study, and only Y must follow. A
+sentence given with "answered_by" raises a reader's objection that the next sentence, given
+there, answers: what it says after its opening words is the reader's doubt, not a claim of the
+study; it follows when the objection premise (S:ACK-…) states that doubt, and the answer is
+checked on its own. A sentence that says why a result was or was not settled follows from the
+decision rule premise (D:id) when it says what that premise applies. What a sentence says a
+cited source ([@key]) shows follows only from that source's premise (C:key); what it says the
+source shares with this study or differs from it in, and how
+the two stand, follows only from the comparison premise (K:key). What a sentence says several
+cited sources share, or where they differ (their data, population, timing, inputs or measures),
+follows when each source's premise states that source's side; the sharing or the difference is
+then the sentence's reading of those premises, not a fact it adds. A sentence that limits a claim
+(where it holds, what it does not show) follows from that claim's bounds (B:id). If it does not
+follow, copy the words that do not follow.
 """
 
 PASS_B = """\
@@ -141,14 +180,29 @@ statement of scope. For each claim give:
 - the id of the premise it rests on;
 - a support span: the premise's own words for the claim, copied exactly, character for
   character: three or more words, or the whole value a value's premise gives.
-A transition that claims nothing has no claims.
+A claim that rests on several premises together, what several cited sources share or where
+they differ, a range from one value to another ("from 26 to 37"), or a claim said as what of it
+holds under a limit ("the gain holds within these splits, not for later periods": the claim's
+premise and the limitation's), rests on each of them: its relation is aggregate (compare, for
+sources set side by side; restate, for a claim said again within its limit); give one in premise
+and support_span, and each other one, with its own span, in "also"; it is supported when each
+premise states its own side.
+A transition that claims nothing has no claims. A doubt raised only to be answered ("At first
+sight, it can seem that X, but Y") claims Y, not X. A sentence given with "answered_by" raises an
+objection the next sentence answers: its claim is the reader's doubt, labelled supported, with
+the relation restate, when the objection premise (S:ACK-…) states it, its span copied from that
+premise; a doubt that premise does not state is insufficient_evidence. A verdict read from its
+interval ("no clear difference, because the interval includes zero") restates the decision rule
+premise (D:id), with its span from it.
 """
 
 FIX = """\
 You rewrite sentences of a research article, each on its own, so that each says only what its
 premises and the shared record state. The problem of each names what did not follow. Keep every
 mark ({{...}}): code printed each value, so the value is right and only the words around it can
-be wrong. Add no new fact, and return one sentence of the article for each id: never mention the
+be wrong. A sentence that says what of a claim holds under a limit stays that clause: mend its
+words, never put the claim's whole sentence in its place. Add no new fact, and return one
+sentence of the article for each id: never mention the
 premises, the record, the checks of the text (the verifier, the read-back) or their ids. If
 nothing in a sentence can be said from its premises,
 return an empty text and it is dropped.
@@ -242,11 +296,66 @@ def premises(text: str, statements: list[str], frame: Frame) -> dict[str, str]:
     for key in cite_keys(text):
         if key in by_key:
             out[f"C:{key}"] = source_premise(by_key[key], frame.cards)
-    for sid in statements:
+    # A conclusion rests on the findings it is drawn from: a sentence that states one may say
+    # what those findings show, the grounds of the claim.
+    grounds = [
+        f
+        for sid in statements
+        if getattr(frame.statements.get(sid), "type", "") == "conclusion"
+        for f in frame.statements[sid].links_from
+        if getattr(frame.statements.get(f), "type", "") == "finding"
+    ]
+    for sid in dict.fromkeys([*statements, *grounds]):
         st = frame.statements.get(sid)
         if st is not None:
-            out[f"S:{sid}"] = f"{st.type} {sid}: {_render(st.text, frame)}"
+            # The paper must word a warrant no source states as the study's assumption; its
+            # premise says so, or the sentence the rule asks for would not follow from it.
+            own = " (the study's own working assumption; no source states it)"
+            # A locked claim is said as the researcher approved it, at its strength: the
+            # statement it was approved from may hedge it otherwise.
+            said = st.approved_text or st.text
+            out[f"S:{sid}"] = (
+                f"{st.type} {sid}{own if sid in frame.assumed else ''}: {_render(said, frame)}"
+                + readings(said, frame)
+            )
+            if st.type == "gap" and frame.cards and (studies := reviewed_keys(frame)):
+                # The scope code gives a gap: the prior studies it is open among, counted.
+                out[f"S:{sid}"] += (
+                    f" It is open {reviewed_scope(len(studies))} ({', '.join(studies)})."
+                )
     return out
+
+
+def reading(entry) -> str:
+    """What a value says of its side of zero, read by code: an estimate's sign, where an
+    interval lies. A sentence that says it ("the estimate went the negative way, but its interval
+    includes zero") reads the number, which no source states in words; code reads it, as code
+    prints it. Empty for any other value."""
+    if entry.kind == "interval" and isinstance(entry.value, tuple):
+        lo, hi = entry.value
+        if lo > 0:
+            return "the interval lies above zero"
+        if hi < 0:
+            return "the interval lies below zero"
+        # What the paper must say of such an interval: no clear difference, never a direction.
+        return "the interval includes zero"
+    if entry.kind == "estimate" and isinstance(entry.value, (int, float)):
+        if entry.value > 0:
+            return "the estimate is positive"
+        if entry.value < 0:
+            return "the estimate is negative"
+        return "the estimate is zero"
+    return ""
+
+
+def readings(text: str, frame: Frame) -> str:
+    """The code's reading of each estimate and interval a text prints, after it."""
+    said = [
+        f"{frame.ledger[k].label}: {r}"
+        for k in dict.fromkeys(k for k, _ in token_keys(text))
+        if k in frame.ledger and (r := reading(frame.ledger[k]))
+    ]
+    return f" Read by code: {'; '.join(said)}." if said else ""
 
 
 def _value_premise(key: str, entry, form: str | None) -> str:
@@ -254,7 +363,9 @@ def _value_premise(key: str, entry, form: str | None) -> str:
     sentence that states it copies; a label ("verdict of H2: not shown") is not."""
     if key.endswith(".verdict"):
         return f"{key.removesuffix('.verdict')} was {render_value(entry, form)}."
-    return f"{entry.label}: {render_value(entry, form)}"
+    said = f"{entry.label}: {render_value(entry, form)}"
+    read = reading(entry)
+    return f"{said} ({read})" if read else said
 
 
 def source_premise(s, cards: bool = False) -> str:
@@ -313,6 +424,19 @@ def _verbatim(premise: str, span: str, source: str) -> bool:
     return len(got.split()) >= 3 or any(ch.isdigit() for ch in got)
 
 
+def _spanned(premise: str, span: str, source: str, frame: Frame) -> bool:
+    """The span is copied from the premise; a locked statement's premise is said in its approved
+    words, and a span copied from the statement's own locked words is its words too."""
+    if _verbatim(premise, span, source):
+        return True
+    st = frame.statements.get(premise[2:]) if premise.startswith("S:") else None
+    return st is not None and any(
+        _verbatim(premise, span, _render(text, frame))
+        for text in (st.text, st.approved_text)
+        if text
+    )
+
+
 @dataclass
 class Item:
     """One sentence to check: a real one (``locator`` in the paper) or a canary."""
@@ -324,6 +448,9 @@ class Item:
     canary: bool = False
     role: str = ""
     own: dict[str, str] = field(default_factory=dict)
+    #: What the sentence's paragraph argues and cites: a sentence that bounds those claims or
+    #: compares those sources rests on their bounds and comparisons.
+    near: list[str] = field(default_factory=list)
     check: Check = "pending"
     why: list[str] = field(default_factory=list)
     spans: list[str] = field(default_factory=list)  # premise ids the passed claims rest on
@@ -332,6 +459,14 @@ class Item:
     adopted: list[str] = field(default_factory=list)
     #: An earlier sentence of the body this one says word for word.
     twin: str = ""
+    #: The sentence right after it in its paragraph is evidence that prints a value.
+    shown_next: bool = False
+    #: The rules of code it breaks, apart from what the verifier's passes judged.
+    ruled: list[str] = field(default_factory=list)
+    #: The next sentence of its paragraph, when this one raises a reader's objection that the
+    #: next one answers: the two are read together, the doubt as the objection the paper
+    #: records, never as a claim of the study.
+    answer: str = ""
 
 
 # ---------- code rules ----------
@@ -368,6 +503,45 @@ def _named_alone(label: str, plain: str) -> bool:
     return False
 
 
+#: Words that name a quantity, not the part of the data a value is taken on: a label that adds
+#: only these to another ("Difference in …") sets no part apart.
+QUANTITY_WORDS = frozenset(
+    ["difference", "gain", "change", "mean", "average", "value", "estimate", "number", "per"]
+)
+
+
+def _pair(key: str, frame: Frame) -> frozenset[str] | None:
+    """The two treatments a value sets side by side: those of its comparison, or, for a
+    descriptive of an analysis, those all the analysis's comparisons share."""
+    res = frame.evidence.pkg.results
+    source = frame.ledger[key].source
+    own = next((c for c in res.comparisons if c.comparison_id == source), None)
+    if own is not None:
+        return frozenset((own.target_treatment_id.lower(), own.control_treatment_id.lower()))
+    of = next((d.analysis_id for d in res.descriptives if d.descriptive_id == source), None)
+    pairs = {
+        frozenset((c.target_treatment_id.lower(), c.control_treatment_id.lower()))
+        for c in res.comparisons
+        if of is not None and c.analysis_id == of
+    }
+    return next(iter(pairs)) if len(pairs) == 1 else None
+
+
+def _part_named(k: str, j: str, plain: str, frame: Frame) -> bool:
+    """The sentence names the contrast of ``j`` and prints ``k``, a value of the same two
+    treatments taken on a part of the data, and it says which part: every word of ``k``'s label
+    that ``j``'s label lacks, apart from words that name a quantity or ``k``'s unit ("GB-CW −
+    GB-C in the hours of rain or snow was {{A5}}"). A label that adds no such word sets no part
+    apart, so naming ``j`` stays a swap."""
+    pair = _pair(k, frame)
+    if pair is None or pair != _pair(j, frame):
+        return False
+    k_entry = frame.ledger[k]
+    generic = stems(" ".join([*FUNCTION_WORDS, *QUANTITY_WORDS, k_entry.unit]))
+    apart = stems(_short(k_entry.label)) - stems(_short(frame.ledger[j].label)) - generic
+    return bool(apart) and apart <= stems(plain)
+
+
 def swapped_labels(text: str, frame: Frame) -> list[str]:
     """A sentence that names one value by its exact label but prints another: the part said of
     the whole ("the gain below − above … was" next to the gain below), one sibling said of
@@ -377,13 +551,24 @@ def swapped_labels(text: str, frame: Frame) -> list[str]:
     # Only values with a label of their own: a verdict mark ("H2.verdict") has no base entry.
     printed = {b for b in (_base(k) for k, _ in token_keys(text)) if b in frame.ledger}
     bases = {b for b in (_base(k) for k in frame.ledger) if b in frame.ledger}
+    # The treatments a comparison sets side by side: a sentence that names them says what the
+    # value compares ("GB-CW-SE reduced MAE versus GB-C by {{SA}}"); it names no other value.
+    sides = {
+        c.comparison_id: {c.target_treatment_id.lower(), c.control_treatment_id.lower()}
+        for c in frame.evidence.pkg.results.comparisons
+    }
     out = []
     for k in sorted(printed):
         own = _short(frame.ledger[k].label)
         if own in plain:
             continue
+        compared = sides.get(frame.ledger[k].source, set())
         for j in sorted(bases - printed):
             label = _short(frame.ledger[j].label)
+            if label in compared:
+                continue
+            if _part_named(k, j, plain, frame):
+                continue
             if len(label) >= 8 and _named_alone(label, plain) and j not in frame.ledger[k].label:
                 out.append(
                     f"the sentence names “{label}” ({{{{{j}}}}}) but prints {{{{{k}}}}}, which is "
@@ -481,19 +666,28 @@ def code_problems(item: Item, shared: dict[str, str], frame: Frame) -> list[str]
     out += rerun_said_of_no_rerun(item.text, frame)
     if not item.canary:  # a planted sentence tests the model, not the value rules
         out += frame.text_problems(item.sid, item.text)
+        if item.section not in ("front", "methods", "data"):
+            out += analysis_id_problems(item.text, analysis_ids(frame.evidence.pkg))
+            out += hypothesis_label_problems(item.text, introduced_hypotheses(frame.evidence.pkg))
     if frame.story is not None and item.role in STORY_ROLES:
         told = Sentence(text=item.text, statements=item.statements, role=item.role)
         out += story_sentence_problems(
-            item.sid, told, frame.story, frame.statements, frame.key_terms
+            item.sid,
+            told,
+            frame.story,
+            frame.statements,
+            frame.key_terms,
+            shown_next=item.shown_next,
         )
     return list(dict.fromkeys(out))
 
 
 def _of_record(premise: str, frame: Frame) -> bool:
     """A premise that is the study record itself: the code-written Methods and Data, a verdict
-    with the reason code gave, or a statement code seeded from the package (not one a model
-    derived, which a sentence cannot use as its own evidence)."""
-    if premise.startswith(("R:", "V:")):
+    with the reason code gave, the decision rule as code applied it, or a statement code seeded
+    from the package (not one a model derived, which a sentence cannot use as its own
+    evidence)."""
+    if premise.startswith(("R:", "V:", "D:")):
         return True
     st = frame.statements.get(premise[2:]) if premise.startswith("S:") else None
     return st is not None and st.origin == "record"
@@ -509,6 +703,7 @@ def judge(
     """Combine the code rules and both passes into the sentence's check."""
     item.spans = []
     problems = code_problems(item, shared, frame)
+    item.ruled = list(problems)
     if followed is None or claims is None:
         item.check, item.why = "pending", ["the verifier gave no answer for it"]
         return
@@ -528,7 +723,33 @@ def judge(
             source = premises("", [locked], frame)[c.premise]
             if _verbatim(c.premise, c.support_span, source):
                 item.adopted.append(locked)
-        span_ok = source is not None and _verbatim(c.premise, c.support_span, source)
+        span_ok = source is not None and _spanned(c.premise, c.support_span, source, frame)
+        if span_ok and c.also:
+            # What several sources share or where they differ, a range from one value to
+            # another, a claim held within a limit, or what the study record says in two
+            # places: every side rests on a premise of the sentence, in that premise's words.
+            sides = [c, *c.also]
+            span_ok = (
+                c.relation in ("restate", "aggregate", "compare")
+                and all(s.premise in texts for s in sides)
+                # Each side its own words: two premises, or two places of one source ("found
+                # X" and "in Y"), never one span twice.
+                and len({(s.premise, _norm(s.support_span)) for s in sides}) == len(sides)
+                and all(_spanned(s.premise, s.support_span, texts[s.premise], frame) for s in sides)
+            )
+        raised = [x for x in item.statements if x.startswith("ACK-")] if item.answer else []
+        if raised and c.relation == "speculate":
+            # The reader's doubt an objection raises, answered by the next sentence: it rests on
+            # the objection the paper records, in that record's words, or it is a claim the
+            # paper makes and the record does not.
+            if c.premise in {f"S:{x}" for x in raised} and span_ok:
+                item.spans.append(c.premise)
+            else:
+                problems.append(
+                    f"the doubt it raises is not the objection its acknowledgment records: "
+                    f"{c.claim}"
+                )
+            continue
         if c.relation == "speculate":
             speculative = True
             continue
@@ -549,6 +770,33 @@ def judge(
             item.spans.append(c.premise)
     if not claims.claims and (token_keys(item.text) or "[@" in item.text):
         problems.append("prints values or citations but names no claim")
+    # A conclusion or implication another sentence of the paragraph carries is that sentence's
+    # to state: said here as well, it is said early or again (The Craft of Research, 12.1.4).
+    # An implication is the same claim whether the sentence quotes it or rewords it: a sentence
+    # that rests a claim on it states it, with a span or without one. Its bounds are another
+    # matter: a claim their own words give states the bound; one they do not give is the
+    # implication itself, rested on the wrong premise.
+    rested = [
+        x
+        for c in claims.claims
+        for x in [c.premise.split(":", 1)[-1]]
+        if x not in item.statements
+        and getattr(frame.statements.get(x), "type", "") == "implication"
+        and (
+            c.premise.startswith("S:")
+            or (
+                c.premise.startswith("B:")
+                and not _verbatim(c.premise, c.support_span, texts.get(c.premise) or "")
+            )
+        )
+    ]
+    for x in dict.fromkeys([*item.adopted, *rested]):
+        st = frame.statements.get(x)
+        if st is not None and st.type in ("conclusion", "implication") and x in item.near:
+            problems.append(
+                f"it states {x}, which another sentence of its paragraph carries: say only what "
+                "its own statements give and leave that claim to its sentence"
+            )
     if speculative and not problems:
         marked = SPECULATION.search(_render(item.text, frame))
         if not marked or item.section not in SPECULATE_SECTIONS:
@@ -700,16 +948,38 @@ class Report:
         }
 
 
+def answer_of(sentences: list[Sentence], index: int) -> str:
+    """The text of the sentence that answers the objection the sentence at ``index`` raises:
+    the next one, when both carry one acknowledgment and this is the first of the paragraph to
+    carry it (the objection, then the paper's answer). Empty for any other sentence."""
+    s = sentences[index]
+    if index + 1 >= len(sentences):
+        return ""
+    raised = [
+        x
+        for x in s.statements
+        if x.startswith("ACK-")
+        and x in sentences[index + 1].statements
+        and not any(x in t.statements for t in sentences[:index])
+    ]
+    return sentences[index + 1].text if raised else ""
+
+
 def _items(paper: Paper, frame: Frame) -> list[Item]:
     # The front sums up the paper: it may say what any locked statement says, as strongly.
     summed = [k for k, s in frame.statements.items() if s.status != "blocked"]
-    out = [Item("title", paper.title, summed, "front")]
+    # A body read before its title is written has no title to judge.
+    out = [Item("title", paper.title, summed, "front")] if paper.title else []
     out += [
         Item(f"abstract.s{n}", text, summed, "front")
         for n, text in enumerate(split_sentences(paper.abstract), start=1)
     ]
     for sec in paper.sections:
         for p in sec.paragraphs:
+            near = [
+                *dict.fromkeys(x for s in p.sentences for x in s.statements),
+                *(f"@{k}" for k in dict.fromkeys(cite_keys(p.text))),
+            ]
             for n, s in enumerate(p.sentences, start=1):
                 if frame.trusted(s):
                     continue
@@ -720,23 +990,25 @@ def _items(paper: Paper, frame: Frame) -> list[Item]:
                         list(s.statements),
                         sec.section_id,
                         role=s.role,
+                        near=near,
+                        shown_next=n < len(p.sentences) and frame.shows_value(p.sentences[n]),
+                        answer=answer_of(p.sentences, n - 1),
                     )
                 )
     for item in out:
         item.own = own_premises(item, frame)
-    # A sentence the body already said word for word, in any section, is said once.
-    seen = {
-        _norm(s.text): p.paragraph_id
-        for sec in paper.sections
-        for p in sec.paragraphs
-        for s in p.sentences
-        if frame.trusted(s)
-    }
-    for item in out:
-        if item.section != "front":
-            item.twin = seen.setdefault(_norm(item.text), item.sid)
-            if item.twin == item.sid:
-                item.twin = ""
+    # A sentence the body already said word for word, in any section, is said once: in the
+    # paper's order the first saying stands, whoever wrote it, and a later one is the repeat (a
+    # result the Conclusion recalls in code's words leaves the Results sentence its own).
+    items = {item.sid: item for item in out if item.section != "front"}
+    seen: dict[str, str] = {}
+    for sec in paper.sections:
+        for p in sec.paragraphs:
+            for n, s in enumerate(p.sentences, start=1):
+                sid = f"{p.paragraph_id}.s{n}"
+                first = seen.setdefault(_norm(s.text), sid)
+                if first != sid and sid in items:
+                    items[sid].twin = first
     return out
 
 
@@ -744,6 +1016,21 @@ def own_premises(item: Item, frame: Frame) -> dict[str, str]:
     """A sentence's premises; a consequence also rests on what the researchers said they will do
     with the answer, which the open question keeps them from doing."""
     out = premises(item.text, item.statements, frame)
+    argued = [x for x in item.near if not x.startswith("@")]
+    cited = [x[1:] for x in item.near if x.startswith("@")]
+    # A paragraph argues one point: a sentence may rest on what its paragraph's other sentences
+    # state (the limit, the objection and its answer a closing sentence draws on), but never
+    # states a claim another sentence carries, which is that sentence's to say.
+    beside = [
+        x
+        for x in argued
+        if x not in item.statements
+        and getattr(frame.statements.get(x), "type", "") not in ("conclusion", "implication")
+    ]
+    out = {**premises("", beside, frame), **out}
+    out |= bounds([*item.statements, *argued], frame)
+    out |= comparisons([*cite_keys(item.text), *cited], frame)
+    out |= decisions(item, frame)
     if item.role == "consequence" and frame.story is not None and frame.story.consequence:
         out["P:consequence"] = (
             "What the researchers will do with the answer, in their words: "
@@ -752,12 +1039,133 @@ def own_premises(item: Item, frame: Frame) -> dict[str, str]:
     return out
 
 
+def decisions(item: Item, frame: Frame) -> dict[str, str]:
+    """How each hypothesis the sentence speaks of was decided: the protocol's decision rule and
+    code's reading of it for that hypothesis's interval ("A3: the interval [−0.007, 0.021]
+    includes 0.000, so H4 was not shown"). A sentence that says why a result is or is not
+    settled reads this rule; no other premise says it of that one result."""
+    spec = frame.evidence.pkg.protocol.specification
+    printed = {k for k, _ in token_keys(item.text)} | stated_verdicts(item.text, frame.ledger)
+    carried = {
+        frame.statements[x].hypothesis_id
+        for x in item.statements
+        if x in frame.statements and frame.statements[x].hypothesis_id
+    }
+    out = {}
+    for j in frame.evidence.judgements:
+        h = j.hypothesis_id
+        if not j.comparison_ids or not spec.decision_rule:
+            continue
+        cid = j.comparison_ids[0]
+        named = {f"{h}.verdict", cid, f"{cid}.ci", f"{cid}.lo", f"{cid}.hi"} & printed
+        if h in carried or named:
+            out[f"D:{h}"] = (
+                f"How {h} is decided, as the protocol states it: {_end_with(spec.decision_rule)} "
+                f"Applied by code: {j.reason}, so {h} was {VERDICT_WORDS[j.verdict]}."
+            )
+    return out
+
+
+def _end_with(text: str) -> str:
+    text = text.strip()
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+#: How the paper stands to a source it compares with (The Craft of Research, 6.3), in words.
+STANCE = {
+    "additional_support": "this study adds support to what the source reported",
+    "confirms_assumption": "this study tests what the source assumed",
+    "wider_application": "this study applies what the source reported in another setting",
+    "kind": "the two differ in kind",
+    "part_whole": "the two differ as part and whole",
+    "development": "the two differ in how the result develops over time",
+    "cause_effect": "the two read cause and effect differently",
+    "perspective": "the two look from different perspectives",
+}
+RUNS = {
+    "same": "its result runs the same way as this study's",
+    "opposite": "its result runs against this study's",
+    "n/r": "it reports no result to set beside this study's",
+}
+
+
+def bounds(statements: list[str], frame: Frame) -> dict[str, str]:
+    """Where the claims of a sentence's paragraph hold and where they fail, from their Toulmin
+    cards: an objection's acknowledgment (ACK-F1.x) bounds the claim it was raised against, and a
+    claim drawn from another (C1 from F1) is bounded by it too. Bounds only narrow a claim; a
+    sentence that widens one still has nothing to rest on."""
+    claims: list[str] = []
+    for sid in statements:
+        base = sid.removeprefix("ACK-").split(".")[0] if sid.startswith("ACK-") else sid
+        st = frame.statements.get(base)
+        claims += [base, *(st.links_from if st else [])]
+    out: dict[str, str] = {}
+    for cid in dict.fromkeys(claims):
+        card = frame.bounds.get(cid)
+        if card is None or not (card.qualifier or card.rebuttals):
+            continue
+        held = f"{cid} holds {card.qualifier.strip().rstrip('.')}." if card.qualifier else ""
+        fails = " ".join(r.strip() for r in card.rebuttals)
+        limits = f"Where it may fail, as the debate found: {fails}" if fails else ""
+        out[f"B:{cid}"] = " ".join(x for x in (held, limits) if x)
+    return out
+
+
+def comparisons(keys: list[str], frame: Frame) -> dict[str, str]:
+    """How each cited source compares with this study, as the synthesis plan set it: the
+    attributes the two share, those they differ in, those the source does not report, which way
+    its result runs and how the paper stands to it. The plan adds no statement; it says only
+    what code checked against the card."""
+    if frame.synthesis is None:
+        return {}
+    card_of = {s.key: s.card_id for s in frame.sources if s.card_id}
+    out: dict[str, str] = {}
+    for key in dict.fromkeys(keys):
+        lines = []
+        for c in frame.synthesis.of_card(card_of.get(key, "")):
+            same = [a.attribute for a in c.attributes if a.same]
+            unsaid = [a.attribute for a in c.attributes if not a.same and a.atom_id == NOT_REPORTED]
+            differ = [a.attribute for a in c.attributes if not a.same and a.atom_id != NOT_REPORTED]
+            parts = [
+                f"the same {', '.join(same)}" if same else "",
+                f"a different {', '.join(differ)}" if differ else "",
+                f"not reported by the source: {', '.join(unsaid)}" if unsaid else "",
+            ]
+            if not c.comparable:
+                # A result the argument set beside none of this study's, on the same metric, is
+                # context, never compared.
+                lines.append(
+                    f"For {c.hypothesis_id}: {'; '.join(x for x in parts if x)}; {RUNS['n/r']}: "
+                    "no locked comparison sets its result beside this study's on the same metric "
+                    "and question, "
+                    "so the two neither agree nor differ."
+                )
+                continue
+            stance = STANCE.get(c.relation, c.relation.replace("_", " "))
+            warrant = f"; the two rest differently on {c.warrant}" if c.warrant != "none" else ""
+            lines.append(
+                f"For {c.hypothesis_id}: {'; '.join(x for x in parts if x)}; "
+                f"{RUNS[c.direction]}; {stance}{warrant}."
+            )
+        if lines:
+            out[f"K:{key}"] = f"{key} compared with this study. " + " ".join(lines)
+    return out
+
+
 def _ask_batch(
     ctx, ask, items: list[Item], shared: dict[str, str], name: str, role: str, *, b_too=True
 ):
     """Pass A and pass B on one batch, as two calls that never see each other (pass A alone
     when ``b_too`` is False)."""
-    listing = [{"sentence_id": i.sid, "sentence": i.text, "premises": i.own} for i in items]
+    listing = [
+        {
+            "sentence_id": i.sid,
+            "sentence": i.text,
+            **({"answered_by": i.answer} if i.answer else {}),
+            "premises": i.own,
+        }
+        for i in items
+    ]
     ids = {i.sid for i in items}
 
     def complete(field_: str):
@@ -785,7 +1193,14 @@ def _ask_batch(
         system=PASS_B,
         task={
             "kind": "verify_claims",
-            "sentences": [{"sentence_id": i.sid, "sentence": i.text} for i in items],
+            "sentences": [
+                {
+                    "sentence_id": i.sid,
+                    "sentence": i.text,
+                    **({"answered_by": i.answer} if i.answer else {}),
+                }
+                for i in items
+            ],
             "premises": {i.sid: i.own for i in items},
             "shared_record": shared,
         },
@@ -804,6 +1219,8 @@ def verify_paper(
     case: dict | None = None,
     batch: int = 12,
     rewrite: bool = True,
+    audit: bool = True,
+    keep_topics: bool = False,
     faults: Faults | None = None,
 ) -> tuple[Paper, Report]:
     """Check every model sentence of ``paper``; rewrite, drop or flag the ones that fail. ``ask``
@@ -813,14 +1230,20 @@ def verify_paper(
     section are compared: nothing is rewritten, and the planted false sentences and the ablation
     that test the verifier itself are left to the check of the whole paper. ``faults``: the guard
     of every change to the text; a rewrite that leaves the paper with a fault it did not have is
-    not taken."""
+    not taken. ``audit``: False to leave the planted sentences and the ablation to the final
+    check. ``keep_topics``: a paragraph's topic sentence that still fails takes the approved
+    wording of the statement it carries; with none, it stays, unverified, for a later check:
+    without it the paragraph has no point. A sentence approved with its section, which the
+    check of that section passed, is held to this check like any other: one it finds does not
+    follow is rewritten, else dropped, else kept failed where dropping it breaks a rule, so the
+    paper never holds a sentence a check found does not follow unless it is open, with why."""
     settings = ctx.settings
     role = settings.verify_model_role
     shared = record(paper, frame, case)
     items = _items(paper, frame)
     report = Report(model_sentences=len(items))
     seed = hashlib.sha256(ctx.run_id.encode()).hexdigest()
-    planted = canaries(frame, seed, settings.verify_canaries) if rewrite else []
+    planted = canaries(frame, seed, settings.verify_canaries) if rewrite and audit else []
     report.canaries = len(planted)
     pool = items + planted
     random.Random(seed).shuffle(pool)
@@ -847,6 +1270,10 @@ def verify_paper(
 
     run_pool(pool, "1")
     report.canaries_passed = [c.text for c in planted if c.check in ("entailed", "speculative")]
+    # Each sentence's words before any fix: a fix the check still finds does not follow is not
+    # taken, so the sentence goes back to them (a fix told to add no fact added four things the
+    # source never said, and stayed, failed, as dropping it broke a rule).
+    before_fix = {i.sid: i.text for i in items}
     given_up: set[str] = set()
     # The paper with the rewrites taken so far: each new one is held against it.
     current = paper
@@ -917,7 +1344,13 @@ def verify_paper(
         run_pool(
             [i for i in failing if i.sid not in given_up and i.sid not in held], f"fix{attempt + 1}"
         )
-    passed = [i for i in items if i.check == "entailed" and i.spans] if rewrite else []
+    for i in items:
+        if i.check == "failed" and i.text != before_fix[i.sid]:
+            i.text = before_fix[i.sid]
+            i.own = own_premises(i, frame)
+            current = with_text(current, i.sid, i.text)
+            i.why = [*i.why, "its fix did not follow either: it keeps its words from before"]
+    passed = [i for i in items if i.check == "entailed" and i.spans] if rewrite and audit else []
     sample = random.Random(seed).sample(passed, min(len(passed), max(5, len(passed) // 10)))
     for i in sample:
         # Every premise goes, the shared record too: the same fact is often stated in more than
@@ -933,8 +1366,158 @@ def verify_paper(
         if got is not None and got.follows:
             report.ablation_passed.append(i.sid)
     report.ablation = len(sample)
-    paper = _apply(paper, items, frame, report)
-    return paper, report
+    if keep_topics:
+        for i in items:
+            if i.check == "failed" and i.role == "topic":
+                approved = _approved_text(i, frame)
+                placed = with_text(current, i.sid, approved) if approved else current
+                if approved and not (faults and broken_form(faults(current), placed, faults)):
+                    current = placed
+                    i.text, i.check = approved, "template"
+                    # The topic now says its statement in its approved words: a later sentence
+                    # of the paragraph that carries only that statement, with no value or source
+                    # of its own, can only say it again.
+                    para = i.sid.rsplit(".s", 1)[0]
+                    for j in items:
+                        if (
+                            j is not i
+                            and j.sid.rsplit(".s", 1)[0] == para
+                            and j.check in ("entailed", "speculative")
+                            and j.statements
+                            and set(j.statements) <= set(i.statements)
+                            and not token_keys(j.text)
+                            and not cite_keys(j.text)
+                        ):
+                            j.check = "failed"
+                            j.why = [*j.why, "its topic, said in its approved words, says it"]
+                else:
+                    i.check = "pending"
+    hold = held_drops(paper, items, frame, faults) if faults is not None else set()
+    applied = _apply(paper, items, frame, report, hold)
+    if rewrite:
+        # What code put in for a dropped sentence (a claim in its approved words, a result in
+        # code's) is checked like any sentence: one that does not follow goes too.
+        inserted = inserted_items(paper, applied, frame)
+        if inserted:
+            run_pool(inserted, "inserted")
+            applied = with_inserted_checked(applied, inserted, report)
+    return applied, report
+
+
+def inserted_items(before: Paper, after: Paper, frame: Frame) -> list[Item]:
+    """The sentences code put into ``after`` that ``before`` did not hold and that code's own
+    sections do not vouch for, as items to check, each with its premises."""
+    known = {
+        (p.paragraph_id, s.text)
+        for sec in before.sections
+        for p in sec.paragraphs
+        for s in p.sentences
+    }
+    out = []
+    for sec in after.sections:
+        for p in sec.paragraphs:
+            near = [
+                *dict.fromkeys(x for s in p.sentences for x in s.statements),
+                *(f"@{k}" for k in dict.fromkeys(cite_keys(p.text))),
+            ]
+            for n, s in enumerate(p.sentences, start=1):
+                if s.origin != "code" or frame.trusted(s) or (p.paragraph_id, s.text) in known:
+                    continue
+                item = Item(
+                    f"{p.paragraph_id}.s{n}",
+                    s.text,
+                    list(s.statements),
+                    sec.section_id,
+                    role=s.role,
+                    near=near,
+                )
+                item.own = own_premises(item, frame)
+                out.append(item)
+    return out
+
+
+def with_inserted_checked(paper: Paper, inserted: list[Item], report: Report) -> Paper:
+    """The paper with each sentence code put in marked as its check found it: one that does not
+    follow is dropped, and a paragraph left with nothing goes with it; one the verifier could not
+    answer stays, unverified."""
+    by_id = {i.sid: i for i in inserted}
+    for i in inserted:
+        report.checks[f"{i.sid} (put in by code)"] = {
+            "check": "dropped" if i.check == "failed" else i.check,
+            "why": i.why,
+            "text": i.text,
+            "spans": i.spans,
+        }
+    sections = []
+    for sec in paper.sections:
+        paragraphs = []
+        for p in sec.paragraphs:
+            kept = []
+            for n, s in enumerate(p.sentences, start=1):
+                item = by_id.get(f"{p.paragraph_id}.s{n}")
+                if item is None:
+                    kept.append(s)
+                elif item.check != "failed":
+                    kept.append(s.model_copy(update={"check": item.check}))
+            if kept:
+                paragraphs.append(p.model_copy(update={"sentences": kept}))
+        sections.append(sec.model_copy(update={"paragraphs": paragraphs or sec.paragraphs}))
+    return paper.model_copy(update={"sections": sections})
+
+
+def held_drops(paper: Paper, items: list[Item], frame: Frame, faults: Faults) -> set[str]:
+    """The failed body sentences that stay, failed, because the paper without them breaks a rule
+    the paper with them kept: a paragraph left with one sentence, a hypothesis the study could
+    not settle no longer read. Dropping a sentence changes the text as a rewrite does, so it is
+    held to the same guard; a sentence it holds keeps the paper a draft that shows it, never a
+    paper that silently lost what only that sentence said. Each drop is tried on top of the
+    drops already taken, so two that together empty a paragraph are not both taken."""
+    failing = [i.sid for i in items if i.check == "failed" and i.section != "front"]
+    if not failing:
+        return set()
+    hold = set(failing)
+    before = faults(_apply(paper, items, frame, Report(), hold))
+    by_id = {i.sid: i for i in items}
+    for sid in failing:
+        why = broken_form(before, _apply(paper, items, frame, Report(), hold - {sid}), faults)
+        if why is None:
+            hold.discard(sid)
+        else:
+            by_id[sid].why = [*by_id[sid].why, f"kept, as dropping it breaks a rule: {why}"]
+    return hold
+
+
+def worded(st: Statement) -> str:
+    """A locked statement as a sentence of the paper says it: the researcher's approved wording,
+    an objection as the doubt it raises and the paper's answer (The Craft of Research, 10.5.1),
+    research left open as the question it is."""
+    text = (st.approved_text or st.text).strip()
+    if st.type == "acknowledgment" and text.startswith("A reader may object: "):
+        objection, answer = _ack_parts(st)
+        doubt = objection.strip().rstrip(".")
+        doubt = doubt[:1].lower() + doubt[1:] if doubt[1:2].islower() else doubt
+        return f"At first sight, it can seem that {doubt}, but {answer.strip()}"
+    return text
+
+
+def asked(text: str) -> str:
+    """A statement of what is not known yet, as the question it leaves open."""
+    body = text.strip().rstrip(".")
+    if re.match(r"(?i)whether\b", body) or body.endswith("?"):
+        return text.strip()
+    body = body[:1].lower() + body[1:] if body[1:2].islower() else body
+    return f"Whether {body} remains open."
+
+
+def _approved_text(item: Item, frame: Frame) -> str:
+    """The wording the researcher approved of the locked statements a sentence carries, every one
+    of them: a sentence that stood for several says them all."""
+    said = [worded(s) for sid in item.statements if (s := frame.statements.get(sid)) is not None]
+    if len(said) < 2:
+        return said[0] if said else ""
+    parts = [x.rstrip(".") for x in said]
+    parts[1:] = [x[:1].lower() + x[1:] if x[1:2].islower() else x for x in parts[1:]]
+    return "; ".join(parts) + "."
 
 
 def abstract_breaks(item: Item, text: str, items: list[Item], frame: Frame) -> list[str]:
@@ -987,7 +1570,12 @@ def fix_problems(item: Item, text: str, frame: Frame) -> list[str]:
     if frame.story is not None and item.role in STORY_ROLES:
         told = sentence.model_copy(update={"role": item.role})
         out += story_sentence_problems(
-            item.sid, told, frame.story, frame.statements, frame.key_terms
+            item.sid,
+            told,
+            frame.story,
+            frame.statements,
+            frame.key_terms,
+            shown_next=item.shown_next,
         )
     if META.search(_render(text, frame)):
         out.append("write the article's sentence; never mention the premises, the record or ids")
@@ -1057,19 +1645,81 @@ def result_sentences(
         )
         cid = judged.comparison_ids[0] if judged and judged.comparison_ids else None
         if cid and f"{cid}.ci" in frame.ledger:
+            # The sentence code writes for the result in the Results, said in words: a table's
+            # label ("A − B was …") is a cell, not a sentence.
             label = frame.ledger[cid].label.split(",")[0]
-            text = (
+            text = core_result(frame.evidence, cid, scale=False) or (
                 f"{label} was {{{{{cid}}}}} {{{{{cid}.ci}}}}; {judged.hypothesis_id} was "
                 f"{{{{{judged.hypothesis_id}.verdict}}}}."
             )
+        elif (base := _cases_of(o, frame)) is not None:
+            # What a difference means in cases, with both ends of its interval.
+            text = (
+                f"For {frame.ledger[base].label.split(',')[0]}, that is {{{{{base}.cases}}}} per "
+                f"test set (from {{{{{base}.cases.lo}}}} to {{{{{base}.cases.hi}}}} at "
+                "the ends of the interval)."
+            )
         else:
             keys = [next((k for k in g if k in printed), g[0]) for g in o.requires]
-            text = "; ".join(f"{frame.ledger[k].label}: {{{{{k}}}}}" for k in keys) + "."
+            # Each value by what it is, never by an analysis id, and an estimate with its
+            # interval: an estimate alone does not say how sure it is.
+            said_of = [
+                f"the {without_ids(frame.ledger[k].label, frame.evidence.pkg)} was {{{{{k}}}}}"
+                + (
+                    f" ({_level(frame.ledger[f'{k}.ci'].label)} interval {{{{{k}.ci}}}})"
+                    if f"{k}.ci" in frame.ledger and f"{k}.ci" not in keys
+                    else ""
+                )
+                for k in keys
+            ]
+            text = "; ".join(said_of)
+            text = text[:1].upper() + text[1:] + "."
         out.append(Sentence(text=text, role="evidence", origin="code"))
         said |= {k for k, _ in token_keys(text)}
         if here is not None:
             here |= {k for k, _ in token_keys(text)}
     return out
+
+
+def _level(label: str) -> str:
+    """The level an interval's ledger label gives ("95% interval of …"); 95% when it gives none."""
+    found = re.search(r"\d+(?:\.\d+)?%", label)
+    return found[0] if found else "95%"
+
+
+def _cases_of(o, frame: Frame) -> str | None:
+    """The comparison whose difference an obligation asks for in cases, when the ledger holds
+    both ends of its interval in cases."""
+    for g in o.requires:
+        for k in g:
+            base = k.removesuffix(".cases")
+            if (
+                k.endswith(".cases")
+                and base in frame.ledger
+                and f"{base}.cases.lo" in frame.ledger
+                and f"{base}.cases.hi" in frame.ledger
+            ):
+                return base
+    return None
+
+
+def near_duplicate(text: str, others: Iterable[str]) -> bool:
+    """Whether ``text`` says what one of ``others`` says: their content words shared over the
+    shorter one's reach the share the paper's consistency check holds a repeat to, or another
+    holds every content word of it. Words, not characters: a reworded copy is still a copy."""
+    mine = craft.content_words(text)
+    if not mine:
+        return False
+    for other in others:
+        theirs = craft.content_words(other)
+        if not theirs:
+            continue
+        shared = len(mine & theirs) / min(len(mine), len(theirs))
+        if mine <= theirs or (
+            min(len(mine), len(theirs)) >= craft.NEAR_REPEAT_WORDS and shared >= craft.NEAR_REPEAT
+        ):
+            return True
+    return False
 
 
 def story_sentences(
@@ -1078,26 +1728,57 @@ def story_sentences(
     frame: Frame,
     section_id: str = "",
     said: set[str] | None = None,
+    held: set[str] | None = None,
+    failed: str = "",
 ) -> list[Sentence]:
     """A dropped sentence the story needs (the main point, its significance, the research left
     open) is said again in the words of the locked statement it carried, unless a sentence the
     paragraph keeps already has that role, or the statement prints values a section that only
-    names results may not print."""
-    if dropped.role not in STORY_ROLES or any(k.role == dropped.role for k in kept):
+    names results may not print. So is one that carried a claim of the paper (a conclusion or an
+    implication), in any role, when no sentence its section keeps carries that claim
+    (``held``): the claim was approved in those words, and the section must still say it. A
+    claim the section says elsewhere is only recalled where it was dropped (what still stands of
+    it after an objection or a limit); said again in full there, it is said twice. Never the
+    wording the verifier has just failed (``failed``: the dropped sentence as it was checked) and
+    never what the body says already, in its words or nearly: the dropped sentence would come
+    back as it went, or as a repeat. What code puts in is checked again, like any sentence."""
+    claims = [
+        x
+        for x in dropped.statements
+        if getattr(frame.statements.get(x), "type", "") in ("conclusion", "implication")
+        and x not in (held or set())
+    ]
+    if dropped.role in STORY_ROLES:
+        if any(k.role == dropped.role for k in kept):
+            return []
+    elif not claims or any(set(k.statements) & set(claims) for k in kept):
         return []
     if dropped.role == "consequence":
         return consequence_sentence(frame, section_id)
-    for sid in dropped.statements:
+    for sid in dropped.statements if dropped.role in STORY_ROLES else claims:
         st = frame.statements.get(sid)
         values = any(
             frame.ledger[k].kind in VALUE_KINDS
             for k, _ in token_keys(st.text if st else "")
             if k in frame.ledger
         )
-        # The claim as the researcher approved it, else its statement.
-        wording = (st.approved_text or st.text).strip() if st is not None else ""
-        if wording and _norm(wording) in (said or set()):
-            continue  # the paper says it word for word already
+        # The claim as the researcher approved it, else its statement; a hypothesis left open is
+        # the question it asks, never said as a finding.
+        wording = worded(st) if st is not None else ""
+        if wording and st is not None and st.type == "hypothesis":
+            # The question is the hypothesis as the protocol states it: the statement wraps it
+            # in its verdict ("It was hypothesized that …, but H4 was deferred").
+            planned = {
+                h.hypothesis_id: h.statement
+                for h in frame.evidence.pkg.protocol.specification.hypotheses
+            }
+            wording = asked(planned.get(st.hypothesis_id or sid) or wording)
+        gone = failed or dropped.text
+        if wording and (
+            near_duplicate(wording, said or set())
+            or craft.content_words(wording) == craft.content_words(gone)
+        ):
+            continue  # the paper says it already, or it is what the verifier just failed
         if st is not None and wording and not (values and section_id in NAMED_ONLY):
             return [
                 Sentence(
@@ -1105,7 +1786,7 @@ def story_sentences(
                     role=dropped.role,
                     statements=[sid],
                     origin="code",
-                    check="entailed",
+                    check="pending",
                 )
             ]
     return []
@@ -1247,7 +1928,10 @@ def pointer_sentences(
 
 def name_every_exhibit(sections: list[WrittenSection], frame: Frame) -> list[WrittenSection]:
     """Sections where every figure and table is named: code names one the writer left out, at
-    the end of Results, so no exhibit is printed without a sentence that points at it."""
+    the end of Results, so no exhibit is printed without a sentence that points at it. An exhibit
+    whose values Results prints is named there, where they are first printed, even when a later
+    section names it (Gastel and Day: a table is cited where its results are reported), so it
+    is placed with the results it shows rather than where the Discussion recalls it."""
     named = {
         k
         for s in sections
@@ -1255,7 +1939,15 @@ def name_every_exhibit(sections: list[WrittenSection], frame: Frame) -> list[Wri
         for x in p.sentences
         for k, _ in token_keys(x.text)
     }
-    missing = sorted(k for k in frame.labels if k not in named)
+    results = next((s for s in sections if s.section_id == "results"), None)
+    in_results = [x for p in results.paragraphs for x in p.sentences] if results else []
+    named_there = {k for x in in_results for k, _ in token_keys(x.text)}
+    printed_there = {_base(k) for x in in_results for k, _ in token_keys(x.text)}
+    missing = sorted(
+        k
+        for k in frame.labels
+        if k not in named or (k not in named_there and frame.shown.get(k, set()) & printed_there)
+    )
     if not missing:
         return sections
     out = []
@@ -1276,15 +1968,35 @@ def name_every_exhibit(sections: list[WrittenSection], frame: Frame) -> list[Wri
     return out
 
 
-def _apply(paper: Paper, items: list[Item], frame: Frame, report: Report) -> Paper:
+def _compares(text: str, frame: Frame) -> set[str]:
+    """The hypotheses a sentence compares with prior studies: those the synthesis compared each
+    source it cites on."""
+    if frame.synthesis is None:
+        return set()
+    card_of = {s.key: s.card_id for s in frame.sources if s.card_id}
+    return {
+        c.hypothesis_id
+        for key in cite_keys(text)
+        for c in frame.synthesis.of_card(card_of.get(key, ""))
+    }
+
+
+def _apply(
+    paper: Paper,
+    items: list[Item],
+    frame: Frame,
+    report: Report,
+    hold: set[str] | frozenset[str] = frozenset(),
+) -> Paper:
     """The paper with every checked sentence in place: rewritten text kept, a failed sentence
     dropped (a paragraph left with nothing is dropped whole; what it alone reported for the
     evidence's obligations is said again by code). A failed sentence of the abstract is dropped
     when the abstract still states every required verdict and stays long enough, else kept as
-    failed, so the paper is a draft."""
+    failed, so the paper is a draft. ``hold``: the failed body sentences kept as failed, whose
+    drop would break a rule of the paper (``held_drops``)."""
     by_id = {i.sid: i for i in items}
     for i in items:
-        report.checks[i.sid] = {"check": i.check, "why": i.why, "text": i.text}
+        report.checks[i.sid] = {"check": i.check, "why": i.why, "text": i.text, "spans": i.spans}
     # Keys still printed by a sentence that stays: a hypothesis whose result only a dropped
     # sentence printed gets its result said again by code.
     said = {k for i in items if i.check != "failed" for k, _ in token_keys(i.text)}
@@ -1319,24 +2031,63 @@ def _apply(paper: Paper, items: list[Item], frame: Frame, report: Report) -> Pap
             if sec.section_id in SUMMING_UP
             else None
         )
+        # The claims a sentence of the section still carries once the failed ones go.
+        held = {
+            x
+            for p in sec.paragraphs
+            for n, s in enumerate(p.sentences, start=1)
+            if getattr(by_id.get(f"{p.paragraph_id}.s{n}"), "check", "code") != "failed"
+            for x in s.statements
+        }
         for p in sec.paragraphs:
             kept: list[Sentence] = []
             orphans: list[str] = []
+            # The comparison with prior studies is a move the section makes for each hypothesis
+            # the synthesis compared: when every sentence comparing one hypothesis failed, they
+            # stay, failed, so the paper is a draft that shows it, never a Discussion that
+            # silently leaves a hypothesis compared with nothing.
+            standing = [
+                s
+                for n, s in enumerate(p.sentences, start=1)
+                if s.role == "comparison"
+                and getattr(by_id.get(f"{p.paragraph_id}.s{n}"), "check", "code") != "failed"
+            ]
+            compared = {h for s in standing for h in _compares(s.text, frame)}
+            if standing:
+                compared.add("")  # a comparison on no compared hypothesis needs only one
             for n, s in enumerate(p.sentences, start=1):
                 item = by_id.get(f"{p.paragraph_id}.s{n}")
                 if item is None:
                     kept.append(s)  # code-written
                     continue
+                if item.check == "failed" and (
+                    item.sid in hold
+                    or (
+                        s.role == "comparison"
+                        and not (_compares(s.text, frame) or {""}) <= compared
+                    )
+                ):
+                    kept.append(s.model_copy(update={"text": item.text, "check": "failed"}))
+                    continue
                 if item.check == "failed":
                     report.checks[item.sid]["check"] = "dropped"
                     report.fallback += 1
                     orphans += [k for k, _ in token_keys(s.text) if k in frame.labels]
+                    # The claim the sentence carried first, then only the results it does not
+                    # print itself: a result said by both is said twice.
+                    told = story_sentences(
+                        s, kept, frame, sec.section_id, body, held, failed=item.text
+                    )
+                    held |= {x for t in told for x in t.statements}
+                    body |= {_norm(x.text) for x in told}
+                    kept += told
+                    printed = {k for x in told for k, _ in token_keys(x.text)}
+                    said |= printed
+                    if here is not None:
+                        here |= printed
                     for core in result_sentences(s.text, said, frame, here):
                         kept.append(core)
                         said |= {k for k, _ in token_keys(core.text)}
-                    told = story_sentences(s, kept, frame, sec.section_id, body)
-                    body |= {_norm(x.text) for x in told}
-                    kept += told
                     continue
                 adopted = [x for x in dict.fromkeys(item.adopted) if x not in s.statements]
                 kept.append(
@@ -1367,7 +2118,7 @@ def _apply(paper: Paper, items: list[Item], frame: Frame, report: Report) -> Pap
                 paragraphs.append(DraftParagraph(paragraph_id=p.paragraph_id, sentences=kept))
         # A section is never emptied: with nothing left, it stays as written, failed, a draft.
         sections.append(sec.model_copy(update={"paragraphs": paragraphs or sec.paragraphs}))
-    title = by_id["title"].text
+    title = by_id["title"].text if "title" in by_id else paper.title
     ids = sorted((k for k in by_id if k.startswith("abstract.s")), key=lambda k: int(k[10:]))
     whole = " ".join(by_id[sid].text for sid in ids)
     passed = " ".join(by_id[sid].text for sid in ids if by_id[sid].check != "failed")

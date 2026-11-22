@@ -10,7 +10,8 @@
     "timezone": "UTC",
     "notes": [
       "Run metrics have four decimals, as the traces record them; estimates and intervals have six",
-      "Gains are target minus control, in recall at 20% flagged"
+      "Gains are target minus control, in recall at 20% flagged",
+      "The ceiling of recall at 20% flagged counts the flagged students as the runs do: ceil(20% of 726) = 146 of the 284 dropouts in each test set; the plan's 0.511 took the fractions"
     ]
   },
   "protocol": {
@@ -89,7 +90,30 @@
           "columns": 21,
           "known_at": "enrolment",
           "used": true,
-          "note": null
+          "note": null,
+          "column_names": [
+            "Marital status",
+            "Application mode",
+            "Application order",
+            "Course",
+            "Daytime/evening attendance",
+            "Previous qualification",
+            "Previous qualification (grade)",
+            "Nacionality",
+            "Mother's qualification",
+            "Father's qualification",
+            "Mother's occupation",
+            "Father's occupation",
+            "Admission grade",
+            "Displaced",
+            "Educational special needs",
+            "Gender",
+            "Age at enrollment",
+            "International",
+            "Unemployment rate",
+            "Inflation rate",
+            "GDP"
+          ]
         },
         {
           "group_id": "S1",
@@ -97,7 +121,15 @@
           "columns": 6,
           "known_at": "end of semester 1",
           "used": true,
-          "note": null
+          "note": null,
+          "column_names": [
+            "Curricular units 1st sem (credited)",
+            "Curricular units 1st sem (enrolled)",
+            "Curricular units 1st sem (evaluations)",
+            "Curricular units 1st sem (approved)",
+            "Curricular units 1st sem (grade)",
+            "Curricular units 1st sem (without evaluations)"
+          ]
         },
         {
           "group_id": "S2",
@@ -105,7 +137,15 @@
           "columns": 6,
           "known_at": "end of semester 2",
           "used": false,
-          "note": "Known only after the decision point"
+          "note": "Known only after the decision point",
+          "column_names": [
+            "Curricular units 2nd sem (credited)",
+            "Curricular units 2nd sem (enrolled)",
+            "Curricular units 2nd sem (evaluations)",
+            "Curricular units 2nd sem (approved)",
+            "Curricular units 2nd sem (grade)",
+            "Curricular units 2nd sem (without evaluations)"
+          ]
         },
         {
           "group_id": "U",
@@ -113,7 +153,12 @@
           "columns": 3,
           "known_at": null,
           "used": false,
-          "note": "Debtor, tuition fees up to date and scholarship holder; only in the sensitivity check"
+          "note": "Debtor, tuition fees up to date and scholarship holder; only in the sensitivity check",
+          "column_names": [
+            "Debtor",
+            "Tuition fees up to date",
+            "Scholarship holder"
+          ]
         }
       ],
       "treatments": [
@@ -131,7 +176,8 @@
               1,
               10
             ]
-          }
+          },
+          "reference": "Pedregosa et al. (2011)"
         },
         {
           "treatment_id": "GB-E",
@@ -154,7 +200,8 @@
               0,
               1
             ]
-          }
+          },
+          "reference": "Pedregosa et al. (2011)"
         },
         {
           "treatment_id": "GB-ES1",
@@ -178,7 +225,8 @@
               0,
               1
             ]
-          }
+          },
+          "reference": "Pedregosa et al. (2011)"
         },
         {
           "treatment_id": "GB-ES1U",
@@ -203,7 +251,8 @@
               0,
               1
             ]
-          }
+          },
+          "reference": "Pedregosa et al. (2011)"
         }
       ],
       "metrics": [
@@ -217,7 +266,7 @@
           "granularity": "test set of one split",
           "primary": true,
           "valid_min": 0,
-          "valid_max": 0.510908
+          "valid_max": 0.514085
         },
         {
           "metric_id": "auroc",
@@ -318,6 +367,7 @@
           "comparison": "GB-ES1 vs GB-E, paired by split",
           "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
           "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
           "unit_of_analysis": "student",
           "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
           "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
@@ -338,6 +388,7 @@
           "comparison": "GB-ES1 vs GB-E, below vs above the median admission grade of the training part",
           "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
           "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
           "unit_of_analysis": "student",
           "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
           "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
@@ -358,6 +409,7 @@
           "comparison": "GB-E vs LR-E, paired by split",
           "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
           "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
           "unit_of_analysis": "student",
           "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
           "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
@@ -376,6 +428,7 @@
           "comparison": "None: one value per course",
           "method": "Recall within each course, averaged over the five splits",
           "interval": null,
+          "reference": null,
           "unit_of_analysis": "course",
           "multiplicity": null,
           "failure_policy": "Courses under 30 test students are not reported",
@@ -390,6 +443,7 @@
           "comparison": "GB-ES1U vs GB-ES1, paired by split",
           "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
           "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
           "unit_of_analysis": "student",
           "multiplicity": null,
           "failure_policy": "Sensitivity only, never confirmatory",
@@ -1591,16 +1645,18 @@
     ],
     "descriptives": [
       {
+        "basis": "only 20% of a test set can be flagged (146 of 726 students), fewer than its 284 dropouts, so at most 146 of those dropouts can be found; the limit holds for a whole test set, not for one course",
         "descriptive_id": "ceiling",
         "analysis_id": null,
         "metric_id": "recall_at_20",
         "label": "Highest recall at 20% flagged the data allows",
-        "value": 0.510908,
+        "value": 0.514085,
         "n": null,
         "unit": "share of dropouts",
         "run_ids": []
       },
       {
+        "basis": null,
         "descriptive_id": "A5",
         "analysis_id": "A5",
         "metric_id": null,
@@ -1617,6 +1673,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-171",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1633,6 +1690,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-8014",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1649,6 +1707,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9070",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1665,6 +1724,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9085",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1681,6 +1741,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9147",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1697,6 +1758,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9238",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1713,6 +1775,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9254",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1729,6 +1792,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9500",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1745,6 +1809,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9670",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1761,6 +1826,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9773",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1777,6 +1843,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "A4-9991",
         "analysis_id": "A4",
         "metric_id": "recall_at_20",
@@ -1793,6 +1860,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-LR-E-recall_at_20",
         "analysis_id": null,
         "metric_id": "recall_at_20",
@@ -1809,6 +1877,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-LR-E-auroc",
         "analysis_id": null,
         "metric_id": "auroc",
@@ -1825,6 +1894,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-LR-E-brier",
         "analysis_id": null,
         "metric_id": "brier",
@@ -1841,6 +1911,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-E-recall_at_20",
         "analysis_id": null,
         "metric_id": "recall_at_20",
@@ -1857,6 +1928,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-E-auroc",
         "analysis_id": null,
         "metric_id": "auroc",
@@ -1873,6 +1945,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-E-brier",
         "analysis_id": null,
         "metric_id": "brier",
@@ -1889,6 +1962,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1-recall_at_20",
         "analysis_id": null,
         "metric_id": "recall_at_20",
@@ -1905,6 +1979,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1-auroc",
         "analysis_id": null,
         "metric_id": "auroc",
@@ -1921,6 +1996,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1-brier",
         "analysis_id": null,
         "metric_id": "brier",
@@ -1937,6 +2013,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1U-recall_at_20",
         "analysis_id": null,
         "metric_id": "recall_at_20",
@@ -1953,6 +2030,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1U-auroc",
         "analysis_id": null,
         "metric_id": "auroc",
@@ -1969,6 +2047,7 @@
         ]
       },
       {
+        "basis": null,
         "descriptive_id": "mean-GB-ES1U-brier",
         "analysis_id": null,
         "metric_id": "brier",
@@ -2282,6 +2361,7 @@
         "comparison": "None: one share",
         "method": "Count over the five test sets",
         "interval": null,
+        "reference": null,
         "unit_of_analysis": "student",
         "multiplicity": null,
         "failure_policy": "Not in the plan, so exploratory",

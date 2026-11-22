@@ -211,9 +211,9 @@ async def start_research_run(
     db.add(run)
     await db.flush()
     if sample_input:
-        await attach_sample(db, app_state, run)
+        await attach_sample(db, app_state, run, settings.writing_sample)
         # The results come with the charter of the run that produced them: none is asked for.
-        settle(run, charter=sample_charter())
+        settle(run, charter=sample_charter(settings.writing_sample))
         if run.charter_status == "pending":
             run.charter_status = "settled"
     if run.charter_status == "pending" and case.problem is not None:

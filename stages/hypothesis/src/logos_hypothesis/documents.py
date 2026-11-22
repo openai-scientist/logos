@@ -36,9 +36,13 @@ def hypotheses_document(
 
 
 def evidence_document(
-    hypotheses: list[dict[str, Any]], cards: list[dict[str, Any]]
+    hypotheses: list[dict[str, Any]],
+    cards: list[dict[str, Any]],
+    gaps: list[dict[str, Any]] = (),
 ) -> dict[str, Any]:
-    """The knowledge cards the published hypotheses cite, each with the hypotheses citing it."""
+    """The knowledge cards the published hypotheses cite, each with the hypotheses citing it, and
+    the research gaps those hypotheses narrow (from the synthesis), each with the cards that show
+    it: a later stage words the study's motivation from these, as it stood before any result."""
     by_id = {str(c["card_id"]): c for c in cards if c.get("card_id")}
     cited: dict[str, list[str]] = {}
     for h in hypotheses:
@@ -46,6 +50,24 @@ def evidence_document(
             ids = cited.setdefault(str(ref), [])
             if str(h["id"]) not in ids:
                 ids.append(str(h["id"]))
+    narrowing: dict[str, list[str]] = {}
+    for h in hypotheses:
+        if h.get("gap_id"):
+            narrowing.setdefault(str(h["gap_id"]), []).append(str(h["id"]))
+    published_gaps = [
+        {
+            "gap_id": str(g["id"]),
+            "text": str(g["text"]),
+            "card_ids": [str(c) for c in g.get("card_ids") or [] if str(c) in by_id],
+            "hypothesis_ids": narrowing[str(g["id"])],
+        }
+        for g in gaps
+        if str(g.get("id")) in narrowing and str(g.get("text") or "").strip()
+    ]
+    # A gap's own cards are published with it, so every card it rests on resolves.
+    for g in published_gaps:
+        for ref in g["card_ids"]:
+            cited.setdefault(ref, [])
     return {
         "schema_version": names.EVIDENCE,
         "cards": [
@@ -53,6 +75,7 @@ def evidence_document(
             for ref, ids in cited.items()
             if ref in by_id
         ],
+        "gaps": published_gaps,
     }
 
 

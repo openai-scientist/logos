@@ -53,7 +53,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.1.0:PIModels",
+  "$id": "urn:research-contract:4.4.0:PIModels",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

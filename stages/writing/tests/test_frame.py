@@ -120,7 +120,7 @@ def test_a_value_with_a_mark_that_could_not_be_traced_is_partial():
 def test_a_random_split_of_data_over_years_bounds_the_claims_instead_of_blocking_them():
     result = check_record(FULL, {}, _profile(time=True))
     told = [r for r in result.findings if r.code == "time-split"]
-    assert told and told[0].status == "warn" and "later cohorts" in told[0].text
+    assert told and told[0].status == "warn" and "later periods" in told[0].text
     assert not result.blocked and result.ceiling.strength == "indicate"
     assert "time-split" in BOUNDING  # so the paper states it as a limitation
 
@@ -128,3 +128,37 @@ def test_a_random_split_of_data_over_years_bounds_the_claims_instead_of_blocking
 def test_a_population_stated_over_years_has_an_order_in_time():
     assert spans_years("Students who entered 17 degrees, 2008/09–2018/19")
     assert not spans_years("Students who entered in 2019")
+
+
+def test_a_planned_interval_that_resamples_whole_groups_respects_them():
+    # The planned interval resamples whole courses; no robustness check does.
+    res = PKG.results.model_copy(
+        update={
+            "comparisons": [
+                c.model_copy(
+                    update={
+                        "method": "Paired bootstrap over courses"
+                        if c.role == "primary"
+                        else "Paired bootstrap over test weeks"
+                    }
+                )
+                for c in PKG.results.comparisons
+            ]
+        }
+    )
+    pkg = PKG.model_copy(update={"results": res})
+    derived = derive_profile(pkg, cite_only=0)
+    assert derived.facts["uncertainty"] == "group"
+    assert derived.why["uncertainty"] == "an interval resamples by course"
+    unit = PKG.results.model_copy(
+        update={
+            "comparisons": [
+                c.model_copy(update={"method": "Paired bootstrap over test students"})
+                for c in PKG.results.comparisons
+                if c.role != "robustness"  # its label names the course-level bootstrap
+            ]
+        }
+    )
+    assert derive_profile(PKG.model_copy(update={"results": unit}), 0).facts["uncertainty"] == (
+        "unit"
+    )

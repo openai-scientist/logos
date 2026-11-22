@@ -136,12 +136,58 @@ async def test_without_the_server_s_leave_a_run_needs_results_of_its_own(tmp_pat
 async def test_an_unknown_pipeline_and_a_run_without_its_intent_are_refused(tmp_path):
     async with _env(tmp_path, writing_sample_input=True) as (_, client, session, project, _f):
         unknown = await _start(client, session, project, pipeline="nowhere")
-        assert unknown.status_code == 422 and unknown.json()["error"]["code"] == "PIPELINE_NOT_FOUND"
+        assert (
+            unknown.status_code == 422 and unknown.json()["error"]["code"] == "PIPELINE_NOT_FOUND"
+        )
         bare = await _start(client, session, project, problem="Does study time matter at all?")
         assert bare.status_code == 422
 
 
-def test_the_sample_is_a_valid_package_with_real_cards():
+def test_the_sample_is_a_valid_package_with_real_cards_and_gaps():
     ExperimentResultPackage.model_validate_json((SAMPLE / "experiment_result.json").read_text())
-    cards = EvidenceArtifact.model_validate_json((SAMPLE / "evidence.json").read_text()).cards
-    assert len(cards) == 8 and all(c.doi for c in cards)
+    evidence = EvidenceArtifact.model_validate_json((SAMPLE / "evidence.json").read_text())
+    cited = [c for c in evidence.cards if c.hypothesis_ids]
+    assert len(cited) == 8 and all(c.doi for c in cited)
+    # The gaps the run's hypotheses narrow, each with the cards that show it (one has no DOI:
+    # the writing stage leaves a source it cannot verify uncited).
+    assert [(g.gap_id, g.hypothesis_ids) for g in evidence.gaps] == [
+        ("G2", ["H1", "H2"]),
+        ("G3", ["H3"]),
+        ("G4", ["H4"]),
+    ]
+    assert len(evidence.cards) == 12
+
+
+async def test_the_server_s_sample_names_which_study_a_run_from_sample_results_takes(tmp_path):
+    settings = {"writing_sample_input": True, "writing_sample": "bike"}
+    async with _env(tmp_path, **settings) as (h, client, session, project, fake):
+        response = await _start(client, session, project, pipeline="writing_outline")
+        assert response.status_code == 201, response.text
+        run = response.json()["data"]
+        assert "bikes rented" in run["case"]["problem"]["text"]
+        assert run["case"]["domains"] == ["transportation", "machine learning"]
+        async with h.factory() as db:
+            stored = (
+                await db.scalars(select(RunArtifact).where(RunArtifact.stage_run_id.is_(None)))
+            ).all()
+        assert {a.artifact_metadata["sample"] for a in stored} == {"bike"}
+        assert {a.filename for a in stored} == {"experiment_result.json", "evidence.json"}
+
+
+def test_every_sample_of_the_build_is_a_whole_package_with_its_case_and_charter():
+    from logos_contract import Charter
+    from logos_contract.artifacts.experiment_result import check_result_package
+
+    from management.research.sample_input import SAMPLES, sample_case, sample_names
+
+    assert sample_names() == ["bike", "dropout"]
+    for name in sample_names():
+        folder = SAMPLES / name
+        pkg = ExperimentResultPackage.model_validate_json(
+            (folder / "experiment_result.json").read_text()
+        )
+        assert check_result_package(pkg) == [], name
+        evidence = EvidenceArtifact.model_validate_json((folder / "evidence.json").read_text())
+        assert evidence.cards and evidence.gaps, name
+        Charter.model_validate_json((folder / "charter.json").read_text())
+        assert sample_case(name).problem, name

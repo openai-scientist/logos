@@ -131,6 +131,104 @@
       "url": "https://doi.org/10.1145/2382577.2382579",
       "venue": "ACM Transactions on Knowledge Discovery from Data",
       "year": 2012
+    },
+    {
+      "card_id": "card-p-4fe03571dace",
+      "data": "Student data from undergraduate courses at the Polytechnic Institute of Portalegre, Portugal, covering academic years 2008-09 to 2018-19 and including 17 relevant features.",
+      "doi": null,
+      "findings": "Model performance improved across the three stages: admission-stage F1 was 0.68, and the best performance, F1 = 0.85, came from incorporating 2nd semester academic results. Recent academic performance features at each stage surpassed other features in importance.",
+      "hypothesis_ids": [],
+      "limitations": null,
+      "metrics": "F1.",
+      "paper_id": "p-4fe03571dace",
+      "title": "Improving Early Dropout Detection in Undergraduate Students: Exploring Key Predictors through SHAP Values",
+      "url": "https://openalex.org/W7198931132",
+      "venue": "Minerva Access (University of Melbourne)",
+      "year": 2024
+    },
+    {
+      "card_id": "card-p-aa50c7f6b1ac",
+      "data": "Administrative data from 4,424 degree-seeking students at one university, using 36 enrollment-time variables.",
+      "doi": "10.20944/preprints202512.0166.v1",
+      "findings": "Tuned XGBoost performed best, with macro-F1 of about 0.70\u20130.72 and macro ROC-AUC of about 0.88\u20130.90 across seeds. Dropouts had a moderate level of predictability; the abstract does not report whether first-semester records add predictive value beyond enrollment information.",
+      "hypothesis_ids": [],
+      "limitations": null,
+      "metrics": "Macro-averaged F1-score, accuracy, class-specific precision and recall, confusion matrices, and multi-class ROC curves.",
+      "paper_id": "p-aa50c7f6b1ac",
+      "title": "Machine Learning Models for Predicting Student Dropout, Enrollment, and Graduation",
+      "url": "https://doi.org/10.20944/preprints202512.0166.v1",
+      "venue": "Preprints.org",
+      "year": 2025
+    },
+    {
+      "card_id": "card-p-60ff97149642",
+      "data": null,
+      "doi": "10.1145/3458723",
+      "findings": null,
+      "hypothesis_ids": [],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-60ff97149642",
+      "title": "Datasheets for datasets",
+      "url": "https://doi.org/10.1145/3458723",
+      "venue": "Communications of the ACM",
+      "year": 2021
+    },
+    {
+      "card_id": "card-p-b047295cb5fc",
+      "data": null,
+      "doi": "10.1126/sciadv.adk3452",
+      "findings": "REFORMS consists of 32 questions and a paired set of guidelines, intended as a resource for researchers, referees, and journals.",
+      "hypothesis_ids": [],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-b047295cb5fc",
+      "title": "REFORMS: Consensus-based Recommendations for Machine-learning-based Science",
+      "url": "https://doi.org/10.1126/sciadv.adk3452",
+      "venue": "Science Advances",
+      "year": 2024
+    }
+  ],
+  "gaps": [
+    {
+      "card_ids": [
+        "card-p-22cf5cf63c7b",
+        "card-p-4fe03571dace",
+        "card-p-893dc5ee786f",
+        "card-p-aa50c7f6b1ac"
+      ],
+      "gap_id": "G2",
+      "hypothesis_ids": [
+        "H1",
+        "H2"
+      ],
+      "text": "The cards do not provide a verified, same-population comparison of enrolment-only and end-of-first-semester models that establishes the added value in risk ranking and reports comparable discrimination and calibration. Reported gains often come from different institutions, prediction stages, or metrics."
+    },
+    {
+      "card_ids": [
+        "card-p-5620a063540c",
+        "card-p-7336f844e3ae",
+        "card-p-d6d7fb278ade"
+      ],
+      "gap_id": "G3",
+      "hypothesis_ids": [
+        "H3"
+      ],
+      "text": "The cards do not establish how either feature set performs as an early-warning list at the case's approximate contact capacity, or how that comparison changes with capacity or threshold choices. Evidence on risk bands and abstention is not a direct comparison of the two feature sets at that capacity."
+    },
+    {
+      "card_ids": [
+        "card-p-0c506b2309f6",
+        "card-p-5620a063540c",
+        "card-p-60ff97149642",
+        "card-p-78527625a3a5",
+        "card-p-b047295cb5fc"
+      ],
+      "gap_id": "G4",
+      "hypothesis_ids": [
+        "H4"
+      ],
+      "text": "The cards identify risks from validation design, leakage, and dataset documentation, but do not give a complete account of missingness and other dataset limitations for the specific comparison. Course-disjoint results show that generalization can be sensitive to the validation scheme."
     }
   ],
   "schema_version": "hypothesis.evidence/v1"

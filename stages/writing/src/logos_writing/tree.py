@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -19,7 +20,15 @@ from pydantic import BaseModel, Field
 
 from logos_writing import craft
 from logos_writing.blueprint import Skeleton
-from logos_writing.paper import ParagraphContract, Role, point_last_allowed
+from logos_writing.paper import (
+    TRAILING,
+    ParagraphContract,
+    Role,
+    argues,
+    closing_index,
+    own_words,
+    point_last_allowed,
+)
 from logos_writing.story import RELATING
 from logos_writing.style import FUNCTION_WORDS
 
@@ -45,6 +54,9 @@ class SentenceNode(BaseModel):
     statements: list[str] = Field(default_factory=list)
     keys: list[str] = Field(default_factory=list)
     cites: list[str] = Field(default_factory=list)
+    #: The source sentences it rests on, by span id: its own and those of the statements it
+    #: carries.
+    spans: list[str] = Field(default_factory=list)
     terms: list[TermUse] = Field(default_factory=list)
     origin: Literal["model", "code", "author"] = "model"  # author: the authors write it
     #: Word policies of kind M or G this sentence is not held to, as the researcher decided.
@@ -87,11 +99,16 @@ class ParagraphNode(BaseModel):
     group_term: str | None = None
     data: list[str]  # the statements, values and sources it may carry
     job: str
+    #: What the reader knows after it that the paper has not yet said.
+    adds: str = ""
     moves: list[str]
     obligations: list[str] = Field(default_factory=list)
     needs: list[str] = Field(default_factory=list)
     risk: int = 0
     state: Literal["planned", "author"] = "planned"
+    #: The exception a one-sentence paragraph declares (a transition, a declaration, an
+    #: enumeration), checked by code.
+    single_sentence: str | None = None
     sentences: list[SentenceNode]
 
 
@@ -164,23 +181,23 @@ PATTERN_OF_MOVE = {
 }
 #: The pattern of every paragraph of a section, whatever its moves.
 PATTERN_OF_SECTION = {"limitations": "PP13", "conclusion": "PP14", "related_work": "PP11"}
-#: Where each section stands in the paper's OCAR story (4.3): the opening sets out the problem
-#: and its people, the challenge the question, the action what was done and found, and the
-#: resolution what it means. The Introduction's first slot is the opening, the rest challenge.
+#: Where each section stands in the paper's OCAR story (Schimel, 4.3, pp. 32-33): background
+#: extends the opening; the challenge closes the Introduction; the action runs through Data,
+#: Methods, Results and most of the Discussion; the resolution is the Discussion's last part and
+#: the Conclusion.
 OCAR_OF_SECTION: dict[str, Ocar] = {
-    "related_work": "challenge",
+    "related_work": "opening",
     "data": "action",
     "methods": "action",
     "results": "action",
-    "discussion": "resolution",
-    "limitations": "resolution",
+    "discussion": "action",
+    "limitations": "action",
     "conclusion": "resolution",
 }
+#: The Introduction's slots that open the story: its context and what prior studies report.
+OPENING_SLOTS = ("context", "literature", "prior studies")
 #: Sections whose paragraphs lead with a pattern and develop it (8.1, 8.2.3).
 LEAD_DEVELOP = ("data", "methods", "results")
-#: Sentences that may follow a paragraph's point without moving it: the research it leaves open
-#: and the limits it sets.
-TRAILING = ("further_research", "qualification")
 #: What a paragraph of each pattern does for the argument.
 ROLE_OF_PATTERN: dict[str, ArgumentRole] = {
     "PP01": "context",
@@ -206,6 +223,7 @@ ROLE_OF_STATEMENT: dict[str, ArgumentRole] = {
     "implication": "significance",
     "hypothesis": "further_research",
     "background": "background",
+    "comparison": "background",
     "gap": "problem",
     "question": "problem",
     "objective": "point",
@@ -304,18 +322,27 @@ def shape_of(
     roles: list[str],
     pattern: str = "",
     long_paragraph: int = LONG_PARAGRAPH,
+    *,
+    closes_on_point: bool = True,
+    opens_on_argument: bool = True,
 ) -> Shape:
     """Point-first unless the paragraph may build to its point and is planned to: its closing
-    sentence makes the point, or it is long enough to need building to (11.1-11.2). A
-    warrant-first paragraph builds to the claim its warrant licenses (The Craft of Research,
-    12.1.4)."""
+    sentence makes the point, or it is long enough to need building to (11.1-11.2). It builds to
+    its point only when that closing sentence carries it (``closes_on_point``). A paragraph that
+    builds to its point from an argument is LDR, strong at both ends; one whose opening only sets
+    the stage (the issue, the question) is OCAR (11.2). A warrant-first paragraph builds to the
+    claim its warrant licenses (The Craft of Research, 12.1.4)."""
     closing = [r for r in roles if r not in TRAILING]
     builds = pattern in BUILDS_TO_POINT
-    if (builds or point_last_allowed(section_id, index, count, turning)) and (
-        (closing and closing[-1] in ("point", "summary", "significance"))
-        or len(roles) > long_paragraph
+    if (
+        closes_on_point
+        and (builds or point_last_allowed(section_id, index, count, turning))
+        and (
+            (closing and closing[-1] in ("point", "summary", "significance"))
+            or len(roles) > long_paragraph
+        )
     ):
-        return "LDR"
+        return "LDR" if opens_on_argument else "OCAR"
     return "LD" if section_id in LEAD_DEVELOP else "TS-D"
 
 
@@ -346,13 +373,16 @@ def build_tree(
     define: list[str] = (),
     types: dict[str, str] | None = None,
     long_paragraph: int = LONG_PARAGRAPH,
+    statement_spans: dict[str, list[str]] | None = None,
+    core: Callable[[Any], str | None] | None = None,
 ) -> ManuscriptTree:
     """The tree from the outline's sections and the paragraphs planned for each. ``planned``: by
     section, each paragraph's contract with the skeleton slot it fills, its risk and its status.
     ``code_sections``: the sections code writes from the record, which have no paragraph plan.
     ``texts``: each statement's words, which say which terms a sentence will use; ``key_terms``:
     the story's key terms; ``define``: the terms defined where they are first used; ``types``:
-    each statement's type, which says what a paragraph does for the argument."""
+    each statement's type, which says what a paragraph does for the argument; ``core``: the text
+    code writes in place of a planned sentence, if any."""
     n_par = n_sen = 0
     nodes = []
     for i, sec in enumerate(sections, start=1):
@@ -368,7 +398,19 @@ def build_tree(
             after = (mine[k - 1].get("slot") or "") if k else ""
             turns = p.get("slot") is None and after.startswith("hypothesis ")
             pattern = pattern_of(sid, p.get("slot"), contract.moves, declared.get(p.get("slot")))
-            shape = shape_of(sid, k, len(mine), turns, roles, pattern, long_paragraph)
+            opening = contract.sentences[0] if contract.sentences else None
+            shape = shape_of(
+                sid,
+                k,
+                len(mine),
+                turns,
+                roles,
+                pattern,
+                long_paragraph,
+                closes_on_point=bool(roles and contract.sentences[closing_index(roles)].statements),
+                opens_on_argument=opening is not None
+                and argues(opening.role, opening.statements, types),
+            )
             sentences = []
             for plan in contract.sentences:
                 n_sen += 1
@@ -379,13 +421,31 @@ def build_tree(
                         statements=plan.statements,
                         keys=plan.keys,
                         cites=plan.cites,
-                        origin="author" if plan.role == "placeholder" else "model",
+                        spans=list(
+                            dict.fromkeys(
+                                [
+                                    *plan.spans,
+                                    *(
+                                        x
+                                        for sid in plan.statements
+                                        for x in (statement_spans or {}).get(sid, [])
+                                    ),
+                                ]
+                            )
+                        ),
+                        origin="author"
+                        if plan.role == "placeholder"
+                        else "code"
+                        if core and core(plan)
+                        else "model",
                     )
                 )
             n_par += 1
             ocar = OCAR_OF_SECTION.get(sid)
             if sid == "introduction":
-                ocar = "opening" if p.get("slot") == "context" else "challenge"
+                ocar = "opening" if p.get("slot") in OPENING_SLOTS else "challenge"
+            elif sid == "discussion" and k == len(mine) - 1:
+                ocar = "resolution"
             paragraphs.append(
                 ParagraphNode(
                     uid=f"par-{n_par}",
@@ -402,11 +462,13 @@ def build_tree(
                         dict.fromkeys([*contract.statements, *contract.keys, *contract.cites])
                     ),
                     job=contract.job,
+                    adds=contract.adds,
                     moves=contract.moves,
                     obligations=contract.obligations,
                     needs=contract.needs,
                     risk=p.get("risk", 0),
                     state="author" if "placeholder" in roles else "planned",
+                    single_sentence=contract.single_sentence,
                     sentences=sentences,
                 )
             )
@@ -516,6 +578,39 @@ def says_term(text: str, term: str) -> bool:
     return craft.has_term(text, term)
 
 
+#: Where a sentence's clauses part: each says a thing of its own.
+CLAUSE_PARTS = re.compile(r"[;,:]|\b(?:while|whereas|although|but)\b", re.I)
+#: A clause that denies what it says ("the results do not establish a larger gain").
+DENIED = re.compile(r"\b(?:not|no|cannot|never|neither|nor|without)\b", re.I)
+
+
+def asserted_at(said: str, term: str) -> tuple[int, int]:
+    """Where ``said`` first asserts ``term``: the first clause that says it and does not deny it,
+    then how far into that clause its first word stands (the subject before the object). A term
+    said only in denied clauses, or not at all, comes after every one said."""
+    clauses = CLAUSE_PARTS.split(said)
+    first = term.split()[0].lower()[:5]
+    for n, c in enumerate(clauses):
+        if c and not DENIED.search(c) and craft.has_term(c, term):
+            at = c.lower().find(first)
+            return n, at if at >= 0 else len(c)
+    return len(clauses), 0
+
+
+def fitting_term(said: str, key_terms: list[str], common: str | None) -> str | None:
+    """The key term that belongs to what a paragraph says: one whose every content word its
+    statements say (a term is its words together: "flagged" alone is not "Recall at 20%
+    flagged"), the longest such, the section's most used one on a tie; none when no key term
+    is said whole."""
+    words = own_words(said)
+    best, shared = None, 0
+    for t in sorted(key_terms, key=lambda t: t != common):
+        own = own_words(t)
+        if own and own <= words and len(own) > shared:
+            best, shared = t, len(own)
+    return best
+
+
 def place_terms(
     tree: ManuscriptTree, texts: dict[str, str], key_terms: list[str], define: list[str]
 ) -> None:
@@ -549,20 +644,69 @@ def place_terms(
             said = " ".join(_says(s.statements, texts) for s in section.paragraphs[-1].sentences)
             section.width = [t for t in key_terms if craft.has_term(said, t)]
         for p in section.paragraphs:
-            used = [u.term for s in p.sentences for u in s.terms if u.term in key_terms]
-            p.key_term = used[0] if used else None
+            used = list(
+                dict.fromkeys(u.term for s in p.sentences for u in s.terms if u.term in key_terms)
+            )
+            point = next((s for s in p.sentences if p.point in s.statements), None)
+            about = _says(point.statements, texts) if point else ""
+            # The paragraph's term is the one its point says first, in a clause that asserts it
+            # ("… add information to enrolment data, while the results do not establish a larger
+            # below-median gain" is about enrolment data), not the first in the list of terms.
+            p.key_term = (
+                min(used, key=lambda t: (asserted_at(about, t), key_terms.index(t)))
+                if used
+                else None
+            )
         counts = Counter(p.key_term for p in section.paragraphs if p.key_term)
         common = counts.most_common(1)[0][0] if counts else (key_terms[0] if key_terms else None)
         for p in section.paragraphs:
-            if p.key_term is None and common and p.state == "planned" and p.sentences:
-                p.key_term = common
-                at = next((s for s in p.sentences if p.point in s.statements), p.sentences[0])
-                at.terms.append(TermUse(term=common, placement="remind"))
+            if p.key_term is None and p.state == "planned" and p.sentences:
+                said = " ".join(_says(s.statements, texts) for s in p.sentences)
+                fit = fitting_term(said, key_terms, common)
+                if fit is None:
+                    # No key term belongs to what the paragraph says: one put in anyway reads
+                    # as forced, or says what the paragraph does not (13.4, item 1 asks for
+                    # most paragraphs, not every one).
+                    continue
+                p.key_term = fit
+                # Reminded inside the paragraph, never as the words it opens on: a paragraph
+                # opens on its own subject (13.5), and a term every paragraph opened on would
+                # make each open alike.
+                later = p.sentences[1:] or p.sentences
+                at = next((s for s in later if p.point in s.statements), later[-1])
+                at.terms.append(TermUse(term=fit, placement="remind"))
         threads = [*key_terms, *(t for t in define if t not in key_terms)]
+        # A term most of the section's paragraphs say carries the reader nowhere: opening on it
+        # links nothing, and every paragraph would open alike. The link is a term the paragraph
+        # before ended on that is its own.
+        said = [
+            " ".join(_says(s.statements, texts) for s in p.sentences) for p in section.paragraphs
+        ]
+        everywhere = {
+            t
+            for t in threads
+            if len(said) > 2 and 2 * sum(craft.has_term(x, t) for x in said) >= len(said)
+        }
         for before, p in zip(section.paragraphs, section.paragraphs[1:], strict=False):
             argued = [s for s in before.sentences if s.statements]
             ended = _says(argued[-1].statements, texts) if argued else ""
-            p.link_in = next((t for t in threads if craft.has_term(ended, t)), None)
+            # The link is a term the paragraph before ended on that this paragraph's own opening
+            # is about: a paragraph opens on its own subject (13.5), so a term only the end of the
+            # one before says (the claim a limitation closed on) is no link into a paragraph on
+            # another threat. The thread moves on: a term the paragraph before opened on is not
+            # opened on again, so two paragraphs in a row never open on the same words.
+            opening = _says(p.sentences[0].statements, texts) if p.sentences else ""
+            p.link_in = next(
+                (
+                    t
+                    for t in threads
+                    if t not in everywhere
+                    and t != before.link_in
+                    and craft.has_term(ended, t)
+                    and craft.has_term(opening, t)
+                ),
+                None,
+            )
         prefix = GROUP_SLOTS.get(section.template)
         grouped = [p for p in section.paragraphs if prefix and (p.slot or "").startswith(prefix)]
         ids = {p.paragraph_id: (p.slot or "").removeprefix(prefix or "").strip() for p in grouped}
@@ -608,6 +752,7 @@ def contracts_in(tree: ManuscriptTree) -> list[dict[str, Any]]:
             "section_id": s.template,
             "paragraph_id": p.paragraph_id,
             "job": p.job,
+            "adds": p.adds,
             "moves": p.moves,
             "sentences": [
                 {"role": x.function, "statements": x.statements, "keys": x.keys, "cites": x.cites}

@@ -1,0 +1,3267 @@
+{
+  "schema": "platform.experiment_result/v1",
+  "erp_id": "ERP-BK01",
+  "version": 1,
+  "supersedes_version": null,
+  "status": "complete",
+  "generated_at": "2026-11-11T07:50:00Z",
+  "generated_by": "RUN-BK01",
+  "conventions": {
+    "timezone": "UTC",
+    "notes": [
+      "Run metrics have four decimals, as the traces record them; estimates and intervals have six",
+      "Estimates are target minus control, in MAE (rentals per hour): a negative value is a lower error. The plan and results.csv report reductions (control minus target): the signs are flipped, the values unchanged"
+    ]
+  },
+  "protocol": {
+    "specification": {
+      "ees_id": "EES-BK01",
+      "version": 1,
+      "sha256": "db0bf44ed91b337429796bd58ba37363630eb9682523525e75e0df6b380fd373",
+      "document_artifact_id": "plan",
+      "title": "Hourly bike-sharing demand with and without weather",
+      "question": "For next-day planning, how well can the number of bikes rented in each hour be predicted, and does the weather of the hour add to what the calendar tells?",
+      "objective": "Give the operations team, each evening, the expected rentals for every hour of the next day, to plan rebalancing trips and staff",
+      "population": "Hours of use of the Capital Bikeshare system in Washington, D.C., 2011–2012",
+      "claim_kind": "predictive",
+      "classification": {
+        "objectives": [
+          "prediction",
+          "comparison"
+        ],
+        "methods": [
+          "offline_evaluation"
+        ],
+        "strategy": "confirmatory",
+        "result_kinds": [
+          "model",
+          "empirical_finding"
+        ],
+        "templates": [
+          "EX01",
+          "EX02"
+        ]
+      },
+      "assurance_target": "E3",
+      "units": [
+        {
+          "unit_id": "hour",
+          "name": "Hour",
+          "definition": "One hour of system use with its rental count",
+          "nested_in": "day"
+        },
+        {
+          "unit_id": "day",
+          "name": "Day",
+          "definition": "One calendar day of the test months",
+          "nested_in": null
+        }
+      ],
+      "factors": [
+        {
+          "factor_id": "model",
+          "name": "Model and inputs",
+          "role": "treatment",
+          "levels": [
+            "PR-C",
+            "GB-C",
+            "GB-CW",
+            "GB-CW-SE"
+          ]
+        },
+        {
+          "factor_id": "test_month",
+          "name": "Test month",
+          "role": "block",
+          "levels": [
+            "2012-07",
+            "2012-08",
+            "2012-09",
+            "2012-10",
+            "2012-11",
+            "2012-12"
+          ]
+        }
+      ],
+      "inputs": [
+        {
+          "group_id": "C",
+          "name": "Calendar, known in advance",
+          "columns": 7,
+          "known_at": "in advance",
+          "used": true,
+          "note": null,
+          "column_names": [
+            "season",
+            "yr",
+            "mnth",
+            "hr",
+            "holiday",
+            "weekday",
+            "workingday"
+          ]
+        },
+        {
+          "group_id": "W",
+          "name": "Weather of the hour",
+          "columns": 5,
+          "known_at": "during the hour",
+          "used": true,
+          "note": "The weather observed in the hour; on the evening before, only a forecast of it is known",
+          "column_names": [
+            "weathersit",
+            "temp",
+            "atemp",
+            "hum",
+            "windspeed"
+          ]
+        },
+        {
+          "group_id": "O",
+          "name": "Parts of the outcome",
+          "columns": 2,
+          "known_at": "after the hour",
+          "used": false,
+          "note": "Casual and registered rentals add up to the outcome",
+          "column_names": [
+            "casual",
+            "registered"
+          ]
+        }
+      ],
+      "treatments": [
+        {
+          "treatment_id": "PR-C",
+          "name": "Poisson regression on calendar inputs",
+          "role": "baseline",
+          "model": "PoissonRegressor",
+          "inputs": [
+            "C"
+          ],
+          "grid": {
+            "alpha": [
+              0.01,
+              0.1,
+              1
+            ]
+          },
+          "reference": "Pedregosa et al. (2011)"
+        },
+        {
+          "treatment_id": "GB-C",
+          "name": "Gradient boosting on calendar inputs",
+          "role": "baseline",
+          "model": "HistGradientBoostingRegressor (Poisson loss)",
+          "inputs": [
+            "C"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          },
+          "reference": "Pedregosa et al. (2011)"
+        },
+        {
+          "treatment_id": "GB-CW",
+          "name": "Gradient boosting on calendar and weather inputs",
+          "role": "proposed",
+          "model": "HistGradientBoostingRegressor (Poisson loss)",
+          "inputs": [
+            "C",
+            "W"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          },
+          "reference": "Pedregosa et al. (2011)"
+        },
+        {
+          "treatment_id": "GB-CW-SE",
+          "name": "GB-CW with squared-error loss",
+          "role": "sensitivity",
+          "model": "HistGradientBoostingRegressor (squared-error loss)",
+          "inputs": [
+            "C",
+            "W"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          },
+          "reference": "Pedregosa et al. (2011)"
+        }
+      ],
+      "metrics": [
+        {
+          "metric_id": "mae",
+          "name": "MAE",
+          "definition": "Mean absolute error of the hourly rental count on the test month",
+          "unit": "rentals per hour",
+          "direction": "lower",
+          "aggregation": "mean over the six test months",
+          "granularity": "test month",
+          "primary": true,
+          "valid_min": 0,
+          "valid_max": null
+        },
+        {
+          "metric_id": "rmse",
+          "name": "RMSE",
+          "definition": "Root mean squared error of the hourly rental count on the test month",
+          "unit": "rentals per hour",
+          "direction": "lower",
+          "aggregation": "mean over the six test months",
+          "granularity": "test month",
+          "primary": false,
+          "valid_min": 0,
+          "valid_max": null
+        },
+        {
+          "metric_id": "poisson_deviance",
+          "name": "Mean Poisson deviance",
+          "definition": "Mean Poisson deviance of the hourly rental count on the test month",
+          "unit": "deviance per hour",
+          "direction": "lower",
+          "aggregation": "mean over the six test months",
+          "granularity": "test month",
+          "primary": false,
+          "valid_min": 0,
+          "valid_max": null
+        }
+      ],
+      "hypotheses": [
+        {
+          "hypothesis_id": "H1",
+          "statement": "GB-CW has a lower MAE than GB-C, by at least 5 rentals per hour",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "mae"
+          ]
+        },
+        {
+          "hypothesis_id": "H2",
+          "statement": "The gain of H1 is larger in the commuter peaks of working days (07:00–09:59 and 16:00–19:59) than in the other hours",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "mae"
+          ]
+        },
+        {
+          "hypothesis_id": "H3",
+          "statement": "GB-C has a lower MAE than PR-C on the same inputs",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "mae"
+          ]
+        },
+        {
+          "hypothesis_id": "H4",
+          "statement": "The gain of H1 holds when weather forecasts, not the observed weather, are the inputs",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "The data hold no weather forecasts, only the weather observed in each hour",
+          "metric_ids": [
+            "mae"
+          ]
+        }
+      ],
+      "analyses": [
+        {
+          "analysis_id": "A1",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H1"
+          ],
+          "metric_id": "mae",
+          "estimand": "Mean difference in MAE, GB-CW minus GB-C",
+          "comparison": "GB-CW vs GB-C, paired by test month",
+          "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+          "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
+          "unit_of_analysis": "day",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "less",
+            "min_effect": 5.0
+          }
+        },
+        {
+          "analysis_id": "A2",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H2"
+          ],
+          "metric_id": "mae",
+          "estimand": "Difference of A1 in the peak hours minus the difference in the other hours",
+          "comparison": "GB-CW vs GB-C, peak vs other hours",
+          "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+          "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
+          "unit_of_analysis": "day",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "less",
+            "min_effect": null
+          }
+        },
+        {
+          "analysis_id": "A3",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H3"
+          ],
+          "metric_id": "mae",
+          "estimand": "Mean difference in MAE, GB-C minus PR-C",
+          "comparison": "GB-C vs PR-C, paired by test month",
+          "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+          "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
+          "unit_of_analysis": "day",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "less",
+            "min_effect": null
+          }
+        },
+        {
+          "analysis_id": "A4",
+          "analysis_class": "exploratory",
+          "hypothesis_ids": [],
+          "metric_id": "mae",
+          "estimand": "Difference of A1 in each test month",
+          "comparison": "None: one value per test month",
+          "method": "MAE difference within each test month",
+          "interval": null,
+          "reference": null,
+          "unit_of_analysis": "test month",
+          "multiplicity": null,
+          "failure_policy": "Exploratory",
+          "decision": null
+        },
+        {
+          "analysis_id": "A5",
+          "analysis_class": "exploratory",
+          "hypothesis_ids": [],
+          "metric_id": "mae",
+          "estimand": "Difference of A1 in the hours of rain or snow",
+          "comparison": "GB-CW vs GB-C, hours of weather situation 3 or 4",
+          "method": "Paired bootstrap over test days, 2,000 resamples of the days within each test month, averaged over the six test months",
+          "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
+          "unit_of_analysis": "day",
+          "multiplicity": null,
+          "failure_policy": "Exploratory",
+          "decision": null
+        },
+        {
+          "analysis_id": "SA",
+          "analysis_class": "exploratory",
+          "hypothesis_ids": [],
+          "metric_id": "mae",
+          "estimand": "Mean difference in MAE, GB-CW refit with squared-error loss minus GB-C",
+          "comparison": "GB-CW-SE vs GB-C, paired by test month",
+          "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+          "interval": "95% percentile interval",
+          "reference": "Efron and Tibshirani (1993)",
+          "unit_of_analysis": "day",
+          "multiplicity": null,
+          "failure_policy": "Sensitivity only, never confirmatory",
+          "decision": null
+        }
+      ],
+      "decision_rule": "Estimates are target minus control MAE, so a negative value is a lower error. H1 is supported if the interval lies below 0 and the estimate is at most −5. H2 and H3 are supported if the interval lies below 0. An interval that includes 0 is no clear difference, never evidence of none.",
+      "exclusion_rule": "No hour is excluded; the two years hold 17,544 hours and the file 17,379, and a missing hour is neither trained on nor tested",
+      "tuning": {
+        "procedure": "Grid search with three-fold time-ordered cross-validation",
+        "data": "the training part of each test month",
+        "selection_metric": "MAE"
+      },
+      "preprocessing": [
+        {
+          "step": "one-hot encoding of the hour, weekday, month and season for Poisson regression",
+          "fitted_on": "the training part of each test month"
+        }
+      ],
+      "prior_knowledge": [
+        "Read the dataset's readme, which states that rentals are highly correlated to the environmental and seasonal settings",
+        "Looked at the column list and the first two rows, and counted the rows of both files",
+        "No other relation to the outcome was examined; no model was fit before the lock"
+      ]
+    },
+    "lock": {
+      "ees_version": 1,
+      "ees_sha256": "db0bf44ed91b337429796bd58ba37363630eb9682523525e75e0df6b380fd373",
+      "matrix_sha256": "8ea6d968baf68391189e3c2d3b4c194b25c181fbc43e82b9290cc2301c329690",
+      "frozen_at": "2026-11-11T07:42:06Z",
+      "frozen_by": "Study team"
+    },
+    "amendments": [],
+    "deviations": [
+      {
+        "deviation_id": "D1",
+        "kind": "error",
+        "description": "a resample that drew no wet hour in a test month left the A5 interval undefined",
+        "planned": "the day bootstrap of A1 over the wet hours",
+        "ran": "an undefined interval",
+        "found": "Reading the first full run's output",
+        "declared_at": "2026-11-11T07:45:05Z",
+        "severity": "minor",
+        "affected_run_ids": [],
+        "remediation": "A resample's estimate is the mean over the test months in which it drew a wet hour",
+        "check": null
+      }
+    ]
+  },
+  "design": {
+    "matrix_id": "MX-BK01",
+    "ees_version": 1,
+    "sha256": "8ea6d968baf68391189e3c2d3b4c194b25c181fbc43e82b9290cc2301c329690",
+    "generation_mode": "full",
+    "jobs": [
+      {
+        "job_id": "PR-C/1",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-07"
+        },
+        "seed": 1,
+        "split_id": "month-1"
+      },
+      {
+        "job_id": "PR-C/2",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-08"
+        },
+        "seed": 2,
+        "split_id": "month-2"
+      },
+      {
+        "job_id": "PR-C/3",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-09"
+        },
+        "seed": 3,
+        "split_id": "month-3"
+      },
+      {
+        "job_id": "PR-C/4",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-10"
+        },
+        "seed": 4,
+        "split_id": "month-4"
+      },
+      {
+        "job_id": "PR-C/5",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-11"
+        },
+        "seed": 5,
+        "split_id": "month-5"
+      },
+      {
+        "job_id": "PR-C/6",
+        "treatment_id": "PR-C",
+        "levels": {
+          "model": "PR-C",
+          "test_month": "2012-12"
+        },
+        "seed": 6,
+        "split_id": "month-6"
+      },
+      {
+        "job_id": "GB-C/1",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-07"
+        },
+        "seed": 1,
+        "split_id": "month-1"
+      },
+      {
+        "job_id": "GB-C/2",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-08"
+        },
+        "seed": 2,
+        "split_id": "month-2"
+      },
+      {
+        "job_id": "GB-C/3",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-09"
+        },
+        "seed": 3,
+        "split_id": "month-3"
+      },
+      {
+        "job_id": "GB-C/4",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-10"
+        },
+        "seed": 4,
+        "split_id": "month-4"
+      },
+      {
+        "job_id": "GB-C/5",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-11"
+        },
+        "seed": 5,
+        "split_id": "month-5"
+      },
+      {
+        "job_id": "GB-C/6",
+        "treatment_id": "GB-C",
+        "levels": {
+          "model": "GB-C",
+          "test_month": "2012-12"
+        },
+        "seed": 6,
+        "split_id": "month-6"
+      },
+      {
+        "job_id": "GB-CW/1",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-07"
+        },
+        "seed": 1,
+        "split_id": "month-1"
+      },
+      {
+        "job_id": "GB-CW/2",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-08"
+        },
+        "seed": 2,
+        "split_id": "month-2"
+      },
+      {
+        "job_id": "GB-CW/3",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-09"
+        },
+        "seed": 3,
+        "split_id": "month-3"
+      },
+      {
+        "job_id": "GB-CW/4",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-10"
+        },
+        "seed": 4,
+        "split_id": "month-4"
+      },
+      {
+        "job_id": "GB-CW/5",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-11"
+        },
+        "seed": 5,
+        "split_id": "month-5"
+      },
+      {
+        "job_id": "GB-CW/6",
+        "treatment_id": "GB-CW",
+        "levels": {
+          "model": "GB-CW",
+          "test_month": "2012-12"
+        },
+        "seed": 6,
+        "split_id": "month-6"
+      },
+      {
+        "job_id": "GB-CW-SE/1",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-07"
+        },
+        "seed": 1,
+        "split_id": "month-1"
+      },
+      {
+        "job_id": "GB-CW-SE/2",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-08"
+        },
+        "seed": 2,
+        "split_id": "month-2"
+      },
+      {
+        "job_id": "GB-CW-SE/3",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-09"
+        },
+        "seed": 3,
+        "split_id": "month-3"
+      },
+      {
+        "job_id": "GB-CW-SE/4",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-10"
+        },
+        "seed": 4,
+        "split_id": "month-4"
+      },
+      {
+        "job_id": "GB-CW-SE/5",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-11"
+        },
+        "seed": 5,
+        "split_id": "month-5"
+      },
+      {
+        "job_id": "GB-CW-SE/6",
+        "treatment_id": "GB-CW-SE",
+        "levels": {
+          "model": "GB-CW-SE",
+          "test_month": "2012-12"
+        },
+        "seed": 6,
+        "split_id": "month-6"
+      }
+    ],
+    "randomization": {
+      "method": "Rolling origin over six test months; every model sees the same months",
+      "seeds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "splits": [
+        {
+          "split_id": "month-1",
+          "seed": 1,
+          "method": "Rolling origin: test on 2012-07, train on every hour before it",
+          "hash": "9566bae2",
+          "n_train": 13003,
+          "n_test": 744,
+          "facts": {
+            "test_days": 31,
+            "peak_hours": 147
+          }
+        },
+        {
+          "split_id": "month-2",
+          "seed": 2,
+          "method": "Rolling origin: test on 2012-08, train on every hour before it",
+          "hash": "8a3d6963",
+          "n_train": 13747,
+          "n_test": 744,
+          "facts": {
+            "test_days": 31,
+            "peak_hours": 161
+          }
+        },
+        {
+          "split_id": "month-3",
+          "seed": 3,
+          "method": "Rolling origin: test on 2012-09, train on every hour before it",
+          "hash": "9cb28930",
+          "n_train": 14491,
+          "n_test": 720,
+          "facts": {
+            "test_days": 30,
+            "peak_hours": 133
+          }
+        },
+        {
+          "split_id": "month-4",
+          "seed": 4,
+          "method": "Rolling origin: test on 2012-10, train on every hour before it",
+          "hash": "69520eed",
+          "n_train": 15211,
+          "n_test": 708,
+          "facts": {
+            "test_days": 31,
+            "peak_hours": 144
+          }
+        },
+        {
+          "split_id": "month-5",
+          "seed": 5,
+          "method": "Rolling origin: test on 2012-11, train on every hour before it",
+          "hash": "297bc722",
+          "n_train": 15919,
+          "n_test": 718,
+          "facts": {
+            "test_days": 30,
+            "peak_hours": 140
+          }
+        },
+        {
+          "split_id": "month-6",
+          "seed": 6,
+          "method": "Rolling origin: test on 2012-12, train on every hour before it",
+          "hash": "b7c2c93f",
+          "n_train": 16637,
+          "n_test": 742,
+          "facts": {
+            "test_days": 31,
+            "peak_hours": 140
+          }
+        }
+      ]
+    }
+  },
+  "execution": {
+    "started_at": "2026-11-11T07:43:15Z",
+    "runs": [
+      {
+        "run_id": "t01",
+        "job_id": "PR-C/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t02",
+        "job_id": "PR-C/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t03",
+        "job_id": "PR-C/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t04",
+        "job_id": "PR-C/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t05",
+        "job_id": "PR-C/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t06",
+        "job_id": "PR-C/6",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t07",
+        "job_id": "GB-C/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t08",
+        "job_id": "GB-C/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t09",
+        "job_id": "GB-C/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t10",
+        "job_id": "GB-C/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t11",
+        "job_id": "GB-C/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t12",
+        "job_id": "GB-C/6",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t13",
+        "job_id": "GB-CW/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t14",
+        "job_id": "GB-CW/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t15",
+        "job_id": "GB-CW/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t16",
+        "job_id": "GB-CW/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t17",
+        "job_id": "GB-CW/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t18",
+        "job_id": "GB-CW/6",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t19",
+        "job_id": "GB-CW-SE/1",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t20",
+        "job_id": "GB-CW-SE/2",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t21",
+        "job_id": "GB-CW-SE/3",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t22",
+        "job_id": "GB-CW-SE/4",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t23",
+        "job_id": "GB-CW-SE/5",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t24",
+        "job_id": "GB-CW-SE/6",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      }
+    ],
+    "attempts": [
+      {
+        "attempt_id": "t01.1",
+        "run_id": "t01",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t02.1",
+        "run_id": "t02",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t03.1",
+        "run_id": "t03",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t04.1",
+        "run_id": "t04",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t05.1",
+        "run_id": "t05",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t06.1",
+        "run_id": "t06",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t07.1",
+        "run_id": "t07",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t08.1",
+        "run_id": "t08",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t09.1",
+        "run_id": "t09",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t10.1",
+        "run_id": "t10",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t11.1",
+        "run_id": "t11",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t12.1",
+        "run_id": "t12",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t13.1",
+        "run_id": "t13",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t14.1",
+        "run_id": "t14",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t15.1",
+        "run_id": "t15",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t16.1",
+        "run_id": "t16",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t17.1",
+        "run_id": "t17",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t18.1",
+        "run_id": "t18",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t19.1",
+        "run_id": "t19",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t20.1",
+        "run_id": "t20",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t21.1",
+        "run_id": "t21",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t22.1",
+        "run_id": "t22",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t23.1",
+        "run_id": "t23",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t24.1",
+        "run_id": "t24",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      }
+    ],
+    "resource_usage": []
+  },
+  "results": {
+    "observations": [
+      {
+        "observation_id": "t01.mae",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 97.1783
+      },
+      {
+        "observation_id": "t01.rmse",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 126.9546
+      },
+      {
+        "observation_id": "t01.poisson_deviance",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 57.9951
+      },
+      {
+        "observation_id": "t02.mae",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 86.7435
+      },
+      {
+        "observation_id": "t02.rmse",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 113.4029
+      },
+      {
+        "observation_id": "t02.poisson_deviance",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 47.3195
+      },
+      {
+        "observation_id": "t03.mae",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 104.307
+      },
+      {
+        "observation_id": "t03.rmse",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 143.4285
+      },
+      {
+        "observation_id": "t03.poisson_deviance",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 64.6398
+      },
+      {
+        "observation_id": "t04.mae",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 98.8322
+      },
+      {
+        "observation_id": "t04.rmse",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 138.0569
+      },
+      {
+        "observation_id": "t04.poisson_deviance",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 62.5257
+      },
+      {
+        "observation_id": "t05.mae",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 79.8664
+      },
+      {
+        "observation_id": "t05.rmse",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 115.4009
+      },
+      {
+        "observation_id": "t05.poisson_deviance",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 49.7722
+      },
+      {
+        "observation_id": "t06.mae",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 74.0967
+      },
+      {
+        "observation_id": "t06.rmse",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 106.6452
+      },
+      {
+        "observation_id": "t06.poisson_deviance",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 55.1185
+      },
+      {
+        "observation_id": "t07.mae",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 43.4922
+      },
+      {
+        "observation_id": "t07.rmse",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 68.2589
+      },
+      {
+        "observation_id": "t07.poisson_deviance",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 13.7168
+      },
+      {
+        "observation_id": "t08.mae",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 40.7439
+      },
+      {
+        "observation_id": "t08.rmse",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 64.4875
+      },
+      {
+        "observation_id": "t08.poisson_deviance",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 11.2104
+      },
+      {
+        "observation_id": "t09.mae",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 58.7579
+      },
+      {
+        "observation_id": "t09.rmse",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 88.9483
+      },
+      {
+        "observation_id": "t09.poisson_deviance",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 18.9974
+      },
+      {
+        "observation_id": "t10.mae",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 54.6871
+      },
+      {
+        "observation_id": "t10.rmse",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 94.8508
+      },
+      {
+        "observation_id": "t10.poisson_deviance",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 24.0979
+      },
+      {
+        "observation_id": "t11.mae",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 54.8422
+      },
+      {
+        "observation_id": "t11.rmse",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 89.6884
+      },
+      {
+        "observation_id": "t11.poisson_deviance",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 27.8803
+      },
+      {
+        "observation_id": "t12.mae",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 51.8475
+      },
+      {
+        "observation_id": "t12.rmse",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 86.2152
+      },
+      {
+        "observation_id": "t12.poisson_deviance",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 33.9077
+      },
+      {
+        "observation_id": "t13.mae",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 38.8369
+      },
+      {
+        "observation_id": "t13.rmse",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 62.3303
+      },
+      {
+        "observation_id": "t13.poisson_deviance",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 11.7532
+      },
+      {
+        "observation_id": "t14.mae",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 33.5281
+      },
+      {
+        "observation_id": "t14.rmse",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 55.1808
+      },
+      {
+        "observation_id": "t14.poisson_deviance",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 8.6569
+      },
+      {
+        "observation_id": "t15.mae",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 34.9708
+      },
+      {
+        "observation_id": "t15.rmse",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 53.1376
+      },
+      {
+        "observation_id": "t15.poisson_deviance",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 8.3835
+      },
+      {
+        "observation_id": "t16.mae",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 41.0685
+      },
+      {
+        "observation_id": "t16.rmse",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 66.8266
+      },
+      {
+        "observation_id": "t16.poisson_deviance",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 13.5013
+      },
+      {
+        "observation_id": "t17.mae",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 44.5722
+      },
+      {
+        "observation_id": "t17.rmse",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 71.7507
+      },
+      {
+        "observation_id": "t17.poisson_deviance",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 19.8699
+      },
+      {
+        "observation_id": "t18.mae",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 33.5554
+      },
+      {
+        "observation_id": "t18.rmse",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 53.9943
+      },
+      {
+        "observation_id": "t18.poisson_deviance",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 15.8004
+      },
+      {
+        "observation_id": "t19.mae",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 39.7494
+      },
+      {
+        "observation_id": "t19.rmse",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 61.6716
+      },
+      {
+        "observation_id": "t19.poisson_deviance",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 14.1657
+      },
+      {
+        "observation_id": "t20.mae",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 34.4146
+      },
+      {
+        "observation_id": "t20.rmse",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 54.3542
+      },
+      {
+        "observation_id": "t20.poisson_deviance",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 8.7746
+      },
+      {
+        "observation_id": "t21.mae",
+        "run_id": "t21",
+        "attempt_id": "t21.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 40.0925
+      },
+      {
+        "observation_id": "t21.rmse",
+        "run_id": "t21",
+        "attempt_id": "t21.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 58.7561
+      },
+      {
+        "observation_id": "t21.poisson_deviance",
+        "run_id": "t21",
+        "attempt_id": "t21.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 11.7355
+      },
+      {
+        "observation_id": "t22.mae",
+        "run_id": "t22",
+        "attempt_id": "t22.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 42.4665
+      },
+      {
+        "observation_id": "t22.rmse",
+        "run_id": "t22",
+        "attempt_id": "t22.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 65.6169
+      },
+      {
+        "observation_id": "t22.poisson_deviance",
+        "run_id": "t22",
+        "attempt_id": "t22.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 14.1419
+      },
+      {
+        "observation_id": "t23.mae",
+        "run_id": "t23",
+        "attempt_id": "t23.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 43.9406
+      },
+      {
+        "observation_id": "t23.rmse",
+        "run_id": "t23",
+        "attempt_id": "t23.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 70.7155
+      },
+      {
+        "observation_id": "t23.poisson_deviance",
+        "run_id": "t23",
+        "attempt_id": "t23.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 20.1484
+      },
+      {
+        "observation_id": "t24.mae",
+        "run_id": "t24",
+        "attempt_id": "t24.1",
+        "metric_id": "mae",
+        "status": "recorded",
+        "value": 39.7022
+      },
+      {
+        "observation_id": "t24.rmse",
+        "run_id": "t24",
+        "attempt_id": "t24.1",
+        "metric_id": "rmse",
+        "status": "recorded",
+        "value": 62.8088
+      },
+      {
+        "observation_id": "t24.poisson_deviance",
+        "run_id": "t24",
+        "attempt_id": "t24.1",
+        "metric_id": "poisson_deviance",
+        "status": "recorded",
+        "value": 27.28
+      }
+    ],
+    "descriptives": [
+      {
+        "basis": null,
+        "descriptive_id": "mean-cnt-test",
+        "analysis_id": null,
+        "metric_id": null,
+        "label": "Mean rentals per hour in the test months",
+        "value": 254.291892,
+        "n": 4376,
+        "unit": "rentals per hour",
+        "run_ids": []
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A5-hours",
+        "analysis_id": "A5",
+        "metric_id": null,
+        "label": "Hours of rain or snow per test month, on average",
+        "value": 48.333333,
+        "n": null,
+        "unit": "hours",
+        "run_ids": []
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-07",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-07",
+        "value": -4.655336,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-08",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-08",
+        "value": -7.215805,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-09",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-09",
+        "value": -23.787184,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-10",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-10",
+        "value": -13.618634,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-11",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-11",
+        "value": -10.270052,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "A4-2012-12",
+        "analysis_id": "A4",
+        "metric_id": "mae",
+        "label": "Difference of A1 in 2012-12",
+        "value": -18.292129,
+        "n": null,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-PR-C-mae",
+        "analysis_id": null,
+        "metric_id": "mae",
+        "label": "PR-C, mean over six test months",
+        "value": 90.170692,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-PR-C-rmse",
+        "analysis_id": null,
+        "metric_id": "rmse",
+        "label": "PR-C, mean over six test months",
+        "value": 123.981477,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-PR-C-poisson_deviance",
+        "analysis_id": null,
+        "metric_id": "poisson_deviance",
+        "label": "PR-C, mean over six test months",
+        "value": 56.22846,
+        "n": 6,
+        "unit": "deviance per hour",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-C-mae",
+        "analysis_id": null,
+        "metric_id": "mae",
+        "label": "GB-C, mean over six test months",
+        "value": 50.728491,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-C-rmse",
+        "analysis_id": null,
+        "metric_id": "rmse",
+        "label": "GB-C, mean over six test months",
+        "value": 82.074851,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-C-poisson_deviance",
+        "analysis_id": null,
+        "metric_id": "poisson_deviance",
+        "label": "GB-C, mean over six test months",
+        "value": 21.635061,
+        "n": 6,
+        "unit": "deviance per hour",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-mae",
+        "analysis_id": null,
+        "metric_id": "mae",
+        "label": "GB-CW, mean over six test months",
+        "value": 37.755301,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-rmse",
+        "analysis_id": null,
+        "metric_id": "rmse",
+        "label": "GB-CW, mean over six test months",
+        "value": 60.536723,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-poisson_deviance",
+        "analysis_id": null,
+        "metric_id": "poisson_deviance",
+        "label": "GB-CW, mean over six test months",
+        "value": 12.994221,
+        "n": 6,
+        "unit": "deviance per hour",
+        "run_ids": [
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-SE-mae",
+        "analysis_id": null,
+        "metric_id": "mae",
+        "label": "GB-CW-SE, mean over six test months",
+        "value": 40.060964,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-SE-rmse",
+        "analysis_id": null,
+        "metric_id": "rmse",
+        "label": "GB-CW-SE, mean over six test months",
+        "value": 62.32052,
+        "n": 6,
+        "unit": "rentals per hour",
+        "run_ids": [
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24"
+        ]
+      },
+      {
+        "basis": null,
+        "descriptive_id": "mean-GB-CW-SE-poisson_deviance",
+        "analysis_id": null,
+        "metric_id": "poisson_deviance",
+        "label": "GB-CW-SE, mean over six test months",
+        "value": 16.041018,
+        "n": 6,
+        "unit": "deviance per hour",
+        "run_ids": [
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24"
+        ]
+      }
+    ],
+    "comparisons": [
+      {
+        "comparison_id": "A1",
+        "analysis_id": "A1",
+        "role": "primary",
+        "label": "GB-CW − GB-C",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -12.97319,
+        "ci_low": -16.608609,
+        "ci_high": -9.629267,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": [
+          -4.655336,
+          -7.215805,
+          -23.787184,
+          -13.618634,
+          -10.270052,
+          -18.292129
+        ],
+        "note": null
+      },
+      {
+        "comparison_id": "A2",
+        "analysis_id": "A2",
+        "role": "primary",
+        "label": "Difference in the peak hours − in the other hours",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -6.617927,
+        "ci_low": -14.900872,
+        "ci_high": 1.066998,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A2-peak",
+        "analysis_id": "A2",
+        "role": "component",
+        "label": "Difference in the peak hours",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -18.398692,
+        "ci_low": -27.013209,
+        "ci_high": -10.768101,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A2-other",
+        "analysis_id": "A2",
+        "role": "component",
+        "label": "Difference in the other hours",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -11.780766,
+        "ci_low": -15.189011,
+        "ci_high": -8.515204,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A3",
+        "analysis_id": "A3",
+        "role": "primary",
+        "label": "GB-C − PR-C",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-C",
+        "control_treatment_id": "PR-C",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12"
+        ],
+        "excluded": [],
+        "estimate": -39.442201,
+        "ci_low": -43.487168,
+        "ci_high": -35.455493,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": [
+          -53.686093,
+          -45.99959,
+          -45.549077,
+          -44.145116,
+          -25.024163,
+          -22.249167
+        ],
+        "note": null
+      },
+      {
+        "comparison_id": "A1-week",
+        "analysis_id": "A1",
+        "role": "robustness",
+        "label": "A1 with a week-level bootstrap",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -12.97319,
+        "ci_low": -18.329581,
+        "ci_high": -8.374196,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test weeks, 2,000 resamples within each test month",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A3-week",
+        "analysis_id": "A3",
+        "role": "robustness",
+        "label": "A3 with a week-level bootstrap",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-C",
+        "control_treatment_id": "PR-C",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12"
+        ],
+        "excluded": [],
+        "estimate": -39.442201,
+        "ci_low": -43.674324,
+        "ci_high": -35.330042,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test weeks, 2,000 resamples within each test month",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "SA",
+        "analysis_id": "SA",
+        "role": "primary",
+        "label": "GB-CW-SE − GB-C",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW-SE",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t19",
+          "t20",
+          "t21",
+          "t22",
+          "t23",
+          "t24"
+        ],
+        "excluded": [],
+        "estimate": -10.667527,
+        "ci_low": -13.80525,
+        "ci_high": -7.774626,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 10,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": [
+          -3.742845,
+          -6.32929,
+          -18.665428,
+          -12.220633,
+          -10.901602,
+          -12.145365
+        ],
+        "note": null
+      },
+      {
+        "comparison_id": "A5",
+        "analysis_id": "A5",
+        "role": "primary",
+        "label": "Difference in the hours of rain or snow",
+        "metric_id": "mae",
+        "target_treatment_id": "GB-CW",
+        "control_treatment_id": "GB-C",
+        "run_ids": [
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18"
+        ],
+        "excluded": [],
+        "estimate": -36.281148,
+        "ci_low": -54.959649,
+        "ci_high": -10.707061,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test days, 2,000 resamples of the days within each test month, averaged over the six test months",
+        "per_seed": [
+          0.814814,
+          2.075993,
+          -39.183129,
+          -76.616692,
+          -37.1729,
+          -67.604973
+        ],
+        "note": null
+      }
+    ],
+    "checks": [
+      {
+        "check_id": "independence",
+        "analysis_id": "A1",
+        "assumption": "Test days are independent",
+        "status": "violated",
+        "evidence": "Weather spells last several days; the week-level bootstrap keeps the interval below 0 (A1-week)"
+      },
+      {
+        "check_id": "independence-A3",
+        "analysis_id": "A3",
+        "assumption": "Test days are independent",
+        "status": "violated",
+        "evidence": "The week-level bootstrap keeps the interval below 0 (A3-week)"
+      },
+      {
+        "check_id": "time-order",
+        "analysis_id": "A1",
+        "assumption": "Every training hour is earlier than its test month",
+        "status": "met",
+        "evidence": "The rolling origin trains on the hours before each test month's first hour"
+      },
+      {
+        "check_id": "same-months",
+        "analysis_id": "A1",
+        "assumption": "Every model sees the same test months",
+        "status": "met",
+        "evidence": "One test-hour hash per month in every trace"
+      }
+    ],
+    "flags": [
+      {
+        "flag_id": "F-forecast",
+        "affected_ids": [
+          "A1",
+          "A2",
+          "A5"
+        ],
+        "severity": "warning",
+        "rationale": "GB-CW uses the weather observed in the hour, which on the evening before is known only as a forecast; its difference from GB-C is the most a perfect forecast could bring"
+      }
+    ],
+    "failures": [],
+    "added_analyses": []
+  },
+  "artifacts": [
+    {
+      "artifact_id": "plan",
+      "kind": "protocol",
+      "uri": "plan.md",
+      "sha256": "db0bf44ed91b337429796bd58ba37363630eb9682523525e75e0df6b380fd373",
+      "size_bytes": 7870,
+      "media_type": "text/markdown",
+      "run_id": null,
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t01",
+      "kind": "trace",
+      "uri": "traces/t01.jsonl",
+      "sha256": "9145f16250eb013a231281b1e49111684be3718745fa175d52f26678498ec9ee",
+      "size_bytes": 46670,
+      "media_type": "application/x-ndjson",
+      "run_id": "t01",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t02",
+      "kind": "trace",
+      "uri": "traces/t02.jsonl",
+      "sha256": "55d8ebbf5f72702c7ce2160b951b5fef296d4f3e5575907e18db65514434201d",
+      "size_bytes": 46665,
+      "media_type": "application/x-ndjson",
+      "run_id": "t02",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t03",
+      "kind": "trace",
+      "uri": "traces/t03.jsonl",
+      "sha256": "017231d2c77cf2035c1fce0f9de824c426a22bb1538df89fbffb2d68df5745ab",
+      "size_bytes": 45161,
+      "media_type": "application/x-ndjson",
+      "run_id": "t03",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t04",
+      "kind": "trace",
+      "uri": "traces/t04.jsonl",
+      "sha256": "ca2d13cdb84fe99c1dc49e456a1ce98793fb03eff4c3d000a939c1caf9c86f7e",
+      "size_bytes": 44379,
+      "media_type": "application/x-ndjson",
+      "run_id": "t04",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t05",
+      "kind": "trace",
+      "uri": "traces/t05.jsonl",
+      "sha256": "88aced0beb8b26eb0fcb42738974c5d16a1ec22047b0618c759f3653f22b2d5d",
+      "size_bytes": 44940,
+      "media_type": "application/x-ndjson",
+      "run_id": "t05",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t06",
+      "kind": "trace",
+      "uri": "traces/t06.jsonl",
+      "sha256": "ba57ef0ee6b09199313ac645a53a48de324a3116cceb1885bab60e281d08fab4",
+      "size_bytes": 46281,
+      "media_type": "application/x-ndjson",
+      "run_id": "t06",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t07",
+      "kind": "trace",
+      "uri": "traces/t07.jsonl",
+      "sha256": "35a2afcd44b73058caccebb23509bf1a8c5c9cc3aee4121776a8afc5959180a7",
+      "size_bytes": 46650,
+      "media_type": "application/x-ndjson",
+      "run_id": "t07",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t08",
+      "kind": "trace",
+      "uri": "traces/t08.jsonl",
+      "sha256": "77cc19e7d9229c10bd739035865276f3a120886cec542f51cc13801ec5ffc584",
+      "size_bytes": 46658,
+      "media_type": "application/x-ndjson",
+      "run_id": "t08",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t09",
+      "kind": "trace",
+      "uri": "traces/t09.jsonl",
+      "sha256": "c361bfadf50d2a53fd46cb6a1d4dd8e062b7d9818356934af9b7ec6864cf0684",
+      "size_bytes": 45166,
+      "media_type": "application/x-ndjson",
+      "run_id": "t09",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t10",
+      "kind": "trace",
+      "uri": "traces/t10.jsonl",
+      "sha256": "5cc815e9885084b9d22c48381c4a67dfd5534df490ff411eef334839000589ad",
+      "size_bytes": 44413,
+      "media_type": "application/x-ndjson",
+      "run_id": "t10",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t11",
+      "kind": "trace",
+      "uri": "traces/t11.jsonl",
+      "sha256": "fcb71951610f757c4e85bd49eeacfb7ccab931aa4f5f101830b9b70b23d37c9b",
+      "size_bytes": 44972,
+      "media_type": "application/x-ndjson",
+      "run_id": "t11",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t12",
+      "kind": "trace",
+      "uri": "traces/t12.jsonl",
+      "sha256": "3daafc67936345599f0969be906ad65186f9986358c19dbe6431d56405300430",
+      "size_bytes": 46253,
+      "media_type": "application/x-ndjson",
+      "run_id": "t12",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t13",
+      "kind": "trace",
+      "uri": "traces/t13.jsonl",
+      "sha256": "1f1c3231463a6119ba66a9a608294f8bca30871e065e132bd0325d5a5cb7cf01",
+      "size_bytes": 46642,
+      "media_type": "application/x-ndjson",
+      "run_id": "t13",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t14",
+      "kind": "trace",
+      "uri": "traces/t14.jsonl",
+      "sha256": "26db23f9192afe3c93437ee1137373152faf4948c6387f94a7efe32541d7e18d",
+      "size_bytes": 46658,
+      "media_type": "application/x-ndjson",
+      "run_id": "t14",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t15",
+      "kind": "trace",
+      "uri": "traces/t15.jsonl",
+      "sha256": "e15a15791ea9fad4490afebed6094f9757a50b00bf368508bebc1875011badcf",
+      "size_bytes": 45141,
+      "media_type": "application/x-ndjson",
+      "run_id": "t15",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t16",
+      "kind": "trace",
+      "uri": "traces/t16.jsonl",
+      "sha256": "06944898681cb2c53a3da057cc82aa9b02c60913e6dce59fb0aabe6122f5852c",
+      "size_bytes": 44395,
+      "media_type": "application/x-ndjson",
+      "run_id": "t16",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t17",
+      "kind": "trace",
+      "uri": "traces/t17.jsonl",
+      "sha256": "6638d42af4f3b4bdb6b37a50e58bce3f2aa3f94983240fbdd7ff42decbe5872a",
+      "size_bytes": 44887,
+      "media_type": "application/x-ndjson",
+      "run_id": "t17",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t18",
+      "kind": "trace",
+      "uri": "traces/t18.jsonl",
+      "sha256": "12753f81f7447cf1c7bc5a4e2defc519e3c0020e57ee3c68cfcf1195c726fc4e",
+      "size_bytes": 46235,
+      "media_type": "application/x-ndjson",
+      "run_id": "t18",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t19",
+      "kind": "trace",
+      "uri": "traces/t19.jsonl",
+      "sha256": "679c3b8b4a0cef8ebf33aee6a547548a437ef8f2f26898ce18995eade4f189e1",
+      "size_bytes": 46658,
+      "media_type": "application/x-ndjson",
+      "run_id": "t19",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t20",
+      "kind": "trace",
+      "uri": "traces/t20.jsonl",
+      "sha256": "96a147827ff21e8a3e49d32b026e7c5f1340a9d4d2338ebdea208946622096e6",
+      "size_bytes": 46671,
+      "media_type": "application/x-ndjson",
+      "run_id": "t20",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t21",
+      "kind": "trace",
+      "uri": "traces/t21.jsonl",
+      "sha256": "2f10b9c0f6f6621a293c8eaae663fdb44424ada11ce2c5981a1f3913d867deec",
+      "size_bytes": 45191,
+      "media_type": "application/x-ndjson",
+      "run_id": "t21",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t22",
+      "kind": "trace",
+      "uri": "traces/t22.jsonl",
+      "sha256": "8b7b0f7d1206f35444f34e8a6faeb90f56c8417cf2366e997e474c7cfa5c1653",
+      "size_bytes": 44398,
+      "media_type": "application/x-ndjson",
+      "run_id": "t22",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t23",
+      "kind": "trace",
+      "uri": "traces/t23.jsonl",
+      "sha256": "a927b4ed9dc9057436b605a1efc987c2f5efcc0d24de961b66c32a86ca4bcf37",
+      "size_bytes": 44940,
+      "media_type": "application/x-ndjson",
+      "run_id": "t23",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t24",
+      "kind": "trace",
+      "uri": "traces/t24.jsonl",
+      "sha256": "b3d4116f62ff3c37a21e8e7cc61607432885465813bbddf15adc371315838b96",
+      "size_bytes": 46183,
+      "media_type": "application/x-ndjson",
+      "run_id": "t24",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    }
+  ],
+  "figures": [
+    {
+      "figure_id": "fig1",
+      "title": "MAE by model and test month",
+      "chart": "scatter",
+      "x": {
+        "field": "test_month",
+        "label": "Test month",
+        "unit": null
+      },
+      "y": {
+        "field": "mae",
+        "label": "MAE",
+        "unit": "rentals per hour"
+      },
+      "group": "model",
+      "rows": [
+        {
+          "run_id": "t01",
+          "model": "PR-C",
+          "test_month": "2012-07",
+          "mae": 97.1783
+        },
+        {
+          "run_id": "t02",
+          "model": "PR-C",
+          "test_month": "2012-08",
+          "mae": 86.7435
+        },
+        {
+          "run_id": "t03",
+          "model": "PR-C",
+          "test_month": "2012-09",
+          "mae": 104.307
+        },
+        {
+          "run_id": "t04",
+          "model": "PR-C",
+          "test_month": "2012-10",
+          "mae": 98.8322
+        },
+        {
+          "run_id": "t05",
+          "model": "PR-C",
+          "test_month": "2012-11",
+          "mae": 79.8664
+        },
+        {
+          "run_id": "t06",
+          "model": "PR-C",
+          "test_month": "2012-12",
+          "mae": 74.0967
+        },
+        {
+          "run_id": "t07",
+          "model": "GB-C",
+          "test_month": "2012-07",
+          "mae": 43.4922
+        },
+        {
+          "run_id": "t08",
+          "model": "GB-C",
+          "test_month": "2012-08",
+          "mae": 40.7439
+        },
+        {
+          "run_id": "t09",
+          "model": "GB-C",
+          "test_month": "2012-09",
+          "mae": 58.7579
+        },
+        {
+          "run_id": "t10",
+          "model": "GB-C",
+          "test_month": "2012-10",
+          "mae": 54.6871
+        },
+        {
+          "run_id": "t11",
+          "model": "GB-C",
+          "test_month": "2012-11",
+          "mae": 54.8422
+        },
+        {
+          "run_id": "t12",
+          "model": "GB-C",
+          "test_month": "2012-12",
+          "mae": 51.8475
+        },
+        {
+          "run_id": "t13",
+          "model": "GB-CW",
+          "test_month": "2012-07",
+          "mae": 38.8369
+        },
+        {
+          "run_id": "t14",
+          "model": "GB-CW",
+          "test_month": "2012-08",
+          "mae": 33.5281
+        },
+        {
+          "run_id": "t15",
+          "model": "GB-CW",
+          "test_month": "2012-09",
+          "mae": 34.9708
+        },
+        {
+          "run_id": "t16",
+          "model": "GB-CW",
+          "test_month": "2012-10",
+          "mae": 41.0685
+        },
+        {
+          "run_id": "t17",
+          "model": "GB-CW",
+          "test_month": "2012-11",
+          "mae": 44.5722
+        },
+        {
+          "run_id": "t18",
+          "model": "GB-CW",
+          "test_month": "2012-12",
+          "mae": 33.5554
+        }
+      ],
+      "source_ids": [
+        "t01.mae",
+        "t02.mae",
+        "t03.mae",
+        "t04.mae",
+        "t05.mae",
+        "t06.mae",
+        "t07.mae",
+        "t08.mae",
+        "t09.mae",
+        "t10.mae",
+        "t11.mae",
+        "t12.mae",
+        "t13.mae",
+        "t14.mae",
+        "t15.mae",
+        "t16.mae",
+        "t17.mae",
+        "t18.mae"
+      ]
+    },
+    {
+      "figure_id": "fig2",
+      "title": "The three planned differences with 95% intervals",
+      "chart": "interval",
+      "x": {
+        "field": "estimate",
+        "label": "Difference in MAE",
+        "unit": "rentals per hour"
+      },
+      "y": {
+        "field": "label",
+        "label": "Comparison",
+        "unit": null
+      },
+      "group": null,
+      "rows": [
+        {
+          "comparison_id": "A1",
+          "label": "GB-CW − GB-C",
+          "estimate": -12.97319,
+          "ci_low": -16.608609,
+          "ci_high": -9.629267
+        },
+        {
+          "comparison_id": "A2",
+          "label": "Difference in the peak hours − in the other hours",
+          "estimate": -6.617927,
+          "ci_low": -14.900872,
+          "ci_high": 1.066998
+        },
+        {
+          "comparison_id": "A3",
+          "label": "GB-C − PR-C",
+          "estimate": -39.442201,
+          "ci_low": -43.487168,
+          "ci_high": -35.455493
+        }
+      ],
+      "source_ids": [
+        "A1",
+        "A2",
+        "A3"
+      ]
+    },
+    {
+      "figure_id": "fig3",
+      "title": "Difference in MAE from weather by test month, exploratory",
+      "chart": "bar",
+      "x": {
+        "field": "test_month",
+        "label": "Test month",
+        "unit": null
+      },
+      "y": {
+        "field": "difference",
+        "label": "Difference in MAE",
+        "unit": "rentals per hour"
+      },
+      "group": null,
+      "rows": [
+        {
+          "test_month": "2012-07",
+          "difference": -4.655336
+        },
+        {
+          "test_month": "2012-08",
+          "difference": -7.215805
+        },
+        {
+          "test_month": "2012-09",
+          "difference": -23.787184
+        },
+        {
+          "test_month": "2012-10",
+          "difference": -13.618634
+        },
+        {
+          "test_month": "2012-11",
+          "difference": -10.270052
+        },
+        {
+          "test_month": "2012-12",
+          "difference": -18.292129
+        }
+      ],
+      "source_ids": [
+        "A4-2012-07",
+        "A4-2012-08",
+        "A4-2012-09",
+        "A4-2012-10",
+        "A4-2012-11",
+        "A4-2012-12"
+      ]
+    }
+  ],
+  "provenance": {
+    "data": [
+      {
+        "data_id": "UCI-275",
+        "name": "Bike Sharing Dataset",
+        "version": "UCI record 275, downloaded 11 Nov 2026",
+        "uri": "data/hour.csv",
+        "sha256": "e03de4ee4ef4dc376ac6e04bf829673c6269e8eba5c60fa121640fa2f829504f",
+        "license": "CC BY 4.0",
+        "citation": "Fanaee-T and Gama, 2014",
+        "personal_data": false,
+        "rows": 17379,
+        "columns": 17,
+        "classes": {},
+        "facts": {
+          "impossible_rows": 0,
+          "analysed": 17379,
+          "mean_rentals_per_hour": 189.463088
+        }
+      }
+    ],
+    "code": [
+      {
+        "code_id": "run_all",
+        "entrypoint": "run_all.py",
+        "command": "python run_all.py data/hour.csv",
+        "sha256": "45232386c47e09d884bf9d2e9ec8df3fbdf359b3af79237d8930a8dbe0546823"
+      }
+    ],
+    "environments": [
+      {
+        "environment_id": "laptop",
+        "runtime": "Python 3.13",
+        "lockfile": "env.lock",
+        "lockfile_sha256": "f3154e34de3d0d3c9122e2d43af776fc4c70206eb8ccaef4c172c1bc34dac3c1",
+        "packages": 9,
+        "hardware": "One laptop CPU, no GPU",
+        "os": null
+      }
+    ]
+  },
+  "quality": {
+    "gates": [
+      {
+        "gate_id": "QG01",
+        "name": "Objective and metric",
+        "status": "passed",
+        "evidence_refs": [
+          "mae"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG02",
+        "name": "Data and environment provenance",
+        "status": "passed",
+        "evidence_refs": [
+          "UCI-275",
+          "laptop"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG03",
+        "name": "Experimental design",
+        "status": "passed",
+        "evidence_refs": [
+          "MX-BK01"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG04",
+        "name": "Leakage and independence",
+        "status": "passed",
+        "evidence_refs": [
+          "time-order",
+          "independence"
+        ],
+        "rationale": "Casual and registered counts are kept out; the week-level bootstrap is reported",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG05",
+        "name": "Implementation validity",
+        "status": "passed",
+        "evidence_refs": [
+          "D1"
+        ],
+        "rationale": "D1 declared; the planned analyses unchanged",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG06",
+        "name": "Comparative fairness",
+        "status": "passed",
+        "evidence_refs": [
+          "same-months"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG07",
+        "name": "Inference and robustness",
+        "status": "passed",
+        "evidence_refs": [
+          "A1-week",
+          "A3-week"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG08",
+        "name": "Provenance and reproducibility",
+        "status": "passed",
+        "evidence_refs": [
+          "run_all",
+          "laptop"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG09",
+        "name": "Evidence completeness",
+        "status": "passed",
+        "evidence_refs": [
+          "H4"
+        ],
+        "rationale": "The secondary hypothesis is deferred in the plan",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG10",
+        "name": "Package and handoff",
+        "status": "passed",
+        "evidence_refs": [
+          "plan"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      }
+    ],
+    "assurance": {
+      "target": "E3",
+      "achieved": "E3",
+      "unmet": [],
+      "conditions": [
+        "One system, one city; no external dataset",
+        "Observed weather stands for a forecast"
+      ]
+    },
+    "validation": {
+      "missing_items": [],
+      "checksum_failures": [],
+      "warnings": []
+    }
+  }
+}

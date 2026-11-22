@@ -13,10 +13,13 @@ Paper* (9th ed., 2022); a journal's own rules override them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from logos_writing.argument import rested_on
 
 
 class SlotTemplate(BaseModel):
@@ -63,6 +66,8 @@ class SectionSpec(BaseModel):
     #: The most sentences of a role the section holds; what goes beyond is said where its own
     #: section says it.
     most: dict[str, int] = Field(default_factory=dict)
+    #: Where the section's moves come from, when a source names them.
+    moves_source: str = ""
 
 
 class SubmissionRequirement(BaseModel):
@@ -80,14 +85,14 @@ class JournalProfile(BaseModel):
     profile_id: str
     name: str
     article_type: str
-    #: How the paper tells its story (Schimel, 4.1-4.2): a specialist journal's straight OCAR, or
-    #: a general journal's LDR, which leads with the answer.
-    structure: Literal["OCAR", "LDR"] = "OCAR"
+    #: How the paper tells its story (Schimel, 4.2, 7.3): straight OCAR, whose Introduction
+    #: ends on its challenge; telegraphed OCAR, whose full Introduction then gives a brief
+    #: overview of the conclusions ("In this paper we show ..."), for readers who screen papers
+    #: quickly yet want to see the argument develop; or a general journal's LDR, which leads with
+    #: the answer.
+    structure: Literal["OCAR", "telegraphed OCAR", "LDR"] = "telegraphed OCAR"
     abstract_words: tuple[int, int]
     abstract_form: Literal["paragraph", "structured"] = "paragraph"
-    #: Where the Introduction resolves its problem (The Craft of Research, 16.4): with the main
-    #: point, or with a launching point that promises it, the point then said in the Conclusion.
-    point_position: Literal["point", "launch"] = "point"
     #: How the journal writes counts, when it fixes a style; None leaves it to the settings.
     numbers: Literal["cse", "default"] | None = None
     #: How the journal names intervals and capitalises headings, when it fixes them.
@@ -120,6 +125,13 @@ class JournalProfile(BaseModel):
         return next((s for s in self.sections if s.section_id == section_id), None)
 
     @property
+    def point_position(self) -> Literal["point", "launch"]:
+        """Where the Introduction resolves its problem (The Craft of Research, 16.4): with the
+        main point, as telegraphed OCAR and LDR do; or, in straight OCAR, with a launching point
+        that frames the challenge, the point then said in the Conclusion."""
+        return "launch" if self.structure == "OCAR" else "point"
+
+    @property
     def total_words(self) -> tuple[int, int]:
         body = [s for s in self.sections if s.required]
         return sum(s.words[0] for s in body), sum(s.words[1] for s in self.sections)
@@ -129,6 +141,7 @@ BOOTH = "Booth et al., The Craft of Research (4th ed.)"
 GASTEL = "Gastel and Day, How to Write and Publish a Scientific Paper (9th ed., 2022)"
 #: Written for health prediction models; borrowed here for its reporting order.
 TRIPOD = "TRIPOD+AI (Collins et al., BMJ 2024;385:e078378)"
+SWALES = "Swales, Genre Analysis: English in Academic and Research Settings (1990)"
 #: The study's own locked plan, as the evidence package carries it.
 PROTOCOL = "the locked protocol"
 
@@ -151,6 +164,8 @@ GENERIC = JournalProfile(
             "review that ends in the gap, the question and objective in one recognisable "
             "sentence, the approach in brief, and the contributions.",
             moves=["territory", "niche", "occupy", "approach", "contributions"],
+            moves_source=f"{SWALES}, the Create a Research Space model: establishing a territory, "
+            "establishing a niche, occupying the niche",
             tense="Present for established knowledge; past for what this study did.",
             # The profile's own reading of "the approach in brief": one method sentence, the rest
             # in Data and Methods; no summary, since the Introduction ends on its main point.
@@ -344,9 +359,12 @@ GENERIC = JournalProfile(
             heading="Limitations",
             required=True,
             words=(150, 500),
+            # The hypotheses the protocol put off are no limit of the Limitations: the Methods say
+            # why each waited, the Conclusion asks each again (a "deferred" move here asked the
+            # planner for a paragraph no statement could fill once they left the section).
             guidance="Each limit and its bearing on the conclusions: scope, data, design and "
-            "analysis, deferred hypotheses, and the conditions the evidence holds under.",
-            moves=["scope", "data", "design", "deferred", "conditions"],
+            "analysis, and the conditions the evidence holds under.",
+            moves=["scope", "data", "design", "conditions"],
             tense="Present for what limits the conclusions; past for what was done.",
         ),
         SectionSpec(
@@ -382,6 +400,7 @@ PLACEMENT = {
     "note": ["results"],
     "conclusion": ["discussion", "conclusion"],
     "implication": ["discussion"],
+    "comparison": ["discussion"],
     "limitation": ["limitations"],
     "acknowledgment": ["discussion", "limitations"],
     "warrant": ["discussion"],
@@ -393,11 +412,105 @@ PLACEMENT = {
 BOUNDS_USE = ("LIB-use-1", "LIB-use-2", "LIB-harm-1")
 
 
-def homes_of(statement_id: str, statement_type: str, implied: bool) -> list[str]:
+def use_bounds(statements: Mapping[str, Any]) -> tuple[str, ...]:
+    """The statements that bound an implication's use, so the Discussion says them with it: for
+    a model that ranks people, the standard statements of its use and of a wrong flag's cost;
+    for every model, the record's flags on the results the implication rests on (a weather input
+    observed where only a forecast is known; flags raised after a student had stopped
+    attending), which bound its use the same way. A ranking's standard statements never stand
+    in for what the record found about this ranking."""
+    library = tuple(x for x in BOUNDS_USE if x in statements)
+    # What the implication rests on, down the argument: its conclusions, and the findings each
+    # conclusion is drawn from, since a conclusion said in words prints no value of its own.
+    rested, _ = rested_on(
+        statements,
+        [c for st in statements.values() if st.type == "implication" for c in st.links_from],
+    )
+    flags = tuple(
+        sid
+        for sid, st in statements.items()
+        if st.type == "limitation"
+        and any(o.startswith("flag-") for o in st.obligations)
+        and set(st.keys) & rested
+        and sid not in stated_as_limit(statements)
+    )
+    return library + flags
+
+
+def stated_as_limit(statements: Mapping[str, Any]) -> set[str]:
+    """The flags whose limit a condition of the evidence, or a question put off for it, says
+    again: the Limitations state that threat, so the flag is said there with it, once, and the
+    implication keeps only its own condition."""
+    from logos_writing.blueprint import same_limit
+
+    limits = {sid: st for sid, st in statements.items() if st.type == "limitation"}
+    flags = {
+        sid: st for sid, st in limits.items() if any(o.startswith("flag-") for o in st.obligations)
+    }
+    others = [
+        st.text
+        for st in limits.values()
+        if getattr(st, "text", "")
+        and (
+            any(o.startswith("condition-") for o in st.obligations)
+            or getattr(st, "hypothesis_id", None)
+        )
+    ]
+    return {
+        sid
+        for sid, st in flags.items()
+        if getattr(st, "text", "") and any(same_limit(st.text, o) for o in others)
+    }
+
+
+def settled_deviations(pkg) -> set[str]:
+    """The limitation statements of the deviations whose rerun as planned left every verdict as
+    it was: such a deviation changes no claim, so it is no limit of one. The Methods say it once,
+    with what was done about it, and the abstract may name it; the Limitations do not."""
+    return {
+        f"LIM-{d.deviation_id}"
+        for d in pkg.protocol.deviations
+        if (d.check is not None and d.check.results and d.check.verdicts_unchanged)
+        or verdict_free(pkg, d)
+    }
+
+
+def deviation_analyses(pkg, dev) -> set[str]:
+    """The analyses a deviation is about, by the ids its account of what went wrong, what ran
+    and what was done names (its plan may name the analysis the affected one is taken from)."""
+    ids = {a.analysis_id for a in pkg.analyses()}
+    told = " ".join(x or "" for x in (dev.description, dev.ran, dev.remediation))
+    return {a for a in ids if re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", told)}
+
+
+def verdict_free(pkg, dev) -> bool:
+    """The deviation touches only analyses that decide no hypothesis (exploratory ones): whatever
+    it changed, no verdict rests on it, so it changes none."""
+    named = deviation_analyses(pkg, dev)
+    if not named:
+        return False
+    by_id = {a.analysis_id: a for a in pkg.analyses()}
+    return all(
+        by_id[a].analysis_class != "confirmatory" and not by_id[a].hypothesis_ids for a in named
+    )
+
+
+def homes_of(
+    statement_id: str,
+    statement_type: str,
+    implied: bool,
+    bounds: Iterable[str] = BOUNDS_USE,
+    settled: Iterable[str] = (),
+) -> list[str]:
     """Where a statement is carried, first by its home section. ``implied``: whether the paper
-    states an implication; without one, the statements of the model's use are limits."""
-    if implied and statement_id in BOUNDS_USE:
+    states an implication; without one, the statements of the model's use are limits.
+    ``bounds``: the statements that bound the implication's use (``use_bounds``); ``settled``:
+    the limitations of the deviations that changed no verdict (``settled_deviations``), which
+    the Methods carry."""
+    if implied and statement_id in bounds:
         return ["discussion", "limitations"]
+    if statement_id in settled:
+        return ["methods"]
     return PLACEMENT[statement_type]
 
 

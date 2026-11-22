@@ -11,6 +11,7 @@ import re
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -51,6 +52,7 @@ GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
 STAGE_KEY_UNSUPPORTED = "STAGE_KEY_UNSUPPORTED"
 CREDENTIALS_REQUIRED = "CREDENTIALS_REQUIRED"
 INVALID_SETTINGS = "INVALID_SETTINGS"
+TOOL_NOT_FOUND = "TOOL_NOT_FOUND"
 
 
 class ApiError(Exception):
@@ -394,6 +396,27 @@ class RunManager:
 
     def events(self, engine_run_id: str, after: int, limit: int) -> list[EventEnvelope]:
         return self.get(engine_run_id).store.events(after, limit)
+
+    def tool(self, engine_run_id: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Answers a tool of the engine over the run's files, as its steps read them."""
+        fn = self.spec.tools.get(name)
+        if fn is None:
+            raise ApiError(404, TOOL_NOT_FOUND, f"the engine has no tool {name!r}")
+        handle = self.get(engine_run_id)
+        secrets = handle.secrets or Secrets(models=handle.store.request.models, integrations={})
+        # The run's context as a step gets it, on a meter of its own: a tool's reads are not the
+        # run's work, and it is never started.
+        runner = Runner(
+            spec=self.spec,
+            store=handle.store,
+            secrets=secrets,
+            client_factory=self.client_factory,
+            platform=handle.platform,
+            control=RunControl(),
+            wake=asyncio.Event(),
+            usage=UsageMeter(),
+        )
+        return fn(runner.ctx, body)
 
     def active_runs(self) -> int:
         return sum(1 for h in self.runs.values() if h.store.record.phase not in TERMINAL_PHASES)

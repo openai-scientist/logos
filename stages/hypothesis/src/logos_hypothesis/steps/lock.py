@@ -56,7 +56,8 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             _follow(ws, sctx, doc, gaps)
         hypotheses = doc["hypotheses"]
         published = documents.hypotheses_document(doc, art.read_json(8, "review.json"), cards)
-        evidence = documents.evidence_document(hypotheses, cards)
+        synthesis = art.read_json(7, "synthesis.json") if art.exists(7, "synthesis.json") else {}
+        evidence = documents.evidence_document(hypotheses, cards, synthesis.get("gaps") or [])
         documents.validate_hypotheses(published)
         documents.validate_evidence(evidence)
         argument = {"schema": names.ARGUMENT_MAP, **art.read_json(9, "argument_map.json")}

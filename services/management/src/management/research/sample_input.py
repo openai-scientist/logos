@@ -1,6 +1,8 @@
 """The sample results a pipeline that starts from an experiment's results takes when a run asks
-for it without them: the student-dropout study, with its research case, the charter settled for
-that case, and the literature cards of a real hypothesis-stage run on it. For development only
+for it without them: a real study, with its research case, the charter settled for that case,
+and its literature cards. The server's ``writing_sample`` names which one: the student-dropout
+study (``dropout``, its cards from a real hypothesis-stage run) or the bike-sharing demand study
+(``bike``, a regression with a time-ordered split). For development only
 (``writing_sample_input``): it lets the writing stage be shown without an experiment.
 
 The sample carries its charter: the PI wrote it, and the researcher approved it, once, at the
@@ -24,7 +26,23 @@ from sqlalchemy import select
 from management.research.case import new_case
 from management.research.models import RunArtifact
 
-SAMPLE = Path(__file__).parent / "samples" / "dropout"
+SAMPLES = Path(__file__).parent / "samples"
+#: The sample a server takes unless its settings name another.
+DEFAULT_SAMPLE = "dropout"
+SAMPLE = SAMPLES / DEFAULT_SAMPLE
+
+
+def sample_names() -> list[str]:
+    """The samples this build holds: each folder of ``samples`` with a case."""
+    return sorted(p.name for p in SAMPLES.iterdir() if (p / "case.json").is_file())
+
+
+def _folder(name: str) -> Path:
+    if name not in sample_names():
+        raise ValueError(f"no sample {name!r}; this build holds {', '.join(sample_names())}")
+    return SAMPLES / name
+
+
 #: Each file of the sample: its schema, the artifact kind it is stored as, and whether it is the
 #: first stage's primary input.
 FILES = {
@@ -34,9 +52,9 @@ FILES = {
 ORIGIN = "sample"
 
 
-def sample_case():
+def sample_case(name: str = DEFAULT_SAMPLE):
     """The sample's research case, as a draft: the run settles it on the sample's charter."""
-    raw = json.loads((SAMPLE / "case.json").read_text("utf-8"))
+    raw = json.loads((_folder(name) / "case.json").read_text("utf-8"))
     return new_case(
         intent=Intent(kind=raw["intent"]["kind"], text=raw["intent"]["text"]),
         problem=raw["problem"]["text"],
@@ -51,9 +69,9 @@ def sample_case():
     )
 
 
-def sample_charter() -> Charter:
+def sample_charter(name: str = DEFAULT_SAMPLE) -> Charter:
     """The charter settled for the sample's case on the run that produced its results."""
-    return Charter.model_validate_json((SAMPLE / "charter.json").read_text("utf-8"))
+    return Charter.model_validate_json((_folder(name) / "charter.json").read_text("utf-8"))
 
 
 def starts_from_results(caps: Any) -> bool:
@@ -61,15 +79,16 @@ def starts_from_results(caps: Any) -> bool:
     return PLATFORM_EXPERIMENT_RESULT in caps.input_schemas
 
 
-async def attach_sample(db, app_state, run) -> list[RunArtifact]:
+async def attach_sample(db, app_state, run, name: str = DEFAULT_SAMPLE) -> list[RunArtifact]:
     """Store the sample's files as the run's input artifacts, once."""
     found = await sample_artifacts(db, run)
     if found:
         return found
+    sample = name
     store = app_state.file_store
     out = []
     for name, (schema, kind, primary) in FILES.items():
-        data = (SAMPLE / name).read_bytes()
+        data = (_folder(sample) / name).read_bytes()
         key = f"runs/{run.id}/inputs/{uuid4().hex}/{name}"
 
         async def chunks(data: bytes = data):
@@ -82,7 +101,7 @@ async def attach_sample(db, app_state, run) -> list[RunArtifact]:
             schema_id=schema,
             version=1,
             is_primary=primary,
-            artifact_metadata={"origin": ORIGIN, "sample": "dropout"},
+            artifact_metadata={"origin": ORIGIN, "sample": sample},
             kind=kind,
             filename=name,
             content_type="application/json",

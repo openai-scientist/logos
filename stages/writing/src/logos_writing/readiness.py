@@ -11,7 +11,7 @@ from typing import Literal
 
 from logos_writing.gates import GateResult
 from logos_writing.paper import Paper
-from logos_writing.sources import Source
+from logos_writing.sources import Source, short_authors
 from logos_writing.style import split_sentences
 
 Status = Literal["ready", "draft"]
@@ -263,8 +263,6 @@ def open_issues(
 
 
 def _reference(s: Source) -> str:
-    who = (
-        s.authors[0].split(",")[0] + (" et al." if len(s.authors) > 1 else "") if s.authors else ""
-    )
+    who = short_authors(s) if s.authors else ""
     link = f"https://doi.org/{s.doi}" if s.doi else s.url or s.citation
     return f"{who} ({s.year}). {s.title or s.citation}. {link}".strip()

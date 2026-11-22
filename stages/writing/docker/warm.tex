@@ -2,8 +2,8 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{iftex}
-\ifPDFTeX\usepackage[T1]{fontenc}\usepackage{lmodern}\else\usepackage{fontspec}\fi
-\usepackage{amsmath,amssymb}
+\usepackage{amsmath}
+\ifPDFTeX\usepackage[T1]{fontenc}\usepackage{stix2}\else\usepackage{unicode-math}\setmainfont{STIXTwoText}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]\setmathfont{STIXTwoMath-Regular.otf}\fi
 \usepackage{booktabs,graphicx}
 \usepackage[round,authoryear]{natbib}
 \usepackage[hidelinks]{hyperref}
@@ -17,7 +17,7 @@
 \begin{document}
 \maketitle
 \begin{abstract}A cache warm-up \citep{warm}.\end{abstract}
-\section{One}\textbf{Bold} \emph{it} $x \leq 1$ \texttt{t}.
+\section{One}\textbf{Bold} \emph{it} \textbf{\emph{both}} $x \leq 1$ \texttt{t}.
 \begin{table}[t]
 \centering\resizebox{\textwidth}{!}{\begin{tabular}{lr}\toprule a & 1 \\ \midrule b & 2 \\ \bottomrule\end{tabular}}
 \end{table}

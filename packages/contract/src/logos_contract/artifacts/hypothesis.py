@@ -16,6 +16,7 @@ __all__ = [
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
+    "EvidenceGap",
     "Quantity",
     "Hypothesis",
     "EvidenceArtifact",
@@ -51,6 +52,7 @@ class Hypothesis(_Open):
     statement: str
     evidence_refs: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
     quantities: list[Quantity] = Field(default_factory=list)
+    gap_id: str | None = None  # EvidenceGap.gap_id of the gap the hypothesis narrows
 
 
 class HypothesesArtifact(_Open):
@@ -79,5 +81,25 @@ class EvidenceCard(_Open):
     hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values citing it
 
 
+class EvidenceGap(_Open):
+    """A research gap the hypothesis stage found in the cards before any experiment: what the
+    prior studies leave open, and the cards that show it."""
+
+    gap_id: str = Field(min_length=1)  # "G2"
+    text: str = Field(min_length=1)
+    card_ids: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
+    hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values narrowing it
+
+
 class EvidenceArtifact(_Open):
     cards: list[EvidenceCard]
+    gaps: list[EvidenceGap] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _gaps_rest_on_cards(self) -> "EvidenceArtifact":
+        known = {c.card_id for c in self.cards}
+        for g in self.gaps:
+            missing = [c for c in g.card_ids if c not in known]
+            if missing:
+                raise ValueError(f"gap {g.gap_id} rests on cards the artifact lacks: {missing}")
+        return self

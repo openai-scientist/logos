@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from logos_contract.artifacts import HypothesesArtifact
+from logos_contract.artifacts import EvidenceArtifact, HypothesesArtifact
 
-from logos_hypothesis.documents import hypotheses_document
+from logos_hypothesis.documents import evidence_document, hypotheses_document
 from logos_hypothesis.pipeline.contracts import (
     check_hypotheses,
     hypothesis_quantities,
@@ -220,3 +220,23 @@ def test_local_finding_categories_are_contract_categories() -> None:
     from logos_hypothesis.pipeline.contracts import FINDING_CATEGORIES
 
     assert set(FINDING_CATEGORIES) <= set(FindingCategory)
+
+
+def test_published_evidence_carries_the_gaps_the_hypotheses_narrow_with_their_cards() -> None:
+    gaps = [
+        {"id": "G1", "text": "No study compares the two settings.", "card_ids": ["card-p-2"]},
+        {"id": "G2", "text": "Nothing narrows this one.", "card_ids": ["card-p-1"]},
+    ]
+    doc = evidence_document([hypothesis(1), hypothesis(2, gap_id="")], CARDS, gaps)
+    parsed = EvidenceArtifact.model_validate(doc)
+    assert [(g.gap_id, g.card_ids, g.hypothesis_ids) for g in parsed.gaps] == [
+        ("G1", ["card-p-2"], ["H1"])
+    ]
+    # The gap's own card is published although no hypothesis cites it, so the gap resolves.
+    assert {c.card_id for c in parsed.cards} == {"card-p-1", "card-p-2"}
+    assert next(c for c in parsed.cards if c.card_id == "card-p-2").hypothesis_ids == []
+
+
+def test_published_evidence_without_a_synthesis_has_no_gaps() -> None:
+    doc = evidence_document([hypothesis(1)], CARDS)
+    assert EvidenceArtifact.model_validate(doc).gaps == []

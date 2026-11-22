@@ -405,7 +405,7 @@ def check_record(values: dict[str, str], na: dict[str, str], p: StudyProfile) ->
             "warn",
             "time-split",
             "The data span several years, but the test set is not later than the training set: "
-            "the findings hold within these splits and do not show performance on later cohorts.",
+            "the findings hold within these splits and do not show performance in later periods.",
         )
     if p.groups:
         if p.split != "group" and p.uncertainty != "group":
@@ -420,7 +420,7 @@ def check_record(values: dict[str, str], na: dict[str, str], p: StudyProfile) ->
                 "E.2",
                 "warn",
                 "groups-checked",
-                f"Units share a {p.groups}; the split ignores it, and a robustness check "
+                f"Units share a {p.groups}; the split does not group by it, and an interval "
                 "resamples by it.",
             )
     if p.metric not in METRIC_OF[p.task]:
@@ -535,10 +535,10 @@ def derive_profile(pkg: ExperimentResultPackage, cite_only: int) -> Derived:
         split = "random"
     else:
         split = "none"
+    # An interval respects the grouping when it resamples by the group: the planned interval
+    # itself (whole days resampled together), or a robustness check of it (courses resampled).
     by_group = bool(nested) and any(
-        nested.lower() in (c.method + " " + c.label).lower()
-        for c in pkg.results.comparisons
-        if c.role == "robustness"
+        nested.lower() in (c.method + " " + c.label).lower() for c in pkg.results.comparisons
     )
     lock = pkg.protocol.lock
     plan = "before" if lock and lock.frozen_at <= pkg.execution.started_at else "after"
@@ -570,9 +570,7 @@ def derive_profile(pkg: ExperimentResultPackage, cite_only: int) -> Derived:
         "groups": f"units are nested in {nested}" if nested else "no unit is nested",
         "split": f"the splits are “{split_text or 'none'}”",
         "uncertainty": (
-            f"a robustness comparison resamples by {nested}"
-            if by_group
-            else "no interval resamples by a group"
+            f"an interval resamples by {nested}" if by_group else "no interval resamples by a group"
         ),
         "plan": "the lock precedes the first run"
         if plan == "before"

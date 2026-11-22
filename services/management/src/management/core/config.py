@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     # the writing stage can be shown without an experiment. For development only: off, such a
     # run is refused.
     writing_sample_input: bool = False
+    # Which sample such a run takes: a folder of research/samples ("dropout" or "bike").
+    writing_sample: str = "dropout"
     # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
     # templates and writing content; the Platform reads it server to server. Without a URL or a
     # key the admin pages for it answer "not configured".

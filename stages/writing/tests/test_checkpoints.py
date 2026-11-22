@@ -156,8 +156,9 @@ def test_notes_rebuild_a_checkpoint_two_rounds_then_the_last_build_stands_unappr
 
 def test_a_draft_is_written_only_from_a_plan_the_researcher_approved(tmp_path):
     feedback = Feedback(tmp_path)
-    ctx = Ctx(answers=[("built", ""), ("built", ""), ("built", ""), ("built", "")])
-    for key in ("P1", "P2", "P3", "P4"):
+    # The writing frame (F) comes before the argument plan, the join (J) after it.
+    ctx = Ctx(answers=[("built", "")] * 6)
+    for key in ("F", "P1", "J", "P2", "P3", "P4"):
         _show(ctx, feedback, key, [_option("built", key=key)])
     # Out of questions at P5: taken, but no one approved it, so no section is written from it.
     _show(ctx, feedback, "P5", [_option("built", key="P5")])
@@ -211,3 +212,25 @@ def test_an_edit_sent_with_its_approval_is_approved_when_no_hard_rule_fails(tmp_
         edit=lambda held, params: (_option("edited", key="P4"), "edited", {}),
     )
     assert taken == "edited" and decision.approved and len(ctx.asked) == 4
+
+
+def test_when_every_way_breaks_a_hard_rule_code_recommends_building_it_again(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    built = [_option("built", key="P4", hard=1), _option("A", key="P4", hard=2)]
+    fixed = [_option("built", key="P4")]
+    rounds = iter([built, fixed])
+    taken, decision = run_checkpoint(
+        ctx, feedback, "P4", "Take it?", lambda note: ([(o, o.option_id) for o in next(rounds)], {})
+    )
+    # The first round: "again" is offered and recommended, since neither way can be taken.
+    assert ctx.asked[0][1][-1] == "again" and ctx.asked[0][2] == "again"
+    # Built again, the plan holds its hard rules and is the one recommended.
+    assert ctx.asked[1][2] == "built" and taken == "built" and decision.approved
+
+
+def test_the_question_names_only_files_the_checkpoint_has(tmp_path):
+    # v113: a stop with no file of its own asked "Read  and Scorecard_S:front.json".
+    ctx = Ctx(answers=[("A", "")])
+    _show(ctx, Feedback(tmp_path), "P2", [_option("A"), _option("B", soft_failed=1)])
+    assert ctx.asked[0][0] == "Take it? Read Scorecard_P2.json."

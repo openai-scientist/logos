@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "status": "settled",
+  "intent": {
+    "kind": "test",
+    "text": "Decide whether the operations team should add the weather to its next-day hourly demand predictions."
+  },
+  "problem": {
+    "text": "For next-day planning, how well can the number of bikes rented in each hour be predicted, and does the weather of the hour add to what the calendar tells?"
+  },
+  "context": "The operations team of a city bike-sharing system plans rebalancing trips and staff each evening for the next day, hour by hour. The study compares candidate models on the system's open hourly records of 2011 and 2012 before the team adopts any of them.",
+  "constraints": [
+    "Use only inputs a planner could have on the evening before, or say plainly where an input stands for one",
+    "Make no causal claim"
+  ],
+  "references": [
+    {
+      "citation": "Fanaee-T and Gama (2014). Event labeling combining ensemble detectors and background knowledge. doi:10.1007/s13748-013-0040-3",
+      "note": "The descriptor of the dataset used here: hourly Capital Bikeshare rentals with weather and holidays, UCI record 275."
+    },
+    {
+      "citation": "Kapoor et al. (2023). Leakage and the Reproducibility Crisis in Machine-Learning-Based Science. doi:10.1016/j.patter.2023.100804",
+      "note": "Shows how data leakage inflates results in machine-learning-based science; why the parts of the outcome are never inputs and every step is fit on the training part only."
+    },
+    {
+      "citation": "Kapoor et al. (2024). REFORMS: Consensus-Based Recommendations for Machine-Learning-Based Science. doi:10.1126/sciadv.adk3452",
+      "note": "The REFORMS consensus checklist for reporting machine-learning-based science, which the plan follows."
+    },
+    {
+      "citation": "van den Akker et al. (2021). Preregistration of Secondary Data Analysis: A Template and Tutorial. doi:10.15626/MP.2020.2625",
+      "note": "A template for preregistering secondary data analysis, which the plan follows."
+    },
+    {
+      "citation": "Gebru et al. (2021). Datasheets for Datasets. doi:10.1145/3458723",
+      "note": "Datasheets for datasets: how a dataset's origin and limits should be documented."
+    },
+    {
+      "citation": "Tashman (2000). Out-of-sample tests of forecasting accuracy: an analysis and review. doi:10.1016/S0169-2070(00)00065-0",
+      "note": "Rolling-origin evaluation: why each test period is later than the data the model is fit on."
+    },
+    {
+      "citation": "Bergmeir and Benítez (2012). On the use of cross-validation for time series predictor evaluation. doi:10.1016/j.ins.2011.12.028",
+      "note": "Time-ordered cross-validation for tuning predictors of series."
+    },
+    {
+      "citation": "Künsch (1989). The Jackknife and the Bootstrap for General Stationary Observations. doi:10.1214/aos/1176347265",
+      "note": "The block bootstrap for dependent observations: why whole days and weeks are resampled, not hours."
+    },
+    {
+      "citation": "Grinsztajn et al. (2022). Why Do Tree-Based Models Still Outperform Deep Learning on Typical Tabular Data?. arXiv:2207.08815",
+      "note": "Tree-based models as strong baselines on tabular data."
+    },
+    {
+      "citation": "Efron and Tibshirani (1993). An Introduction to the Bootstrap. doi:10.1201/9780429246593",
+      "note": "The bootstrap and the percentile interval the analyses use."
+    },
+    {
+      "citation": "Pedregosa et al. (2011). Scikit-learn: Machine Learning in Python. https://jmlr.org/papers/v12/pedregosa11a.html",
+      "note": "The software of every model compared."
+    },
+    {
+      "citation": "Kaufman et al. (2012). Leakage in Data Mining: Formulation, Detection, and Avoidance. doi:10.1145/2382577.2382579",
+      "note": "Leakage and the learn-predict separation."
+    },
+    {
+      "citation": "Moreau et al. (2021). Next-Day Bike Demand from Rain Radar. doi:10.1016/j.trc.2021.987654",
+      "note": "Next-day bike demand predicted from rain radar."
+    }
+  ],
+  "domains": [
+    "transportation",
+    "machine learning"
+  ]
+}

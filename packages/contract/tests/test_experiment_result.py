@@ -124,6 +124,11 @@ def _retry_as_a_new_run(doc: Doc) -> None:
             _set("results.comparisons.0.estimate", 0.2),
             "comparison A1: the estimate lies outside its interval",
         ),
+        (
+            _set("results.comparisons.0.label", "GB-E − GB-ES1"),
+            "comparison A1: the estimate is target minus control, but its label reads "
+            "GB-E − GB-ES1",
+        ),
         (_set("protocol.lock.matrix_sha256", "0" * 64), "the lock is bound to another matrix"),
         (_set("artifacts.1.included", False), "artifact trace-t01 is withheld without a reason"),
         (_set("schema", "rrp/v2"), "schema rrp/v2 is not platform.experiment_result/v1"),
@@ -139,6 +144,7 @@ def _retry_as_a_new_run(doc: Doc) -> None:
         "added-confirmatory",
         "primary-without-analysis",
         "estimate-outside-interval",
+        "label-control-minus-target",
         "lock-other-matrix",
         "withheld-without-reason",
         "other-schema",

@@ -180,7 +180,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:4.1.0:RunState",
+  "$id": "urn:research-contract:4.4.0:RunState",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "engine_run_id": {

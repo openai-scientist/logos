@@ -983,7 +983,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.1.0:ConsultationState",
+  "$id": "urn:research-contract:4.4.0:ConsultationState",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "consultation_id": {

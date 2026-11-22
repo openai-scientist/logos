@@ -552,3 +552,34 @@ def test_an_unmetered_call_charges_nothing_and_its_reply_holds_the_attempt():
     assert only["tokens"] == 10 and only["usage_bound"] is None and only["status"] == "success"
     c.complete(MESSAGES, [TOOL])  # the default call is metered
     assert usage.total == 10
+
+
+def test_a_reply_sent_a_little_at_a_time_is_cut_at_the_deadline(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(
+        llm_module, "time", types.SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    )
+
+    class Trickle(httpx.SyncByteStream):
+        """A reply whose next bytes always come within the read timeout, but never end."""
+
+        def __iter__(self):
+            while True:
+                clock.now += 30
+                yield b" "
+
+    def handler(request):
+        return httpx.Response(200, stream=Trickle())
+
+    c = client(
+        handler, cfg_kw={"timeout_sec": 120, "retry_budget_sec": 60, "retry_base_delay": 2.0}
+    )
+    with pytest.raises(ProviderUnavailable):
+        c.complete(MESSAGES, [TOOL])
+    # Each try ends within its timeout of the reply, not when the provider stops sending.
+    assert clock.now <= 180 + 30
+
+
+def test_a_reply_read_as_a_stream_keeps_its_body():
+    c = client(lambda request: httpx.Response(200, json=OK_BODY))
+    assert c.complete(MESSAGES, [TOOL]).content == "done"

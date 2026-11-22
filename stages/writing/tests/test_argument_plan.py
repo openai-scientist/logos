@@ -35,7 +35,7 @@ def _x(cq, outcome, **kw) -> Exchange:
     )
 
 
-def _plan(exchanges=(), cards=CARDS, cards_reached=False):
+def _plan(exchanges=(), cards=CARDS, cards_reached=False, held_gaps=None):
     graph = build_graph(list(STATEMENTS.values()), cards, list(exchanges))
     known = set(STATEMENTS) | LEDGER | {"lock"}
     return build_plan(
@@ -50,6 +50,7 @@ def _plan(exchanges=(), cards=CARDS, cards_reached=False):
         LEDGER,
         known,
         cards_reached,
+        held_gaps=held_gaps,
     )
 
 
@@ -107,6 +108,11 @@ def test_a_claim_without_support_or_warrant_cannot_be_locked():
 def test_a_gap_is_asked_for_only_when_literature_cards_reached_the_run():
     assert _failed(_plan(cards_reached=True)) == {"gap-question": "H"}
     assert "gap-question" not in _failed(_plan(cards_reached=False))
+    # A gap held back after its repairs is a known risk the authors resolve, not a broken plan.
+    held = _plan(cards_reached=True, held_gaps={"GAP1": "it prints a value the ledger lacks"})
+    assert _failed(held) == {"gap-question": "M"}
+    rule = next(r for r in held.report if r.rule == "gap-question")
+    assert "GAP1" in rule.detail and "the authors" in rule.detail
 
 
 def test_an_item_resting_on_an_id_outside_the_record_fails():
@@ -125,3 +131,40 @@ def test_a_claim_the_record_does_not_support_is_asked_of_the_experiment():
     assert change_requests(_plan()) == []
     (asked,) = change_requests(_plan(cards=CARDS[:1]))
     assert asked["id"] == "claim:C1" and asked["owner"] == "experiment"
+
+
+def test_a_gap_that_cites_a_readable_study_says_what_it_found_before_what_is_open():
+    def with_gap(text):
+        gap = Statement(
+            statement_id="GAP1",
+            type="gap",
+            status="established",
+            text=text,
+            sources=["feng2026"],
+            origin="model",
+        )
+        statements = {**STATEMENTS, "GAP1": gap}
+        graph = build_graph(list(statements.values()), CARDS, [])
+        known = set(statements) | LEDGER | {"lock", "feng2026"}
+        return build_plan(
+            "AP-1",
+            1,
+            "ERP v1",
+            statements,
+            CARDS,
+            [],
+            graph,
+            "C1",
+            LEDGER,
+            known,
+            True,
+            {"feng2026"},
+        )
+
+    silent = with_gap("It is not known whether first-semester records add to enrolment data.")
+    assert _failed(silent).get("gap-known") == "H"
+    said = with_gap(
+        "Prior studies found that first-semester records raised ROC-AUC; it is not known "
+        "whether they raise recall when only a fifth of students can be flagged."
+    )
+    assert "gap-known" not in _failed(said)

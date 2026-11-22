@@ -30,6 +30,7 @@ from logos_contract.artifacts import ExperimentResultPackage
 from logos_engine import RunContext
 from pydantic import BaseModel, Field
 
+from logos_writing.argument import rested_on
 from logos_writing.feedback import Feedback
 from logos_writing.gates import GateResult
 from logos_writing.journal import JournalProfile
@@ -411,9 +412,11 @@ def erp_check(topic: str, pkg: ExperimentResultPackage, frame: Frame | None = No
         if not added:
             return RecordCheck("design_ok", path, "[] (every analysis was planned before the lock)")
         rests = set()
-        for st in frame.statements.values() if frame else ():
+        for sid, st in frame.statements.items() if frame else ():
             if st.type == "conclusion":
-                rests |= set(st.analysis_ids) | {k.split(".")[0] for k in st.keys}
+                # Down the argument: a conclusion said in words names no analysis itself.
+                keys, analyses = rested_on(frame.statements, [sid])
+                rests |= analyses | {k.split(".")[0] for k in keys}
         hit = sorted(rests & added)
         if hit:
             return RecordCheck("design_flawed", path, ", ".join(hit) + " added after the lock")

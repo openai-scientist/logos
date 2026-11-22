@@ -12,9 +12,16 @@ from collections.abc import Callable, Iterable
 
 from logos_writing.blueprint import Skeleton
 from logos_writing.gates import content_problems
-from logos_writing.paper import Frame, Paper, WrittenSection
+from logos_writing.paper import (
+    Frame,
+    Paper,
+    ParagraphContract,
+    SectionDraft,
+    WrittenSection,
+    draft_problems,
+)
 from logos_writing.structure import definition_problems, structure_problems
-from logos_writing.tree import ManuscriptTree
+from logos_writing.tree import ManuscriptTree, contracts_in
 
 #: The faults of a paper, counted by place.
 Faults = Callable[[Paper], Counter]
@@ -38,11 +45,24 @@ def paper_faults(
     skeletons, exhibits = list(skeletons), list(exhibits)
     # A sentence's own checks depend only on the sentence: one paper is checked many times over.
     cache: dict = {}
+    # Each planned section's paragraph contracts: a change made after a section was approved is
+    # held to the rules that section was approved under, as well as to the paper's.
+    planned: dict[str, list[ParagraphContract]] = {}
+    for c in contracts_in(tree) if tree is not None else []:
+        planned.setdefault(c["section_id"], []).append(ParagraphContract.model_validate(c))
 
     def found(paper: Paper) -> Counter:
         structure = structure_problems(paper, frame, tree) + definition_problems(
             paper, frame, define
         )
+        sections = [
+            p
+            for sec in paper.sections
+            if sec.section_id in planned and sec.paragraphs
+            for p in draft_problems(
+                SectionDraft(paragraphs=sec.paragraphs), planned[sec.section_id], frame
+            )
+        ]
         checks = content_problems(
             paper,
             frame,
@@ -52,7 +72,9 @@ def paper_faults(
             structure=structure,
             cache=cache,
         )
-        return Counter(SENTENCE_NO.sub("", p) for problems in checks.values() for p in problems)
+        return Counter(
+            SENTENCE_NO.sub("", p) for problems in [*checks.values(), sections] for p in problems
+        )
 
     return found
 

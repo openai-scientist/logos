@@ -564,3 +564,34 @@ def test_the_letter_keeps_unverified_concerns_apart_from_reasons():
     assert "### Unverified concerns (not verified)" in text
     assert "### Reasons to return" not in text
     assert "Journal fit not checked: no journal profile." in text
+
+
+def test_a_conclusion_said_in_words_still_rests_on_an_analysis_added_after_the_lock():
+    from types import SimpleNamespace as NS
+
+    from logos_writing.argument import Statement
+
+    pkg = NS(
+        protocol=NS(specification=NS()),
+        results=NS(added_analyses=[NS(analysis_id="A9")]),
+    )
+    statements = {
+        "F9": Statement(
+            statement_id="F9",
+            type="finding",
+            status="supported",
+            text="The added check was {{A9}}.",
+            keys=["A9"],
+            analysis_ids=["A9"],
+        ),
+        "C1": Statement(
+            statement_id="C1",
+            type="conclusion",
+            status="proposed",
+            text="The added check bears the claim out.",
+            links_from=["F9"],
+        ),
+    }
+    frame = NS(statements=statements)
+    told = d.erp_check("unplanned_basis", pkg, frame)
+    assert told.check == "design_flawed" and "A9" in told.value

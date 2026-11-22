@@ -4,6 +4,8 @@ that the question, the method and the results line up."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from logos_engine import RunContext, StepError, StepResult
 
 from logos_writing import checkpoints
@@ -37,6 +39,7 @@ from logos_writing.steps.debate import exchanges_of
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import (
     ACK,
+    EXPLAIN,
     WARRANT,
     StoryChoice,
     StoryPlan,
@@ -45,6 +48,7 @@ from logos_writing.story import (
     choice_problems,
     consequence_premises,
     consequence_problems,
+    explanations,
     main_point,
     soft_reasons,
     story_brief,
@@ -364,10 +368,12 @@ def story_options(
     return out, {STORY_PLAN: ("writing.story_plan/v1", story.model_dump(mode="json"))}
 
 
-def argue(outline: Outline, story: StoryPlan) -> Outline:
+def argue(outline: Outline, story: StoryPlan, explained: Iterable[str] = ()) -> Outline:
     """The Discussion argues the main point: each reason is the point of a paragraph of its own
     (The Craft of Research, 13.3.1), with the warrants the paper states and the objections it
-    answers (10.3); the conceded objections it has no room for go to the Limitations."""
+    answers (10.3); the conceded objections it has no room for go to the Limitations.
+    ``explained``: the possible reasons for findings code words from the record, which the
+    Discussion gives where it reads those findings."""
     acks = {"discussion": [], "limitations": []}
     for a in story.acknowledgments:
         acks[a.place].append(ACK.format(a.exchange_id))
@@ -376,6 +382,7 @@ def argue(outline: Outline, story: StoryPlan) -> Outline:
             *(r.statement_id for r in story.reasons),
             *(WARRANT.format(w.claim_id) for w in story.warrants),
             *acks["discussion"],
+            *explained,
         ],
         "limitations": acks["limitations"],
     }
@@ -431,6 +438,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     )
     story_left = [] if p2.approved else [f"P2 not approved ({p2.option_id} taken by {p2.by})"]
     frame.statements |= argued(story, frame.ledger)
+    frame.statements |= explanations(frame.evidence, frame.statements)
     stage_event(
         ctx,
         "story_planned",
@@ -471,7 +479,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             schema=Outline,
             check=lambda o, final: outline_problems(o, frame, frozen),
         )
-        planned = argue(planned, story)
+        planned = argue(planned, story, [k for k in frame.statements if k.startswith(EXPLAIN[:4])])
         related = next((x for x in planned.sections if x.section_id == "related_work"), None)
         # Related Work reviews the prior studies the cards bear out; with none to carry, it goes.
         if not frame.cards or (related is not None and not related.statements):

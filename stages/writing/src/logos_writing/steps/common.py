@@ -22,26 +22,42 @@ from logos_contract.artifacts.hypothesis import (
     HYPOTHESIS_HYPOTHESES,
     EvidenceArtifact,
     EvidenceCard,
+    EvidenceGap,
     HypothesesArtifact,
 )
 from logos_engine import Finish, RunContext, StepError, Trace, run_call, run_call_blocking
 from pydantic import BaseModel, ValidationError
 
 from logos_writing import craft
-from logos_writing.argument import Statement
+from logos_writing.argument import Statement, ToulminCard
 from logos_writing.cards import card_atoms
+from logos_writing.conventions import Choices, apply, resolved
 from logos_writing.desk import preprocessing_of, tuning_of
 from logos_writing.evidence import Evidence, build_evidence, rationales_of
 from logos_writing.exhibits import figure_keys, repeated_figures, shown, tables
 from logos_writing.frame import Ceiling
 from logos_writing.journal import PROFILES, JournalProfile
-from logos_writing.paper import SEX_GENDER, Frame, Paper, StoryNeeds, typed_numbers
-from logos_writing.sources import Source, data_sources, verified
-from logos_writing.story import ACK, WARRANT, StoryPlan, argued
+from logos_writing.paper import (
+    SEX_GENDER,
+    Frame,
+    Paper,
+    ResearchGap,
+    StoryNeeds,
+    typed_numbers,
+)
+from logos_writing.sources import Source, data_sources, short_authors, verified
+from logos_writing.story import (
+    ACK,
+    WARRANT,
+    StoryPlan,
+    argued,
+    code_answers,
+    explanations,
+)
 from logos_writing.style import MINOR, running
 from logos_writing.synthesis import SYNTHESIS_PLAN, SynthesisPlan
 from logos_writing.tokens import render_value
-from logos_writing.verbalize import code_sections
+from logos_writing.verbalize import ABBREVIATION, code_sections, method_references
 
 # ---------- artifacts the researcher reads, by stage ----------
 INTAKE_CHECKS = "IntakeChecks.json"  # S00
@@ -50,6 +66,7 @@ DATA_REPORT = "DataReport.json"  # S01
 CLAIM_CEILING = "ClaimCeiling.json"
 LINK_CHAIN = "LinkChain.json"
 EVIDENCE_LEDGER = "EvidenceLedger.json"  # S02
+EXHIBITS = "Exhibits.json"  # S02: the tables and figures as a reader of the draft sees them
 READINESS = "ReadinessReport.md"
 STATEMENTS = "StatementRegistry.json"  # S03
 LIFECYCLE = "LifecycleLinks.json"
@@ -64,6 +81,8 @@ LABELS = "EvaluationLabels.json"  # S07
 FROZEN = "FrozenGraph_v1.json"
 CLAIMS_VIEW = "ClaimsToLock.md"
 ARGUMENT_PLAN = "ArgumentPlan.json"
+WRITING_FRAME = "WritingFrame.json"  # the writing frame, before the argument
+JOIN_REPORT = "JoinReport.json"  # S08: the frame meets the argument
 JOURNAL_CONTRACT = "JournalWritingContract.json"  # S08
 PLACEMENT_MAP = "PlacementMap.json"
 BLUEPRINT = "ManuscriptBlueprint.json"  # S09
@@ -106,30 +125,54 @@ WORDING = "wording.json"
 #: The stage each step is, as the researcher knows it.
 STAGE_OF = {
     "intake": "S00",
+    "review_intake": "S00",
+    # The writing frame is built beside the argument, before its first step.
+    "frame": "S00A",
     "data_report": "S01",
     "evidence": "S02",
+    "review_record": "S02",
     "axis": "S03",
+    "review_statements": "S03",
     "debate": "S04",
     "toulmin": "S05",
+    "review_argument": "S05",
     "graph": "S06",
     "evaluate": "S07",
     "journal": "S08",
     "outline": "S09",
     "contracts": "S10",
+    # Each section is a stage of its own, in the order the sections are written.
     "draft_results": "S11",
-    "draft_discussion": "S11",
-    "draft_limitations": "S11",
-    "draft_introduction": "S11",
-    "draft_related_work": "S11",
-    "draft_conclusion": "S11",
-    "draft": "S11",
-    "readback": "S12",
-    "journal_fit": "S13",
-    "review": "S14",
-    "revision": "S15",
-    "signoff": "S16",
-    "export": "S16",
+    "draft_discussion": "S12",
+    "draft_limitations": "S13",
+    "draft_introduction": "S14",
+    "draft_related_work": "S15",
+    "draft_conclusion": "S16",
+    "draft": "S17",
+    "readback": "S18",
+    "journal_fit": "S19",
+    "review": "S20",
+    "revision": "S21",
+    "signoff": "S22",
+    "export": "S22",
 }
+
+
+def unchecked(ctx: RunContext) -> str:
+    """The line a paper opens with before the final checks have run: that it is unchecked, naming
+    each critical issue the record holds, which the stage that owns it must resolve first."""
+    issues = (
+        ctx.read_json("intake", INTAKE_ISSUES)["issues"]
+        if ctx.exists("intake", INTAKE_ISSUES)
+        else []
+    )
+    critical = [i for i in issues if i.get("severity") == "critical"]
+    if not critical:
+        return UNCHECKED
+    n = len(critical)
+    return f"{UNCHECKED}. {n} critical issue{'s' if n != 1 else ''}: " + "; ".join(
+        i["why"] for i in critical
+    )
 
 
 def stage_event(ctx: RunContext, name: str, payload: dict[str, Any], summary: str) -> None:
@@ -224,10 +267,27 @@ def title_case(heading: str) -> str:
     )
 
 
+def chosen(ctx: RunContext) -> Choices:
+    """What the researcher chose for the writing frame: at the join when they changed it there,
+    else when the frame was shown; nothing before it was."""
+    for step, name in (("journal", JOIN_REPORT), ("frame", WRITING_FRAME)):
+        if ctx.exists(step, name):
+            return Choices.model_validate(ctx.read_json(step, name).get("chosen", {}))
+    return Choices()
+
+
+def choice_values(ctx: RunContext) -> dict[str, str]:
+    """Each choice of the frame as the paper takes it: the journal's rule, else the researcher's
+    choice, else the profile's default or the setting."""
+    return resolved(PROFILES[ctx.settings.journal_profile], chosen(ctx), ctx.settings)
+
+
 def profile_of(ctx: RunContext) -> JournalProfile:
-    """The journal profile, its headings in the case the journal or the settings ask for."""
-    profile = PROFILES[ctx.settings.journal_profile]
-    case = profile.heading_case or ctx.settings.heading_case
+    """The journal profile, told in the structure chosen for it, its headings in the case the
+    journal or the researcher asks for."""
+    values = choice_values(ctx)
+    profile = apply(PROFILES[ctx.settings.journal_profile], values)
+    case = values["heading_case"]
     if case != "title":
         return profile
     return profile.model_copy(
@@ -267,17 +327,29 @@ def hypotheses_of(ctx: RunContext) -> HypothesesArtifact | None:
         return None
 
 
+def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
+    found = ctx.input(HYPOTHESIS_EVIDENCE)
+    if found is None:
+        return None
+    try:
+        return EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
+    except ValidationError:
+        return None
+
+
 def cards_of(ctx: RunContext) -> list[EvidenceCard]:
     """The literature cards of the hypothesis stage, when the run has them: optional, since a
     paper can be written from the experiment result alone (its literature then left to the
     authors)."""
-    found = ctx.input(HYPOTHESIS_EVIDENCE)
-    if found is None:
-        return []
-    try:
-        return EvidenceArtifact.model_validate_json(Path(found.path).read_bytes()).cards
-    except ValidationError:
-        return []
+    evidence = _evidence(ctx)
+    return evidence.cards if evidence else []
+
+
+def research_gaps_of(ctx: RunContext) -> list[EvidenceGap]:
+    """The research gaps the hypothesis stage found before the study, each with the cards that
+    show it: the paper's gap is worded from these when the run has them."""
+    evidence = _evidence(ctx)
+    return evidence.gaps if evidence else []
 
 
 def ceiling_of(ctx: RunContext) -> Ceiling:
@@ -302,10 +374,13 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
     graph, and the wording the researcher chose once the draft has it."""
     evidence = evidence_of(ctx)
     found = verified(all_sources(ctx))
-    # The paper cites the sources of its data and the papers of the literature cards whose
-    # atoms the source's own words bear out; every other verified source is a candidate for the
-    # authors, never cited.
-    cited = data_sources([d.citation for d in evidence.pkg.provenance.data], found)
+    # The paper cites the sources of its data, the works its models and analyses are taken from,
+    # and the papers of the literature cards whose atoms the source's own words bear out; every
+    # other verified source is a candidate for the authors, never cited.
+    cited = data_sources(
+        [*(d.citation for d in evidence.pkg.provenance.data), *method_references(evidence.pkg)],
+        found,
+    )
     atoms = card_atoms(cards_of(ctx), found)
     for s in found:
         quotes = list(dict.fromkeys(a.quote for a in atoms if a.key == s.key and a.quoted))
@@ -328,17 +403,19 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
         core=core_texts(evidence, cited, profile_of(ctx)),
         spelling=ctx.settings.spelling,
         limits=craft.Limits.of(ctx.settings),
-        numbers=profile_of(ctx).numbers or ctx.settings.numbers,
-        interval_label=profile_of(ctx).interval_label or ctx.settings.interval_label,
+        numbers=choice_values(ctx)["numbers"],
+        interval_label=choice_values(ctx)["interval_label"],
         terms=[running(t) for t in glossary(evidence.pkg)["terms"].values()],
         cards=any(s.card_id for s in cited),
         atoms=[a for a in atoms if any(a.key == s.key for s in cited)],
     )
-    # The prior studies the paper read are a list code knows: "among the five studies reviewed".
-    studies = len({s.key for s in cited if s.card_id})
-    if studies:
-        frame.allowed.lists.setdefault("studies", set()).add(studies)
-        frame.allowed.lists.setdefault("study", set()).add(studies)
+    # The hypothesis stage's gaps, each with the citation keys of the cards that show it that
+    # the paper may cite: the paper's gap is worded from them and cites only those.
+    keys = frame.card_keys
+    frame.research_gaps = [
+        ResearchGap(g.gap_id, g.text, [keys[c] for c in g.card_ids if c in keys])
+        for g in research_gaps_of(ctx)
+    ]
     frame.core |= {t for sid in ("introduction", "discussion") if (t := frame.placeholder(sid))}
     record = evidence.pkg.model_dump_json()
     used = [w for w, pattern in SEX_GENDER.items() if pattern.search(record)]
@@ -362,6 +439,7 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
             s["statement_id"]: Statement.model_validate(s) for s in data["statements"]
         }
         frame.strength = dict(data["strength"])
+        frame.bounds = {c["claim_id"]: ToulminCard.model_validate(c) for c in data.get("cards", [])}
         if ctx.exists("draft", WORDING):
             frame.strength.update(ctx.read_json("draft", WORDING)["strength"])
         if ctx.exists("outline", STORY_PLAN):
@@ -383,10 +461,19 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
                 ),
                 known=plan.get("reader", {}).get("knows_problem") == "recognized",
                 response=plan["problem"].get("response", "point"),
+                rests_on={
+                    ACK.format(a["exchange_id"]): list(a.get("rests_on") or a.get("grounds") or [])
+                    for a in plan.get("acknowledgments", [])
+                },
             )
             story = StoryPlan.model_validate(plan)
             frame.statements |= argued(story, frame.ledger)
+            frame.statements |= explanations(frame.evidence, frame.statements)
             frame.ack_levels = {ACK.format(a.exchange_id): a.level for a in story.acknowledgments}
+            frame.ack_evidenced = {
+                ACK.format(a.exchange_id) for a in story.acknowledgments if a.kind == "evidence"
+            }
+            frame.answers = code_answers(story)
             frame.assumed = {WARRANT.format(w.claim_id) for w in story.warrants if w.reconstructed}
     elif ctx.exists("axis", STATEMENTS):
         frame.statements = {
@@ -417,7 +504,16 @@ def glossary(pkg: ExperimentResultPackage) -> dict[str, Any]:
     them, with the abbreviations it may introduce."""
     spec = pkg.protocol.specification
     return {
-        "abbreviations": {t.treatment_id: running(t.name) for t in spec.treatments},
+        "abbreviations": {
+            **{t.treatment_id: running(t.name) for t in spec.treatments},
+            # A metric named by an abbreviation: its definition is the long form, as Methods
+            # writes it.
+            **{
+                m.name: running(m.definition)
+                for m in spec.metrics
+                if ABBREVIATION.fullmatch(m.name)
+            },
+        },
         "terms": {
             **{t.treatment_id: running(t.name) for t in spec.treatments},
             **{m.metric_id: m.name for m in spec.metrics},
@@ -473,6 +569,24 @@ def _judge[M: BaseModel](
     return judge
 
 
+#: How a model step reads the researcher's notes from the reviews of a guided run.
+NOTE_RULE = (
+    "\n\nThe researcher's notes from the reviews of this run are in `researcher_notes`. Weigh "
+    "them where the record allows: a note may say what to look at or how to word a point, never a "
+    "fact, number or source the record lacks; a note that asks for one is not followed."
+)
+
+
+def with_notes(ctx: RunContext, system: str, task: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The call with the notes handed to this step at the reviews before it, when there are any."""
+    from logos_writing.steps.stage_review import researcher_notes
+
+    notes = researcher_notes(ctx, getattr(ctx, "step_key", ""))
+    if not notes:
+        return system, task
+    return system + NOTE_RULE, {**task, "researcher_notes": notes}
+
+
 def ask[M: BaseModel](
     ctx: RunContext,
     name: str,
@@ -487,6 +601,7 @@ def ask[M: BaseModel](
     last try the answer is kept with what it still breaks, which the caller records. A call that
     ends with no answer at all is asked once more, afresh; when that one ends with none either,
     the best answer the model gave is kept with what it still breaks, like a last try."""
+    system, task = with_notes(ctx, system, task)
     best = Best()
     progress(ctx, name, "started", system)
     for attempt in range(ATTEMPTS):
@@ -519,6 +634,7 @@ async def ask_async[M: BaseModel](
     check: Callable[[M, bool], list[str]],
 ) -> tuple[M, list[str]]:
     """``ask`` for async steps, so independent writers run side by side."""
+    system, task = with_notes(ctx, system, task)
     best = Best()
     progress(ctx, name, "started", system)
     for attempt in range(ATTEMPTS):
@@ -557,6 +673,17 @@ CALL_LABELS: list[tuple[str, Callable[[re.Match[str]], str]]] = [
     (r"desk-(\d+)", lambda m: f"Editor's decision, round {m[1]}"),
     (r"contracts-(\w+)", lambda m: f"Paragraph plan: {_section(m[1])}"),
     (r"contracts-(\w+)-option-(\d+)", lambda m: f"Paragraph plan: {_section(m[1])}, option {m[2]}"),
+    (r"section-(\w+)", lambda m: f"{_section(m[1])}, as planned"),
+    (r"section-(\w+)-note", lambda m: f"{_section(m[1])}, with your note"),
+    (r"section-(\w+)-option-(\d+)", lambda m: f"{_section(m[1])}, option {_letter(m[2])}"),
+    (r"section-(\w+)-fix-(\d+)", lambda m: f"{_section(m[1])}, fixing its hard rules ({m[2]})"),
+    (r"front", lambda m: "Title and abstract"),
+    (r"front-note", lambda m: "Title and abstract, with your note"),
+    (r"front-option-(\d+)", lambda m: f"Title and abstract, option {_letter(m[1])}"),
+    (r"whole-read-(\d+)", lambda m: f"Reading the whole paper ({m[1]})"),
+    (r"whole-(\d+)-([\w-]+)", lambda m: f"Mending paragraph {m[2]} ({m[1]})"),
+    (r"verify-(\w+)-(\d+)-a", lambda m: f"Verifier, batch {m[2]}: does each sentence follow"),
+    (r"verify-(\w+)-(\d+)-b", lambda m: f"Verifier, batch {m[2]}: what each sentence claims"),
 ]
 
 #: The persona a prompt gives the model ("You are the Judge of a debate …"): the agent a person
@@ -568,6 +695,11 @@ PERSONA = re.compile(
 
 def _section(section_id: str) -> str:
     return section_id.replace("_", " ").capitalize()
+
+
+def _letter(n: str) -> str:
+    """The letter an option of a checkpoint is shown by: 1 is A."""
+    return chr(ord("A") + int(n) - 1)
 
 
 def call_label(name: str) -> str:
@@ -709,18 +841,28 @@ def ledger_lines(evidence: Evidence) -> list[str]:
     ]
 
 
-def sources_brief(sources: list[Source]) -> list[dict[str, Any]]:
+def sources_brief(sources: list[Source], atoms: list | None = None) -> list[dict[str, Any]]:
+    """Each source as a model reads it. ``atoms``: the literature cards' atoms; a source with a
+    card then also gives what it found on its question ("found": its finding atoms, in its own
+    words), what a sentence reporting the study says (The Craft of Research, 6.3)."""
+    found = {
+        s.key: [a.quote for a in atoms or [] if a.key == s.key and a.kind == "finding" and a.quote]
+        for s in sources
+    }
     return [
         {
             "key": s.key,
             "title": s.title,
             "authors": s.authors[:3] + (["et al."] if len(s.authors) > 3 else []),
             "year": s.year,
+            # How a sentence names the work as its subject, as the paper prints it.
+            "named": f"{short_authors(s)} ({s.year or 'n.d.'})",
             "venue": s.venue,
             "note": s.note,
             "abstract": s.abstract[:700],
             # A card's paper is cited only for what these sentences of its own state.
             **({"states": s.quotes} if s.quotes else {}),
+            **({"found": found[s.key]} if found.get(s.key) else {}),
             # The run has none of its words: it is only listed among the studies of its topic.
             **({"unreadable": True} if s.unreadable else {}),
         }

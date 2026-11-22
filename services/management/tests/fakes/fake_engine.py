@@ -111,6 +111,9 @@ class FakeEngine:
         self._scripted = False
         self._unreachable = False
         self._health: Literal["ok", "degraded", "down"] = "ok"
+        #: The engine's tools, by name: body -> answer. Each call is kept in ``tool_calls``.
+        self.tools: dict = {}
+        self.tool_calls: list[tuple[str, str, dict]] = []
         self._routes()
 
     @staticmethod
@@ -265,6 +268,17 @@ class FakeEngine:
                 if self._scripted and state.open_gate is None:
                     await self._script(engine_run_id)
             return state
+
+        @self.app.post("/runs/{engine_run_id}/tools/{name}")
+        async def tool(engine_run_id: str, name: str, request: Request):
+            if engine_run_id not in self.states:
+                return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            answer = self.tools.get(name)
+            if answer is None:
+                return self._error(404, "TOOL_NOT_FOUND", f"the engine has no tool {name!r}")
+            body = await request.json()
+            self.tool_calls.append((engine_run_id, name, body))
+            return answer(body)
 
         @self.app.post("/runs/{engine_run_id}/cancel")
         async def cancel(engine_run_id: str):

@@ -1,0 +1,259 @@
+{
+  "cards": [
+    {
+      "card_id": "card-p-fc8a1ff9cdd9",
+      "data": "The usage log of a real bike sharing system.",
+      "doi": "10.1007/s13748-013-0040-3",
+      "findings": "When there is no access to human experts, the proposed approach can be an effective alternative for labeling events. A comparative study is conducted regarding the various predictive models performance, train data scale, and online and offline predictive models.",
+      "hypothesis_ids": [
+        "H1",
+        "H2",
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": "ROC analysis and static evaluation metrics.",
+      "paper_id": "p-fc8a1ff9cdd9",
+      "title": "Event labeling combining ensemble detectors and background knowledge",
+      "url": "https://doi.org/10.1007/s13748-013-0040-3",
+      "venue": "Progress in Artificial Intelligence",
+      "year": 2014
+    },
+    {
+      "card_id": "card-p-f1c0dc919780",
+      "data": "Data used include Seoul Bike and Capital Bikeshare program data.",
+      "doi": "10.1080/22797254.2020.1725789",
+      "findings": "The rule-based model CUBIST was able to explain about 95 and 89% of the variance (R2) in the testing set of Seoul Bike data and Capital Bikeshare program data respectively. Temperature and Hour of the day are the most influential variables in the hourly rental bike demand prediction.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": "R2, Root Mean Squared Error, Mean Absolute Error and Coefficient of Variation.",
+      "paper_id": "p-f1c0dc919780",
+      "title": "A rule-based model for Seoul Bike sharing demand prediction using weather data",
+      "url": "https://doi.org/10.1080/22797254.2020.1725789",
+      "venue": "European Journal of Remote Sensing",
+      "year": 2020
+    },
+    {
+      "card_id": "card-p-3bb3f3430538",
+      "data": "Two real-world data sets, one for Konya and the other for Washington, D.C., with details about the day's particular characteristics and the weather.",
+      "doi": "10.5505/pajes.2023.39959",
+      "findings": "By using previous data to train a gradient-boosting model, extremely precise predictions of future bike-sharing demand can be made. CatBoost outperforms XGBoost and LightGBM when all gradient boosting models are trained with the best hyperparameter sets.",
+      "hypothesis_ids": [
+        "H1",
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-3bb3f3430538",
+      "title": "Prediction bike-sharing demand with gradient boosting methods",
+      "url": "https://doi.org/10.5505/pajes.2023.39959",
+      "venue": "Pamukkale University Journal of Engineering Sciences",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-f81f7483f6ab",
+      "data": "UCI Bike Sharing hourly data and Seoul Bike Sharing Demand, for one-hour-ahead demand forecasting under forward-chaining temporal splits.",
+      "doi": "10.32866/001c.157499",
+      "findings": "Across both cities, N-BEATS and tree models yield the lowest MAE, while TFT produces the best calibrated 80% prediction intervals (81.1% coverage in Seoul). Error and coverage degrade under extreme weather.",
+      "hypothesis_ids": [
+        "H1",
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": "MAE and coverage of 80% prediction intervals.",
+      "paper_id": "p-f81f7483f6ab",
+      "title": "Probabilistic Bike-Sharing Demand Forecasting under Changing Weather and Seasonal Regimes with Transformer-Based Models",
+      "url": "https://doi.org/10.32866/001c.157499",
+      "venue": "Findings",
+      "year": 2026
+    },
+    {
+      "card_id": "card-p-8d6a4c2f6291",
+      "data": "Bike-sharing Origin-Destination (OD) flows with contextual data such as weather, time embedding, and road traffic flow, in atypical weather situations.",
+      "doi": "10.1109/itsc57777.2023.10422448",
+      "findings": "Including weather data as an additional input further improves the model with respect to the basic ST-ED-RMGC prediction model by reducing the prediction error by more than 20% in degraded weather condition. The introduced time embedding allows outperforming state-of-the-art results, particularly in the case of degraded weather conditions.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-8d6a4c2f6291",
+      "title": "Contextual Data Integration for Bike-sharing Demand Prediction with Graph Neural Networks in Degraded Weather Conditions",
+      "url": "https://doi.org/10.1109/itsc57777.2023.10422448",
+      "venue": "2023 IEEE 26th International Conference on Intelligent Transportation Systems (ITSC)",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-d5aac3306f1a",
+      "data": "Bike sharing demand in Madrid and Barcelona (Spain) for different prediction time-horizons, and cable car demand in Madrid.",
+      "doi": "10.1016/j.eswa.2023.122264",
+      "findings": "Predictive variables are grouped into four different sets (categorical/calendrical, persistence-based, meteorological and information about analogue past instances), whose relevance is studied for all cases. Excellent results in all the prediction problems approached are reported.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-d5aac3306f1a",
+      "title": "Bike sharing and cable car demand forecasting using machine learning and deep learning multivariate time series approaches",
+      "url": "https://doi.org/10.1016/j.eswa.2023.122264",
+      "venue": "Expert Systems with Applications",
+      "year": 2024
+    },
+    {
+      "card_id": "card-p-66a396c06f3d",
+      "data": "Daily bike-sharing usage of members, occasional users, and visitor user groups, considering the weather.",
+      "doi": "10.1016/j.aej.2023.06.087",
+      "findings": "The negative Binomial approach is found to be superior to Poisson. Weather effects were varied in their influence on bike-sharing user classifications.",
+      "hypothesis_ids": [
+        "H1",
+        "H2",
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-66a396c06f3d",
+      "title": "Investigating the temporal differences among bike-sharing users through comparative analysis based on count, time series, and data mining models",
+      "url": "https://doi.org/10.1016/j.aej.2023.06.087",
+      "venue": "Alexandria Engineering Journal",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-9f5516858ff6",
+      "data": "Bike station counts in the San Francisco Bay Area Bike Share System.",
+      "doi": "10.1016/j.cstp.2019.02.011",
+      "findings": "The time-of-the-day, temperature, and humidity level are significant count predictors. The number of available bikes at station i at time t-1 and time-of-the-day were the most significant variables in estimating the bike counts at station i.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": "Weather variables are geographic location dependent and thus should be quantified before using them in modeling.",
+      "metrics": "Bayesian Information Criterion.",
+      "paper_id": "p-9f5516858ff6",
+      "title": "Modeling bike counts in a bike-sharing system considering the effect of weather conditions",
+      "url": "https://doi.org/10.1016/j.cstp.2019.02.011",
+      "venue": "Case Studies on Transport Policy",
+      "year": 2019
+    },
+    {
+      "card_id": "card-p-a0947b509128",
+      "data": "Simulation studies and a real example from a bike sharing system in Washington, DC.",
+      "doi": "10.1080/10618600.2020.1753530",
+      "findings": "The CMPBoost semi-varying coefficient model for the COM-Poisson distribution uses the gradient boosting procedure for estimation. The usefulness of the proposed methods is illustrated using simulation studies and a real example from a bike sharing system in Washington, DC.",
+      "hypothesis_ids": [
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-a0947b509128",
+      "title": "A Tree-Based Semi-Varying Coefficient Model for the COM-Poisson Distribution",
+      "url": "https://doi.org/10.1080/10618600.2020.1753530",
+      "venue": "Journal of Computational and Graphical Statistics",
+      "year": 2020
+    },
+    {
+      "card_id": "card-p-0ca6cc80b3a8",
+      "data": "Hourly bikeshare demand, with one model using data from before the COVID-19 pandemic (March 2019 to February 2020) and the other using data from during the pandemic (March 2020 to February 2021).",
+      "doi": "10.1080/03081060.2023.2201280",
+      "findings": "Share of female users and hour of day were the two most important explanatory variables in both Extreme Gradient Boosting models. The month variable had higher importance in the pandemic model than in the pre-pandemic model.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-0ca6cc80b3a8",
+      "title": "An interpretable machine learning framework to understand bikeshare demand before and during the COVID-19 pandemic in New York City",
+      "url": "https://doi.org/10.1080/03081060.2023.2201280",
+      "venue": "Transportation Planning and Technology",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-19c3202699c2",
+      "data": "Bike usage data and weather data gathered for the city of Washington D.C.",
+      "doi": "10.53106/199115992022103305014",
+      "findings": "The weather impact on bike usage was noticeable between clusters. Temperature followed by precipitation weighted the most, out of five weather variables.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-19c3202699c2",
+      "title": "Exploring the Weather Impact on Bike Sharing Usage Through a Clustering Analysis",
+      "url": "https://doi.org/10.53106/199115992022103305014",
+      "venue": "電腦學刊 (Journal of Computers)",
+      "year": 2022
+    },
+    {
+      "card_id": "card-p-e277e8dde28f",
+      "data": "Transfer volume of shared bicycles at subway stations, with weather factors.",
+      "doi": "10.3390/app15179834",
+      "findings": "There is a significant nonlinear relationship between various weather factors and shared bicycle transfers. Temperature is the most important factor affecting the prediction of shared bicycle transfer volume, with temperature, cold weather, and cold forecasts contributing over 35% to the total effect.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-e277e8dde28f",
+      "title": "The Impact of Weather on Shared Bikes",
+      "url": "https://doi.org/10.3390/app15179834",
+      "venue": "Applied Sciences",
+      "year": 2025
+    }
+  ],
+  "gaps": [
+    {
+      "gap_id": "G1",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "card_ids": [
+        "card-p-3bb3f3430538",
+        "card-p-8d6a4c2f6291",
+        "card-p-d5aac3306f1a",
+        "card-p-f1c0dc919780",
+        "card-p-f81f7483f6ab"
+      ],
+      "text": "The cards do not report a time-ordered comparison of gradient boosting on calendar inputs alone against gradient boosting on calendar plus weather inputs for the Capital Bikeshare hourly data, with MAE and an interval for the difference. The one card that uses forward-chaining temporal splits on the UCI hourly data compares model families rather than input sets, and the reported gain from adding weather (more than 20% in degraded weather) comes from a graph model of origin-destination flows."
+    },
+    {
+      "gap_id": "G2",
+      "hypothesis_ids": [
+        "H2"
+      ],
+      "card_ids": [
+        "card-p-0ca6cc80b3a8",
+        "card-p-66a396c06f3d",
+        "card-p-9f5516858ff6",
+        "card-p-f1c0dc919780"
+      ],
+      "text": "The cards report that hour of the day and temperature are among the most influential predictors and that weather effects vary across user groups, but none reports whether the error reduction from weather inputs differs between weekday commuter peaks and other hours."
+    },
+    {
+      "gap_id": "G3",
+      "hypothesis_ids": [
+        "H3"
+      ],
+      "card_ids": [
+        "card-p-3bb3f3430538",
+        "card-p-66a396c06f3d",
+        "card-p-a0947b509128",
+        "card-p-f81f7483f6ab"
+      ],
+      "text": "The cards compare count models with each other, finding negative binomial superior to Poisson, and compare tree models with neural forecasters, and one card combines a COM-Poisson model with gradient boosting on Washington, DC data. None compares gradient boosting with Poisson regression on the same calendar inputs by MAE under a time-ordered split."
+    },
+    {
+      "gap_id": "G4",
+      "hypothesis_ids": [
+        "H4"
+      ],
+      "card_ids": [
+        "card-p-8d6a4c2f6291",
+        "card-p-d5aac3306f1a",
+        "card-p-e277e8dde28f",
+        "card-p-f1c0dc919780",
+        "card-p-f81f7483f6ab"
+      ],
+      "text": "None of the cards compares models given weather forecasts with models given observed weather. One card lists cold forecasts among the factors behind shared bicycle transfer volume, but it reports no comparison of forecast and observed weather as inputs, and error and coverage are reported to degrade under extreme weather."
+    }
+  ],
+  "schema_version": "hypothesis.evidence/v1"
+}

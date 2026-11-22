@@ -34,7 +34,7 @@ from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
 from logos_writing.package import reporting
 from logos_writing.package.overlap import close, overlaps
-from logos_writing.paper import Frame, Paper, paper_problems, problem_locator
+from logos_writing.paper import STORY_ROLES, Frame, Paper, paper_problems, problem_locator
 from logos_writing.prompts import (
     ADJUDICATE,
     ADJUDICATE_LATE,
@@ -190,13 +190,27 @@ def locate(problem: str, paper: Paper) -> str:
 
 def repeat_problems(paper: Paper, frame: Frame) -> list[str]:
     """Model sentences that say again what another sentence says. A sentence code wrote states
-    what the package states in the template's parallel form, and revision never rewrites it."""
-    trusted = {sid for sid, s in paper.sentences() if s.origin == "code" or frame.trusted(s)}
-    return [
-        x
-        for x in style.repeats([(sid, s.text) for sid, s in paper.sentences()])
-        if x.split(":", 1)[0] not in trusted
-    ]
+    what the package states in the template's parallel form, and revision never rewrites it.
+    The Conclusion's story sentences say again the main point and what it means, which the
+    Introduction or Discussion said, in the statement's own words by design: not a repeat."""
+    told = dict(paper.sentences())
+    trusted = {sid for sid, s in told.items() if s.origin == "code" or frame.trusted(s)}
+    out = []
+    for x in style.repeats([(sid, s.text) for sid, s in told.items()]):
+        sid, _, rest = x.partition(": repeats ")
+        twin = rest.split(";", 1)[0]
+        if sid in trusted:
+            continue
+        both = [told.get(sid), told.get(twin)]
+        if (
+            sid.startswith("conclusion-")
+            and all(s is not None and s.role in STORY_ROLES for s in both)
+            and both[0].statements
+            and set(both[0].statements) & set(both[1].statements)
+        ):
+            continue
+        out.append(x)
+    return out
 
 
 class View:

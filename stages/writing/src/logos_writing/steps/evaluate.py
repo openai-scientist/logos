@@ -12,7 +12,7 @@ from logos_contract import InteractionMode
 from logos_engine import RunContext, StepError, StepResult
 from pydantic import BaseModel
 
-from logos_writing import checkpoints, style
+from logos_writing import checkpoints, craft, style
 from logos_writing.argument import (
     CLAIM_TYPES,
     Graph,
@@ -34,11 +34,18 @@ from logos_writing.feedback import Feedback
 from logos_writing.paper import (
     CONSEQUENCE_OVERLAP,
     Frame,
+    foreign_verdict_problems,
     gap_qualifier,
+    held_gaps,
+    known_part,
     one_sentence_problems,
     own_words,
+    readable_sources,
+    reviewed_keys,
     scoped_gap,
+    shared_verdict_problems,
     typed_verdict_problems,
+    untested_use_problems,
 )
 from logos_writing.prompts import APPROVE
 from logos_writing.steps.common import (
@@ -57,6 +64,8 @@ from logos_writing.steps.common import (
 from logos_writing.steps.debate import exchanges_of, grounds_of
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import main_point
+from logos_writing.structure import IMPLICATION_LAST, left_open
+from logos_writing.tokens import TOKEN as TOKEN_TEXT
 from logos_writing.tokens import render, token_keys
 
 #: Where the researcher's decisions on the argument plan are kept between passes.
@@ -68,6 +77,12 @@ ORDER = ["none", "suggest", "indicate", "show"]
 INTERPRETIVE = ("conclusion", "implication")
 
 
+_VERDICT = r"H\d+(?:(?:,\s*|,?\s+and\s+)H\d+)*\s+(?:was|were)\s+\{\{H\d+\.verdict\}\}"
+#: A clause that only prints verdicts by their marks: the record's decisions, said flat after
+#: the claim they follow ("…; H1 was {{H1.verdict}}, whereas H2 and H4 were {{H2.verdict}}").
+RECORDED_VERDICT = re.compile(
+    rf"^\s*{_VERDICT}(?:\s*,?\s*(?:,|while|whereas|and)\s+{_VERDICT})*\.?\s*$"
+)
 #: A word that turns a claim into its opposite.
 NEGATIVE = re.compile(r"\b(?:not|no|never|neither|nor|none|cannot)\b|n't\b", re.I)
 
@@ -82,6 +97,32 @@ class Approvals(BaseModel):
     claims: list[Approved]
 
 
+def said_twice(text: str, shared: set[str]) -> list[str]:
+    """The words of ``shared`` (stems the qualifier and the claim both hold) that the wording says
+    more than once: joined, the qualifier and the claim say the shared thing once ("as a
+    retrospective benchmark …, the results suggest using … as a benchmark" says it twice)."""
+    seen: dict[str, list[str]] = {}
+    for word in re.findall(r"[A-Za-z][A-Za-z-]*", style.plain(TOKEN_TEXT.sub(" ", text))):
+        stem = next(iter(style.stems(word)), None)
+        if stem in shared:
+            seen.setdefault(stem, []).append(word.lower())
+    return [ws[0] for ws in seen.values() if len(ws) > 1]
+
+
+def qualifier_first(text: str, qualifier: str) -> str:
+    """The opening phrase of a claim's wording when it is the qualifier, set before the claim
+    it bounds ("For the evaluated months, the results indicate …"); "" when the sentence opens
+    on the claim. A claim that opens on its scope makes every sentence that says it open alike."""
+    words = own_words(qualifier)
+    body = style.plain(TOKEN_TEXT.sub(" ", text)).strip()
+    if not words or "," not in body:
+        return ""
+    head = body.split(",", 1)[0]
+    if not craft.LEAD_IN.match(head):
+        return ""
+    return head if len(words & style.stems(head)) >= CONSEQUENCE_OVERLAP * len(words) else ""
+
+
 def approval_problems(
     x: Approved, st: Statement, strength: str, qualifier: str, frame: Frame
 ) -> list[str]:
@@ -90,6 +131,8 @@ def approval_problems(
     text = x.approved_text.strip()
     out = one_sentence_problems(where, text) + frame.text_problems(where, text)
     out += [f"{where}: {p}" for p in typed_verdict_problems(text, frame.ledger)]
+    out += [f"{where}: {p}" for p in shared_verdict_problems(text, frame.ledger)]
+    out += [f"{where}: {p}" for p in foreign_verdict_problems(text, frame)]
     kept = {k for k, _ in token_keys(text)}
     lost = [k for k, _ in token_keys(st.text) if k not in kept]
     if lost:
@@ -99,20 +142,65 @@ def approval_problems(
         out.append(f"{where}: “{said}” is stronger than this claim may be worded (“{strength}”)")
     elif st.type in INTERPRETIVE and said != strength:
         out.append(f"{where}: word this {st.type} with a claim verb of strength “{strength}”")
-    if st.type in INTERPRETIVE and ";" in text:
+    clauses = [c.strip() for c in text.split(";") if not RECORDED_VERDICT.match(c)]
+    if st.type in INTERPRETIVE and len(clauses) > 1:
+        flat = next((c for c in clauses if style.strength_of(c) == "none"), clauses[-1])
         out.append(
-            f"{where}: one claim under its verb, without a semicolon: the clause before a "
-            "semicolon is said flat (“the results suggest that …, while …”)"
+            f"{where}: one claim under its verb: “{flat}” is said flat, outside the claim verb, "
+            "across a semicolon; join it under the verb (“the results suggest that …, whereas "
+            "…”). Only a verdict printed by its mark may follow a semicolon (“…; H1 was "
+            "{{H1.verdict}}”)"
         )
     if st.type in INTERPRETIVE and said != "none" and style.negated_claim(text):
         out.append(
             f"{where}: say the strength once: “{style.negated_claim(text)}” under a claim verb "
             "reads as the analyses suggesting what they did not show; say what the data suggest "
-            "about the subject (“neither … differed clearly”)"
+            "about the subject (“neither … differed clearly”), and a limit without a claim verb "
+            "(“…, although performance in later periods was not tested”)"
         )
+    # The implication is the last thing the Discussion says, which ends on what was learned:
+    # its words are held to it there, so it may not leave a question open.
+    if st.type == "implication" and left_open(text):
+        out.append(f"{where}: “{left_open(text)}” {IMPLICATION_LAST}")
+    if st.type == "implication":
+        out += [f"{where}: {p}" for p in untested_use_problems(text, frame.statements)]
+    if st.type == "conclusion":
+        # The wording approved is held to the rules its statement was: the approval added the
+        # tail "…, answering affirmatively whether …" the statement's rules forbid.
+        from logos_writing.steps.axis import open_in_conclusion_problems
+
+        out += [f"{where}: {p}" for p in open_in_conclusion_problems(text)]
     words = own_words(qualifier)
     if words and len(words & style.stems(text)) < CONSEQUENCE_OVERLAP * len(words):
         out.append(f"{where}: carry the qualifier, in most of its words: “{qualifier}”")
+    if head := qualifier_first(text, qualifier):
+        out.append(
+            f"{where}: the qualifier opens the sentence (“{head}”): put it after what it bounds, "
+            "after the claim or at the end of the clause it limits (“the results indicate that B "
+            "had a lower error than A, …, within the evaluated months”), so the sentence opens on "
+            "what the claim is about"
+        )
+    # A conclusion or an implication is worded with its qualifier set before it: the two say a
+    # thing they share once. The names the paper calls things by (a metric, a key term) may
+    # stand in both: what is said twice is a limit, never a name.
+    spec = frame.evidence.pkg.protocol.specification
+    names = own_words(" ".join([*frame.key_terms, *(m.name for m in spec.metrics)]))
+    shared = (words & own_words(st.text)) - names if st.type in INTERPRETIVE else set()
+    twice = said_twice(text, shared)
+    if twice:
+        out.append(
+            f"{where}: {', '.join(f'“{w}”' for w in twice)} is said by both the qualifier and the "
+            "claim: say it once, where it limits the claim, and keep the rest of each"
+        )
+    # A gap says what the cited studies found before what they leave open (16.2-16.3).
+    known = known_part(st.text) if st.type == "gap" else ""
+    found = own_words(known)
+    if found and (len(found & style.stems(known_part(text))) < CONSEQUENCE_OVERLAP * len(found)):
+        out.append(
+            f"{where}: keep what the cited studies found, in most of its words, before what is "
+            f"not known (“{known}; it is not known whether …”); the qualifier limits what is not "
+            "known"
+        )
     if st.type in INTERPRETIVE:
         if not x.negation.strip():
             out.append(f"{where}: give its negation, the claim turned into its opposite")
@@ -133,6 +221,11 @@ def approval_problems(
 def carried_qualifier(s: Statement, card: ToulminCard | None) -> str:
     """The qualifier a claim's sentence carries; a gap leaves its scope among the sources to
     code, which prints it with the number of studies."""
+    if s.type == "comparison":
+        # A comparison sets two results side by side; how far each holds is said by its own
+        # claim. Carried as a tail, its qualifier printed "…, as a juxtaposition of reported
+        # results" in the paper (the stored run).
+        return ""
     q = (card.main_qualifier or card.qualifier) if card else ""
     return gap_qualifier(q) if s.type == "gap" else q
 
@@ -260,7 +353,7 @@ def plan_view(plan: ArgumentPlan, shown) -> list[str]:
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx, frozen=False)
     # A gap is open among the prior studies the paper read, and says how many.
-    studies = len({s.key for s in frame.sources if s.card_id})
+    studies = len(reviewed_keys(frame))
     graph = Graph.model_validate(ctx.read_json("graph", GRAPH))
     labels = grounded_labels(graph)
     ceiling = ceiling_of(ctx)
@@ -335,6 +428,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         set(frame.ledger),
         known,
         frame.cards,
+        readable_sources(frame),
+        held_gaps(frame),
     )
     rounds = feedback.load(ctx, PLAN_GATE) or []
     decisions = {k: Decision.model_validate(v) for r in rounds for k, v in r["decisions"].items()}
@@ -365,7 +460,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     if plan.central in gone:
         rest = {k: v for k, v in written.items() if f"claim:{k}" not in gone}
         plan.central = f"claim:{main_point(rest, frame)}" if main_point(rest, frame) else None
-    plan.report = plan_report(plan, graph, frame.cards, known)
+    plan.report = plan_report(
+        plan, graph, frame.cards, known, readable_sources(frame), held_gaps(frame)
+    )
     card = checkpoints.plan_scorecard(plan.report)
     checkpoints.evaluated(
         ctx, feedback, "P1", card, checkpoints.digest(plan.model_dump(mode="json"))
