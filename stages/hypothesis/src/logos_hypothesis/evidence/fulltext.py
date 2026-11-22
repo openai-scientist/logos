@@ -5,7 +5,11 @@ on a host the settings allow. Every request, each redirect hop too, is checked b
 a host off the allowlist, a private, loopback or link-local address and a host that cannot be
 encoded are refused. A fetch that fails for any reason gives nothing, and the card is then read
 from the abstract. Only text the stage can read is used (HTML, XML or plain text); a PDF is not
-parsed and counts as no full text."""
+parsed and counts as no full text.
+
+Known limit: a host name is never resolved before the request, so an allowed name whose DNS
+answer points at a private address is not caught here. The allowlist names only public
+open-access hosts, which keeps that risk to the hosts themselves."""
 
 from __future__ import annotations
 
