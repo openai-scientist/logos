@@ -10,7 +10,8 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"

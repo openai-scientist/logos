@@ -1,0 +1,20 @@
+{
+  "columns": [
+    "group",
+    "mean_score"
+  ],
+  "message": null,
+  "question": "Which group has the higher mean score?",
+  "row_count": 2,
+  "rows": [
+    {
+      "group": "A",
+      "mean_score": 71.2
+    },
+    {
+      "group": "B",
+      "mean_score": 64.8
+    }
+  ],
+  "status": "ok"
+}

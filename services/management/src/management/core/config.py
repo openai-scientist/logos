@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
     explorer_url: str = ""
     explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
+    # How many times the PI may ask the explorer a question at one stage outcome before it must
+    # accept or send the stage back. 0 turns the PI's exploring off.
+    pi_explore_per_stage: int = Field(default=2, ge=0, le=10)
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)

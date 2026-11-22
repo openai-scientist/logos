@@ -392,6 +392,12 @@ def pi_tools(s: Session) -> list[PiTool]:
             raise ToolError(refusal)
         return "proposed " + step.value + "".join(f"\nreviewer: {r}" for r in remarks)
 
+    async def read_explorations(args: dict) -> str:
+        return json.dumps(
+            [e.model_dump(mode="json", exclude_none=True) for e in s.req.explorations],
+            ensure_ascii=False,
+        )
+
     async def rank_next_research(args: dict) -> str:
         if refusal := await s.need_harness().rank(_object(args.get("ranking"))):
             raise ToolError(refusal)
@@ -438,6 +444,18 @@ def pi_tools(s: Session) -> list[PiTool]:
                 propose_next_step,
                 lambda a, o: f"proposed {a.get('next_step')}",
                 mutates=True,
+            )
+        )
+    if s.req.kind == "stage_outcome" and s.req.explorations:
+        tools.append(
+            pi_tool(
+                "read_explorations",
+                "The exploration notes of this run: each question asked over the exploration rows "
+                "and its answer (columns, the first rows, the row count). They are exploratory "
+                "evidence; no confirmation row is in them.",
+                _schema({}),
+                read_explorations,
+                lambda a, o: "read the exploration notes",
             )
         )
     if s.req.kind == "close" and s.req.next_research:

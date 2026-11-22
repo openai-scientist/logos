@@ -127,6 +127,7 @@ from .jobs import (
     TableRecipe,
 )
 from .pi import (
+    EXPLORATION_DIGEST_ROWS,
     NOTE_MAX_CHARS,
     PI_CHARTER,
     PI_REPORT,
@@ -149,6 +150,7 @@ from .pi import (
     Escalation,
     EscalationReason,
     EvidencePoint,
+    ExplorationDigest,
     NextStepProposal,
     NotebookEntry,
     NoteDraft,
@@ -280,6 +282,8 @@ __all__ = [
     "EscalationReason",
     "Escalation",
     "EvidencePoint",
+    "ExplorationDigest",
+    "EXPLORATION_DIGEST_ROWS",
     "NOTE_MAX_CHARS",
     "NextStepProposal",
     "NoteDraft",
