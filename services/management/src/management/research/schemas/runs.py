@@ -97,8 +97,9 @@ class RunCreate(BaseModel):
         default_factory=list,
         max_length=10,
         description=(
-            "PDF files of this project (POST /projects/{id}/files) that document the dataset, "
-            "such as a codebook. The dataset stage reads them. Needs dataset_version_id."
+            "PDF, .txt or .md files of this project (POST /projects/{id}/files) that document "
+            "the dataset, such as a codebook. The dataset stage reads them. "
+            "Needs dataset_version_id."
         ),
     )
     domains: list[str] = Field(

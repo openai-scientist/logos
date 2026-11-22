@@ -211,7 +211,7 @@ class ProjectFile(Base):
 
     __tablename__ = "project_files"
     __table_args__ = (
-        CheckConstraint("kind IN ('pdf', 'csv', 'excel')", name="ck_project_files_kind"),
+        CheckConstraint("kind IN ('pdf', 'csv', 'excel', 'text')", name="ck_project_files_kind"),
         Index("ix_project_files_project_created", "project_id", "created_at"),
     )
 
