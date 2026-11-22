@@ -838,49 +838,6 @@ def _record(
     }
 
 
-def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) -> dict[str, Any]:
-    """Record the researcher's word for ``columns`` given in answer to the lock question:
-    ``BEFORE`` (recorded before the exposure) or ``AFTER`` (the exposure could have changed
-    them), for each hypothesis whose design the column concerns, as an answer to the timing
-    question would. A column the exposure could have changed leaves the planned set; then code
-    builds the designs again. Returns what was recorded and what the designs now foresee."""
-    held = dict(ws.get(KEY) or {})
-    answers = dict(held.get("answers") or {})
-    recorded: dict[str, list[str]] = {}
-    for h in hypotheses_of(ws):
-        hid = h["id"]
-        related = set(unconfirmed_columns(ws, hid)) | set(ledger.standing_orders(ws, hid))
-        for name in columns:
-            if name not in related and not held_in_plan(ws, hid, name):
-                continue
-            answers[name] = {"by": "researcher", "choice": word}
-            recorded.setdefault(hid, []).append(name)
-            if word != BEFORE and held_in_plan(ws, hid, name):
-                _drop(ws, hid, [name])
-    for name in dict.fromkeys(n for names in recorded.values() for n in names):
-        ledger.researcher_order(ws, name, word)
-    lines = [
-        line for line in held.get("decided_by_code") or [] if line.get("column") not in columns
-    ]
-    put(
-        ws,
-        KEY,
-        {
-            **held,
-            "status": RESEARCHER,
-            "reason": "",
-            "answers": answers,
-            "decided_by_code": lines,
-        },
-        Actor.user,
-    )
-    _rebuild_workbench(ctx, ws)
-    return {
-        "recorded": {hid: {name: word for name in names} for hid, names in recorded.items()},
-        **({"outlook": seen} if (seen := outlook.lines(ws)) else {}),
-    }
-
-
 def _rival_columns(ws: Workspace) -> dict[str, list[str]]:
     """The columns of the confounder rivals that only the order with the exposure keeps out of
     the adjustment."""
