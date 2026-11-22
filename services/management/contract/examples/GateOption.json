@@ -1,5 +1,8 @@
 {
   "description": "Go on as proposed",
+  "facts": [],
   "label": "Yes",
-  "option_id": "yes"
+  "option_id": "yes",
+  "source_refs": [],
+  "strategy": ""
 }

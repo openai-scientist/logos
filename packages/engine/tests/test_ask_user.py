@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from logos_contract import Phase
+from logos_contract import Gate, Phase
 from pydantic import BaseModel
 
 from logos_engine import (
@@ -15,6 +15,7 @@ from logos_engine import (
     run_agent,
     runner,
 )
+from logos_engine.context import OptionFact
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import PROVIDER_WAITS
 from logos_engine.testing import EngineHarness, tool_reply
@@ -251,8 +252,16 @@ async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(
         assert output(h) == ["b", "b"]
 
 
+DROP_FACTS = [OptionFact(name="rows left", value=334, unit="rows", ref="column:exam_score")]
 DROP = [
-    AskOption(id="drop", label="Drop them", description="The 12 rows leave the table."),
+    AskOption(
+        id="drop",
+        label="Drop them",
+        description="The 12 rows leave the table.",
+        facts=DROP_FACTS,
+        source_refs=["card:missing-scores"],
+        strategy="complete cases",
+    ),
     AskOption(id="keep", label="Keep them", description="The rows stay as blanks."),
 ]
 
@@ -279,12 +288,13 @@ def _vi(score: str) -> dict:
 
 async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tmp_path):
     """S1 at the gate: the rewrite that keeps 346 and 12 is what the researcher reads; the one that
-    turns 12 into 21 is never shown, and the gate falls back to the words of code."""
-    for score, kept in (("12", True), ("21", False)):
+    turns 12 into 21 is never shown, and the gate falls back to the words of code. In every case
+    the facts, sources and strategy of an option reach the Platform's gate as code wrote them."""
+    for language, score, kept in (("vi", "12", True), ("vi", "21", False), ("en", "12", False)):
         script = Script(tool_reply(("finish", _vi(score))))
-        runs = tmp_path / score
+        runs = tmp_path / f"{language}-{score}"
         async with EngineHarness(spec(vi_step), runs, client_factory=script) as h:
-            run_id = await h.create("light", language="vi")
+            run_id = await h.create("light", language=language)
             gate = await next_gate(h, run_id)
             words = [gate["prompt"], gate["header"]]
             words += [f"{o['label']} {o['description']}" for o in gate["options"]]
@@ -292,6 +302,13 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             assert not any("21" in w for w in words)
             assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
             assert gate["header"] == ("Ô trống" if kept else "Blanks")
+            (opened,) = h.platform.of_type("run.gate_opened")
+            drop, keep, _ = Gate.model_validate(opened.payload).options
+            assert [f.model_dump() for f in drop.facts] == [f.model_dump() for f in DROP_FACTS]
+            assert (drop.source_refs, drop.strategy) == (["card:missing-scores"], "complete cases")
+            assert (keep.facts, keep.source_refs, keep.strategy) == ([], [], "")
+            if kept:  # the facts never went to the model
+                assert "334" not in json.dumps(script.sent)
             await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
             await finished(h, run_id)
             assert output(h)["option_id"] == "keep"  # bound to the id, not to the words

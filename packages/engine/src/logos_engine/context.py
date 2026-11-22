@@ -316,10 +316,22 @@ MAX_ASKS = 3  # per step; the limit when the settings have no ``ask_limit``
 ASKED_FILE = "asked.json"
 
 
+class OptionFact(BaseModel):
+    """One code-computed fact about an option: a trade-off the researcher weighs, and its source."""
+
+    name: str
+    value: str | float | int | None = None
+    unit: str = ""
+    ref: str = ""  # where the value comes from: a card, a column, a record
+
+
 class AskOption(BaseModel):
     id: str
     label: str
     description: str = ""  # what happens if the researcher picks this option
+    facts: list[OptionFact] = Field(default_factory=list)  # computed by code, never by a model
+    source_refs: list[str] = Field(default_factory=list)
+    strategy: str = ""  # how the option was built, when options come from different strategies
 
 
 class Answer(BaseModel):

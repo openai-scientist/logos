@@ -167,7 +167,8 @@ class Rewriting:
             "header": header,
             "question": question,
             "why": why,
-            "options": [o.model_dump() for o in options],
+            # Only the words go to the model; facts, refs and strategy are copied back by id.
+            "options": [o.model_dump(include={"id", "label", "description"}) for o in options],
         }
         binding = {s: t for s, t in self.catalog.binding.items() if s in question}
         if binding:
@@ -193,8 +194,9 @@ class Rewriting:
         if said is None:
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
+        given = {o.id: o for o in options}
         return Shown(
             f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
-            [*(AskOption.model_validate(o.model_dump()) for o in said.options), other],
+            [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
             said.header.strip(),
         )

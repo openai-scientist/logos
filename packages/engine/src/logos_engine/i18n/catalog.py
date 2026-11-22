@@ -55,10 +55,11 @@ class Catalog:
         )
 
     def option(self, option: AskOption) -> AskOption:
-        return AskOption(
-            id=option.id,
-            label=self.phrases.get(option.label, option.label),
-            description=self.phrases.get(option.description, option.description),
+        return option.model_copy(
+            update={
+                "label": self.phrases.get(option.label, option.label),
+                "description": self.phrases.get(option.description, option.description),
+            }
         )
 
     def shown(self, question: str, options: list[AskOption], why: str, header: str) -> Shown:
