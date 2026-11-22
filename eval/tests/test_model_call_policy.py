@@ -45,6 +45,8 @@ def run(name, answers, monkeypatch, **extra):
     monkeypatch.setattr("logos_engine.llm.time.sleep", lambda _s: None)
     # the waits are skipped, so a clock that runs on a busy machine must not spend the deadline
     monkeypatch.setattr("logos_engine.llm.time.monotonic", lambda: 0.0)
+    # the backoff has a random 0.8-1.2 jitter, and four jittered waits can pass the retry budget
+    monkeypatch.setattr("logos_engine.llm.random.uniform", lambda low, high: (low + high) / 2)
     queue, calls = list(answers), []
 
     def handler(request):
