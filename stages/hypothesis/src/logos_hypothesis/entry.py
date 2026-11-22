@@ -202,13 +202,10 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
             return {"error": f"the {part} {column!r} is not a column of the dataset dictionary"}
     if args.direction not in DIRECTION_WORDS:
         return {"error": f"the direction must be one of {', '.join(DIRECTION_WORDS)}"}
-    if args.question_kind in ("describe", "compare") and args.claim_type == "causal":
-        return {"error": f"a {args.question_kind} question takes claim_type association"}
-    if unknown := [r for r in args.assignment_refs if r not in ledger.readable_refs(ws)]:
-        return {
-            "error": f"assignment_refs {unknown} are no passage the stage holds; cite a passage "
-            "a record of the snapshot rests on, or leave them out"
-        }
+    if refusal := ledger.reading_refusal(
+        ws, args.question_kind, args.claim_type, args.assignment_refs
+    ):
+        return {"error": refusal}
     claim = {
         "exposure": args.exposure,
         "outcome": args.outcome,

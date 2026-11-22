@@ -390,6 +390,18 @@ def student_ids(ws: Workspace) -> list[str]:
     return [h["id"] for h in _hypotheses(ws) if h.get("origin") == STUDENT]
 
 
+def unread_ids(ws: Workspace) -> list[str]:
+    """The ids of the student's claims that name their columns and whose question has no kind in
+    force: nobody has yet read what the question asks."""
+    return [
+        h["id"]
+        for h in _hypotheses(ws)
+        if h.get("origin") == STUDENT
+        and (h.get("variables") or {}).get("exposure")
+        and not ledger.has_kind(ws, h["id"])
+    ]
+
+
 def with_student(ws: Workspace, ids: list[str]) -> list[str]:
     """``ids`` with each claim of the student in front when it is missing: the claim is selected
     before the agent chooses."""
@@ -776,6 +788,11 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     the agent may still mend it."""
     found = _hypotheses(ws)
     traces = [p for h in found for p in trace_problems(h, ws)]
+    traces += [
+        f"{i}: read the student's question and the documents, then record what it asks "
+        "(read_student_claim)"
+        for i in unread_ids(ws)
+    ]
     stating = [h for h in found if not trace_problems(h, ws) and not _own_problems(h, ws)]
     if stating and not traces:
         return CheckResult(True)
