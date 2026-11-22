@@ -32,7 +32,15 @@ from typing import Any
 import pandas as pd
 from logos_engine.llm import LLMConfig, OpenAIClient
 
-from logos_eval.e2e import DEFAULT_EMAIL, DEFAULT_ORIGIN, DEFAULT_URL, Platform, PlatformError
+from logos_eval.e2e import (
+    DEFAULT_EMAIL,
+    DEFAULT_LOG_CONTAINER,
+    DEFAULT_ORIGIN,
+    DEFAULT_URL,
+    Platform,
+    PlatformError,
+    read_code,
+)
 from logos_eval.e2e import sign_in as platform_sign_in
 from logos_eval.e2e_checks import git_head
 from logos_eval.env import EnvError, ModelEnv, load_run_env
@@ -353,11 +361,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     variants = args.researchers.split(",")
     guard = TruthGuard()
     platform = Platform(args.url, args.origin, transport=guard)
+    platform.confirmation_code = lambda ask: read_code(
+        args.log_container, args.email, "Confirmation code", ask
+    )
     reader = make_reader(env.review, args.out)
     rows: list[dict[str, Any]] = []
     truths: list[dict[str, Any]] = []
     models = {"stage": env.stage.model, "review": env.review.model, "reader": env.review.model}
     try:
+        if args.code is None and args.log_container:
+            args.code = read_code(
+                args.log_container,
+                args.email,
+                "Sign-in code",
+                lambda: platform.start_sign_in(args.email),
+            )
         platform_sign_in(platform, args.email, args.code)
         before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
         if not args.full_review:
@@ -806,6 +824,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     run.add_argument("--origin", default=DEFAULT_ORIGIN)
     run.add_argument("--email", default=DEFAULT_EMAIL)
     run.add_argument("--code", help="the sign-in code from the Platform log")
+    run.add_argument(
+        "--log-container",
+        default=DEFAULT_LOG_CONTAINER,
+        help="the Platform's docker container: the sign-in and confirmation codes are read from "
+        "its log instead of asked for (a developer machine only)",
+    )
     free = sub.add_parser("free", help="run the free arm: one agent, no stage machinery")
     free.add_argument("--out", type=Path, required=True)
     free.add_argument("--pairs", help=f"pairs to run, comma separated: {', '.join(worlds.PAIRS)}")

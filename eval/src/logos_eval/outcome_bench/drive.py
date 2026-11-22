@@ -205,6 +205,8 @@ def drive(
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
                 body = researcher.answer(gate, key)
+                if gate.get("digest"):  # the answer is bound to the gate the researcher read
+                    body = {**body, "gate_digest": gate["digest"]}
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
             if sid in sent_back or sid in accepted or stage["status"] != "COMPLETED":
