@@ -614,17 +614,13 @@ def judge_claim(
             if m["verdict"] == "not_computed"
             and any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
         ]
-        parts.append(
-            f"every locked answer under an order of {_names(held_open)} that no record rules out "
-            "places the effect where this one does, so the claim holds under each and those "
-            "orders bound the size of the effect, not the claim"
-            + (
-                f"; the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
+        # an agreement of the locked answers under the open orders is no news; a disagreement is
+        # the conditional claim above, and an answer never computed is a limit to say
+        if unknown:
+            parts.append(
+                f"the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
                 "not shown to hold under it"
-                if unknown
-                else ""
             )
-        )
     if standing:
         found["assumes"] = standing
         beside = [

@@ -392,6 +392,8 @@ def level_rows_words(program: Mapping[str, Any], steps: Sequence[Mapping[str, An
     if at is None or at == 0 or not all(isinstance(rows[i], int) for i in (0, at - 1, at)):
         return f"{said}."
     left = rows[at - 1] - rows[at]
+    if left <= 0:
+        return f"{said}: {rows[at]} of the {rows[0]} rows of its part."
     return (
         f"{said}: {rows[at]} of the {rows[0]} rows of its part. The other {left} rows, with "
         f"another level of {exposure}, were not part of the test."
