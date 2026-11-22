@@ -133,7 +133,7 @@ async def post_envelope(
     """Hold one program result in the envelope. The same result again returns the same receipt."""
     stage = await _open_stage(db, engine_key, stage_run_id)
     run = await envelope.lock_run(db, stage)
-    return await envelope.post_entry(db, request.app.state, run, body, stage_run_id=stage.id)
+    return await envelope.post_entry(db, request.app.state, run, body)
 
 
 @callback_router.post(paths.CALLBACK_UNSEAL)
