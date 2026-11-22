@@ -1,6 +1,6 @@
 """The rivals of each hypothesis: a closed list that the prompt and the checks share, columns and
 cards checked by code, whether the table can tell each apart decided by code, the check on the
-exploration rows logged as a scan, and the inquiry with its stakes in the hand-off, the selection
+exploration rows logged as a scan, and the inquiry in the hand-off, the selection
 question and the Skeptic's view."""
 
 import copy

@@ -8,7 +8,7 @@ from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_hypothesis import gaps
-from logos_hypothesis.evidence.models import EvidenceMap, GapType, RoundCoverage
+from logos_hypothesis.evidence.models import EvidenceMap, GapType
 from logos_hypothesis.evidence.search import build_prisma, failed_sources
 from logos_hypothesis.names import ENGINE_KEY
 
@@ -31,32 +31,6 @@ _GAP_LIMITS = {
 }
 
 
-def _coverage_line(b: StoryBuilder, coverage: RoundCoverage) -> str:
-    """The capture-recapture estimate of the whole search in words, with its assumption, and the
-    found records that are not counted as eligible because they are not screened."""
-    found = coverage.estimate
-    unscreened = b.fact("search.capture.unscreened", coverage.unscreened, PRISMA, unit="records")
-    apart = f" {unscreened} found records are not screened, so they are not counted as eligible."
-    if found.missed is None:
-        return (
-            "The capture-recapture estimate of the eligible records the search missed is not "
-            f"defined: {found.undefined}.{apart}"
-        )
-    first, second = (
-        b.fact(f"search.capture.source_{i}", name, PRISMA)
-        for i, name in enumerate(found.sources, start=1)
-    )
-    n1 = b.fact("search.capture.first", found.first, PRISMA, unit="records")
-    n2 = b.fact("search.capture.second", found.second, PRISMA, unit="records")
-    both = b.fact("search.capture.both", found.both, PRISMA, unit="records")
-    missed = b.fact("search.capture.missed", found.missed, PRISMA, unit="records", precision=1)
-    return (
-        f"Over {first} and {second}, the two sources with most eligible records ({n1} and {n2}, "
-        f"{both} returned by both), Chapman's capture-recapture estimate puts the eligible "
-        f"records neither found at {missed}. {found.assumption}{apart}"
-    )
-
-
 def build_story(ws: Workspace) -> StageStory:
     b = StoryBuilder(ENGINE_KEY, ws)
 
@@ -66,7 +40,6 @@ def build_story(ws: Workspace) -> StageStory:
         ws.get("records") or [],
         ws.get("screening") or [],
         ws.get("not_screened") or [],
-        ws.versions("protocol"),
     )
     counts = {
         "identified": prisma.identified,
@@ -90,16 +63,11 @@ def build_story(ws: Workspace) -> StageStory:
             "not_screened_by_reason": {
                 k.value: v for k, v in prisma.not_screened_by_reason.items()
             },
-            **(
-                {"coverage": prisma.coverage[-1].model_dump(mode="json")} if prisma.coverage else {}
-            ),
         },
         f"Records identified {marks['identified']}, duplicates removed "
         f"{marks['duplicates_removed']}, not screened {marks['not_screened']}, screened "
         f"{marks['screened']}, excluded {marks['excluded']}, included {marks['included']}",
     )
-    if prisma.coverage:
-        b.limitation(Validity.external, _coverage_line(b, prisma.coverage[-1]), PRISMA)
 
     # -- evidence map
     evidence = EvidenceMap.model_validate(ws.get("evidence_map") or {"cells": []})

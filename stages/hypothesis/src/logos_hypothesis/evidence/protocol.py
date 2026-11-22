@@ -130,25 +130,6 @@ def brief_queries(
     return queries
 
 
-def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
-    """The cells each search string was composed for, over every protocol version: the string
-    in lower case -> the (exposure key, outcome key) pairs, in the order of the versions and their
-    concepts. A string that two cells compose belongs to both."""
-    cells: dict[str, list[tuple[str, str]]] = {}
-    for protocol in protocols:
-        exposures = [Concept.model_validate(c) for c in protocol.get("exposures") or []]
-        outcomes = [Concept.model_validate(c) for c in protocol.get("outcomes") or []]
-        for exposure in exposures:
-            for outcome in outcomes:
-                cell = (exposure.key, outcome.key)
-                strings = [f"{e} {o}" for e in _terms(exposure) for o in _terms(outcome)]
-                for query in [*strings, *aimed(exposure, outcome)]:
-                    found = cells.setdefault(query.lower(), [])
-                    if cell not in found:
-                        found.append(cell)
-    return cells
-
-
 #: The fields of the eligibility criteria that an amendment may leave out to keep them as they are.
 _KEPT_WHEN_LEFT_OUT = ("question", "peco", "inclusion", "exclusion", "year_min")
 

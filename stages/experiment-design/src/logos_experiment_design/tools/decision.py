@@ -5,17 +5,20 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from typing import Any
 
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
-from logos_engine import Answer
+from logos_contract.handoff_decisions import MARGIN
+from logos_engine import Answer, statements
 from logos_engine.context import OTHER_OPTION, RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import (
     Actor,
     Workspace,
 )
 
-from logos_experiment_design import answer_findings, releases
+from logos_experiment_design import answer_findings, ledger, releases
 from logos_experiment_design.families import measure_words, metric_of
 from logos_experiment_design.workspace import (
     hypothesis_of,
@@ -343,19 +346,35 @@ def _sealed_margin_lines(ctx: RunContext, ws: Workspace, hid: str) -> list[str]:
     return lines
 
 
-def _typed_margin(answer: Answer) -> float | None:
-    """The number the researcher typed when the whole answer is exactly one number; anything else
-    is None and is never compared."""
+def _typed_margin(ctx: RunContext, ws: Workspace, hid: str, answer: Answer) -> float | None:
+    """The margin the researcher typed for ``hid``: the number when the whole answer is exactly
+    one number. Other words are read by the engine's one reader of a researcher's words and shown
+    back in one line, and count only on the researcher's yes; words that give no one margin (none,
+    or two different numbers) are None and are never compared."""
     if answer.by != "researcher" or answer.option_id != OTHER_OPTION.id:
         return None
     text = answer.text.strip()
-    if not NUMBER.fullmatch(text):
+    if NUMBER.fullmatch(text):
+        value = float(text)
+        return value if math.isfinite(value) else None
+    frame = ledger.statement_frame(ws)
+    if frame is None or hid not in frame.hypotheses:
         return None
-    value = float(text)
-    return value if math.isfinite(value) else None
+    frame = replace(frame, kinds=(MARGIN,), hypotheses={hid: frame.hypotheses[hid]})
+    confirmed, _ = statements.confirm(
+        ctx,
+        f"margin-words:{hid}",
+        statements.read(ctx, text, frame),
+        frame,
+        of_workspace(ws, frame.upstream(ws)),
+    )
+    said = [s for s in confirmed if (s.kind, s.subject) == (MARGIN, hid)]
+    return float(said[0].value) if len(said) == 1 else None
 
 
-def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str | None:
+def _judge_margin(
+    ctx: RunContext, ws: Workspace, hid: str, sesoi: float, answer: Answer
+) -> str | None:
     """Record what the researcher's answer to the margin question says about the proposal
     ``sesoi``. Returns the reason the proposal is not kept, or None when it is: a yes, or a typed
     number equal to it. Any other typed number is the researcher's statement, recorded as they
@@ -363,7 +382,7 @@ def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str 
     if answer.option_id == ACCEPT:
         _record_statement(ws, hid, sesoi, answer)
         return None
-    typed = _typed_margin(answer)
+    typed = _typed_margin(ctx, ws, hid, answer)
     if typed is None:
         return f"did not accept {sesoi}"
     if typed == sesoi:

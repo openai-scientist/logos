@@ -30,7 +30,7 @@ CARRIED = "carried_answers"
 
 
 #: The researcher's word on the timing question for each tier a settled order holds.
-WORD_OF_TIER = {"before": "before", "after": "changed"}
+WORD_OF_TIER = {"before": "before", "after": "after"}
 
 
 def settled_orders(ctx: RunContext) -> list[SettledPremise]:

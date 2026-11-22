@@ -84,6 +84,7 @@ __all__ = [
     "TIME_TIERS",
     "UNMEASURED_CAUSE",
     "ground_words",
+    "grounded_time",
     "in_force",
     "of_kind",
     "role_subject",
@@ -548,7 +549,7 @@ def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision |
 TIME_TIERS = ("before", "concurrent", "after")
 
 
-def _grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
+def grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
     """The ``column_time`` in force of ``column`` when a reader can see its ground: the
     researcher said it, or it stands on a passage whose independent reading agrees."""
     found = in_force(records, COLUMN_TIME, column)
@@ -564,13 +565,13 @@ def _grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
 
 def settled_order(records: Sequence[Decision], exposure: str, outcome: str) -> Decision | None:
     """The record that settles that ``exposure`` came before ``outcome``, or None. The outcome's
-    order in force is ``after`` on a ground a reader can see (``_grounded_time``), and the
+    order in force is ``after`` on a ground a reader can see (``grounded_time``), and the
     exposure's, when it has one on such a ground, is earlier. Every stage reads the order of a
     pair with this rule, so an order settled once is not asked or listed as open again."""
-    late = _grounded_time(records, outcome)
+    late = grounded_time(records, outcome)
     if late is None or late.value != "after":
         return None
-    early = _grounded_time(records, exposure)
+    early = grounded_time(records, exposure)
     if early is not None and TIME_TIERS.index(early.value) >= TIME_TIERS.index("after"):
         return None
     return late

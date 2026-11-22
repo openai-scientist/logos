@@ -59,6 +59,7 @@ from logos_experiment_design.earlier import (
     settled_orders,
 )
 from logos_experiment_design.timing import (
+    AFTER,
     BEFORE,
     CHANGED,
     DECISION_KINDS,
@@ -106,7 +107,15 @@ ALTERNATIVE = "alternative"
 #: option is ``DECLINE``, "I don't know any of them".
 ANSWER = "answer"
 UNKNOWN = "unknown"
-WORDS = (BEFORE, CHANGED, UNKNOWN)
+WORDS = (BEFORE, AFTER, UNKNOWN)
+
+
+def _word(raw: Any) -> Any:
+    """``raw`` as one of ``WORDS``: ``changed``, the older word for ``after``, is read as it."""
+    word = raw.strip().lower() if isinstance(raw, str) else raw
+    return AFTER if word == CHANGED else word
+
+
 #: How many times the question is put again after an answer code cannot read; then every listed
 #: column reads ``unknown``.
 REASKS = 1
@@ -201,10 +210,10 @@ def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     """The line that asks the order of one exposure and outcome, with what each word means."""
     exposure, outcome = _order_pair(ws, item)
     return (
-        f"- {item.column}: the order of the exposure and the outcome in "
-        f"{', '.join(item.hypotheses)}. {BEFORE}: {exposure} came first; {CHANGED}: {outcome} "
-        f"could have changed {exposure}; {UNKNOWN}: you cannot say. If nobody confirms this "
-        f"order, the claim stands as an association at most."
+        f"- {item.column}: when {outcome} came, relative to {exposure}, in "
+        f"{', '.join(item.hypotheses)}. {BEFORE}: {outcome} {BEFORE} {exposure}; {AFTER}: "
+        f"{outcome} {AFTER} {exposure} ({exposure} could have changed it); {UNKNOWN}: you cannot "
+        f"say. If nobody confirms this order, the claim stands as an association at most."
         f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
     )
 
@@ -271,7 +280,7 @@ def question_words(
                 headline,
                 f"{refused}{intro}" + "\n".join(columns) + kept,
                 "Answer from what you know of how and when each column was recorded: send each "
-                f"column with one word, {BEFORE} (measured before the exposure), {CHANGED} (the "
+                f"column with one word, {BEFORE} (measured before the exposure), {AFTER} (the "
                 f"exposure could have changed it) or {UNKNOWN}. A column you leave out reads "
                 f"{UNKNOWN}.",
                 "If you do not know: that is a fair answer; for each column you do not know, "
@@ -295,7 +304,7 @@ def question_words(
 OPTIONS = [
     AskOption(
         id=ANSWER,
-        label=f"I answer column by column: each column with {BEFORE}, {CHANGED} or {UNKNOWN}",
+        label=f"I answer column by column: each column with {BEFORE}, {AFTER} or {UNKNOWN}",
         description="Each column you name gets your word; a column you leave out reads unknown.",
     ),
     AskOption(
@@ -314,9 +323,9 @@ def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str
         return {}, (
             f"{', '.join(map(str, strange))} is not a listed column; answer only {', '.join(names)}"
         )
-    words = {c: w.strip().lower() if isinstance(w, str) else w for c, w in params.items()}
+    words = {c: _word(w) for c, w in params.items()}
     if bad := [c for c, w in words.items() if w not in WORDS]:
-        return {}, f"the answer for {', '.join(bad)} is not one of {BEFORE}, {CHANGED} or {UNKNOWN}"
+        return {}, f"the answer for {', '.join(bad)} is not one of {BEFORE}, {AFTER} or {UNKNOWN}"
     return {c: words.get(c, UNKNOWN) for c in names}, ""
 
 
@@ -326,10 +335,10 @@ def read_typed_reply(
     """The word a researcher's typed reply states for each listed line and the words of the reply
     that state it, as the researcher confirmed them: the engine's one reader of a researcher's
     words (``logos_engine.statements``) reads the orders, shows each back in one line, and keeps
-    them only on the researcher's yes. A line on the order of an exposure and its outcome takes
-    what the reply states of the outcome: after reads before (the exposure came first), before
-    reads changed. Any other line, a reading not confirmed, or a call that fails, stays
-    unanswered."""
+    them only on the researcher's yes. Every line takes the order the reply states of its column,
+    relative to the exposure; a line on the order of an exposure and its outcome takes what the
+    reply states of the outcome. Any other line, a reading not confirmed, or a call that fails,
+    stays unanswered."""
     frame = ledger.statement_frame(ws)
     if frame is None or not text.strip() or not listed:
         return {}
@@ -338,20 +347,20 @@ def read_typed_reply(
         e for item in listed for h in item.hypotheses for e in hypothesis_of(ws, h)["exposure"]
     }
     frame = replace(frame, kinds=(COLUMN_TIME,), pairs=[p for p in frame.pairs if p[0] in asked])
-    reading = statements.against(
-        statements.read(ctx, text, frame), of_workspace(ws, frame.upstream(ws))
+    confirmed, _ = statements.confirm(
+        ctx,
+        "timing-words",
+        statements.read(ctx, text, frame),
+        frame,
+        of_workspace(ws, frame.upstream(ws)),
     )
-    confirmed = statements.confirm(ctx, "timing-words", reading, frame)
     said = {s.subject: s for s in confirmed}
     orders = {item.column for item in open_orders(ws)}
     found: dict[str, tuple[str, str]] = {}
     for item in listed:
-        if item.column in orders:
-            outcome = _order_pair(ws, item)[1]
-            if (s := said.get(outcome)) is not None:
-                found[item.column] = (BEFORE if s.value == "after" else CHANGED, s.quote)
-        elif (s := said.get(item.column)) is not None:
-            found[item.column] = (BEFORE if s.value == "before" else CHANGED, s.quote)
+        name = _order_pair(ws, item)[1] if item.column in orders else item.column
+        if (s := said.get(name)) is not None:
+            found[item.column] = (BEFORE if s.value == "before" else AFTER, s.quote)
     return found
 
 
@@ -583,7 +592,7 @@ def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, 
             answer = None  # an order settled against another exposure is shown, never used
         if (
             answer is not None
-            and answer.word in WORDS
+            and _word(answer.word) in WORDS
             and (held is not None or _about(ws, item, orders) in (answer.question or ""))
         ):
             found[item.column] = answer
@@ -682,7 +691,7 @@ def _record(
     carried = {c: a for c, a in carried.items() if c not in words}
     answered_now = by == "researcher" and bool(rest)
     whose = {item.column: by for item in listed} | dict.fromkeys(carried, "researcher")
-    words = {c: a.word for c, a in carried.items()} | words
+    words = {c: _word(a.word) for c, a in carried.items()} | words
     unread = f"the answer could not be read ({refusal})" if refusal else ""
     not_known = text or unread or "the researcher did not know"
     for item in orders:
@@ -693,12 +702,12 @@ def _record(
             by_researcher = True
             word = words[item.column]
             answers[item.column] = {"by": "researcher", "choice": word}
-            if word == BEFORE:
+            if word == AFTER:
                 placed.append(list(_order_pair(ws, item)))
                 continue
             why = (
-                "The researcher said the outcome could have changed the exposure."
-                if word == CHANGED
+                "The researcher said the outcome came before the exposure."
+                if word == BEFORE
                 else f"The researcher did not say: {not_known}"
             )
         lines.append(
@@ -734,7 +743,7 @@ def _record(
                 for hid in item.hypotheses
                 for exposure in (hypothesis_of(ws, hid) or {}).get("exposure") or []
             ]
-        if word == CHANGED and item.column not in outcomes:
+        if word == AFTER and item.column not in outcomes:
             # the researcher's order of the exposure and this column: no adjustment set of the
             # plan, a comparison design's included, holds a column the exposure could have changed
             after += [
@@ -758,7 +767,7 @@ def _record(
         answers[item.column] = {"by": "researcher", "choice": "agree" if agreed else ALTERNATIVE}
         for hid in item.hypotheses:
             given.setdefault(hid, {})[item.column] = word
-            if word == CHANGED:
+            if word == AFTER:
                 if held_in_plan(ws, hid, item.column):
                     _drop(ws, hid, [item.column])
                     removed.setdefault(hid, []).append(item.column)
@@ -835,7 +844,7 @@ def _record(
 
 def record_order(ctx: RunContext, ws: Workspace, columns: list[str], word: str) -> dict[str, Any]:
     """Record the researcher's word for ``columns`` given in answer to the lock question:
-    ``BEFORE`` (recorded before the exposure) or ``CHANGED`` (the exposure could have changed
+    ``BEFORE`` (recorded before the exposure) or ``AFTER`` (the exposure could have changed
     them), for each hypothesis whose design the column concerns, as an answer to the timing
     question would. A column the exposure could have changed leaves the planned set; then code
     builds the designs again. Returns what was recorded and what the designs now foresee."""

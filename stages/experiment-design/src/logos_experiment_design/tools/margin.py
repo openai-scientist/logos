@@ -23,7 +23,7 @@ from logos_engine.harness import (
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel
 
-from logos_experiment_design import releases
+from logos_experiment_design import ledger, releases
 from logos_experiment_design.earlier import (
     MARGIN,
     carried_of,
@@ -161,7 +161,7 @@ def _asked_about(question: str) -> str:
     return re.sub(r" \(one unit is [^)]*\)", "", _unnamed(question))
 
 
-def _apply(
+def settle(
     ctx: RunContext,
     ws: Any,
     hid: str,
@@ -170,8 +170,10 @@ def _apply(
     answer: Answer,
     carried: str = "",
 ) -> bool:
-    """Write the margin the researcher gave for ``hid`` and build its design again; False when the
-    value states no margin (zero, negative, or a share with no room)."""
+    """Write the margin the researcher gave for ``hid``, in the units of its question, as the
+    margin the test reads; False when the value states no margin (zero, negative, or a share with
+    no room). The design is not built again: ``_apply`` does that, and a build in progress reads
+    the margin as it goes."""
     if typed <= 0:
         return False
     stated = None
@@ -194,6 +196,22 @@ def _apply(
     if extra:
         held = mapping(ws, "sesoi_statements")
         put(ws, "sesoi_statements", {**held, hid: {**held[hid], **extra}}, Actor.code)
+    return True
+
+
+def _apply(
+    ctx: RunContext,
+    ws: Any,
+    hid: str,
+    typed: float,
+    event: tuple[str, float] | None,
+    answer: Answer,
+    carried: str = "",
+) -> bool:
+    """Write the margin the researcher gave for ``hid`` and build its design again; False when the
+    value states no margin."""
+    if not settle(ctx, ws, hid, typed, event, answer, carried):
+        return False
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     build.rebuild(ctx, ws, hypothesis)
@@ -212,6 +230,18 @@ def carry_margins(ctx: RunContext, ws: Any) -> list[str]:
             (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") is not None
         ):
             continue
+        if (said_now := ledger.researcher_margin(ws, hid)) is not None:
+            # a margin the researcher already gave in their own words, kept as a record
+            words = Answer(
+                option_id=OTHER_OPTION.id,
+                label="your words",
+                text=said_now.reason,
+                by="researcher",
+            )
+            if _apply(ctx, ws, hid, float(said_now.value), event_share(ctx, ws, hid), words):
+                state.drop_gaps(ws, "sesoi_not_set", hid)
+                done.append(hid)
+                continue
         found = earlier.get(pair_of(ws, hid) or "")
         if found is None or not NUMBER.fullmatch(found.word.strip()):
             continue
@@ -278,7 +308,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
-    typed = _typed_margin(answer)
+    typed = _typed_margin(ctx, ws, hid, answer)
     applied = typed is not None and _apply(ctx, ws, hid, typed, event, answer)
     if not applied and hid in carried_of(ws, MARGIN):
         return accepted(
@@ -288,6 +318,16 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
             "value replaces it",
         )
     if typed is None or not applied:
+        said = answer.text.strip() if answer.option_id == OTHER_OPTION.id else ""
+        if said and not NUMBER.fullmatch(said):
+            # words that gave no one margin: the researcher did state something, so the
+            # question is not closed as "no value stated"
+            return accepted(
+                hypothesis_id=hid,
+                stated=False,
+                note="the researcher typed words that gave no one margin and none was recorded; "
+                "the question stays open, so call ask_margin again",
+            )
         state.note_margin_not_known(ws, hid)
         return accepted(
             hypothesis_id=hid,

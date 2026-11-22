@@ -48,12 +48,18 @@ from pydantic import BaseModel, Field, ValidationError
 
 from logos_execution import names, programs, rivals
 from logos_execution.report.claims import held_claim_of
-from logos_execution.report.dominance import CAUSAL_WORDS
 from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
 from logos_execution.workspace import listing, mapping, plan_of, put
 
 INTERPRET = ActionType(name="execution.interpret", group=ActionGroup.read_compute)
+#: The words that state a cause. A reading of a claim that is not causal uses none of them.
+CAUSAL_WORDS = re.compile(
+    r"\b(caus\w*|driv\w*|drov\w*|determin\w*|produc\w*|trigger\w*|influenc\w*|affect\w*|"
+    r"impact\w*|increas\w*|decreas\w*|reduc\w*|rais\w*|improv\w*|because|due to|"
+    r"responsible for|lead(?:s|ing)? to|led to|result(?:s|ed|ing)? in)\b",
+    re.IGNORECASE,
+)
 TOOL = "interpret"
 KEY = "interpretation"
 Kind = Literal[

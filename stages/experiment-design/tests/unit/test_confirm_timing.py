@@ -72,34 +72,144 @@ def test_a_model_answer_and_auto_mode_confirm_nothing(at_timing, by, option, tex
 TYPED = "Age was fixed long before anyone worked remotely; Country I cannot say."
 
 
+AFTER_TYPED = "Age came after the remote work began; Country I cannot say."
+OPEN_TYPED = "Age I cannot say."
+
+
 @pytest.mark.parametrize(
-    ("quote", "confirmed", "word"),
+    ("said", "item", "quote", "confirmed", "word"),
     [
-        ("Age was fixed long before anyone worked remotely", "record", "before"),  # control
-        ("Age came first", "record", "unknown"),  # S4: words never typed place nothing
+        (
+            TYPED,
+            ("order", "before"),
+            "Age was fixed long before anyone worked remotely",
+            "record",
+            "before",
+        ),  # control
+        (TYPED, ("order", "before"), "Age came first", "record", "unknown"),  # S4: no typed words
         # S4: what was read is the researcher's only on their yes
-        ("Age was fixed long before anyone worked remotely", "not_meant", "unknown"),
+        (
+            TYPED,
+            ("order", "before"),
+            "Age was fixed long before anyone worked remotely",
+            "not_meant",
+            "unknown",
+        ),
+        # one vocabulary: a column the exposure changed is placed after it, and recorded as such
+        (
+            AFTER_TYPED,
+            ("order", "after"),
+            "Age came after the remote work began",
+            "record",
+            "after",
+        ),
+        # a column the researcher cannot place stays open: shown, not recorded, no part unplaced
+        (OPEN_TYPED, ("open", ""), "Age I cannot say", "not_meant", "unknown"),
     ],
 )
 def test_a_typed_reply_places_a_column_only_on_the_researchers_own_words(
-    at_timing, monkeypatch, quote, confirmed, word
+    at_timing, monkeypatch, said, item, quote, confirmed, word
 ):
     from types import SimpleNamespace
 
     from logos_engine import statements
 
     def read(ctx, name, **kwargs):
-        found = [statements._Item(kind="order", column="Age", value="before", quote=quote)]
+        found = [statements._Item(kind=item[0], column="Age", value=item[1], quote=quote)]
         return SimpleNamespace(output=statements._Read(items=found))
 
+    shown = []
+    real_ask = statements._ask
+
+    def spy(ctx, key, reading):
+        shown.append(reading)
+        return real_ask(ctx, key, reading)
+
     monkeypatch.setattr(statements, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "_ask", spy)
     ctx, ws = at_timing
-    result = asked(ctx, ws, ("researcher", "other", TYPED), ("researcher", confirmed, ""))
+    result = asked(ctx, ws, ("researcher", "other", said), ("researcher", confirmed, ""))
     assert result["answers"]["Age"] == word
     # a column the reply does not place stays unanswered, never placed with another
     assert result["answers"]["Country"] == "unknown"
     held = in_force(ledger.records(ws), COLUMN_TIME, "Age")
-    assert (held is not None and held.by == "researcher") == (word == "before")
+    assert (held is not None and held.by == "researcher") == (word != "unknown")
+    if held is not None:
+        assert held.value == word
+    if item[0] == "open":
+        assert [(r.open, r.unplaced) for r in shown] == [((("Age", quote),), ())]
+
+
+def test_the_word_of_an_order_line_is_the_time_the_reply_gives_the_outcome(placed, monkeypatch):
+    """One vocabulary: "JobSat after RemoteWork" is the word ``after`` on the line that asks the
+    order of RemoteWork and JobSat, and ``before`` is the word of the reverse."""
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.timing import ranked_columns
+    from logos_experiment_design.tools.timing import read_typed_reply
+
+    ctx, ws = placed
+    world.open_timeline(ws, "RemoteWork", "JobSat", "ConvertedCompYearly", "AISelect")
+    line = next(r for r in ranked_columns(ws) if r.column == "RemoteWork before JobSat")
+    for value in ("after", "before"):
+        quote = f"JobSat {value} RemoteWork"
+
+        def read(ctx, name, quote=quote, value=value, **kwargs):
+            found = [statements._Item(kind="order", column="JobSat", value=value, quote=quote)]
+            return SimpleNamespace(output=statements._Read(items=found))
+
+        monkeypatch.setattr(statements, "run_call_blocking", read)
+        script(ctx, ("researcher", "record", ""))
+        with bound_workspace(ws):
+            found = read_typed_reply(ctx, ws, [line], quote)
+        assert found == {line.column: (value, quote)}
+
+
+def test_what_the_researcher_types_in_each_round_joins_what_they_typed_before(
+    at_timing, monkeypatch
+):
+    """Type, type again, then record: the round-one statement survives, and the union is asked."""
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+
+    reads = iter([[("Age", "before")], [("Country", "after")], []])
+
+    def read(ctx, name, **kwargs):
+        reply = json.loads(kwargs["task"])["reply"]
+        found = [
+            statements._Item(kind="order", column=c, value=v, quote=reply) for c, v in next(reads)
+        ]
+        return SimpleNamespace(output=statements._Read(items=found))
+
+    shown = []
+    real_ask = statements._ask
+
+    def spy(ctx, key, reading):
+        shown.append(sorted(s.subject for s in reading.statements))
+        return real_ask(ctx, key, reading)
+
+    monkeypatch.setattr(statements, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "_ask", spy)
+    ctx, ws = at_timing
+    result = asked(
+        ctx,
+        ws,
+        ("researcher", "other", "Age before"),
+        ("researcher", "other", "Country after"),
+        ("researcher", "other", "nothing more"),
+        ("researcher", "record", ""),
+    )
+    # the last typed words are followed by one question on everything said so far
+    assert shown == [["Age"], ["Age", "Country"], ["Age", "Country"]]
+    assert (result["answers"]["Age"], result["answers"]["Country"]) == ("before", "after")
+    for column, tier in (("Age", "before"), ("Country", "after")):
+        held = in_force(ledger.records(ws), COLUMN_TIME, column)
+        assert (held.by, held.value) == ("researcher", tier)
 
 
 EARLIER_RUN = "run-earlier-0001"
@@ -161,3 +271,31 @@ def test_an_order_settled_in_an_earlier_run_holds_only_for_its_exposure(
         carried = column not in asked_again
         assert (carried_from(record) == EARLIER_RUN) is carried
         assert (column in result.get("carried", [])) is carried
+
+
+def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the_limits(at_timing):
+    """A record written at the lock's "other" path, not by this question, settles the premise and
+    places the column for the limit line."""
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import settled
+    from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
+    from logos_experiment_design.tools.lock import open_columns
+    from logos_experiment_design.workspace import timeline_of
+
+    ctx, ws = at_timing
+    # a record names no exposure, so it is read against one only when every hypothesis has the
+    # same: the world's third hypothesis has another exposure
+    ws.put("hypotheses", [h for h in ws.get("hypotheses") if h["id"] != "H3"], Actor.code)
+    with bound_workspace(ws):
+        # positive control: with no record of the researcher the columns are open and unplaced
+        assert {"Country", "WorkExp"} <= set(open_columns(ws, "H1"))
+        assert barred_reason(ws, "H1", "Age", "JobSat").startswith(NOT_PLACED)
+        for column, word in (("Country", "before"), ("WorkExp", "before"), ("Age", "after")):
+            ledger.researcher_order(ws, column, word)
+        assert {"Country", "WorkExp"} <= settled(ws, "H1")
+        assert not {"Country", "WorkExp"} & set(open_columns(ws, "H1"))
+        reason = barred_reason(ws, "H1", "Age", "JobSat")
+        assert reason is not None and not reason.startswith(NOT_PLACED)
+        assert timeline_of(ws).precedes("RemoteWork", "Age")
+        assert timeline_of(ws).precedes("Country", "RemoteWork")

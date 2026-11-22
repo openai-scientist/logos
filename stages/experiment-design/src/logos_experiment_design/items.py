@@ -131,6 +131,8 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, _stale(f"{field} differs"))
     if [f.model_dump(mode="json") for f in expected.forecasts] != (stored.get("forecasts") or []):
         return CheckResult(False, _stale("forecasts differ"))
+    if expected.student_forecasts != (stored.get("student_forecasts") or {}):
+        return CheckResult(False, _stale("your forecasts differ"))
     if mapping(ws, "lock_renders") != render_hashes(ws):
         return CheckResult(False, _stale("a render differs"))
     return CheckResult(True)

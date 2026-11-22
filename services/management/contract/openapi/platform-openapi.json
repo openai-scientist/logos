@@ -12228,12 +12228,6 @@
             "title": "Engine Run Retention Days",
             "type": "integer"
           },
-          "loop_no_change_rounds": {
-            "default": 2,
-            "minimum": 1.0,
-            "title": "Loop No Change Rounds",
-            "type": "integer"
-          },
           "max_active_runs_per_engine": {
             "default": 3,
             "minimum": 1.0,
@@ -12347,13 +12341,6 @@
             "exclusiveMinimum": 0.0,
             "title": "Run Max Token Budget",
             "type": "integer"
-          },
-          "signal_routes": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/SignalRoute"
-            },
-            "title": "Signal Routes",
-            "type": "object"
           },
           "stage_finish_grace_seconds": {
             "default": 300,
@@ -16555,41 +16542,6 @@
           "email"
         ],
         "title": "SignInLinkInfo",
-        "type": "object"
-      },
-      "SignalRoute": {
-        "additionalProperties": false,
-        "description": "Where an open signal of one kind goes when its stage finishes, and what bounds the loop.",
-        "properties": {
-          "actions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Actions",
-            "type": "array"
-          },
-          "max_rounds": {
-            "default": 3,
-            "minimum": 1.0,
-            "title": "Max Rounds",
-            "type": "integer"
-          },
-          "stage": {
-            "title": "Stage",
-            "type": "string"
-          },
-          "token_cap": {
-            "default": 2000000,
-            "exclusiveMinimum": 0.0,
-            "title": "Token Cap",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "stage",
-          "actions"
-        ],
-        "title": "SignalRoute",
         "type": "object"
       },
       "SpendingUsage": {

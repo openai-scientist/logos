@@ -169,7 +169,6 @@ from management.research.seal import (
 from management.research.signal_loops import (
     accepted_blind_end_reason,
     close_on_accept,
-    route_signals,
 )
 from management.research.stage_runs import (
     append_run_event,
@@ -993,14 +992,6 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 await append_iteration_summary(db, app_state, run, stage_run)
         except Exception:
             logger.warning("No iteration summary for stage run %s", stage_run.id, exc_info=True)
-    if (
-        changed
-        and stage_run.status == "COMPLETED"
-        and app_state is not None
-        and await route_signals(db, app_state, run, stage_run)
-    ):
-        await db.flush()
-        return after_commit  # the Platform sent the stage back by the signal table: nobody is asked
     if (
         event.type == "run.cost"
         and stage_run.status == "RUNNING"

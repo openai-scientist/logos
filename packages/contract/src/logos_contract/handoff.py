@@ -1,7 +1,7 @@
 import hashlib
 import json
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -503,7 +503,9 @@ class Forecast(ContractModel):
     probability: float = Field(ge=0.01, le=0.99)
     reason: str = Field(min_length=1)
     #: The student's own probability for the same event, given at the lock. Left out when the
-    #: student gave none, so a lock saved without it keeps the hash it had.
+    #: student gave none, so a lock saved without it keeps the hash it had. A lock made now keeps
+    #: the student's number in ``Lock.student_forecasts``; this field is read only from older
+    #: locks.
     student_probability: float | None = Field(
         default=None, ge=0.01, le=0.99, exclude_if=lambda value: value is None
     )
@@ -520,6 +522,12 @@ class Lock(HandoffObject):
     #: The model forecasts of the plan, one per hypothesis. Left out when empty, so a lock saved
     #: without them keeps the hash it had before the field existed.
     forecasts: list[Forecast] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The student's own probability that the verdict of a hypothesis will be ``supported``, by
+    #: hypothesis id, whether or not the model wrote a forecast for it. Left out when empty, so a
+    #: lock saved without it keeps the hash it had.
+    student_forecasts: dict[str, Annotated[float, Field(ge=0.01, le=0.99)]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     #: The sentence in which the researcher said what the locked design can and cannot tell, and
     #: who gave it. Left out when empty, so a lock saved without it keeps the hash it had.
     teach_back: str = Field(default="", exclude_if=lambda value: not value)
