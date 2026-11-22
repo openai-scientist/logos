@@ -221,8 +221,8 @@ def fitness(
         rules.append("underpowered")
         reasons.append(
             f"the rows that confirm are fewer than the {split.required_n} one comparison of two "
-            "equal groups needs for the planned effect size, so such a comparison has less power "
-            "than planned; a comparison of unequal groups needs more"
+            "equal groups needs for the default small effect of 0.2 SD, so such a comparison has "
+            "less power for that effect; a comparison of unequal groups needs more"
         )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
