@@ -168,6 +168,22 @@ class ConfigSnapshotItem(BaseModel):
     created_at: datetime
 
 
+class PiAdvice(BaseModel):
+    """What the PI advises about a completed stage. It informs the researcher's accept; nothing
+    waits for it and it selects nothing."""
+
+    state: Literal["pending", "ready", "degraded"]
+    text: str | None = Field(
+        default=None,
+        description="`Advice from the PI: ...` when ready; `PI advice not available (degraded)` "
+        "when the PI failed or did not answer in time; null while pending.",
+    )
+    consultation_id: str | None = None
+    action: Literal["accept", "send_back", "explore"] | None = Field(
+        default=None, description="What the PI would do. The researcher decides."
+    )
+
+
 class CurrentStage(BaseModel):
     stage_run_id: str
     stage_key: str
@@ -182,6 +198,11 @@ class CurrentStage(BaseModel):
         default=None,
         description="The version of the research case this stage run started on; null while it "
         "has not started (it waits for the charter or for its scheduled time).",
+    )
+    pi_advice: PiAdvice | None = Field(
+        default=None,
+        description="The PI's advice on a completed stage, when the run has a PI. The "
+        "researcher's accept is the only accept.",
     )
 
 

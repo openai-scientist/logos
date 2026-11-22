@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 
 import pytest
-from logos_contract import TokenUsage
+from logos_contract import ConsultationResult, TokenUsage
 from sqlalchemy import select
 
 from management.research import explorations, orchestrator
@@ -133,6 +133,64 @@ async def test_light_gate_goes_to_the_researcher_without_a_consultation(tmp_path
         (decision,) = await env.rows(StageDecision, StageDecision.action == "approve")
         assert decision.actor == "user" and decision.decided_by_user_id is not None
         assert env.pi.of_kind("stage_outcome")[0].authority == "advise"
+
+
+async def _accept(env, stage, selection):
+    return await env.client.post(
+        env.url(f"/stages/{stage['stage_run_id']}/accept"),
+        json={"selection": selection},
+        headers=env.csrf(),
+    )
+
+
+@pytest.mark.parametrize("pi_on", [True, False])
+async def test_light_stage_carries_the_pi_advice_and_one_accept_moves_on(tmp_path, pi_on):
+    async with pi_env(tmp_path, "light", enabled=pi_on) as env:
+        if pi_on:
+            await env.settle_charter()
+        stage = await env.current()
+        assert (await env.gate(stage, action="approve")).status_code == 200
+        stage = await env.current()
+        assert stage["status"] == "COMPLETED"
+        selection = {"hypothesis_ids": ["H1"]}
+        if pi_on:
+            outcome = next_outcome(env)
+            assert stage["pi_advice"]["state"] == "pending"
+            accept = {"action": "accept", "selection": selection}
+            await env.pi.respond(outcome, decided(outcome, accept))
+            advice = (await env.current())["pi_advice"]
+            assert advice["state"] == "ready" and advice["action"] == "accept"
+            assert advice["consultation_id"] == outcome.consultation_id
+        else:
+            assert stage["pi_advice"] is None
+        response = await _accept(env, stage, selection)
+        assert response.status_code == 200, response.text
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "user" and decision.decided_by_user_id is not None
+        assert len(env.fakes["experiment_design"].requests) == 1
+
+
+async def test_a_light_pi_that_fails_shows_degraded_advice_and_blocks_nothing(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
+        await env.settle_charter()
+        stage = await env.current()
+        assert (await env.gate(stage, action="approve")).status_code == 200
+        outcome = next_outcome(env)
+        failed = ConsultationResult.model_validate(
+            {
+                "consultation_id": outcome.consultation_id,
+                "status": "failed",
+                "failure": {"code": "pi_failed", "message": "model down"},
+            }
+        )
+        await env.pi.respond(outcome, failed)
+        advice = (await env.current())["pi_advice"]
+        assert advice["state"] == "degraded"
+        assert advice["consultation_id"] == outcome.consultation_id
+        reasons = [e.payload.get("reason") for e in await env.events("attention.required")]
+        assert "pi_failed" not in reasons
+        accepted = await _accept(env, stage, {"hypothesis_ids": ["H1"]})
+        assert accepted.status_code == 200, accepted.text
 
 
 async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallback(tmp_path):
