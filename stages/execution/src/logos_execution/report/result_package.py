@@ -1257,6 +1257,8 @@ def result_package(
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
             "forecast_scores": forecast_scores(plan, lock, bundle),
             "next_study": next_study(plan, snapshot, bundle),
+            "findings": [f.model_dump(mode="json") for f in bundle.findings],
+            "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
         },
         "artifacts": [],
         "figures": _figures(plan, bundle, flow, compared, units, hypothesis_of),
