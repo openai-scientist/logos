@@ -59,6 +59,16 @@ def _leakage(f: Entry) -> str:
     )
 
 
+def _outcome_zero_missing(f: Entry) -> str:
+    outcome, column = f["columns"]
+    return (
+        f"{outcome} is 0 on {_of_rows(f, 'n_zero')} where {column}, measured earlier, is above 0: "
+        "a 0 may mean a missing value (no measure was taken) and not the lowest score. Is a 0 of "
+        f"{outcome} a real value? Nothing is recoded: until you say, a result about {outcome} "
+        "counts those rows as real zeros."
+    )
+
+
 def _order_unconfirmed(f: Entry) -> str:
     outcome, column = f["columns"]
     return (
@@ -244,6 +254,7 @@ SENTENCES: dict[str, Callable[[Entry], str]] = {
     "value_completeness": _value_completeness,
     "leakage": _leakage,
     "order_unconfirmed": _order_unconfirmed,
+    "outcome_zero_missing": _outcome_zero_missing,
     "missing_pattern": _missing_pattern,
     "co_missing": _co_missing,
     "little_mcar": _little_mcar,

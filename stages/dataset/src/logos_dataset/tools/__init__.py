@@ -33,6 +33,7 @@ from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
+from logos_dataset.tools.roles import CONFIRM_ROLES, RECORD_TYPED_ROLES, roles_tools
 from logos_dataset.tools.sample import READ_SAMPLE, sample_tools
 from logos_dataset.tools.sensitive import CONFIRM_SENSITIVE, sensitive_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
@@ -58,6 +59,8 @@ ACTIONS = {
         WRITE_RECIPE_STEP,
         PROPOSE_QUESTIONS,
         MAP_QUESTION,
+        CONFIRM_ROLES,
+        RECORD_TYPED_ROLES,
         EXPLAIN_FINDING,
         QUOTE_METHOD,
         GROUP_LABELS,
@@ -85,6 +88,7 @@ def dataset_tools() -> list[HarnessTool]:
         *sensitive_tools(),
         *cleaning_tools(),
         *question_tools(),
+        *roles_tools(),
         *population_tools(),
         *source_tools(),
         *fitness_tools(),

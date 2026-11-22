@@ -48,6 +48,9 @@ class ScreeningArgs(BaseModel):
     numeric: list[str]  # columns the profile reads as numbers
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column: no value
     outcomes: list[str] = []  # their values are read only by a check that declares it
+    # for an outcome, the columns that measure the same thing earlier: a 0 of the outcome beside a
+    # positive value of one of them may be a missing value
+    earlier: dict[str, list[str]] = {}
     # when set, a check that reads an outcome beside other columns reads only these rows: the
     # exploration part of the split, so the rows that confirm never shape which columns are named
     rows: Rows | None = None

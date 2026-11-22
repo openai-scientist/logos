@@ -66,6 +66,22 @@ def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_n
     assert "grade" not in hits("floor_ceiling", frame, plain)
 
 
+def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_nothing_else_is():
+    rng = np.random.default_rng(5)
+    first = rng.integers(8, 18, 400)
+    last = first.copy()
+    last[:20] = 0
+    first[12:20] = 0  # control: a 0 beside an earlier 0 is no missing value
+    frame = pd.DataFrame({"first": first, "last": last})
+    args = call(numeric=["first", "last"], outcomes=["last"], earlier={"last": ["first"]})
+    found = answer(frame, args)["findings"]
+    [named] = [f for f in found if f["check_id"] == "outcome_zero_missing"]
+    assert named["columns"] == ["last", "first"]
+    assert named["counts"]["n_zero"] == 12
+    bare = call(numeric=["first", "last"], outcomes=["last"])  # control: no earlier column
+    assert "last" not in hits("outcome_zero_missing", frame, bare)
+
+
 def test_the_whipple_index_matches_r_and_finds_only_the_heaped_column():
     index, _ = whipple(TABLE["heaped"].to_numpy(dtype=float))
     assert index == pytest.approx(REFERENCE["whipple_heaped"], abs=1e-6)

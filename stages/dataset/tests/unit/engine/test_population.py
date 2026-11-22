@@ -1,12 +1,17 @@
 """Who a question is about: the labels a model may name, the rows code counts for them, and what a
 population column does not change."""
 
+from types import SimpleNamespace
+
 import pytest
+from logos_contract.actions import Level, PermissionPolicy, Presence, Preset
 from logos_engine.harness import bound_workspace
+from logos_engine.harness.permissions import effective_level
 
 from logos_dataset import handoff
+from logos_dataset.tools.roles import CONFIRM_ROLES
 from tests.fixtures import pair
-from tests.support import asks, call, meanings, prepared
+from tests.support import as_researcher, asks, call, meanings, prepared
 
 EXPOSURE = {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"}
 OUTCOME = {"label": "o", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"}
@@ -72,19 +77,89 @@ def _facts(ws):
     return population_facts(ws)
 
 
-def test_accepting_the_stage_confirms_the_population_it_showed_and_nothing_else(state):
+def test_accepting_the_stage_confirms_what_the_question_showed_and_nothing_else(state):
     from logos_dataset.tools.fitness import accepted_at_the_end
 
     ctx, ws = state
-    _map(ctx, ws, _who("Employed"), question=PEOPLE)
+    _map(ctx, ws, _who("Employed"), _covariate(), question=PEOPLE)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
-    assert by_kind["population"] != "researcher"  # control: the map alone confirms nothing
+    assert set(by_kind.values()) == {"agent"}  # control: the map alone confirms nothing
     with bound_workspace(ws):
         accepted_at_the_end(ws)
     after = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
-    assert after["population"] == "researcher"
-    assert after["exposure"] == by_kind["exposure"]
-    assert after["outcome"] == by_kind["outcome"]
+    assert after["population"] == after["exposure"] == after["outcome"] == "researcher"
+    assert after["covariate"] == by_kind["covariate"]
+
+
+def _covariate():
+    return {"label": "c", "kind": "covariate", "columns": ["Pay"], "coverage": "exact"}
+
+
+NOTE = "Yes: RemoteWork is the exposure and JobSat is the outcome, that is right."
+
+
+def _typed(ctx, ws, said):
+    ctx.revision = SimpleNamespace(notes=[NOTE])
+    return call(ctx, ws, "record_typed_roles", said=said)
+
+
+@pytest.mark.parametrize(
+    ("said", "stored"),
+    [
+        ("RemoteWork is the exposure and JobSat is the outcome", True),
+        ("RemoteWork is the exposure and JobSat is the outcome, I swear", False),  # not in the note
+        ("RemoteWork is the exposure", False),  # control: in the note, names only one of the pair
+        ("JobSat is the outcome", False),  # control: the other half alone
+    ],
+)
+def test_a_typed_confirmation_is_the_researchers_only_when_it_is_theirs_and_names_the_pair(
+    state, said, stored
+):
+    ctx, ws = state
+    _map(ctx, ws)
+    answer = _typed(ctx, ws, said)
+    assert ("error" not in answer) is stored
+    by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
+    assert (by_kind["exposure"] == by_kind["outcome"] == "researcher") is stored
+
+
+@pytest.mark.parametrize(
+    ("preset", "asked"),
+    [
+        (Preset.co_work, Level.must_ask),
+        (Preset.milestones, Level.do_then_review),
+        (Preset.autopilot, Level.auto),
+    ],
+)
+def test_the_roles_are_asked_at_co_work_and_reviewed_at_milestones(preset, asked):
+    policy = PermissionPolicy(presets={"dataset": preset}, presence=Presence.present)
+    assert effective_level(CONFIRM_ROLES, policy, "dataset") is asked
+
+
+def test_approving_the_outcome_confirms_the_outcome_row_of_the_map(state):
+    ctx, ws = state
+    _map(ctx, ws)
+    call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
+    by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
+    assert by_kind["outcome"] == "agent"  # control: the agent's own call confirms nothing
+    with as_researcher():
+        call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
+    by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
+    assert (by_kind["outcome"], by_kind["exposure"]) == ("researcher", "agent")
+
+
+def test_an_answer_that_is_not_the_researchers_leaves_the_exposure_unconfirmed(state):
+    ctx, ws = state
+    _map(ctx, ws)
+    assert call(ctx, ws, "confirm_roles")["confirmed"] is False
+    assert {r["coverage_by"] for r in ws.get("question_map")} == {"agent"}
+    with as_researcher():
+        call(ctx, ws, "confirm_roles")  # control: the researcher's approval confirms it
+        again = call(ctx, ws, "confirm_roles")
+    by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
+    # the outcome is the question of define_outcome, so this one never asks it a second time
+    assert (by_kind["exposure"], by_kind["outcome"]) == ("researcher", "agent")
+    assert "error" in again  # nothing is left to ask: no repeat
 
 
 def _counted(tmp_path, frame):
