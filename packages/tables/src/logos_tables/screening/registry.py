@@ -111,9 +111,34 @@ def _order_unconfirmed(table: Table) -> list[Found]:
     ]
 
 
+def _outcome_zero_missing(table: Table) -> list[Found]:
+    """Each pair of an outcome and a column that measures the same thing earlier where the outcome
+    is 0 on rows at which the earlier column is above 0: such a 0 may be a missing value (a person
+    who left before the last measure) and not a lowest score. Only counts of rows leave; nothing
+    is recoded."""
+    frame, a = table.frame, table.args
+    found: list[Found] = []
+    for outcome in a.outcomes:
+        if outcome not in frame.columns:
+            continue
+        values = pd.to_numeric(frame[outcome], errors="coerce")
+        filled = int(values.notna().sum())
+        for column in a.earlier.get(outcome, []):
+            if column not in frame.columns or column == outcome:
+                continue
+            before = pd.to_numeric(frame[column], errors="coerce")
+            zero_after_positive = int(((values == 0) & (before > 0)).sum())
+            if zero_after_positive:
+                counts = {"n_rows": filled, "n_zero": zero_after_positive}
+                share = shown_share(zero_after_positive, filled, a.min_cell)
+                found.append(Hit([outcome, column], counts, {"name": "zero_share", "value": share}))
+    return found
+
+
 CHECKS: tuple[Check, ...] = (
     Check("value_completeness", COMPLETENESS, MINOR, _value_completeness, own_column=True),
     Check("leakage", PLAUSIBILITY, MAJOR, _leakage, reads_outcome=True),
+    Check("outcome_zero_missing", PLAUSIBILITY, MAJOR, _outcome_zero_missing, reads_outcome=True),
     Check("order_unconfirmed", PLAUSIBILITY, MINOR, _order_unconfirmed, reads_outcome=True),
     Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns),
     Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),

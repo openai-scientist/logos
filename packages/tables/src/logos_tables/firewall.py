@@ -128,7 +128,7 @@ TABLE_WORDS = frozenset(
         OUTCOME_BEFORE_UNSEAL,
         "screening", "findings", "not_applicable", "category", "severity", "statistic",
         "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",
-        "order_unconfirmed",
+        "order_unconfirmed", "outcome_zero_missing",
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",

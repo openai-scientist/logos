@@ -209,15 +209,29 @@ def _cell_keys(ws: Workspace, protocol: Protocol | None, exposure: str, outcome:
     return None
 
 
+#: What the trail of a student's hypothesis calls the cards of its cell: they are the evidence the
+#: map holds on the pair the student chose, not a study of the student's own direction.
+ON_THIS_GAP = "evidence on this gap"
+
+
+def _cell_cards(ws: Workspace, keys: tuple[str, str]) -> list[str]:
+    """The cards of the map cell of ``keys``."""
+    cells = (ws.get("evidence_map") or {}).get("cells") or []
+    cell = next((c for c in cells if (c["exposure"], c["outcome"]) == keys), None)
+    return list((cell or {}).get("card_ids") or [])
+
+
 def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
-    """The first hypothesis from the student's claim. Code writes every field. It cites no card and
-    names no confounder, since nothing in the literature backs it yet: a check on its cards that
-    fails stays a known gap."""
+    """The first hypothesis from the student's claim. Code writes every field. It cites the cards of
+    the map cell that holds the student's pair, labelled as evidence on that gap, and names no
+    confounder, since nothing in the literature backs the claim itself yet: a check on its cards
+    that fails stays a known gap."""
     exposure, outcome, direction = claim["exposure"], claim["outcome"], claim["direction"]
     claim_type = claim.get("claim_type") or "association"
     raw = ws.get("protocol")
     protocol = Protocol.model_validate(raw) if raw else None
     exposure_key, outcome_key = _cell_keys(ws, protocol, exposure, outcome) or (exposure, outcome)
+    cards = _cell_cards(ws, (exposure_key, outcome_key))
     stored: dict[str, Any] = {
         "id": f"H{len(_hypotheses(ws)) + 1}",
         "origin": STUDENT,
@@ -228,7 +242,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
         "claim_type": claim_type,
         "exposure": exposure_key,
         "outcome": outcome_key,
-        "card_ids": [],
+        "card_ids": cards,
         "variables": {"exposure": [exposure], "outcome": [outcome], "covariates": []},
         "draft_estimand": {
             "population": protocol.peco.population if protocol else "",
@@ -246,7 +260,11 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
         "prior_effect_range": None,
         "sesoi_suggestion": sesoi_suggestion(None),
         "evidence_trail": [
-            {"cell": {"exposure": exposure_key, "outcome": outcome_key}, "card_ids": []}
+            {
+                "cell": {"exposure": exposure_key, "outcome": outcome_key},
+                "card_ids": cards,
+                "label": ON_THIS_GAP,
+            }
         ],
         "prior_art": None,
     }

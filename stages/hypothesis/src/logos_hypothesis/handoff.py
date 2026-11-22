@@ -87,13 +87,23 @@ def _selected(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
-    """The stored cards; a card whose quotes were checked for support carries the result as
-    ``quote_support``, a known risk for the researcher and the reviewer."""
-    support = {s["card_id"]: s for s in ws.get("quote_support") or []}
+    """The stored cards; a card whose quotes were checked carries each result as data:
+    ``quote_support`` (a known risk for the researcher and the reviewer) and ``concept_match``.
+    The two verdicts decide which effects the evidence map places (``placed_effects``), so a
+    reader can see why a card left a cell."""
+    checks = {
+        "quote_support": {s["card_id"]: s for s in ws.get("quote_support") or []},
+        "concept_match": {s["card_id"]: s for s in ws.get(CONCEPT_MATCH) or []},
+    }
     return [
-        {**c, "quote_support": {k: v for k, v in support[c["card_id"]].items() if k != "card_id"}}
-        if c["card_id"] in support
-        else c
+        {
+            **c,
+            **{
+                name: {k: v for k, v in found[c["card_id"]].items() if k != "card_id"}
+                for name, found in checks.items()
+                if c["card_id"] in found
+            },
+        }
         for c in ws.get("cards") or []
     ]
 

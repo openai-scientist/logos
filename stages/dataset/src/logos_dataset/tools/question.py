@@ -876,6 +876,17 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         for r in dictionary_of(ws)
     ]
     put(ws, "dictionary", dictionary)
+    if answered_by() == "researcher":
+        # approving this column as the outcome is the researcher's confirmation of the map's row
+        # for it, so no later question asks the same thing again
+        mapped = question_rows(ws)
+        ours = [r["kind"] == "outcome" and r.get("column") == args.column for r in mapped]
+        if any(ours):
+            owned = [
+                {**r, "coverage_by": "researcher"} if mine else r
+                for r, mine in zip(mapped, ours, strict=True)
+            ]
+            put(ws, "question_map", owned, Actor.user)
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column

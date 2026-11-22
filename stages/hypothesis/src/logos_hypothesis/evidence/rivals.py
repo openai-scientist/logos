@@ -345,6 +345,21 @@ def with_line(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*found, dict(UNMEASURED_LINE)]
 
 
+def with_brief_cards(
+    found: list[dict[str, Any]], third_cards: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """``found`` where each confounder rival also cites the cards that the brief of the cell names
+    for a third variable measured by one of its columns (``third_cards``, by column). A card the
+    model already cited stays; no other kind of rival changes."""
+    confounder = RivalKind.confounder.value
+
+    def cited(r: dict[str, Any]) -> list[str]:
+        named = (c for column in r.get("columns") or [] for c in third_cards.get(column, []))
+        return list(dict.fromkeys([*(r.get("card_ids") or []), *named]))
+
+    return [{**r, "card_ids": cited(r)} if r["kind"] == confounder else r for r in found]
+
+
 def as_records_stand(
     record: dict[str, Any] | None, h: dict[str, Any], records: Sequence[Decision]
 ) -> dict[str, Any] | None:

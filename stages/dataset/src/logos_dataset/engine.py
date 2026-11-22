@@ -325,7 +325,12 @@ withheld too.
   for every row. The table keeps every row: code counts the rows of the table and of the
   population, and a population column does not decide which rows are complete. An exposure may
   name levels too: a column that holds a level the question does not name is never exact, so mark
-  it derived; code then records the levels nobody has placed as a plan requirement.
+  it derived; code then records the levels nobody has placed as a plan requirement. Right after
+  the first map, ask the researcher with confirm_roles whether its exposure is the right column;
+  their approval is the confirmation, and your own word never is. The outcome is confirmed by
+  their approval of define_outcome, so confirm_roles does not ask about it. When a note of a
+  send-back already confirms the pair, record_typed_roles takes the sentence exactly as they wrote
+  it and code refuses one that is not in their words.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
