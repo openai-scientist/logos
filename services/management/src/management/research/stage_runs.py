@@ -5,7 +5,6 @@ from logos_contract import EVIDENCE_RECORDS
 from sqlalchemy import func, select, update
 
 from management.audit.service import record_audit
-from management.research import mlflow_mirror
 from management.research.models import (
     PiConsultation,
     RunArtifact,
@@ -99,8 +98,6 @@ async def sync_run_status(db, run, *, stage=None) -> None:
             await record_stage_end(db, run, stage)
     except Exception:  # the record is written again by the next backfill; the run goes on
         logger.exception("project record of stage run %s failed", stage.id)
-    mlflow_mirror.stage_changed(db, run, stage)
-    await mlflow_mirror.stage_finished(db, run, stage)
     before = run.status
     if stage.status in {"FAILED", "STOPPED", "SUPERSEDED"}:
         await db.execute(
@@ -129,7 +126,6 @@ async def sync_run_status(db, run, *, stage=None) -> None:
             run.failure_message = stage.failure.get("message")
     if run.status in {"failed", "stopped", "completed"}:
         run.finished_at = datetime.now(UTC)
-        mlflow_mirror.run_changed(db, run)
     if run.status != before and run.status in {"completed", "failed"}:
         # Stage-engine runs end here, not through the Popper status path. Other changes
         # (gates opening, pauses, a stop) are already told by the decision that caused them.

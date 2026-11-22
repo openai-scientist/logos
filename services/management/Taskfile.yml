@@ -1,7 +1,7 @@
 version: '3'
 
 vars:
-  DEV_COMPOSE: docker/docker-compose.dev.yml
+  DEV_COMPOSE: ../../deploy/docker-compose.dev.yml
   DEV_ENV_FILE: .env.local
 
 tasks:
@@ -16,7 +16,7 @@ tasks:
       - sh: test -f {{.DEV_ENV_FILE}}
         msg: Copy the sample settings file to the local settings file before starting.
     cmds:
-      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} up -d --build
+      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} up -d --build management integration-worker
 
   down:
     desc: Stop local services and preserve the database volume
@@ -46,4 +46,4 @@ tasks:
       - sh: test -f {{.DEV_ENV_FILE}}
         msg: Copy the sample settings file to the local settings file before migrating.
     cmds:
-      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} run --rm api alembic upgrade head
+      - docker compose --env-file {{.DEV_ENV_FILE}} -f {{.DEV_COMPOSE}} run --rm management alembic upgrade head
