@@ -85,6 +85,10 @@ async def test_rejected_uploads_leave_nothing_behind(harness: Harness, tmp_path)
         wrong_type = await upload_dataset(client, session, project["id"], filename="scores.xls")
         assert wrong_type.status_code == 415
         assert wrong_type.json()["error"]["code"] == "UNSUPPORTED_FILE_TYPE"
+        # Text is documentation only: as a data table it is refused.
+        as_table = await upload_dataset(client, session, project["id"], filename="codebook.txt")
+        assert as_table.status_code == 415
+        assert as_table.json()["error"]["code"] == "UNSUPPORTED_FILE_TYPE"
 
         assert (await client.get(f"{PROJECTS}/{project['id']}/datasets")).json()["data"] == []
         stored = [path for path in (tmp_path / "storage").rglob("*") if path.is_file()]

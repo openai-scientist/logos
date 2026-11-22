@@ -281,3 +281,36 @@ async def test_a_pdf_of_the_project_goes_to_the_dataset_stage_as_its_documentati
     assert (await client.get(unnamed, headers=key)).status_code == 404
     other_stage = path.replace("/dataset/files/", "/hypothesis/files/")
     assert (await client.get(other_stage, headers=key)).status_code == 404
+
+
+async def test_a_text_file_is_documentation_and_a_table_is_not(env):
+    _, client, session, project, version, fakes = env
+    table = await _project_file(client, session, project, "rows.csv", b"a,b\n1,2\n")
+    notes = await _project_file(client, session, project, "notes.txt", b"score: exam points\n")
+    refused = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[table["id"]],
+        intent=EXPLORE,
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "DOCUMENTATION_NOT_PDF"
+    assert fakes["dataset"].requests == []
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[notes["id"]],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    (request,) = fakes["dataset"].requests
+    (source,) = request.inputs.params["extra_sources"]
+    assert (source["artifact_id"], source["role"], source["filename"]) == (
+        notes["id"],
+        "documentation",
+        "notes.txt",
+    )

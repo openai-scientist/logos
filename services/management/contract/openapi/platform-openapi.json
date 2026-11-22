@@ -4219,7 +4219,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
-            "description": "A .pdf, .csv, .xlsx or .xls file",
+            "description": "A .pdf, .csv, .xlsx, .xls, .txt or .md file",
             "title": "File",
             "type": "string"
           }
@@ -12854,7 +12854,8 @@
             "enum": [
               "pdf",
               "csv",
-              "excel"
+              "excel",
+              "text"
             ],
             "title": "Kind",
             "type": "string"
@@ -14672,6 +14673,15 @@
             "title": "Schema",
             "type": "string"
           },
+          "stated_limits": {
+            "description": "The limits each accepted stage stated for itself: stage, item, label, reason.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Stated Limits",
+            "type": "array"
+          },
           "summary": {
             "items": {
               "additionalProperties": true,
@@ -15121,7 +15131,7 @@
             "title": "Dataset Version Id"
           },
           "documentation_file_ids": {
-            "description": "PDF files of this project (POST /projects/{id}/files) that document the dataset, such as a codebook. The dataset stage reads them. Needs dataset_version_id.",
+            "description": "PDF, .txt or .md files of this project (POST /projects/{id}/files) that document the dataset, such as a codebook. The dataset stage reads them. Needs dataset_version_id.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -28166,7 +28176,8 @@
                   "enum": [
                     "pdf",
                     "csv",
-                    "excel"
+                    "excel",
+                    "text"
                   ],
                   "type": "string"
                 },
@@ -28239,7 +28250,7 @@
         ]
       },
       "post": {
-        "description": "Send a multipart form with one `file`: PDF, CSV or Excel (`.xlsx`, `.xls`). Project Manager or Researcher only. To give a run data, upload a dataset.",
+        "description": "Send a multipart form with one `file`: PDF, CSV, Excel (`.xlsx`, `.xls`) or UTF-8 text (`.txt`, `.md`). Project Manager or Researcher only. To give a run data, upload a dataset.",
         "operationId": "upload_project_file_api_v1_projects__project_id__files_post",
         "parameters": [
           {
@@ -28322,7 +28333,7 @@
                 }
               }
             },
-            "description": "Only PDF, CSV and Excel files are accepted"
+            "description": "Only PDF, CSV, Excel, .txt and .md files are accepted"
           },
           "422": {
             "content": {
@@ -28456,7 +28467,9 @@
               "application/pdf": {},
               "application/vnd.ms-excel": {},
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {},
-              "text/csv; charset=utf-8": {}
+              "text/csv; charset=utf-8": {},
+              "text/markdown; charset=utf-8": {},
+              "text/plain; charset=utf-8": {}
             },
             "description": "The file exactly as it was uploaded"
           },
@@ -30073,7 +30086,7 @@
         ]
       },
       "post": {
-        "description": "Starts a research run from a research case on the configured engines. Answers 503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when the case has no problem and the intent is not explore_dataset, and 422 CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. validation_dataset_version_id names a second uploaded file of the project as the validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or DOCUMENTATION_NOT_PDF say what to change.",
+        "description": "Starts a research run from a research case on the configured engines. Answers 503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when the case has no problem and the intent is not explore_dataset, and 422 CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. validation_dataset_version_id names a second uploaded file of the project as the validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF, .txt or .md files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or DOCUMENTATION_NOT_PDF say what to change.",
         "operationId": "create_run_api_v1_projects__project_id__runs_post",
         "parameters": [
           {

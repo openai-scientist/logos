@@ -338,12 +338,13 @@ async def _admit(
             )
             if found_file is None:
                 raise APIError(404, "NOT_FOUND", "Documentation file was not found")
-            if found_file.kind != "pdf":
+            if found_file.kind not in ("pdf", "text"):
                 raise APIError(
                     422,
                     "DOCUMENTATION_NOT_PDF",
-                    f"{found_file.original_filename} is not a PDF, and a table may hold data "
-                    "rows. Send a codebook table inside the .zip of the dataset instead.",
+                    f"{found_file.original_filename} is not a PDF, .txt or .md file, and a table "
+                    "may hold data rows. Send a codebook table inside the .zip of the dataset "
+                    "instead.",
                 )
             documentation_files.append(found_file)
     return _Admission(
@@ -415,9 +416,9 @@ async def preview_run(
         "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
         "validation_dataset_version_id names a second uploaded file of the project as the "
         "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
-        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
-        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
-        "DOCUMENTATION_NOT_PDF say what to change."
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF, "
+        ".txt or .md files of the project that document the dataset; 422 "
+        "DOCUMENTATION_NEEDS_DATASET or DOCUMENTATION_NOT_PDF say what to change."
     ),
     responses=RUN_ERRORS,
 )
