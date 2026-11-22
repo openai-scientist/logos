@@ -7,6 +7,8 @@ import httpx
 import pytest
 from logos_contract import PLATFORM_DATASET, Inputs
 from logos_contract.base import REVIEW_FINDINGS
+from logos_contract.handoff import DatasetSnapshot
+from logos_contract.runners import CapabilityManifest
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
@@ -15,14 +17,17 @@ from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.models import ResearchRun, StageRun
 from management.research.orchestrator import start_stage
+from management.runners.models import Runner
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
+from tests.helpers.runners import DATASETS, ENGINE_KEY, bearer, create_runner, registration
 
 PROFILE = "dataset.profile/v1"
+SNAPSHOT = "dataset.snapshot/v1"
 HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
 KEYS = ("dataset", "hypothesis", "experiment_design")
@@ -53,7 +58,7 @@ def _fakes(harness):
         "hypothesis": FakeEngine(
             engine_key="hypothesis",
             output_schema=HYPOTHESES,
-            input_schemas=[PROFILE, PLATFORM_DATASET],
+            input_schemas=[PROFILE, SNAPSHOT, PLATFORM_DATASET],
             auto_revision=False,
             callback_transport=harness.transport,
         ),
@@ -197,6 +202,116 @@ async def test_a_run_that_imported_its_dataset_goes_on_to_the_next_stage(env):
     assert (await _stage_row(harness, "hypothesis")) is not None
     (request,) = fakes["hypothesis"].requests
     assert any(a.schema_id == PLATFORM_DATASET for a in request.inputs.artifacts)
+    assert "dataset" not in request.inputs.params
+
+
+async def test_accept_dataset_hands_the_pinned_local_version_to_hypothesis_and_rerun(env):
+    harness, client, session, project, _, fakes = env
+    runner = (await create_runner(client, session, project["id"])).json()["data"]
+    manifest = CapabilityManifest.model_validate(
+        {
+            "contract_version": "1",
+            "node_version": "0.1.0",
+            "families": [
+                {
+                    "family": "exposure_scan",
+                    "kind": "table",
+                    "op": "exposure_scan",
+                    "scopes": ["exploration"],
+                    "max_calls": 2,
+                }
+            ],
+            "floors": {"min_cell": 5, "k_min": 5},
+            "isolation": "appcontainer",
+            "runtime_pin_sha256": "a" * 64,
+        }
+    ).model_dump(mode="json")
+    async with harness.factory() as db:
+        node = await db.get(Runner, UUID(runner["id"]))
+        node.public_key = "d" * 64
+        node.capabilities = manifest
+        await db.commit()
+    headers = bearer(runner["token"])
+    registered = await client.post(DATASETS, json=registration(), headers=headers)
+    assert registered.status_code == 201, registered.text
+    binding = registered.json()
+    version = binding["dataset_version_id"]
+    started = await _start(
+        client, session, project, problem="Compare two methods", dataset_version_id=version
+    )
+    assert started.status_code == 201, started.text
+    run = started.json()["data"]
+    dataset_params = fakes["dataset"].requests[0].inputs.params["dataset"]
+    assert dataset_params["storage"] == "local"
+    assert dataset_params["signed_local_node"] is True
+    assert dataset_params["runner_capabilities"] == manifest
+
+    snapshot = DatasetSnapshot(
+        id="snap",
+        version=1,
+        sources=[
+            {
+                "role": "primary",
+                "sha256": dataset_params["sha256"],
+                "dataset_version_id": version,
+            }
+        ],
+        split={
+            "fractions": {"exploration": 0.4, "confirmation": 0.6},
+            "mask_sha256": "c" * 64,
+        },
+    )
+    fakes["dataset"].extra_artifacts = [(SNAPSHOT, snapshot.model_dump_json().encode())]
+    replacement = await client.post(
+        DATASETS,
+        json=registration(dataset_id=binding["dataset_id"], sha256="e" * 64),
+        headers=headers,
+    )
+    assert replacement.status_code == 201, replacement.text
+    assert replacement.json()["dataset_version_id"] != version
+
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+
+    (request,) = fakes["hypothesis"].requests
+    stage = await _stage_row(harness, "hypothesis")
+    assert request.inputs.params["dataset"] == dataset_params
+    assert stage.config_snapshot["inputs"]["params"]["dataset"] == dataset_params
+    assert not any(a.schema_id == PLATFORM_DATASET for a in request.inputs.artifacts)
+    (ref,) = [a for a in request.inputs.artifacts if a.schema_id == SNAPSHOT]
+    downloaded = await client.get(ref.download_url, headers=ENGINE_KEY)
+    assert downloaded.status_code == 200, downloaded.text
+    assert DatasetSnapshot.model_validate_json(downloaded.content) == snapshot
+
+    await fakes["hypothesis"].fail(stage.engine_run_id, "internal_error", "Failed")
+    async with harness.factory() as db:
+        # A historical Hypothesis stage did not persist any dataset params.
+        row = await db.get(StageRun, stage.id)
+        inputs = row.config_snapshot["inputs"]
+        params = {k: v for k, v in inputs["params"].items() if k != "dataset"}
+        row.config_snapshot = {**row.config_snapshot, "inputs": {**inputs, "params": params}}
+        node = await db.get(Runner, UUID(runner["id"]))
+        node.capabilities = None
+        await db.commit()
+    rerun = await client.post(
+        f"{PROJECTS}/{project['id']}/runs/{run['id']}/stages/{stage.id}/rerun",
+        json={},
+        headers=_headers(session),
+    )
+    assert rerun.status_code == 200, rerun.text
+    _, retried = fakes["hypothesis"].requests
+    assert retried.inputs.params["dataset"] == {**dataset_params, "runner_capabilities": None}
+    assert retried.inputs.artifacts == request.inputs.artifacts
+
+    async with harness.factory() as db:
+        research_run = await db.get(ResearchRun, UUID(run["id"]))
+        design_config = harness.app.state.settings.pipelines[research_run.pipeline_key][-1]
+        design_stage = await start_stage(
+            db, harness.app.state, research_run, design_config, inputs=Inputs()
+        )
+        await db.commit()
+    (design_request,) = fakes["experiment_design"].requests
+    assert design_request.inputs.params["dataset"]["storage"] == "local"
+    assert design_stage.config_snapshot["inputs"]["params"]["dataset"]["storage"] == "local"
 
 
 async def test_the_create_run_errors_say_what_to_change(env):

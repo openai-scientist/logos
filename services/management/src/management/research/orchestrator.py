@@ -82,12 +82,13 @@ from management.research.healing import (
     after_stage_failed,
     aware,
 )
-from management.research.jobs.earlier_results import earlier_results
+from management.research.jobs.earlier_results import EXECUTION_ENGINE_KEY, earlier_results
 from management.research.jobs.prior_confirmations import (
     DATASET_ENGINE_KEY,
     prior_confirmations,
 )
 from management.research.jobs.prior_unseals import (
+    DESIGN_ENGINE_KEY,
     HYPOTHESIS_ENGINE_KEY,
     LABELLED_ENGINES,
     prior_unseals,
@@ -318,23 +319,7 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
     version = await db.get(DatasetVersion, run.dataset_version_id)
     dataset = await db.get(Dataset, version.dataset_id)
     engine_key = app_state.settings.pipelines[run.pipeline_key][0].engine
-    params = {
-        "dataset": {
-            "dataset_version_id": str(version.id),
-            "version_number": version.version_number,
-            "original_filename": version.original_filename,
-            "sha256": version.sha256,
-            "size_bytes": version.size_bytes,
-            "row_count": version.row_count,
-            "source_type": version.source_type,
-            "name": dataset.name,
-            "description": dataset.description,
-            "storage": version.storage,
-            "disclosure": version.disclosure,
-            **connection_provenance(version.source_type, version.source_details),
-        },
-    }
-    params["dataset"].update(await local_dataset_params(db, version))
+    params = {"dataset": await _dataset_params(db, version, dataset)}
     validation = (
         await db.get(DatasetVersion, run.validation_dataset_version_id)
         if run.validation_dataset_version_id is not None
@@ -363,6 +348,46 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
     if validation is not None:
         refs.append(dataset_ref(app_state, engine_key, validation, primary=False))
     return Inputs(params=params, artifacts=[*refs, *document_refs])
+
+
+async def _dataset_params(db, version: DatasetVersion, dataset: Dataset) -> dict[str, object]:
+    return {
+        "dataset_version_id": str(version.id),
+        "version_number": version.version_number,
+        "original_filename": version.original_filename,
+        "sha256": version.sha256,
+        "size_bytes": version.size_bytes,
+        "row_count": version.row_count,
+        "source_type": version.source_type,
+        "name": dataset.name,
+        "description": dataset.description,
+        "storage": version.storage,
+        "disclosure": version.disclosure,
+        **connection_provenance(version.source_type, version.source_details),
+        **await local_dataset_params(db, version),
+    }
+
+
+async def _with_pinned_local_dataset(db, run, inputs: Inputs) -> Inputs:
+    """Build Local Node metadata from the run's pinned version, including on old reruns."""
+    if run.dataset_version_id is None:
+        return inputs
+    bound = (
+        await db.execute(
+            select(DatasetVersion, Dataset)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(
+                DatasetVersion.id == run.dataset_version_id,
+                DatasetVersion.storage == "local",
+                Dataset.project_id == run.project_id,
+            )
+        )
+    ).one_or_none()
+    if bound is None:
+        return inputs
+    version, dataset = bound
+    params = await _dataset_params(db, version, dataset)
+    return inputs.model_copy(update={"params": {**inputs.params, "dataset": params}})
 
 
 async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
@@ -478,6 +503,8 @@ async def start_stage(
             "CASE_NOT_SETTLED",
             "The research case is not settled yet. Accept the first stage to settle it.",
         )
+    if stage.engine in (HYPOTHESIS_ENGINE_KEY, DESIGN_ENGINE_KEY, EXECUTION_ENGINE_KEY):
+        inputs = await _with_pinned_local_dataset(db, run, inputs)
     queued = start_after is None and not await_charter
     queued = queued and await _engine_is_full(db, stage.engine, pending_row)
     if queued:
@@ -545,7 +572,7 @@ async def start_stage(
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
     models, integrations = await _engine_keys(db, app_state, caps)
-    if stage.engine == "execution":
+    if stage.engine == EXECUTION_ENGINE_KEY:
         if blind_reason := await accepted_blind_end_reason(db, run):
             inputs = inputs.model_copy(
                 update={"params": {**inputs.params, BLIND_END_ACCEPTED_PARAM: blind_reason}}
@@ -2204,14 +2231,18 @@ async def send_back(
     return decision
 
 
-async def _current_runner_capabilities(db, inputs: Inputs) -> Inputs:
+async def _current_runner_capabilities(db, run, inputs: Inputs) -> Inputs:
     """A rerun reads the Local Node's capabilities again, so an updated Node is not refused with
     the capabilities it had when the stage first ran."""
     dataset = inputs.params.get("dataset") or {}
-    version_id = dataset.get("dataset_version_id")
-    if dataset.get("storage") != "local" or not version_id:
+    version_id = run.dataset_version_id
+    if (
+        version_id is None
+        or dataset.get("storage") != "local"
+        or dataset.get("dataset_version_id") != str(version_id)
+    ):
         return inputs
-    version = await db.get(DatasetVersion, UUID(version_id))
+    version = await db.get(DatasetVersion, version_id)
     if version is None:
         return inputs
     fresh = {**dataset, **await local_dataset_params(db, version)}
@@ -2255,9 +2286,9 @@ async def rerun_stage(
         if start_after is None or exc.code != "ENGINE_UNAVAILABLE":
             raise
         reuses = True  # the engine is down; an engine that reuses nothing ignores the prior run
-    inputs = await _current_runner_capabilities(
-        db, inputs or Inputs.model_validate(stage_run.config_snapshot["inputs"])
-    )
+    inputs = inputs or Inputs.model_validate(stage_run.config_snapshot["inputs"])
+    if config.engine not in (HYPOTHESIS_ENGINE_KEY, EXECUTION_ENGINE_KEY):
+        inputs = await _current_runner_capabilities(db, run, inputs)
     if caps is not None:
         await require_stage_inputs(db, app_state, caps, stage_run.stage_key, inputs.artifacts)
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
