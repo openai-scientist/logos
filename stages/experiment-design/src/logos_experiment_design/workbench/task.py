@@ -9,8 +9,11 @@ a limit the plan states, not a defect to remove."""
 
 from __future__ import annotations
 
+from logos_contract.handoff_decisions import MARGIN
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
+from logos_experiment_design import ledger
 from logos_experiment_design.workbench import choices
 from logos_experiment_design.workbench import state as workbench
 
@@ -44,9 +47,10 @@ def still_open(ws: Workspace) -> dict[str, str]:
             "nobody asked which columns came before the exposure, so the design adjusts for none "
             "of the columns whose timing is open (confirm_timing asks)"
         )
-    known = ws.get(workbench.MARGIN_NOT_KNOWN) or []
+    held = ledger.records(ws)
     for gap in workbench.gaps_of(ws):
-        if gap["kind"] == "sesoi_not_set" and gap["field"] not in known:
+        # a margin the researcher said they do not know is an answer: it is not asked again
+        if gap["kind"] == "sesoi_not_set" and not researcher_answer(held, MARGIN, gap["field"]):
             found[f"margin {gap['field']}"] = (
                 f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
                 "will say a direction only and no power is measured (ask_margin asks)"

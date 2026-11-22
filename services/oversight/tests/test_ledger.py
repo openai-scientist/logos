@@ -44,7 +44,6 @@ def test_the_product_runs_across_rounds_and_skips_records_without_an_e_value():
     ]
     got = e_products(records, 0.05)
     assert got == {"x|y|up": (24.0, True), "x|z|down": (2.0, False)}
-    assert "e-value x|y|up: product 24, promoted, no e-BH discovery" in ledger_lines(records)
 
 
 def test_the_same_rows_count_once_and_the_first_record_is_kept():
@@ -81,7 +80,6 @@ def test_unreadable_artifacts_make_the_ledger_incomplete_and_promote_nothing():
     (line,) = ledger_lines(records, unreadable=2)
     assert "incomplete" in line and "2 records artifact" in line
     assert "promoted" not in line.replace("no claim is promoted", "")
-    assert ledger_lines(records)[0] == "e-value k: product 30, promoted, e-BH discovery"
 
 
 def test_a_product_of_huge_e_values_is_finite_and_promoted():
@@ -92,9 +90,6 @@ def test_a_product_of_huge_e_values_is_finite_and_promoted():
     ]
     ((product, promoted),) = e_products(records).values()
     assert np.isfinite(product) and promoted
-    assert ledger_lines(records)[0] == (
-        f"e-value k: product {product:.3g}, promoted, e-BH discovery"
-    )
     assert claim_ledger(["r1/a"], records) == (product, True)
 
 

@@ -431,6 +431,13 @@ class PIReport(ContractModel):
     failed_job_attempts: int = Field(0, ge=0)
     #: The next research list code built, in the PI's order with its reason lines.
     next_research: list[ResearchProposal] = Field(default_factory=list)
+    #: Papers the literature review included, read from its flow by code; None when no review
+    #: was handed off.
+    literature_included: int | None = None
+    #: The columns whose order with the exposure the plan leaves unconfirmed, read by code.
+    open_orders: list[str] = Field(default_factory=list)
+    #: False when the PI's text did not pass the source check and was dropped (``text`` is empty).
+    summary_available: bool = True
 
 
 class ConsultationResult(ContractModel):

@@ -683,10 +683,12 @@ def _flip_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
     """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
-    fork with a result except ``no_adjustment``."""
-    return [
-        (n, r) for n, r in adjustment_comparisons(plan, hid, results) if n != NO_ADJUSTMENT_FORK
-    ]
+    fork with a result except ``no_adjustment``, whichever name the plan kept for it."""
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    left_out = {
+        f["name"] for f in forks if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
+    }
+    return [(n, r) for n, r in adjustment_comparisons(plan, hid, results) if n not in left_out]
 
 
 def depends_on_adjustment(

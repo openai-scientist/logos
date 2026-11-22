@@ -537,9 +537,9 @@ def judge_claim(
             ["timing"],
             reason,
             CONFIRM_ORDER,
-            f"the table of the hypothesis gives {planned_step or 'its step'}; no data are "
-            f"missing, an order is: the researcher confirming when {_names(open_)} {verb} "
-            f"recorded selects the locked answer, so the step is {CONFIRM_ORDER}",
+            f"changed from the locked plan ({planned_step or 'its step'} to {CONFIRM_ORDER}): no "
+            f"data are missing, an order is: the researcher confirming when {_names(open_)} "
+            f"{verb} recorded selects the locked answer",
         )
     standing = [
         c
@@ -711,13 +711,12 @@ def _step_note(
     if flag_steps:
         flag, _, why = flag_steps[0]
         return (
-            f"the table of the hypothesis gives {planned}; the flag {flag} changes it to {step}: "
-            f"{why}"
+            f"changed from the locked plan ({planned} to {step}): the flag {flag} was raised, {why}"
         )
     kinds = ", ".join(kind for kind, _, _ in failed)
     return (
-        f"the table of the hypothesis gives {planned}; the failed requirement {kinds} changes it "
-        f"to {step}: the claim rests on a requirement of an earlier stage that was not met, and "
+        f"changed from the locked plan ({planned} to {step}): the failed requirement {kinds} "
+        "means the claim rests on a requirement of an earlier stage that was not met, and "
         f"{failed[0][2]}"
     )
 

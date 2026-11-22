@@ -58,6 +58,7 @@ from logos_contract.handoff_decisions import (
     COLUMN_UNIT,
     COVARIATE_ROLE,
     DIRECTION,
+    EXPOSURE_FORM,
     FITNESS,
     ROLE_PARTS,
     STATUS_RANK,
@@ -101,6 +102,7 @@ __all__ = [
     "review_view",
     "overrule",
     "record",
+    "researcher_answer",
     "stands",
     "status_for",
     "usable",
@@ -590,6 +592,17 @@ def usable(records: Sequence[Decision], kind: str, subject: str) -> Decision | N
     return current if current is not None and stands(records, current) else None
 
 
+def researcher_answer(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
+    """The researcher's confirmed record in force of ``kind`` on ``subject``, or None. A tool that
+    would ask the researcher about ``kind`` of ``subject`` calls it first and, with an answer,
+    returns it (its ``evidence_refs`` say where it was given) instead of asking again. An answer
+    of "I do not know" is one: it is a confirmed record with no value."""
+    current = in_force(records, kind, subject)
+    if current is None or (current.by, current.status) != ("researcher", "confirmed"):
+        return None
+    return current
+
+
 def open_challenges(records: Sequence[Decision]) -> list[tuple[Decision, Challenge]]:
     """Each challenge nobody answered, with its record."""
     return [(r, c) for r in records for c in r.challenges if c.state == "open"]
@@ -626,6 +639,12 @@ def value_words(value: Any, kind: str) -> str:
         return "nothing decided yet"
     if isinstance(value, list):
         return ", ".join(map(str, value)) or "none"
+    if kind == EXPOSURE_FORM and isinstance(value, dict):
+        # the researcher's own reply on whom to compare: a pair [reference, compared] or per unit
+        contrast = value.get("contrast")
+        if isinstance(contrast, list) and len(contrast) == 2:
+            return f"{contrast[1]} compared with {contrast[0]}"
+        return str(contrast) if contrast else "the reply named no comparison"
     by_kind = {DIRECTION: DIRECTION_WORDS, FITNESS: VERDICT_WORDS, COLUMN_TIME: TIER_WORDS}
     if str(value) in by_kind.get(kind, {}):
         return by_kind[kind][str(value)]

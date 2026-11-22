@@ -108,8 +108,8 @@ class WriteBriefArgs(BaseModel):
 
 
 def depth(ws: Workspace) -> str:
-    """The depth of the review; a workspace from before the setting is a systematic review."""
-    return str((ws.get("limits") or {}).get("review_depth") or "systematic")
+    """The depth of the review; a workspace from before the setting gets the default, a brief."""
+    return str((ws.get("limits") or {}).get("review_depth") or "brief")
 
 
 def _cells(ws: Workspace) -> list[dict[str, Any]]:

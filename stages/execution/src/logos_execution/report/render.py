@@ -135,7 +135,8 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
         return []
     return [
         "",
-        f"The verdict depends on the threshold: it is {verdict['verdict']} at the SESOI "
+        f"Sensitivity analysis of the margin: the verdict depends on the threshold. It is "
+        f"{verdict['verdict']} at the SESOI "
         f"{sesoi:.3g}, {moved['half']} at half of it ({moved['half_sesoi']:.3g}) and "
         f"{moved['double']} at double ({moved['double_sesoi']:.3g}).",
     ]

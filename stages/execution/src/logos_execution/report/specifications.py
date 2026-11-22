@@ -82,7 +82,7 @@ def _rank(entry: Mapping[str, Any]) -> int:
 
 
 def _fork_role(fork: Mapping[str, Any]) -> str:
-    if fork.get("name") == _NO_ADJUSTMENT_FORK:
+    if _NO_ADJUSTMENT_FORK in (fork.get("name"), *(fork.get("also") or [])):
         return NO_ADJUSTMENT
     return COMPARISON if fork.get("comparison") else FORK
 

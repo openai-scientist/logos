@@ -23,7 +23,7 @@ from logos_contract.handoff import NextStepKind
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import ValidationError
 
-from logos_oversight.facts import PiFacts
+from logos_oversight.facts import PiFacts, close_source_refusal
 from logos_oversight.notes import (  # noqa: F401 - the note rules are named here too
     MAX_NOTE_CHARS,
     MAX_NOTES,
@@ -45,8 +45,18 @@ MIN_SELECTED = 2
 CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
 
 
+#: A close note that fails the source check this many times is dropped; the close completes.
+MAX_SOURCE_REPAIRS = 2
+#: What the decision carries in place of a dropped close note.
+DROPPED_NOTE = "PI summary not available (it did not pass the source check)"
+
+
 class GuardError(ValueError):
     """The model's decision breaks a rule; the message tells the model what to fix."""
+
+
+class SourceError(GuardError):
+    """A sentence of the close note says what the records do not hold."""
 
 
 @dataclass
@@ -68,6 +78,8 @@ class Draft:
     proposal: NextStepProposal | None = None
     brief: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    #: The close note failed the source check past its repair budget and was dropped.
+    note_dropped: bool = False
 
 
 def _strings(value: Any, limit: int) -> list[str]:
@@ -114,6 +126,7 @@ async def check(
     *,
     noted: int = 0,
     facts: PiFacts | None = None,
+    sources: bool = True,
 ) -> Draft:
     decision_raw = raw.get("decision")
     if not isinstance(decision_raw, dict):
@@ -234,7 +247,9 @@ async def check(
     claims: list[Claim] = []
     if req.kind == "close":
         _check_close(req, data["note"] or "")
-        claims = await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
+        if sources:
+            _check_close_sources(data["note"] or "", facts)
+        claims =await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
 
     return Draft(
         decision=decision,
@@ -396,6 +411,12 @@ def _check_close(req: ConsultationRequest, note: str) -> None:
             f"the report must list every amendment to the case by version with its reason; "
             f"missing versions {missing}. Write each as `version N: <what changed and why>`"
         )
+
+
+def _check_close_sources(note: str, facts: PiFacts | None) -> None:
+    """Close guard: no sentence of the report says what the records do not hold."""
+    if facts is not None and (refusal := close_source_refusal(note, facts)):
+        raise SourceError(refusal)
 
 
 async def latest_records(ws: Workspace, stage_key: str | None) -> dict:

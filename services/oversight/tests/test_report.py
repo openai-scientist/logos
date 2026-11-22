@@ -65,9 +65,14 @@ def _doc(engine_run_id, rows, attempts=()):
 CARDS = {"cards": [{"card_id": "K1", "abstract": ABSTRACT, "quotes": {}}]}
 
 
-def _close(*docs, cards=False):
-    """A close request listing each records document (later ones are newer) and the cards."""
+def _close(*docs, cards=False, handoffs=()):
+    """A close request listing each records document (later ones are newer), the cards and the
+    hand-off objects given as (artifact id, schema, document)."""
     artifacts, blobs = [], {}
+    for artifact_id, schema, doc in handoffs:
+        content = blob(doc)
+        artifacts.append(ref(artifact_id, content, schema=schema, role="primary"))
+        blobs[artifact_id] = content
     for i, doc in enumerate(docs, 1):
         content = blob(doc)
         each = ref(f"e{i}", content, schema="evidence.records/v1", role="primary", version=i)
@@ -212,6 +217,55 @@ async def test_the_counts_come_from_the_latest_records():
     }
     assert (report.job_attempts, report.failed_job_attempts) == (4, 2)
     assert [r.record_id for r in report.records] == ["e1/X1", "e1/X2", "e1/X3"]
+
+
+def _sources(included, open_orders=("famsup", "schoolsup")):
+    plan = {
+        "id": "plan",
+        "version": 1,
+        "hypotheses": [
+            {"id": "H1", "exposure": ["famsup"], "outcome": ["G3"], "covariates": ["Fedu", "sex"]}
+        ],
+        "robustness": {"H1": {"timing_unconfirmed": list(open_orders)}},
+    }
+    literature = {"id": "lit", "version": 1, "prisma_flow": {"included": included}}
+    return (
+        ("pl", "experiment_design.plan/v1", plan),
+        ("lb", "hypothesis.literature_base/v1", literature),
+    )
+
+
+@pytest.mark.parametrize(
+    ("included", "note", "refused"),
+    [
+        (0, "A literature-informed hypothesis was tested.", True),
+        (2, "A literature-informed hypothesis was tested.", False),
+        (0, "The order of Fedu is unconfirmed.", True),
+        (0, "The order of famsup is unconfirmed.", False),
+    ],
+)
+async def test_a_close_note_that_the_records_contradict_is_refused(included, note, refused):
+    req, blobs = _close(_doc("e1", [_row("e1/X1")]), handoffs=_sources(included))
+    good = _report([_result("C1", "e1/X1")], note="The run is closed.")
+    bad = _report([_result("C1", "e1/X1")], note=note)
+    result, _ = await _run(req, [call("decide", **bad), call("decide", **good)], blobs)
+    # the published note is the refused draft only when the records allow it
+    assert (note in result.report.text) is not refused
+    assert result.report.summary_available
+    assert (result.report.literature_included, result.report.open_orders) == (
+        included,
+        ["famsup", "schoolsup"],
+    )
+
+
+async def test_a_note_that_keeps_failing_the_source_check_is_dropped_and_the_close_completes():
+    req, blobs = _close(_doc("e1", [_row("e1/X1")]), handoffs=_sources(0))
+    bad = _report([_result("C1", "e1/X1")], note="A literature-based hypothesis was tested.")
+    result, _ = await _run(req, [call("decide", **bad)] * 3, blobs)
+    assert result.status == "decided"
+    assert (result.report.summary_available, result.report.text) == (False, "")
+    assert result.report.literature_included == 0
+    assert [c.claim_id for c in result.report.claims] == ["C1"]
 
 
 async def test_an_unreadable_records_artifact_fails_the_close_instead_of_reporting_zero_attempts():

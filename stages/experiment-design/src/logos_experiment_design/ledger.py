@@ -14,8 +14,11 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract import EXPERIMENT_DESIGN_DECISIONS
+from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
+    ASSIGNMENT,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
@@ -23,6 +26,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
+    UNMEASURED_CAUSE,
     Decision,
     RoleParts,
     in_force,
@@ -31,6 +35,7 @@ from logos_contract.handoff_decisions import (
     role_subject,
 )
 from logos_engine import statements
+from logos_engine.context import RunContext
 from logos_engine.decisions import (
     OBJECT,
     DecisionRefused,
@@ -38,8 +43,10 @@ from logos_engine.decisions import (
     of_workspace,
     part_source_problems,
     record,
+    researcher_answer,
+    stands,
 )
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, variables_of
@@ -61,9 +68,63 @@ CODE_SET = (
 )
 
 
-def seed(ws: Workspace, upstream: Sequence[Decision]) -> None:
-    """The stage's records before its first decision: those of the hypothesis set."""
-    ws.put(OBJECT, [r.model_dump(mode="json") for r in upstream], Actor.code)
+#: The kinds of the researcher's answer that a redo takes back from the records the Platform keeps:
+#: the answers of this stage that are about the question, not facts of the file.
+CARRIED_KINDS = (MARGIN, EXPOSURE_FORM, COVARIATE_ROLE, ASSIGNMENT, UNMEASURED_CAUSE)
+
+
+def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision] = ()) -> None:
+    """The stage's records before its first decision: those of the hypothesis set, then the
+    researcher's answers of an earlier stage run of this project (``earlier``)."""
+    ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
+
+
+#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
+#: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
+#: hypothesis that has the same pair.
+HYPOTHESIS_KINDS = (MARGIN, EXPOSURE_FORM)
+_PAIR = "pair:"
+
+
+def pair_ref(hypothesis: dict[str, Any] | None) -> list[str]:
+    """The evidence ref that names the columns a record about ``hypothesis`` is about, as
+    ``pair:exposure|outcome``; none for no hypothesis."""
+    if not hypothesis:
+        return []
+    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
+    return [f"{_PAIR}{'+'.join(map(str, exposure))}|{'+'.join(map(str, outcome))}"]
+
+
+def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) -> list[Decision]:
+    """The researcher's answers of ``CARRIED_KINDS`` that the Platform keeps from an earlier stage
+    run of this project, each as the record this stage takes (confirmed, by the researcher,
+    citing the run and record it came from); empty without views. An answer about a hypothesis is
+    taken for the hypothesis of this run with the same pair of columns, whatever its id: one with
+    no pair of its own, or whose pair no hypothesis of this run has, is not taken."""
+    views = load_views(ctx)
+    if views is None:
+        return []
+    by_pair = {pair_ref(h)[0]: h["id"] for h in reversed(hypotheses)}
+    found = []
+    for p in views.premises:
+        record = p.record
+        if record.kind not in CARRIED_KINDS:
+            continue
+        if record.kind in HYPOTHESIS_KINDS:
+            pair = next((r for r in record.evidence_refs if r.startswith(_PAIR)), None)
+            hid = by_pair.get(pair or "")
+            if hid is None:
+                continue
+            record = record.model_copy(update={"subject": hid})
+        found.append(record)
+    return found
+
+
+def objected(ws: Workspace, kind: str, subject: str) -> bool:
+    """Whether the researcher objected, at the lock question, to the record of ``kind`` on
+    ``subject``, and the part is not chosen again yet."""
+    held = (ws.get(OBJECTIONS) or {}).values()
+    return any((s["kind"], s["subject"]) == (kind, subject) for s in held)
 
 
 def records(ws: Workspace) -> list[Decision]:
@@ -72,12 +133,53 @@ def records(ws: Workspace) -> list[Decision]:
 
 def write(ws: Workspace, **fields: Any) -> Decision | None:
     """Write one record of this stage; the record in force afterwards, or None when the writer
-    refused it and the stronger record stays in force."""
+    refused it and the stronger record stays in force. A record of the researcher is published at
+    once (``publish``): an answer is durable the moment it is given."""
     try:
-        return note(ws, stage=STAGE, **fields)
+        found = note(ws, stage=STAGE, **fields)
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
         return None
+    if fields.get("by") == "researcher":
+        publish(ws)
+    return found
+
+
+#: The file the researcher's records of this stage are published as.
+DECISIONS_FILE = "decisions.json"
+
+
+def publish(ws: Workspace) -> None:
+    """Publish the researcher's confirmed records of this stage run (not the ones an earlier run
+    carried in) as they stand, with the exposures each order was read against, so a stage run that
+    stops before it ends keeps them: each publish is a new version and the Platform reads the
+    newest. A publish the Platform refuses is logged and does not stop the step: the answer stays
+    in the ledger and goes up with the plan."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
+    held = [
+        r
+        for r in records(ws)
+        if (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
+        and carried_from(r) is None
+    ]
+    if not held:
+        return
+    orders = {
+        r.subject: groups
+        for r in held
+        if r.kind == COLUMN_TIME and (groups := timing.exposure_groups(ws, r.subject))
+    }
+    body = {"decisions": [r.model_dump(mode="json") for r in held], "orders": orders}
+    try:
+        ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
+    except Exception:
+        logger.warning(
+            "the researcher's records of run %s could not be published (kinds: %s)",
+            ws.ctx.run_id,
+            ", ".join(sorted({r.kind for r in held})),
+            exc_info=True,
+        )
 
 
 def refusal(ws: Workspace, **fields: Any) -> str | None:
@@ -176,6 +278,76 @@ def _part(
             reason=f"{reason}; the agent's choice ({current.id}) does not hold on the design as "
             "it now stands",
         )
+
+
+def _common_causes(ws: Workspace) -> dict[str, Decision]:
+    """The columns the researcher called a common cause of a pair at the hypothesis stage, each with
+    the role record in force."""
+    held = records(ws)
+    found: dict[str, Decision] = {}
+    for h in hypotheses_of(ws):
+        for e in h.get("exposure") or []:
+            for o in h.get("outcome") or []:
+                prefix = role_subject(e, o, "")
+                for subject in dict.fromkeys(
+                    r.subject
+                    for r in held
+                    if r.kind == COVARIATE_ROLE and r.subject.startswith(prefix)
+                ):
+                    role = in_force(held, COVARIATE_ROLE, subject)
+                    column = subject[len(prefix) :]
+                    if (
+                        role is not None
+                        and (role.by, role.stage, role.value)
+                        == ("researcher", "hypothesis", "common_cause")
+                        and column not in (e, o)
+                    ):
+                        found.setdefault(column, role)
+    return found
+
+
+def imply_orders(ws: Workspace) -> None:
+    """A column the researcher called a common cause of the pair came before the exposure: a cause
+    of the exposure cannot be changed by it. Code writes that order for each such column, resting
+    on the role record, so it stands only while the role does. A column the researcher gave
+    another order (``order_conflicts``) keeps theirs."""
+    for column, role in _common_causes(ws).items():
+        current = in_force(records(ws), COLUMN_TIME, column)
+        if current is not None and current.by == "researcher":
+            continue
+        write(
+            ws,
+            kind=COLUMN_TIME,
+            subject=column,
+            value="before",
+            by="code",
+            derived=True,
+            reason=f"the researcher called {column} a common cause ({role.id}), and a cause of the "
+            "exposure was recorded before it",
+            evidence_refs=[role.id],
+            rests_on=[role.id],
+        )
+
+
+def implied_time(held: Sequence[Decision], column: str) -> Decision | None:
+    """The order ``imply_orders`` wrote for ``column`` when it is in force and the role it rests on
+    stands; else None."""
+    found = in_force(held, COLUMN_TIME, column)
+    if found is None or found.by != "code" or found.value != "before" or not found.rests_on:
+        return None
+    return found if found.status == "standing" and stands(held, found) else None
+
+
+def order_conflicts(ws: Workspace) -> dict[str, tuple[Decision, Decision]]:
+    """The columns the researcher called a common cause and also gave an order other than before:
+    the role record and the order record of the researcher, which stays in force."""
+    held = records(ws)
+    found = {}
+    for column, role in _common_causes(ws).items():
+        order = in_force(held, COLUMN_TIME, column)
+        if order is not None and order.by == "researcher" and order.value != "before":
+            found[column] = (role, order)
+    return found
 
 
 def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
@@ -308,7 +480,9 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 def researcher_order(
     ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
 ) -> None:
-    """The researcher's word on the order of ``column`` with the exposure, as its tier."""
+    """The researcher's word on the order of ``column`` with the exposure, as its tier. A word
+    that places no tier (they cannot tell) writes nothing: a record of theirs would outrank the
+    order an agent argues for the column, which stays a proposal."""
     if word not in TIER_OF_WORD:
         return
     write(
@@ -439,16 +613,24 @@ def sync(ws: Workspace, hid: str) -> None:
     _margin(ws, hid)
 
 
+def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
+    """What the researcher's answer to ``ask_comparison`` gave for ``hid``: ``variable``,
+    ``contrast`` (None when the reply gave none) and ``unread``, the parts of the reply that code
+    could not read; empty when they gave none, or said they do not know. Read from the record,
+    never stored."""
+    found = researcher_answer(records(ws), EXPOSURE_FORM, hid)
+    return dict(found.value) if found is not None and isinstance(found.value, dict) else {}
+
+
 def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
-    from logos_experiment_design.tools.estimands import COMPARISON_KEY  # noqa: PLC0415
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     value, words = _form(program), _form_words(program)
-    said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
+    held = researcher_answer(records(ws), EXPOSURE_FORM, hid)
+    if held is not None and not isinstance(held.value, str):
+        return  # the researcher's reply on whom to compare is the record; the design reads it
     chosen = (ws.get(state.COMPARISON) or {}).get(hid)
-    if said.get("contrast"):
-        _part(ws, EXPOSURE_FORM, hid, value, "researcher", f"{words}, as the researcher answered")
-    elif chosen is not None:
+    if chosen is not None:
         by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
         _part(ws, EXPOSURE_FORM, hid, value, by, f"{words}: {_reason(chosen)}", refs)
     else:
@@ -486,12 +668,11 @@ def _margin(ws: Workspace, hid: str) -> None:
     rule = mapping(ws, "decision_rules").get(hid)
     if rule is None:
         return
-    value, kind = rule.get("sesoi"), rule.get("sesoi_source_kind")
+    if researcher_answer(records(ws), MARGIN, hid) is not None:
+        return  # the researcher's own record is the margin; the rule is read from it
+    value = rule.get("sesoi")
     source = str(rule.get("sesoi_source") or "")
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if kind == "researcher" and value is not None and stated == value:
-        _part(ws, MARGIN, hid, value, "researcher", source)
-    elif value is None:
+    if value is None:
         _part(ws, MARGIN, hid, None, "code", source)
     else:
         _part(ws, MARGIN, hid, value, "agent", source)

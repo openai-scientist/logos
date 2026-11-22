@@ -93,6 +93,37 @@ class HypothesisSettings(BaseModel):
     #: Cards filled at the same time: each is one call that fills it from its abstract, then the
     #: call that checks its quotes. The stage reports its progress after each card.
     card_concurrency: int = Field(4, ge=1)
+    #: A card of an included record whose source gives an open-access copy is read from that
+    #: copy's methods and results as well as the abstract. False reads abstracts only.
+    read_full_text: bool = True
+    #: The only hosts a full text is fetched from (a host or any subdomain of it), on every
+    #: request including each redirect. Any other host, and every private, loopback or link-local
+    #: address, is refused and the card is read from the abstract.
+    full_text_hosts: list[str] = Field(
+        default_factory=lambda: [
+            "europepmc.org",
+            "ncbi.nlm.nih.gov",
+            "arxiv.org",
+            "biorxiv.org",
+            "medrxiv.org",
+            "plos.org",
+            "plosone.org",
+            "frontiersin.org",
+            "mdpi.com",
+            "biomedcentral.com",
+            "springeropen.com",
+            "peerj.com",
+            "elifesciences.org",
+            "zenodo.org",
+            "osf.io",
+        ]
+    )
+    #: The most bytes of one full-text response read; a larger one is dropped, not truncated.
+    full_text_max_bytes: int = Field(5_000_000, ge=1_000)
+    #: The most seconds one full-text fetch may take, redirects included.
+    full_text_timeout_sec: float = Field(20.0, gt=0)
+    #: The most characters of methods and results given to the card's model and quote check.
+    full_text_max_chars: int = Field(30_000, ge=1_000)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True

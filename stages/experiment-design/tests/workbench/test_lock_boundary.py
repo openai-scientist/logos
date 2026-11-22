@@ -81,6 +81,102 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
 
 
+REDO = "run-redo-0001"
+
+
+def _redo_views(ctx):
+    """What the Platform sends the redo of a run whose stage run stopped before it ended: the
+    records the stage run published as the researcher answered (the newest decisions object),
+    each as a premise that names the run and the record it came from, an order once for each
+    exposure it was read against."""
+    from logos_contract import EXPERIMENT_DESIGN_DECISIONS
+    from logos_contract.artifacts import PROJECT_VIEWS, carried_ref
+    from logos_contract.handoff_decisions import Decision
+
+    *_, (_, _, body) = [u for u in ctx.uploads if u[1] == EXPERIMENT_DESIGN_DECISIONS]
+    premises = []
+    for item in body["decisions"]:
+        r = Decision.model_validate(item)
+        for exposure in body["orders"].get(r.subject, []) if r.kind == "column_time" else [[]]:
+            rid = f"rec-{len(premises)}"
+            refs = [carried_ref(REDO, rid), *r.evidence_refs]
+            carried = r.model_copy(update={"id": f"{r.id}@{rid}", "evidence_refs": refs})
+            premises.append(
+                {
+                    "record": carried.model_dump(mode="json"),
+                    "run_id": REDO,
+                    "record_id": rid,
+                    "settled_at": "2026-11-23T10:00:00",
+                    "exposure": exposure,
+                }
+            )
+    return {"schema": PROJECT_VIEWS, "run_id": REDO, "premises": premises}
+
+
+def test_the_researchers_margin_is_read_before_it_is_asked_and_survives_a_redo(tmp_path):
+    from logos_contract.artifacts import carried_from
+    from logos_contract.handoff_decisions import EXPOSURE_FORM, MARGIN
+    from logos_engine.decisions import researcher_answer
+
+    from logos_experiment_design import ledger
+
+    (tmp_path / "first").mkdir()
+    (tmp_path / "redo").mkdir()
+    ctx, ws = world.world(tmp_path / "first")
+    world.build(ctx, ws)
+    # positive control: with no record of the researcher the question is asked
+    world.margin(ctx, ws, "H1", "1")
+    assert len(ctx.asked) == 1
+    with bound_workspace(ws):
+        assert mapping(ws, "decision_rules")["H1"]["sesoi"] == 1.0
+        said = researcher_answer(ledger.records(ws), MARGIN, "H1")
+    assert said is not None and said.value == 1.0 and said.evidence_refs[0] == "said:margin:H1"
+    # the same run asks it no more, and the answer says where it was given
+    again = world.call(ctx, ws, "ask_margin", hypothesis_id="H1")
+    assert len(ctx.asked) == 1 and again["from"][0] == "said:margin:H1"
+    # whom to compare with whom is one record of the researcher for each hypothesis it asks
+    world.call(ctx, ws, "show_levels", **world.LEVELS)
+    ctx.reply = ("researcher", "pair_0", "")
+    world.call(ctx, ws, "ask_comparison")
+    compared = len(ctx.asked) - 1
+    assert compared >= 1
+    world.call(ctx, ws, "ask_comparison")
+    assert len(ctx.asked) == 1 + compared
+    with bound_workspace(ws):
+        reference = mapping(ws, "programs")["H1"]["reference_level"]
+        form = researcher_answer(ledger.records(ws), EXPOSURE_FORM, "H1")
+    assert form is not None and form.value["contrast"][0] == reference
+    # the order of the columns is asked once, and the stage run stops before it ends
+    unplaced = ("Country", "WorkExp", "Age", "EdLevel", "OrgSize")
+    world.open_timeline(ws, *unplaced)
+    world.judge_unplaced(ws, *unplaced)
+    ctx.reply = world.timing_reply(ws)
+    before = len(ctx.asked)
+    world.call(ctx, ws, "confirm_timing")
+    assert len(ctx.asked) > before
+    # a redo takes the records the Platform keeps: no question again, the same value in the rule
+    ctx2, ws2 = world.world(tmp_path / "redo", views=_redo_views(ctx))
+    world.build(ctx2, ws2)
+    again = world.call(ctx2, ws2, "ask_margin", hypothesis_id="H1")
+    assert ctx2.asked == [] and again["stated"] is True
+    world.call(ctx2, ws2, "show_levels", **world.LEVELS)
+    redo = world.call(ctx2, ws2, "ask_comparison")
+    assert ctx2.asked == [] and len(redo["from"]) == compared
+    world.open_timeline(ws2, *unplaced)
+    world.judge_unplaced(ws2, *unplaced)
+    timed = world.call(ctx2, ws2, "confirm_timing")
+    assert ctx2.asked == [] and sorted(timed["carried"]) == sorted(unplaced)
+    with bound_workspace(ws2):
+        assert mapping(ws2, "decision_rules")["H1"]["sesoi"] == 1.0
+        assert mapping(ws2, "programs")["H1"]["reference_level"] == reference
+        redone = researcher_answer(ledger.records(ws2), MARGIN, "H1")
+    assert redone is not None and "said:margin:H1" in redone.evidence_refs
+    assert carried_from(redone) == REDO
+    # the other hypotheses had no answer: their question is asked
+    world.margin(ctx2, ws2, "H2", "10")
+    assert len(ctx2.asked) == 1
+
+
 def _lock_question(ws):
     from logos_experiment_design.tools.lock import lock_question_words
 

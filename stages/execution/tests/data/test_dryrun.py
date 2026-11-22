@@ -50,6 +50,7 @@ def test_a_report_with_a_reading_of_the_outcome_and_exposure_together_is_refused
         {**clean, "diagnostics": [{"check": "heteroscedasticity", "bad": False}]},
         {**clean, "flags": {**clean["flags"], "fallback": "rank_family"}},
         {**clean, "steps": [{"step": "part", "rows": 9, "cell_counts": {"a": 1}}]},
+        {**clean, "signals": {**clean["signals"], "xyz_effect": 0.42}},
     ):
         with pytest.raises(BlindBreach, match="outcome together with the exposure"):
             require_blind(breach)

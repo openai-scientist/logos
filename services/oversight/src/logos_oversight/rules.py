@@ -106,6 +106,13 @@ RULES: tuple[tuple[str, HarnessRule], ...] = (
     ),
     (
         "close",
+        HarnessRule(
+            "Code refuses a report sentence that says what the records do not hold.",
+            guards._check_close_sources,
+        ),
+    ),
+    (
+        "close",
         HarnessRule("every primary record_id must be cited by some claim", guards._check_claims),
     ),
     (

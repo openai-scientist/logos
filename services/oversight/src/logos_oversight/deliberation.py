@@ -323,7 +323,7 @@ async def deliberate(
         try:
             report = await build_report(
                 req.platform_run_id,
-                draft.decision.note or "",
+                "" if draft.note_dropped else draft.decision.note or "",
                 draft.claims,
                 session.ws,
                 req.situation.stage_key,
@@ -333,7 +333,12 @@ async def deliberate(
                 "report_failed", f"the report could not be built: {exc}"
             ) from exc
         report = report.model_copy(
-            update={"next_research": ranked_next_research(req, session.harness.ranking())}
+            update={
+                "next_research": ranked_next_research(req, session.harness.ranking()),
+                "literature_included": session.facts.literature_included,
+                "open_orders": list(session.facts.open_orders),
+                "summary_available": not draft.note_dropped,
+            }
         )
     return ConsultationResult(
         consultation_id=req.consultation_id,

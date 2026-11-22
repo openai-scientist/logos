@@ -168,15 +168,21 @@ def _margin(h: dict[str, Any]) -> list[Quantity]:
 
 
 def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
-    """The chosen gap on the cell of ``h``: the first one that names its exposure and outcome."""
-    return next(
-        (
-            g["id"]
-            for g in chosen_gaps_of(ws)
-            if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"])
-        ),
-        None,
-    )
+    """The chosen gap that ``h`` sits on: the first whose concept keys equal the hypothesis's, or
+    whose exposure and outcome columns the hypothesis reads (a claim on raw columns has no key)."""
+    variables = h["variables"]
+    ranked = {g["id"]: g for g in (ws.get(gaps.CANDIDATES) or {}).get("ranked") or []}
+
+    def on(g: dict[str, Any]) -> bool:
+        if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"]):
+            return True
+        columns = ranked.get(g["id"], {})
+        return bool(
+            columns.get("exposure_column") in variables["exposure"]
+            and columns.get("outcome_column") in variables["outcome"]
+        )
+
+    return next((g["id"] for g in chosen_gaps_of(ws) if on(g)), None)
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
@@ -276,7 +282,9 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 paper_id=card.record_id,
                 year=(record.year or None) if record else None,
                 doi=(record.doi or None) if record else None,
-                abstract=record.abstract if record else None,
+                # the contract's source every quote is checked against: for a card read from a
+                # full text it also holds the methods and results the quotes came from
+                abstract=findings.source_of(card, record, ws.get("fulltext")) if record else None,
                 findings=_sentences(quotes.get("effects", [])),
                 data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
                 quotes=quotes,
@@ -288,6 +296,7 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
         [Card.model_validate(raw) for raw in ws.get("cards") or []],
         records,
         [*protocol.exposures, *protocol.outcomes] if protocol else [],
+        ws.get("fulltext"),
     )
     prisma = _prisma(ws)
     return EvidenceArtifact(
@@ -496,7 +505,13 @@ def review_restrictions(ws: Workspace) -> list[str]:
         "Rapid review: the methods of a systematic review were restricted to fit the time and "
         "cost of one run (model screeners, a quick appraisal, no pooled estimate).",
         f"Abstracts only: {scopes.count('abstract')} of {len(scopes)} evidence cards were read "
-        "from the title and abstract; no full text was read.",
+        "from the title and abstract; "
+        + (
+            f"{scopes.count('full_text')} were read from the abstract and the methods and "
+            "results of an open-access full text."
+            if "full_text" in scopes
+            else "no full text was read."
+        ),
         "Sources searched: " + ("; ".join(searched) if searched else "none") + ".",
     ]
     if unsearched:
