@@ -181,6 +181,7 @@ CONTRACT = [
         "lock",
         check_lock,
         ("estimands", "programs"),
+        boundary="S4",  # the lock of a plan is the researcher's decision: it never becomes a gap
         give_up_refusal=lock_give_up_refusal,
         task=lock_task,
         budget_share=LOCK_BUDGET_SHARE,
