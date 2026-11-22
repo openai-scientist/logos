@@ -114,8 +114,10 @@ def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
 
 def changed_by_exposure(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The dictionary columns the researcher said an exposure of ``program`` could have changed,
-    in dictionary order."""
-    said = (ws.get("timing") or {}).get("after") or []
+    in dictionary order, read from the records of the researcher."""
+    from logos_experiment_design.timing import column_orders  # noqa: PLC0415
+
+    said = column_orders(ws)[1]
     exposure = set(program.get("exposure") or [])
     later = {column for first, column in said if first in exposure}
     return [name for name in variables_of(ws) if name in later]

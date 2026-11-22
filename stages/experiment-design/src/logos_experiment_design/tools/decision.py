@@ -13,10 +13,7 @@ from logos_contract.handoff_decisions import MARGIN
 from logos_engine import Answer, statements
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.decisions import of_workspace
-from logos_engine.harness import (
-    Actor,
-    Workspace,
-)
+from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger, releases
 from logos_experiment_design.families import measure_words, metric_of
@@ -25,7 +22,6 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
-    put,
     variables_of,
 )
 
@@ -253,7 +249,9 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         return "instrument: the scale of the outcome gives it its meaning"
     if kind == "not_stated" or rule.get("sesoi") is None:
         return "nobody stated one, so the result says a direction only"
-    if carried := (mapping(ws, "sesoi_statements").get(hid) or {}).get("carried"):
+    from logos_experiment_design.tools.margin import read  # noqa: PLC0415
+
+    if carried := (read(ws, hid) or {}).get("carried"):
         return f"researcher: your answer {carried}, used again without asking"
     return "researcher: the value you stated"
 
@@ -370,12 +368,3 @@ def _typed_margin(ctx: RunContext, ws: Workspace, hid: str, answer: Answer) -> f
     )
     said = [s for s in confirmed if (s.kind, s.subject) == (MARGIN, hid)]
     return float(said[0].value) if len(said) == 1 else None
-
-
-def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> None:
-    put(
-        ws,
-        "sesoi_statements",
-        {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
-        Actor.code,
-    )

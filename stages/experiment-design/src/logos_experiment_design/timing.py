@@ -14,12 +14,11 @@ from typing import Any, NamedTuple
 from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
-from logos_contract.handoff_decisions import COLUMN_TIME, settled_order
+from logos_contract.handoff_decisions import COLUMN_TIME, grounded_time, settled_order
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, ledger, premises, programs
-from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
-from logos_experiment_design.earlier import carried_of
+from logos_experiment_design.earlier import carried as carried_answer
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
@@ -130,7 +129,11 @@ REOPEN = (
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
     """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking. A researcher's answer is no part of this: it is what asking produced."""
+    so it needs no asking, or the researcher's role for the column implies its order (a common
+    cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's answer to
+    the timing question is no part of this: it is what asking produced."""
+    if ledger.implied_time(ledger.records(ws), name) is not None:
+        return True
     timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     return bool(exposure) and all(
@@ -142,6 +145,76 @@ def p_values(ws: Workspace, hid: str) -> dict[str, float]:
     """The p value of the relation of each screened column with the exposure of ``hid``."""
     record = covariates.record_of(ws, hid)
     return {**(record.get("not_before_tested") or {}), **(record.get("tested") or {})}
+
+
+def _listed(ws: Workspace, h: dict[str, Any]) -> set[str]:
+    """The columns a hypothesis lists besides its ends: its covariates, the columns of the rivals
+    the hypothesis stage named and the columns the screen of its exposure tested."""
+    rivals = (h.get("inquiry") or {}).get("rivals") or []
+    return {
+        *(h.get("covariates") or []),
+        *(c for r in rivals for c in r.get("columns") or []),
+        *p_values(ws, h["id"]),
+    }
+
+
+def exposures_for(ws: Workspace, column: str) -> list[str]:
+    """The exposures an order of ``column`` is read against: those of every hypothesis that lists
+    it. A record of an order names no exposure. When no hypothesis lists the column, the one
+    exposure of the plan if it has only one; else none, and the order stays open
+    (``orders_unread`` says why)."""
+    hypotheses = hypotheses_of(ws)
+    found = [
+        e
+        for h in hypotheses
+        if column in _listed(ws, h)
+        for e in h.get("exposure") or []
+        if e != column
+    ]
+    if found:
+        return list(dict.fromkeys(found))
+    every = list(dict.fromkeys(e for h in hypotheses for e in h.get("exposure") or []))
+    return every if len(every) == 1 and every[0] != column else []
+
+
+def column_orders(ws: Workspace) -> tuple[list[list[str]], list[list[str]]]:
+    """The orders the records settle for the columns on a ground a reader can see, as pairs
+    ``[column, exposure]`` (the column came before the exposure) and ``[exposure, column]`` (the
+    exposure could have changed it), each against the exposures it is read against."""
+    held = ledger.records(ws)
+    before: list[list[str]] = []
+    after: list[list[str]] = []
+    for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
+        found = grounded_time(held, column) or ledger.implied_time(held, column)
+        if found is None:
+            continue
+        for exposure in exposures_for(ws, column):
+            if found.value == "before":
+                before.append([column, exposure])
+            elif found.value == "after":
+                after.append([exposure, column])
+    return before, after
+
+
+def orders_unread(ws: Workspace) -> dict[str, str]:
+    """The columns with an order the records settle that no exposure reads it against, each with
+    why. The order is kept and stays open until it is said against which exposure it holds."""
+    held = ledger.records(ws)
+    ends = {
+        c
+        for h in hypotheses_of(ws)
+        for c in (*(h.get("exposure") or []), *(h.get("outcome") or []))
+    }
+    return {
+        column: (
+            f"your answer on when {column} was recorded names no exposure, and no hypothesis "
+            f"lists {column}, so it is read against none of the exposures of this plan"
+        )
+        for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME)
+        if column not in ends
+        and (grounded_time(held, column) or ledger.implied_time(held, column)) is not None
+        and not exposures_for(ws, column)
+    }
 
 
 def candidates_of(ws: Workspace, hid: str) -> list[str]:
@@ -701,17 +774,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     # the columns whose word is the researcher's earlier answer, used again without asking, with
     # where it was given: kept apart from an answer given in this run
     hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
-    mine = {
-        *(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}),
-        *(
-            order_key(e, o)
-            for e, o in product(hypothesis.get("exposure") or [], hypothesis.get("outcome") or [])
-        ),
-    }
+    mine = {*_researcher_words(ws, hid), *(hypothesis.get("outcome") or [])}
     carried = {
-        column: entry["where"]
-        for column, entry in carried_of(ws, TIMING_TOPIC).items()
-        if column in mine
+        column: used["where"] for column in sorted(mine) if (used := carried_answer(ws, column))
     }
     return {
         "timing_confirmed": confirmed,
@@ -749,15 +814,18 @@ def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
     have changed, with the word of the order in force, which is theirs; a column they could not
     place is left out."""
-    held = ws.get(KEY) or {}
     hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
     exposure = set(hypothesis.get("exposure") or [])
     ends = exposure | set(hypothesis.get("outcome") or [])
-    # the columns they answered for this exposure, a rival's column too
-    asked = [c for c, e in held.get("placed") or [] if e in exposure and c not in ends]
-    asked += [c for e, c in held.get("after") or [] if e in exposure and c not in ends]
-    asked += list((held.get("words") or {}).get(hid) or {})
-    found = {c: word for c in asked if (word := ledger.researcher_tier(ws, c)) is not None}
+    # the columns they answered for this exposure, a rival's column too, read from the records
+    asked = {r.subject for r in ledger.records(ws) if r.kind == COLUMN_TIME}
+    found = {
+        c: word
+        for c in asked
+        if c not in ends
+        and exposure & set(exposures_for(ws, c))
+        and (word := ledger.researcher_tier(ws, c)) is not None
+    }
     return dict(sorted(found.items()))
 
 

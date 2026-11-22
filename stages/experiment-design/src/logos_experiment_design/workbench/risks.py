@@ -80,7 +80,7 @@ def record_missing(ws: Workspace) -> None:
     asked = (
         (
             "comparison",
-            ws.get(comparison.KEY) is None and bool(comparison.asked_hypotheses(ws)),
+            bool(comparison.unanswered(ws)),
             "nobody asked the researcher whom to compare with whom, so the comparison is the "
             "agent's proposal",
         ),

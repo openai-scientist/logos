@@ -12,7 +12,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import answer_findings
+from logos_experiment_design import answer_findings, ledger
 from logos_experiment_design.families import EFFECT_MEASURES
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.releases import label_problems
@@ -27,8 +27,6 @@ from logos_experiment_design.workspace import (
 )
 
 PER_UNIT = "per unit"
-#: The workspace object that holds the researcher's reply of ask_comparison.
-COMPARISON_KEY = "comparison"
 #: The five strategies of ICH E9 R1 for an event after the exposure, and the value for a table that
 #: records none (a single-wave table seldom does); its note gives the reason.
 STRATEGIES = (
@@ -84,13 +82,6 @@ def _body(e: EstimandArgs) -> dict[str, Any]:
     return e.model_dump(mode="json", exclude={"hypothesis_id"})
 
 
-def reply_of(ws: Workspace, hid: str) -> dict[str, Any]:
-    """What the researcher's reply of ask_comparison gave for ``hid``: ``variable``, ``contrast``
-    (None when the reply gave none) and ``unread``, the parts of the reply that
-    code could not read."""
-    return (mapping(ws, COMPARISON_KEY).get("hypotheses") or {}).get(hid) or {}
-
-
 def effective_estimands(
     ws: Workspace, estimands: list[EstimandArgs]
 ) -> tuple[list[EstimandArgs], dict[str, list[str]]]:
@@ -102,7 +93,7 @@ def effective_estimands(
     found: dict[str, list[str]] = {}
     result: list[EstimandArgs] = []
     for e in estimands:
-        reply = reply_of(ws, e.hypothesis_id)
+        reply = ledger.comparison_reply(ws, e.hypothesis_id)
         notes = list(reply.get("unread") or [])
         contrast = reply.get("contrast")
         if contrast is not None:

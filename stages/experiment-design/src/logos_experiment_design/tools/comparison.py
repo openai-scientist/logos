@@ -22,10 +22,11 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff_decisions import EXPOSURE_FORM
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import (
-    Actor,
     Ask,
     HarnessTool,
     QuestionRefused,
@@ -36,15 +37,14 @@ from logos_engine.harness import (
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
+from logos_experiment_design import ledger
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.tools.common import ask_researcher, refuse
-from logos_experiment_design.tools.estimands import COMPARISON_KEY as KEY
 from logos_experiment_design.tools.estimands import PER_UNIT, reapply_replies
 from logos_experiment_design.tools.workbench_rules import PER_STEP
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workspace import (
     hypotheses_of,
-    put,
     shown_levels,
     variables_of,
 )
@@ -77,6 +77,16 @@ def asked_hypotheses(ws: Workspace) -> list[dict[str, Any]]:
         h
         for h in hypotheses_of(ws)
         if not _is_scale(ws, _exposure_of(h)) and len(_levels(ws, _exposure_of(h))) >= 2
+    ]
+
+
+def unanswered(ws: Workspace) -> list[str]:
+    """The hypotheses that get the question and have no answer of the researcher in the ledger."""
+    held = ledger.records(ws)
+    return [
+        h["id"]
+        for h in asked_hypotheses(ws)
+        if researcher_answer(held, EXPOSURE_FORM, h["id"]) is None
     ]
 
 
@@ -185,8 +195,6 @@ def _read_comparison(
 
 def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if ws.get(KEY) is not None:
-        return refuse("the comparison is asked already")
     for h in hypotheses_of(ws):
         variable = _exposure_of(h)
         if not _is_scale(ws, variable) and shown_levels(ws, variable) is None:
@@ -194,45 +202,68 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
                 f"the levels of {variable} ({h['id']}) are not known yet; call show_levels with "
                 f"[{variable!r}] first, then ask_comparison"
             )
-    if policy_for(ctx.request).presence is Presence.away:
-        # nobody is there to answer: the agent's proposals stand and the run records the gap
+    held = ledger.records(ws)
+    # an answer of the researcher stands wherever it was given; it is asked again only when they
+    # objected to its record at the lock question
+    kept = {
+        h["id"]: found
+        for h in asked_hypotheses(ws)
+        if (found := researcher_answer(held, EXPOSURE_FORM, h["id"])) is not None
+        and not ledger.objected(ws, EXPOSURE_FORM, h["id"])
+    }
+    todo = [h for h in asked_hypotheses(ws) if h["id"] not in kept]
+    if todo and policy_for(ctx.request).presence is Presence.away:
+        # nobody is there to answer: the agent's proposals stand and the plan states the gap
         ctx.assume(ASKED, [], "", "the researcher is away")
-        put(ws, KEY, {"status": "not_confirmed", "hypotheses": {}}, Actor.code)
-        return {"ok": True, "status": "not_confirmed"}
-    entries: dict[str, dict[str, Any]] = {}
-    by_researcher = False
-    for h in asked_hypotheses(ws):
+        return {"ok": True, "status": "not_confirmed", "from": _sources(kept)}
+    asked: list[str] = []
+    for h in todo:
         variable = _exposure_of(h)
-        entry: dict[str, Any] = {"variable": variable, "contrast": None, "unread": []}
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         try:
             said = ask_researcher(
                 ctx,
-                f"{KEY}:{h['id']}",
+                f"{EXPOSURE_FORM}:{h['id']}",
                 lambda ws, h=h, variable=variable: _comparison_ask(ws, h, variable),
-                (KEY,),
+                ("estimands",),
             )
         except QuestionRefused as exc:
             return refuse(str(exc))
-        if said.by == "researcher":
-            by_researcher = True
-            entry["contrast"], why = _read_comparison(
-                ws, variable, said.option_id, said.text.strip()
-            )
-            entry["unread"] = [why] if why else []
-        entries[h["id"]] = entry
-    put(
-        ws,
-        KEY,
-        {"status": "researcher" if by_researcher else "not_confirmed", "hypotheses": entries},
-        Actor.user if by_researcher else Actor.code,
-    )
+        if said.by != "researcher":
+            continue
+        asked.append(h["id"])
+        contrast, why = _read_comparison(ws, variable, said.option_id, said.text.strip())
+        known = said.option_id != UNKNOWN and bool(said.text.strip() or contrast)
+        ledger.write(
+            ws,
+            kind=EXPOSURE_FORM,
+            subject=h["id"],
+            value={"variable": variable, "contrast": contrast, "unread": [why] if why else []}
+            if known
+            else None,
+            by="researcher",
+            reason=(said.text.strip() or said.label) if known else "not known",
+            evidence_refs=[f"said:{EXPOSURE_FORM}:{h['id']}"],
+        )
+        ledger.settle_objection(ws, EXPOSURE_FORM, h["id"])
     reapply_replies(ws)
     # code builds the designs from the reply: each one is built again
     for h in hypotheses_of(ws):
-        if (entries.get(h["id"]) or {}).get("contrast"):
+        if h["id"] in asked and ledger.comparison_reply(ws, h["id"]).get("contrast"):
             build.rebuild(ctx, ws, h)
-    return {"ok": True, "status": "researcher" if by_researcher else "not_confirmed"}
+    answered = [*kept, *asked]
+    return {
+        "ok": True,
+        "status": "researcher" if answered else "not_confirmed",
+        "from": _sources(
+            {**kept, **{i: researcher_answer(ledger.records(ws), EXPOSURE_FORM, i) for i in asked}}
+        ),
+    }
+
+
+def _sources(answers: dict[str, Any]) -> dict[str, list[str]]:
+    """Where each answer was given, by hypothesis: the evidence its record names."""
+    return {hid: list(found.evidence_refs) for hid, found in answers.items() if found is not None}
 
 
 def comparison_tools() -> list[HarnessTool]:

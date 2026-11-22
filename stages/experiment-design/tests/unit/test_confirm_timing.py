@@ -299,3 +299,40 @@ def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the
         assert reason is not None and not reason.startswith(NOT_PLACED)
         assert timeline_of(ws).precedes("RemoteWork", "Age")
         assert timeline_of(ws).precedes("Country", "RemoteWork")
+
+
+def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_exposure(at_timing):
+    """A common cause of the pair came before the exposure, so the timing question does not ask
+    its order and the column stays in the adjustment set; the researcher's own order wins."""
+    from logos_contract.handoff_decisions import COVARIATE_ROLE, role_subject
+    from logos_engine.decisions import note
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.timing import planned_set, ranked_columns
+
+    ctx, ws = at_timing
+    with bound_workspace(ws):
+        asked_before = {item.column for item in ranked_columns(ws)}
+        assert {"Country", "WorkExp"} <= asked_before
+        assert "Country" in planned_set(ws, "H1")
+        note(
+            ws,
+            kind=COVARIATE_ROLE,
+            subject=role_subject("RemoteWork", "JobSat", "Country"),
+            value="common_cause",
+            by="researcher",
+            reason="Country drives both",
+            stage="hypothesis",
+        )
+        ledger.imply_orders(ws)
+        implied = in_force(ledger.records(ws), COLUMN_TIME, "Country")
+        assert (implied.by, implied.value, implied.status) == ("code", "before", "standing")
+        assert implied.rests_on  # it stands only while the role does
+        asked_now = {item.column for item in ranked_columns(ws)}
+        assert "Country" not in asked_now and "WorkExp" in asked_now
+        assert "Country" in planned_set(ws, "H1")
+        # the researcher's own word on the order wins, and the disagreement is stated
+        ledger.researcher_order(ws, "Country", "after")
+        ledger.imply_orders(ws)
+        assert in_force(ledger.records(ws), COLUMN_TIME, "Country").value == "after"
+        assert "Country" in ledger.order_conflicts(ws)

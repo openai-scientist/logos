@@ -7,10 +7,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import AskOption, Tool
+from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
-from logos_engine.harness.actions import APPROVE
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
@@ -324,20 +323,6 @@ def power_lines(ws: Workspace) -> list[str]:
     return ["What each design can detect:", *lines] if lines else []
 
 
-#: The ids of the replies to the lock question that place the columns the answer rests on.
-#: Each id is the word, a colon and the columns it places, comma separated, so a reader of the
-#: question finds the columns in the reply itself.
-ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
-
-
-def _order_id(word: str, columns: list[str]) -> str:
-    return f"{word}:{','.join(columns)}"
-
-
-#: The most column names a reply of the lock question lists.
-_NAMED = 4
-
-
 def open_columns(ws: Workspace, hid: str) -> list[str]:
     """The columns of ``hid`` whose order with the exposure is a premise nobody ruled: every one,
     whatever a projection foresees, since a projection from the exploration rows is no test."""
@@ -364,7 +349,10 @@ def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
 
 def premise_words(ws: Workspace) -> str:
     """Each premise about a column's order that the foreseen claim of the plan turns on, with its
-    state, and the replies that settle it; empty when it turns on none."""
+    state, and the orders the records settle that no exposure reads (a stated limit); empty when
+    there are none."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
     lines = []
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -380,87 +368,24 @@ def premise_words(ws: Workspace) -> str:
             "order is locked, and the claim says whether they agree"
             for c in open_columns(ws, hid)
         ]
+    lines += [
+        f"- {column}: {why}; the order is a stated limit of the plan"
+        for column, why in timing.orders_unread(ws).items()
+    ]
+    lines += [
+        f"- {column}: you called it a common cause in the hypothesis stage ({role.id}) and "
+        f"said its order is {order.value} here ({order.id}); the order you gave here was used"
+        for column, (role, order) in sorted(ledger.order_conflicts(ws).items())
+    ]
     if not lines:
         return ""
-    return "\n".join(["The claim rests on these premises:", *lines, order_words(ws)])
-
-
-def _names(columns: list[str]) -> tuple[str, str]:
-    shown = ", ".join(columns[:_NAMED]) + (
-        f" and {len(columns) - _NAMED} more" if len(columns) > _NAMED else ""
-    )
-    return shown, "was" if len(columns) == 1 else "were"
-
-
-def lock_options(_args: Any) -> list[AskOption] | None:
-    """The replies of the lock question when the plan rests on the order of columns nobody
-    confirmed: lock as it is without knowing the orders, or place one column before the exposure
-    or after it, one reply per column, so that an answer about one never places another. None
-    keeps approve and reject."""
-    columns, exposures = order_columns(current_workspace())
-    if not columns:
-        return None
-    names, verb = _names(columns)
-    exposure = " or ".join(exposures) or "the exposure"
-    options = [
-        AskOption(
-            id=APPROVE,
-            label=f"Lock it: I do not know when {names} {verb} recorded",
-            description="The plan keeps this design. Its claim rests on orders nobody "
-            "confirmed, and the plan says so. Type your sentence with this reply.",
-        )
-    ]
-    # a question holds at most three replies: one column is asked at a time, the first still
-    # open; the answer rebuilds the design and the next column is asked
-    for column in columns[:1]:
-        options += [
-            AskOption(
-                id=_order_id(ORDER_BEFORE, [column]),
-                label=f"{column} was recorded before {exposure}",
-                description="Nothing is locked yet: code records your answer for this column "
-                "alone, the design is built again on it, and you are asked again.",
-            ),
-            AskOption(
-                id=_order_id(ORDER_AFTER, [column]),
-                label=f"{exposure} could have changed {column}",
-                description="Nothing is locked yet: code records your answer for this column "
-                "alone, the design stops adjusting for it, and you are asked again.",
-            ),
+    return "\n".join(
+        [
+            "The claim rests on these premises:",
+            *lines,
+            "The orders above stay as stated: approve to lock the plan with them as limits, or "
+            "reject it. To place a column, answer the timing question again.",
         ]
-    return options
-
-
-def record_lock_option(ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
-    """Record the researcher's order of the columns the lock question named, from their reply."""
-    from logos_experiment_design.timing import AFTER, BEFORE  # noqa: PLC0415
-    from logos_experiment_design.tools.timing import record_order  # noqa: PLC0415
-
-    head, _, named = chosen.partition(":")
-    word = {ORDER_BEFORE: BEFORE, ORDER_AFTER: AFTER}.get(head)
-    columns = [c for c in named.split(",") if c]
-    if word is None or not columns:
-        return None
-    found = record_order(ctx, current_workspace(), columns, word)
-    return {
-        **found,
-        "next": "the researcher placed these columns; the order is recorded as theirs and the "
-        "design is built again. Read the outlook, revise the plan if it no longer fits the "
-        "question, then call lock_plan again",
-    }
-
-
-def order_words(ws: Workspace) -> str:
-    """The sentence of the lock question that puts the order the answer rests on to the
-    researcher; empty when the foreseen claim rests on no order nobody confirmed."""
-    columns, exposures = order_columns(ws)
-    if not columns:
-        return ""
-    names, verb = _names(columns)
-    exposure = " or ".join(exposures) or "the exposure"
-    return (
-        f"If you know whether {names} {verb} recorded before {exposure}, pick the reply for one "
-        "column; you are asked again for the others. If you do not, the first reply locks this "
-        "design with these premises as stated."
     )
 
 
@@ -596,9 +521,6 @@ def lock_tools() -> list[HarnessTool]:
             describe=lambda args: lock_question_words(
                 current_workspace(), getattr(args, "explanation", "") or ""
             ),
-            # the replies that settle the order the answer rests on
-            options=lock_options,
-            on_option=record_lock_option,
             data=lock_records,
             on_words=record_objection,
         ),

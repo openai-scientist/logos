@@ -42,8 +42,6 @@ TIMING_NOT_ASKED = "timing_not_asked"
 FIRST_ANSWER_NOT_COMPUTED = "first_answer_not_computed"
 #: The questions to the researcher the agent was reminded of when it asked for the lock.
 LOCK_REMINDED = "lock_reminded"
-#: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
-MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
 #: reason and who decided it (``ledger.decider``): ``{hypothesis: {"covariates": [...], "reason":
 #: "...", "by": ..., "refs": [...]}}``. The order of a column it rests on is a decision record.
@@ -66,10 +64,6 @@ FORKS = "fork_choices"
 #: A choice of the agent that does not hold on the design as it now stands: the record stays and
 #: applies again once it holds, and the gap says why it does not apply.
 CHOICE_NOT_APPLIED = "choice_not_applied"
-
-
-def note_margin_not_known(ws: Workspace, hid: str) -> None:
-    ws.put(MARGIN_NOT_KNOWN, sorted({*(ws.get(MARGIN_NOT_KNOWN) or []), hid}), Actor.code)
 
 
 #: A part the workbench does not make by itself, and the object that holds the researcher's reply
