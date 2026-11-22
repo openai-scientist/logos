@@ -8,6 +8,7 @@ writes one (an underscore or an inner capital, ``RemoteWork``).
 """
 
 import re
+import unicodedata
 from collections import Counter
 from typing import Literal
 
@@ -20,6 +21,30 @@ NAMES: dict[str, str] = {"en": "English", "vi": "Vietnamese"}
 _NUMBER = re.compile(r"\b\d+(?:[.,]\d+)*")
 _CODE = re.compile(r"`[^`\n]+`")
 _NAME = re.compile(r"\b(?=\w*(?:_|[a-z][A-Z]|[^\W\d_]\d))\w{2,}\b")
+
+
+#: Letters only Vietnamese has, among the languages written in Latin letters here.
+_VI_ONLY = frozenset("ăâđêôơư")
+#: The tone marks of Vietnamese: grave, hook above, tilde, acute, dot below.
+_TONES = frozenset("̣̀̉̃́")
+_MIN_LETTERS = 12
+_MIN_VI_LETTERS = 2
+
+
+def detect_language(text: str) -> Language | None:
+    """The language ``text`` is written in: ``vi`` when it carries at least two Vietnamese
+    letters (one only Vietnamese has, or a vowel with a tone mark), ``en`` for plain ASCII with
+    enough letters to tell, and None when the text is empty, too short or in neither."""
+    text = unicodedata.normalize("NFC", text.lower())
+    vi = sum(
+        c in _VI_ONLY or any(m in _TONES for m in unicodedata.normalize("NFD", c)[1:]) for c in text
+    )
+    if vi >= _MIN_VI_LETTERS:
+        return "vi"
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) >= _MIN_LETTERS and all(c.isascii() for c in letters):
+        return "en"
+    return None
 
 
 def numbers(*texts: str) -> Counter[str]:
