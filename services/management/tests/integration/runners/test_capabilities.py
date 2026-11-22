@@ -3,6 +3,7 @@
 from uuid import UUID
 
 import pytest
+from logos_contract.jobs import DESIGN_NODE_FAMILY_FOR
 from pydantic import SecretStr
 
 from management.runners.models import Runner
@@ -29,6 +30,20 @@ MANIFEST = {
     "runtime_pin_sha256": None,
 }
 
+DESIGN_MANIFEST = MANIFEST | {
+    "families": [
+        {
+            "family": family,
+            "kind": "table",
+            "op": op,
+            "scopes": ["whole", "exploration", "reserve"],
+            "max_calls": 1,
+        }
+        for op, family in DESIGN_NODE_FAMILY_FOR.items()
+    ],
+    "runtime_pin_sha256": "a" * 64,
+}
+
 
 @pytest.mark.asyncio
 async def test_runner_token_replaces_its_manifest_and_updates_timestamp(harness: Harness):
@@ -40,7 +55,7 @@ async def test_runner_token_replaces_its_manifest_and_updates_timestamp(harness:
         path = f"{PROJECTS}/{project['id']}/runners"
         assert all(r["capabilities"] is None for r in (await client.get(path)).json()["data"])
         headers = bearer(runner["token"])
-        for manifest in (MANIFEST, MANIFEST | {"families": []}):
+        for manifest in (MANIFEST, DESIGN_MANIFEST, MANIFEST | {"families": []}):
             response = await client.put(CAPABILITIES, headers=headers, json=manifest)
             assert response.status_code == 204, response.text
             assert response.content == b""

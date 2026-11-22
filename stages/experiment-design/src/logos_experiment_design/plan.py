@@ -14,6 +14,7 @@ from logos_analysis.program import program_sha256
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
+from logos_contract.handoff_decisions import REVIEW_FINDING, Decision
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import (
@@ -441,9 +442,39 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
         if entry is not None:
             found[h["id"]] = entry
     return {
-        "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
+        "releases": [
+            {k: r[k] for k in RELEASE_KEYS}
+            | ({"node_job_id": r["node_job_id"]} if "node_job_id" in r else {})
+            for r in ws.get("releases") or []
+        ],
         "hypotheses": found,
     }
+
+
+def _locked_review_projection(ws: Workspace, plan: AnalysisPlan) -> AnalysisPlan:
+    """Keep post-lock review annotations in the ledger and publish the exact approved plan."""
+    lock = ws.get("lock")
+    if lock is None or content_hash(plan) == lock["spec_hash"]:
+        return plan
+
+    current = plan.decisions
+    for stored in reversed(ws.versions(ledger.OBJECT)[:-1]):
+        original = [Decision.model_validate(row) for row in stored]
+        if len(original) > len(current) or any(
+            row.kind != REVIEW_FINDING or row.stage != ledger.STAGE or row.by != "code"
+            for row in current[len(original) :]
+        ):
+            continue
+        if any(
+            new.challenges[: len(old.challenges)] != old.challenges
+            or new.model_copy(update={"challenges": old.challenges}) != old
+            for old, new in zip(original, current, strict=False)
+        ):
+            continue
+        approved = plan.model_copy(update={"decisions": original})
+        if content_hash(approved) == lock["spec_hash"]:
+            return approved
+    return plan
 
 
 def assemble(ws: Workspace) -> AnalysisPlan:
@@ -454,7 +485,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         for hid, entry in mapping(ws, "external_validation").items()
         if hid not in aside_of(ws) and not unpaired(ws, hid, entry.get("source_id"))[0]
     }
-    return AnalysisPlan(
+    plan = AnalysisPlan(
         id=PLAN_ID,
         version=1,
         pinned={inputs[k]["id"]: inputs[k]["hash"] for k in ("snapshot", "set") if k in inputs},
@@ -472,6 +503,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
     )
+    return _locked_review_projection(ws, plan)
 
 
 def program_hashes(ws: Workspace) -> list[str]:

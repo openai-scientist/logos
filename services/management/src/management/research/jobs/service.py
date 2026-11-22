@@ -123,7 +123,8 @@ def finish(job: RunnerJob, result: JobResult) -> None:
         raise APIError(409, "JOB_NOT_CLAIMED", "Only a claimed job can take a result")
     job.result = result.model_dump(mode="json", by_alias=True, exclude={"receipt"})
     job.state = "finished"
-    job.review_state = None
+    if job.review_state == "pending":
+        job.review_state = "resolved"
 
 
 def hold_for_review(job: RunnerJob) -> None:

@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
-from logos_engine import Tool
+from logos_contract.jobs import LeakageArgs
+from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -34,9 +35,9 @@ from logos_engine.harness.tool_rules import (
 )
 from logos_tables.quality import names_small
 from logos_tables.split import EXPLORATION, PART_NAMES
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import derived, population, propose, screen, tables
+from logos_dataset import derived, local, population, propose, screen, tables
 from logos_dataset.card import listed_levels
 from logos_dataset.case import OUTCOME_TOPIC, earlier_outcome_of, read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
@@ -60,6 +61,7 @@ from logos_dataset.workspace import (
     population_counts,
     put,
     question_rows,
+    sources_of,
     variable_shown,
 )
 
@@ -811,6 +813,84 @@ def _outcome_schema(ws: Workspace) -> dict[str, Any]:
     return schema
 
 
+def _leakage_inputs(ws: Workspace, outcome: str) -> dict[str, Any] | None:
+    # A key predicts anything. Only a detected identifier or a researcher-confirmed key counts.
+    rows = screen.exploration_rows(ws)
+    if rows is None or not rows["fractions"].get(PART_NAMES[EXPLORATION]):
+        return None
+    excluded = key_columns(ws) | {outcome}
+    inputs = {
+        "outcome": outcome,
+        "threshold": limits_of(ws).leakage_threshold,
+        "columns": [r["column"] for r in dictionary_of(ws) if r["column"] not in excluded],
+        "rows": rows,
+    }
+    if _native_outcome(ws):
+        inputs["mask_digest"] = (ws.get("split") or {}).get("mask_digest")
+    return inputs
+
+
+def _native_outcome(ws: Workspace) -> bool:
+    if not _local_outcome(ws):
+        return False
+    info = local.dataset_info(ws.ctx)
+    return bool(info.get("signed_local_node") or info.get("runner_capabilities"))
+
+
+def _local_outcome(ws: Workspace) -> bool:
+    return any(s["id"] == PRIMARY and s["location"] == "local" for s in sources_of(ws))
+
+
+_LOCAL_OUTCOME_REFUSALS = "local_outcome_refusals"
+
+
+def _leakage_refusal_key(ws: Workspace, args: OutcomeArgs, inputs: dict[str, Any]) -> str | None:
+    if not _local_outcome(ws):
+        return None
+    info = local.dataset_info(ws.ctx)
+    manifest = info.get("runner_capabilities") or {}
+    return derived.digest(
+        {
+            "proposal": args.model_dump(mode="json"),
+            "dataset": info.get("dataset_version_id"),
+            "leakage": inputs,
+            "recipe": derived.recipe_of(ws).model_dump(mode="json"),
+            "runtime": (manifest.get("runtime_pin_sha256"), manifest.get("node_version")),
+        }
+    )
+
+
+def local_outcome_refusal(ws: Workspace, raw: dict[str, Any]) -> str | None:
+    """Block unavailable or already refused local work before opening another approval."""
+    args = OutcomeArgs.model_validate(raw)
+    inputs = _leakage_inputs(ws, args.column)
+    if inputs is None or (key := _leakage_refusal_key(ws, args, inputs)) is None:
+        return None
+    if not local.supports(ws.ctx, "leakage"):
+        return str(local.missing_core("leakage"))
+    if _native_outcome(ws):
+        try:
+            LeakageArgs.model_validate(inputs)
+        except ValidationError:
+            return (
+                "The Local Node needs a valid exploration and confirmation split to screen for "
+                "outcome leakage. Check the split before retrying."
+            )
+    refused = ws.get(_LOCAL_OUTCOME_REFUSALS) or {}
+    reason = refused.get(key) or refused.get(f"{ws.ctx.run_id}:{key}")
+    if reason:
+        return (
+            f"The approved outcome could not be saved. {reason} "
+            "Repeating this approval will not resolve it."
+        )
+    return None
+
+
+def _remember_leakage_refusal(ws: Workspace, key: str | None, reason: str) -> None:
+    if key is not None and answered_by() == "researcher":
+        ws.update(_LOCAL_OUTCOME_REFUSALS, lambda old: {**(old or {}), key: reason}, Actor.code)
+
+
 def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
     ws = current_workspace()
@@ -819,29 +899,29 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     # as a model reads it: a concern is stored in the outcome and prints the counts the card shows
     card = DataCard.model_validate(card_shown(ws, ws.get("data_card")))
     concerns = card.concerns(args.column, as_outcome=True)
-    # a key identifies rows and so predicts anything: it is not screened. A key is a column code
-    # found to be an identifier or one the researcher confirmed, never a role a model typed.
-    keys = key_columns(ws)
-    screened = [r["column"] for r in dictionary_of(ws) if r["column"] not in keys]
-    # a column is flagged from the exploration rows only, as the screening reads them; with no
-    # split yet, or none that leaves exploration rows, nothing is read and the flags are not judged
-    rows = screen.exploration_rows(ws)
-    judged = rows is not None and bool(rows["fractions"].get(PART_NAMES[EXPLORATION]))
+    inputs = _leakage_inputs(ws, args.column)
+    judged = inputs is not None
     found: dict[str, Any] = {"flags": []}
-    if judged:
-        found = tables.ask_one(
-            ctx,
-            ws,
-            PRIMARY,
-            "leakage",
-            derived.recipe_of(ws),
-            outcome=args.column,
-            threshold=limits_of(ws).leakage_threshold,
-            columns=screened,
-            rows=rows,
-        )
-    if "error" in found:
-        return refuse(f"the cleaned table cannot be built: {found['error']}")
+    if inputs is not None:
+        key = _leakage_refusal_key(ws, args, inputs)
+        try:
+            found = tables.ask_one(ctx, ws, PRIMARY, "leakage", derived.recipe_of(ws), **inputs)
+        except StepError:
+            _remember_leakage_refusal(
+                ws,
+                f"{ctx.run_id}:{key}" if key is not None else None,
+                "The Local Node job failed. Check its status and retry the Dataset stage.",
+            )
+            raise
+        if "error" in found:
+            reason = f"the cleaned table cannot be built: {found['error']}"
+            blocked = (
+                str(local.missing_core("leakage"))
+                if found.get("not_computed") == "unsupported"
+                else reason
+            )
+            _remember_leakage_refusal(ws, key, blocked)
+            return refuse(reason)
     put(
         ws,
         "outcome",

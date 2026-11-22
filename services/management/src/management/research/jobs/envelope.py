@@ -42,7 +42,7 @@ async def lock_run(db, stage: StageRun) -> ResearchRun:
     )
 
 
-async def _check_lock(db, app_state, run: ResearchRun, lock_id: str, spec_hash: str) -> None:
+async def check_lock(db, app_state, run: ResearchRun, lock_id: str, spec_hash: str) -> Lock:
     """The lock is the Lock artifact of the run's newest accepted experiment design stage run."""
     design = await db.scalar(
         select(StageRun)
@@ -70,6 +70,7 @@ async def _check_lock(db, app_state, run: ResearchRun, lock_id: str, spec_hash: 
             "Lock the plan and accept the experiment design stage, then send the lock's own "
             "id and spec_hash.",
         )
+    return lock
 
 
 def _entry_of(row: EnvelopeEntryRow) -> EnvelopeEntry:
@@ -104,7 +105,7 @@ async def _rows(db, run: ResearchRun, lock_id: str) -> list[EnvelopeEntryRow]:
 
 
 async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> EnvelopeReceipt:
-    await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
+    await check_lock(db, app_state, run, body.lock_id, body.spec_hash)
     existing = await db.scalar(
         select(EnvelopeEntryRow).where(
             EnvelopeEntryRow.research_run_id == run.id,
@@ -156,7 +157,7 @@ def _released(unseal: EnvelopeUnseal, rows: list[EnvelopeEntryRow]) -> UnsealRes
 
 
 async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> UnsealResult:
-    await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
+    await check_lock(db, app_state, run, body.lock_id, body.spec_hash)
     rows = await _rows(db, run, body.lock_id)
     done = await _unsealed(db, run, body.lock_id)
     if done is not None:

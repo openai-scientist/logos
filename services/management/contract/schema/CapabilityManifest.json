@@ -43,7 +43,8 @@
             "enum": [
               "whole",
               "exploration",
-              "confirmation"
+              "confirmation",
+              "reserve"
             ],
             "type": "string"
           },

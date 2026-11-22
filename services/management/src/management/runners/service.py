@@ -45,7 +45,10 @@ async def local_dataset_params(db: AsyncSession, version: DatasetVersion) -> dic
     if version.storage != "local":
         return {}
     runner = await db.get(Runner, version.runner_id) if version.runner_id is not None else None
-    return {"runner_capabilities": runner.capabilities if runner else None}
+    return {
+        "runner_capabilities": runner.capabilities if runner else None,
+        "signed_local_node": bool(runner and runner.public_key),
+    }
 
 
 def _aware(moment: datetime) -> datetime:

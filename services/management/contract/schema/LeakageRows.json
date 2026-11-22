@@ -1,0 +1,63 @@
+{
+  "$id": "urn:research-contract:LeakageRows",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "fractions": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "propertyNames": {
+        "enum": [
+          "exploration",
+          "confirmation",
+          "reserve"
+        ]
+      },
+      "title": "Fractions",
+      "type": "object"
+    },
+    "outcomes": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 2000,
+      "title": "Outcomes",
+      "type": "array"
+    },
+    "parts": {
+      "items": {
+        "const": "exploration",
+        "type": "string"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "title": "Parts",
+      "type": "array"
+    },
+    "seed_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Seed Sha256",
+      "type": "string"
+    },
+    "unit_column": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Unit Column"
+    }
+  },
+  "required": [
+    "seed_sha256",
+    "fractions",
+    "parts"
+  ],
+  "title": "LeakageRows",
+  "type": "object"
+}

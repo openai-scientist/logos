@@ -1,0 +1,14 @@
+{
+  "fractions": {
+    "confirmation": 0.7,
+    "exploration": 0.3
+  },
+  "outcomes": [
+    "score"
+  ],
+  "parts": [
+    "exploration"
+  ],
+  "seed_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "unit_column": null
+}

@@ -48,7 +48,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
-from .jobs import run_job
+from .jobs import run_job, saved_job_id
 from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
@@ -588,6 +588,10 @@ class RunContext:
                 request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
             )
         )
+
+    def runner_job_id(self, request: JobRequest) -> str | None:
+        """Return the persisted Platform job ID when it belongs to this request."""
+        return saved_job_id(self._store.step_dir(self.step_key), request)
 
     async def import_dataset(self, body: DatasetImport) -> ArtifactRef:
         """Import a public dataset into this run through the Platform; returns its artifact."""

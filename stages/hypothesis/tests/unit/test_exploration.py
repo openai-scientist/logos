@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract import PLATFORM_DATASET, JobResult
+from logos_contract.handoff import DatasetSnapshot
+from logos_contract.jobs import ExposureScanArgs
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import PART_NAMES, split_labels
 
@@ -116,9 +118,16 @@ def _runner_ctx(answer: dict[str, Any] | None, status: str = "done") -> _Ctx:
     return ctx
 
 
-def test_a_file_on_the_researchers_machine_is_asked_for_its_exploration_rows_only():
+@pytest.mark.parametrize("has_local_metadata", [False, True])
+def test_a_file_on_the_researchers_machine_is_asked_for_its_exploration_rows_only(
+    has_local_metadata,
+):
     answer = {"exposure_scan": {"tests": [], "skipped": 2, "n_rows": 40}}
     ctx = _runner_ctx(answer)
+    if has_local_metadata:
+        ctx.params["dataset"].update(
+            storage="local", signed_local_node=False, runner_capabilities=None
+        )
     scanned(ctx, snapshot(method="by_unit", unit_column="x", outcomes=["y"]))
     (request,) = ctx.requests
     (call,) = request.table.calls
@@ -127,6 +136,73 @@ def test_a_file_on_the_researchers_machine_is_asked_for_its_exploration_rows_onl
     assert call.args["rows"]["seed_sha256"] == SHA
     assert call.args["rows"]["unit_column"] == "x" == call.args["cluster"]
     assert call.args["rows"]["outcomes"] == ["y"]
+    assert "mask_digest" not in call.args
+
+
+@pytest.mark.parametrize(
+    ("has_capability", "status", "error", "expected_gap"),
+    [
+        (True, "done", None, None),
+        (True, "not_computed", "unsupported", "unsupported"),
+        (False, "done", None, "update the Local Node and its protected runtime"),
+    ],
+)
+def test_signed_node_scan_validates_the_accepted_split_and_reports_unavailable_support(
+    has_capability, status, error, expected_gap
+):
+    digest = "ba" * 32
+    accepted = DatasetSnapshot.model_validate(snapshot(mask_sha256=digest)).model_dump(mode="json")
+    ctx = _runner_ctx(None)
+    ctx.params["dataset"].update(
+        storage="local",
+        signed_local_node=True,
+        runner_capabilities={
+            "runtime_pin_sha256": "ca" * 32,
+            "families": [
+                {
+                    "family": "exposure_scan",
+                    "kind": "table",
+                    "op": "exposure_scan",
+                    "scopes": ["exploration"],
+                    "max_calls": 1,
+                }
+            ],
+        }
+        if has_capability
+        else None,
+    )
+
+    def run_job_blocking(request, timeout_seconds):
+        ctx.requests.append(request)
+        assert request.dataset_version_id == "v1"
+        assert request.snapshot_sha256 == SHA
+        (call,) = request.table.calls
+        assert call.op == "exposure_scan"
+        parsed = ExposureScanArgs.model_validate(call.args)
+        assert parsed.mask_digest == accepted["split"]["mask_sha256"]
+        assert parsed.rows.parts == ["exploration"]
+        assert parsed.rows.seed_sha256 == SHA
+        assert parsed.rows.fractions == FRACTIONS
+        return JobResult(
+            status=status,
+            error=error,
+            table=[{"exposure_scan": {"tests": [], "skipped": 2, "n_rows": 40}}]
+            if status == "done"
+            else None,
+            runner_version="1",
+        )
+
+    ctx.run_job_blocking = run_job_blocking
+    ws = scanned(ctx, accepted)
+    assert len(ctx.requests) == int(has_capability)
+    (scan,) = ws.get(EXPLORATION_SCANS)
+    if expected_gap is None:
+        assert scan["status"] == "answered"
+        assert exploration.scan_gaps(ws) == []
+    else:
+        assert scan["status"] == "failed"
+        (gap,) = exploration.scan_gaps(ws)
+        assert expected_gap in gap
 
 
 def test_the_adjusted_p_matches_the_reference_values_of_statsmodels():
@@ -152,3 +228,63 @@ def test_a_model_reads_rank_and_direction_of_a_scan_and_no_estimate(tmp_path):
     assert exploration.agent_view(ws, [scan])[0]["candidates"] == [
         {"exposure": "x", "outcome": "y", "direction": "> 0", "rank": 1}
     ]
+
+
+def test_the_local_node_scan_batches_reassemble_wide_and_ordered_calls():
+    from logos_contract import TableAsk, TableCall
+
+    sha = "a" * 64
+    digest = "b" * 64
+    snapshot = {"split": {"mask_sha256": digest}}
+    info = {
+        "runner_capabilities": {
+            "runtime_pin_sha256": "c" * 64,
+            "families": [
+                {
+                    "family": "exposure_scan",
+                    "op": "exposure_scan",
+                    "kind": "table",
+                    "scopes": ["exploration"],
+                    "max_calls": 16,
+                }
+            ],
+        }
+    }
+    args = {
+        "outcomes": ["score"],
+        "min_rows": 30,
+        "min_cell": 5,
+        "rows": {
+            "parts": ["exploration"],
+            "seed_sha256": sha,
+            "fractions": {"exploration": 0.4, "confirmation": 0.6},
+        },
+    }
+    columns = [f"candidate_{i}" for i in range(520)]
+    groups = [columns, *(["other"] for _ in range(18))]
+    ask = TableAsk(
+        filename="sample.csv",
+        calls=[
+            TableCall(op="exposure_scan", args={**args, "exposures": group}) for group in groups
+        ],
+    )
+    sizes = []
+
+    def run(batch):
+        sizes.append(len(batch.calls))
+        assert sum(len(c.args["exposures"]) for c in batch.calls) <= 512
+        assert all(c.args["mask_digest"] == digest for c in batch.calls)
+        return [
+            {
+                "exposure_scan": {
+                    "n_rows": 100,
+                    "skipped": 0,
+                    "tests": [{"outcome": "score", "exposure": c} for c in call.args["exposures"]],
+                }
+            }
+            for call in batch.calls
+        ]
+
+    answers = exploration._node_scan_answers(ask, info, snapshot, run)
+    assert sizes == [1, 16, 3]
+    assert [[t["exposure"] for t in a["exposure_scan"]["tests"]] for a in answers] == groups

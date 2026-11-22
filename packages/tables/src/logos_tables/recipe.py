@@ -60,6 +60,8 @@ def apply_recipe(
     frame: pd.DataFrame,
     steps: list[RecipeStep],
     checks: Mapping[str, DataCheck] | None = None,
+    *,
+    preserve_index: bool = False,
 ) -> pd.DataFrame:
     """A cleaned copy. ``checks`` holds the checks that ``set_invalid_missing`` steps name."""
     out = frame.copy()
@@ -78,7 +80,9 @@ def apply_recipe(
         elif step.kind == DROP_DUPLICATES:
             # only a row equal to an earlier row in every column goes; rows that share a key but
             # differ in a value are repeated units and stay
-            out = out.drop_duplicates().reset_index(drop=True)
+            out = out.drop_duplicates()
+            if not preserve_index:
+                out = out.reset_index(drop=True)
         elif step.kind == KEEP_WORD:
             if not step.codes:
                 raise RecipeError(f"step {KEEP_WORD} on column {step.column} names no word")

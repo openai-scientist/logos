@@ -40,6 +40,7 @@ class JobWords:
     register_again: str
     #: The start of the sentence for a job the runner could not compute, up to the reason.
     failed: str
+    unsupported: str | None = None
 
 
 def run_job(
@@ -51,6 +52,8 @@ def run_job(
         result = ctx.run_job_blocking(request, timeout_seconds=timeout_seconds, fresh=True)
     if result.status == "done":
         return result
+    if words.unsupported and result.status == "not_computed" and result.error == "unsupported":
+        raise StepError("LOCAL_NODE_CAPABILITY", words.unsupported)
     if result.status == "snapshot_changed":
         raise StepError("DATASET_CHANGED", words.register_again)
     if result.error == POLL_TIMEOUT:

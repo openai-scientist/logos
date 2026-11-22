@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "LeakageRows": {
+      "additionalProperties": false,
+      "properties": {
+        "fractions": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "propertyNames": {
+            "enum": [
+              "exploration",
+              "confirmation",
+              "reserve"
+            ]
+          },
+          "title": "Fractions",
+          "type": "object"
+        },
+        "outcomes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2000,
+          "title": "Outcomes",
+          "type": "array"
+        },
+        "parts": {
+          "items": {
+            "const": "exploration",
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Parts",
+          "type": "array"
+        },
+        "seed_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Seed Sha256",
+          "type": "string"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
+        }
+      },
+      "required": [
+        "seed_sha256",
+        "fractions",
+        "parts"
+      ],
+      "title": "LeakageRows",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:LeakageArgs",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The Local Node's single, exploration-only leakage call.",
+  "properties": {
+    "columns": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 2000,
+      "title": "Columns",
+      "type": "array"
+    },
+    "mask_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Mask Digest",
+      "type": "string"
+    },
+    "outcome": {
+      "title": "Outcome",
+      "type": "string"
+    },
+    "rows": {
+      "$ref": "#/$defs/LeakageRows"
+    },
+    "threshold": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Threshold",
+      "type": "number"
+    }
+  },
+  "required": [
+    "outcome",
+    "columns",
+    "threshold",
+    "mask_digest",
+    "rows"
+  ],
+  "title": "LeakageArgs",
+  "type": "object"
+}

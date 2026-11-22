@@ -23,14 +23,30 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from logos_contract import JobResult, NodeReceipt
-from logos_contract.jobs import ProfileResult
+from logos_contract import EXECUTION_RESULTS, EXPERIMENT_DESIGN_EXP_PLAN, JobResult, NodeReceipt
+from logos_contract.jobs import (
+    DESIGN_NODE_FAMILY_FOR,
+    EXPOSURE_SCAN_NODE_FAMILY,
+    LEAKAGE_NODE_FAMILY,
+    LeakageArgs,
+    ProfileResult,
+)
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.jobs.models import RunnerJob
+from management.runners import exposure_releases
+from management.runners.design_releases import MODELS as DESIGN_MODELS
+from management.runners.design_releases import restore_names, valid_design
+from management.runners.execution_releases import FAMILIES as EXECUTION_FAMILIES
+from management.runners.execution_releases import (
+    matches_execution_job,
+    released_execution,
+    valid_execution,
+)
 from management.runners.models import Runner, RunnerRelease
 from management.runners.schemas import ReleaseAck
 
@@ -75,6 +91,10 @@ def released_table(
     if body["version"] == 1:
         return [{"rows": result["rounded_rows"], "rounding_step": ROUNDING_STEP}]
     family = result["family"]
+    if family == EXPOSURE_SCAN_NODE_FAMILY:
+        return result["answers"]
+    if family in DESIGN_MODELS:
+        return [result["answer"]]
     if family == "complete_counts":
         return _complete_table(result)
     if family == "prelude_core":
@@ -574,10 +594,18 @@ def _valid_result(version: Any, result: Any, column_count: int = MAX_BAND_COLUMN
     if version != 2:
         return False
     family = result.get("family")
+    if not isinstance(family, str):
+        return False
     if family == "prelude_core":
         return _valid_prelude(result, column_count)
     if family == "data_card":
         return _valid_card(result)
+    if family == EXPOSURE_SCAN_NODE_FAMILY:
+        return exposure_releases.valid_result(result)
+    if family in DESIGN_MODELS:
+        return valid_design(result)
+    if family in EXECUTION_FAMILIES.values():
+        return valid_execution(result)
     if family == "complete_counts":
         return _valid_complete(result, column_count)
     if family == "missingness_band":
@@ -614,6 +642,69 @@ def _valid_result(version: Any, result: Any, column_count: int = MAX_BAND_COLUMN
             and result["rounding_step"] == ROUNDING_STEP
         )
     return False
+
+
+def validate_exploration_failure(job: RunnerJob, result: JobResult) -> None:
+    """A signed Node's exploration refusal carries only a fixed diagnostic."""
+    calls = (job.request.get("table") or {}).get("calls", [])
+    if result.status == "done" or not any(
+        call.get("op") in {"leakage", "exposure_scan"} for call in calls
+    ):
+        return
+    if (
+        any(
+            field is not None
+            for field in (
+                result.table,
+                result.profile,
+                result.recomputed,
+                result.execution,
+                result.environment,
+            )
+        )
+        or re.fullmatch(r"(?:local-node/)?[a-zA-Z0-9.+-]{1,64}", result.runner_version) is None
+        or (
+            result.status == "failed_technical"
+            and result.error not in {"LocalNodeError in run", "UnknownDataset in claim"}
+        )
+        or (result.status == "snapshot_changed" and result.error is not None)
+    ):
+        raise _invalid("exploration_failure")
+
+
+def _closed_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def _matches_leakage_job(job: RunnerJob, digest: dict, result: JobResult) -> bool:
+    ask = job.request.get("table") or {}
+    calls = ask.get("calls", [])
+    if (
+        job.request.get("kind") != "table"
+        or getattr(job, "engine_key", None) != "dataset"
+        or digest.get("stage") != "dataset"
+        or digest.get("row_scope") != "exploration"
+        or len(calls) != 1
+        or ask.get("unsealed")
+        or ask.get("scramble_exposure")
+        or ask.get("scramble_within")
+        or ask.get("scramble_seed")
+        or ask.get("blind_outcomes")
+        or result.profile is not None
+        or result.recomputed is not None
+        or result.execution is not None
+        or result.environment is not None
+        or result.error is not None
+    ):
+        return False
+    try:
+        args = LeakageArgs.model_validate(calls[0].get("args"))
+    except ValidationError:
+        return False
+    return args.rows.seed_sha256 == job.request.get("snapshot_sha256")
 
 
 def verify_receipt(runner: Runner, job: RunnerJob, result: JobResult) -> dict[str, Any]:
@@ -699,7 +790,117 @@ def verify_receipt(runner: Runner, job: RunnerJob, result: JobResult) -> dict[st
             or result.environment is not None
         ):
             raise _invalid("complete_job")
-    if result.status != "done" or (not card and not core and result.table != released_table(body)):
+    leakage = signed_result.get("family") == LEAKAGE_NODE_FAMILY
+    asks_leakage = any(call.get("op") == "leakage" for call in calls)
+    if leakage != asks_leakage or (leakage and not _matches_leakage_job(job, digest, result)):
+        raise _invalid("leakage_job")
+    exposure_scan = signed_result.get("family") == EXPOSURE_SCAN_NODE_FAMILY
+    asks_exposure = any(call.get("op") == "exposure_scan" for call in calls)
+    if exposure_scan != asks_exposure or (
+        exposure_scan
+        and (
+            digest.get("stage") != "hypothesis"
+            or digest.get("row_scope") != "exploration"
+            or exposure_releases.calls_for_job(job.request, getattr(job, "engine_key", "")) is None
+            or len(signed_result["answers"]) != len(calls)
+            or any(
+                f is not None
+                for f in (
+                    result.profile,
+                    result.recomputed,
+                    result.execution,
+                    result.environment,
+                    result.error,
+                )
+            )
+        )
+    ):
+        raise _invalid("exposure_job")
+    if leakage or exposure_scan:
+        try:
+            json.loads(receipt.body_json, object_pairs_hook=_closed_object)
+        except ValueError as error:
+            raise _invalid("exploration_shape") from error
+        if (
+            set(body)
+            != {
+                "version",
+                "release_id",
+                "node_id",
+                "job",
+                "runtime_sha256",
+                "result",
+                "previous_hash",
+            }
+            or set(digest)
+            != {
+                "job_id",
+                "project_id",
+                "dataset_version_id",
+                "snapshot_sha256",
+                "stage",
+                "row_scope",
+                "request_sha256",
+            }
+            or any(
+                not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                for value in (body["runtime_sha256"], digest["request_sha256"])
+            )
+            or (
+                body["previous_hash"] != GENESIS
+                and (
+                    not isinstance(body["previous_hash"], str)
+                    or re.fullmatch(r"[0-9a-f]{64}", body["previous_hash"]) is None
+                )
+            )
+        ):
+            raise _invalid("leakage_shape")
+    design = signed_result.get("family") in DESIGN_MODELS and not leakage
+    design_stage = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
+    is_design = (
+        getattr(job, "engine_key", None) == design_stage
+        and job.request.get("kind") == "table"
+        and len(calls) == 1
+        and calls[0].get("op") in DESIGN_NODE_FAMILY_FOR
+    )
+    if design != is_design:
+        raise _invalid("design_job")
+    if design:
+        ask = job.request["table"]
+        args = calls[0]["args"]
+        rows = args.get("rows")
+        parts = rows["parts"] if rows else []
+        scope = "whole" if not parts else "reserve" if parts == ["reserve"] else "exploration"
+        if (
+            signed_result["family"] != DESIGN_NODE_FAMILY_FOR[calls[0]["op"]]
+            or digest.get("stage") != design_stage
+            or digest.get("row_scope") != scope
+            or not set(parts) <= {"exploration", "reserve"}
+            or ask.get("unsealed")
+            or ask.get("scramble_exposure")
+            or ask.get("scramble_within")
+            or result.profile is not None
+            or result.recomputed is not None
+            or result.execution is not None
+            or result.environment is not None
+        ):
+            raise _invalid("design_job")
+    execution = signed_result.get("family") in EXECUTION_FAMILIES.values()
+    if execution != (job.request.get("kind") == "execution"):
+        raise _invalid("execution_job")
+    if execution:
+        stage = EXECUTION_RESULTS.split(".")[0]
+        if (
+            getattr(job, "engine_key", None) != stage
+            or digest.get("stage") != stage
+            or not matches_execution_job(signed_result, digest, job.request.get("execution") or {})
+        ):
+            raise _invalid("execution_job")
+    if (
+        result.status != "done"
+        or (not execution and result.execution is not None)
+        or (not execution and not card and not core and result.table != released_table(body))
+    ):
         raise _invalid("result")
     return body
 
@@ -790,6 +991,34 @@ async def append(
             raise _invalid("snapshot")
         args = job.request["table"]["calls"][0]["args"]
         result.table = _complete_for_job(body["result"], args, version)
+    if body["result"].get("family") == EXPOSURE_SCAN_NODE_FAMILY:
+        version = await db.get(DatasetVersion, job.dataset_version_id)
+        if version is None or body["job"]["snapshot_sha256"] != version.sha256:
+            raise _invalid("snapshot")
+        batch = exposure_releases.calls_for_job(job.request, job.engine_key)
+        assert batch is not None
+        try:
+            result.table = exposure_releases.restore_names(
+                body["result"]["answers"],
+                batch,
+                version.column_names,
+            )
+        except (ValueError, KeyError, TypeError) as error:
+            raise _invalid("exposure_answer") from error
+    if body["result"].get("family") in DESIGN_MODELS:
+        version = await db.get(DatasetVersion, job.dataset_version_id)
+        if version is None or body["job"]["snapshot_sha256"] != version.sha256:
+            raise _invalid("snapshot")
+        args = job.request["table"]["calls"][0]["args"]
+        try:
+            result.table = [restore_names(body["result"], args, version.column_names)]
+        except (ValueError, KeyError, TypeError) as error:
+            reason = (
+                "leakage_answer"
+                if body["result"]["family"] == LEAKAGE_NODE_FAMILY
+                else "design_answer"
+            )
+            raise _invalid(reason) from error
     if body["result"].get("family") == "data_card":
         version = await db.get(DatasetVersion, job.dataset_version_id)
         if version is None or len(body["result"]["variables"]) != len(version.column_names):
@@ -806,6 +1035,13 @@ async def append(
         result.recomputed = None
         result.environment = None
         version.local_card = result.profile.model_dump(mode="json")
+    if execution := body["result"].get("family") in EXECUTION_FAMILIES.values():
+        result.execution = released_execution(body["result"])
+        result.table = None
+        result.profile = None
+        result.recomputed = None
+        result.environment = None
+        result.error = None
     sequence, last_hash = await head(db, runner)
     gap = body.get("previous_hash") != last_hash
     if gap and runner.device_id is None:
@@ -825,7 +1061,8 @@ async def append(
         previous_hash=last_hash,
         dataset_version_id=job.dataset_version_id,
         snapshot_sha256=body["job"]["snapshot_sha256"],
-        result=(
+        # Execution results are sealed; the project ledger can show the receipt metadata.
+        result={} if execution else (
             {"profile": result.profile.model_dump(mode="json")}
             if result.profile is not None and body["result"].get("family") == "data_card"
             else {"table": result.table}

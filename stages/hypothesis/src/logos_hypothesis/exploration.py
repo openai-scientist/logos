@@ -22,9 +22,17 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Iterable
+from itertools import batched
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
+from logos_contract.jobs import (
+    EXPOSURE_SCAN_NODE_FAMILY,
+    MAX_EXPOSURE_CALLS,
+    MAX_EXPOSURE_PAIRS,
+    MAX_SCAN_OUTCOMES,
+    ExposureScanArgs,
+)
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
@@ -33,6 +41,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from pydantic import ValidationError
 from scipy import stats
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
@@ -131,6 +140,101 @@ def _recipe(snapshot: dict[str, Any]) -> TableRecipe | None:
     return TableRecipe(steps=steps, checks=checks)
 
 
+def _node_scan_batches(
+    ask: TableAsk,
+    info: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> list[list[tuple[int, TableCall]]]:
+    caps = info.get("runner_capabilities") or {}
+    capability = next(
+        (
+            f
+            for f in caps.get("families", [])
+            if (
+                f.get("family") == EXPOSURE_SCAN_NODE_FAMILY
+                and f.get("kind") == "table"
+                and f.get("op") == OP
+                and f.get("scopes") == [PART]
+            )
+        ),
+        None,
+    )
+    if not capability or not caps.get("runtime_pin_sha256"):
+        raise _NoAnswer(
+            "update the Local Node and its protected runtime to run the exploration scan"
+        )
+    call_limit = min(MAX_EXPOSURE_CALLS, capability.get("max_calls", 1))
+    digest = (snapshot.get("split") or {}).get("mask_sha256")
+    batches: list[list[tuple[int, TableCall]]] = []
+    batch: list[tuple[int, TableCall]] = []
+    used = 0
+    try:
+        for index, call in enumerate(ask.calls):
+            args = call.args
+            for outcomes in batched(args["outcomes"], MAX_SCAN_OUTCOMES):
+                exposures = list(batched(args["exposures"], MAX_EXPOSURE_PAIRS // len(outcomes)))
+                for columns in exposures or [()]:
+                    parsed = ExposureScanArgs.model_validate(
+                        {
+                            **args,
+                            "outcomes": list(outcomes),
+                            "exposures": list(columns),
+                            "adjust": {
+                                o: v for o, v in args.get("adjust", {}).items() if o in outcomes
+                            },
+                            "mask_digest": digest,
+                        }
+                    )
+                    pairs = len(parsed.pairs())
+                    if batch and (len(batch) == call_limit or used + pairs > MAX_EXPOSURE_PAIRS):
+                        batches.append(batch)
+                        batch, used = [], 0
+                    batch.append((index, TableCall(op=OP, args=parsed.model_dump(mode="json"))))
+                    used += pairs
+    except ValidationError as exc:
+        raise _NoAnswer(
+            "the Local Node scan needs a valid split and bounded call arguments"
+        ) from exc
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _node_scan_answers(
+    ask: TableAsk,
+    info: dict[str, Any],
+    snapshot: dict[str, Any],
+    run: Callable[[TableAsk], list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    results: list[list[dict[str, Any]]] = [[] for _ in ask.calls]
+    for batch in _node_scan_batches(ask, info, snapshot):
+        indexes, calls = zip(*batch, strict=True)
+        for index, answer in zip(
+            indexes, run(ask.model_copy(update={"calls": list(calls)})), strict=True
+        ):
+            results[index].append(found_scan(answer))
+    answers = []
+    for call, parts in zip(ask.calls, results, strict=True):
+        if not parts or any(p["n_rows"] != parts[0]["n_rows"] for p in parts):
+            raise _NoAnswer("the Local Node did not return a consistent exploration scan")
+        outcomes = {name: i for i, name in enumerate(call.args["outcomes"])}
+        exposures = {name: i for i, name in enumerate(call.args["exposures"])}
+        tests = sorted(
+            (t for part in parts for t in part["tests"]),
+            key=lambda t: (outcomes[t["outcome"]], exposures[t["exposure"]]),
+        )
+        answers.append(
+            {
+                "exposure_scan": {
+                    "n_rows": parts[0]["n_rows"],
+                    "tests": tests,
+                    "skipped": sum(part["skipped"] for part in parts),
+                }
+            }
+        )
+    return answers
+
+
 def _answers(
     ctx: RunContext, snapshot: dict[str, Any], argses: list[dict[str, Any]], op: str = OP
 ) -> list[dict[str, Any]]:
@@ -158,6 +262,21 @@ def _answers(
     version = info.get("dataset_version_id") or primary.get("dataset_version_id")
     if not version or not sha256:
         raise _NoAnswer("the run names no dataset version")
+
+    def run(batch: TableAsk) -> list[dict[str, Any]]:
+        return _run_scan_job(ctx, version, sha256, batch)
+
+    if op == OP and (info.get("signed_local_node") or info.get("runner_capabilities")):
+        return _node_scan_answers(ask, info, snapshot, run)
+    return run(ask)
+
+
+def _run_scan_job(
+    ctx: RunContext,
+    version: str,
+    sha256: str,
+    ask: TableAsk,
+) -> list[dict[str, Any]]:
     try:
         result = ctx.run_job_blocking(
             JobRequest(kind="table", dataset_version_id=version, snapshot_sha256=sha256, table=ask),
@@ -171,7 +290,7 @@ def _answers(
         if exc.code is None:
             raise
         raise _NoAnswer(str(exc)) from exc
-    if result.status != "done" or not result.table or len(result.table) != len(argses):
+    if result.status != "done" or not result.table or len(result.table) != len(ask.calls):
         raise _NoAnswer(result.error or f"the data host answered {result.status}")
     return result.table
 

@@ -3,7 +3,7 @@ import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from logos_contract import Intent, InteractionMode, Reference
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +34,7 @@ from management.research.case import new_case
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
+from management.research.jobs.models import RunnerJob
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
@@ -63,6 +64,7 @@ from management.research.sample_input import sample_artifacts, sample_case, star
 from management.research.schemas.runs import (
     RUN_ERRORS,
     GateAnswer,
+    LocalNodeReviewItem,
     RunCreate,
     RunEventItem,
     RunItem,
@@ -390,6 +392,43 @@ async def get_run_route(
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id)
     return ok(await _item(db, await get_run(db, project_id, run_id), request.app.state))
+
+
+@router.get(
+    "/{run_id}/local-node-reviews",
+    response_model=ApiResponse[list[LocalNodeReviewItem]],
+    summary="Get Local Node release reviews for a run",
+    responses={404: RUN_ERRORS[404]},
+)
+async def get_local_node_reviews(
+    project_id: UUID,
+    run_id: UUID,
+    response: Response,
+    stage_run_id: UUID | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[LocalNodeReviewItem]]:
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    query = (
+        select(
+            RunnerJob.id.label("job_id"),
+            RunnerJob.dataset_version_id,
+            RunnerJob.stage_run_id,
+            RunnerJob.review_state,
+        )
+        .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
+        .where(
+            StageRun.research_run_id == run.id,
+            RunnerJob.review_state.in_(("pending", "resolved")),
+        )
+        .order_by(RunnerJob.created_at, RunnerJob.id)
+    )
+    if stage_run_id is not None:
+        query = query.where(RunnerJob.stage_run_id == stage_run_id)
+    reviews = (await db.execute(query)).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return ok([LocalNodeReviewItem.model_validate(review) for review in reviews])
 
 
 @router.get(

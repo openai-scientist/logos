@@ -26,7 +26,7 @@ class NodeFamily(ContractModel):
     family: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
     kind: JobKind
     op: str | None = None
-    scopes: list[Literal["whole", "exploration", "confirmation"]]
+    scopes: list[Literal["whole", "exploration", "confirmation", "reserve"]]
     max_calls: int = Field(1, ge=1, le=16)
 
 

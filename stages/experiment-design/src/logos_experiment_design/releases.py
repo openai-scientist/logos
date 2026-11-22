@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,7 +28,7 @@ import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
-from logos_contract.jobs import TableOp
+from logos_contract.jobs import DESIGN_NODE_FAMILY_FOR, TableOp
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from logos_engine.table_jobs import FrameCache, JobWords, run_job, table_answers
@@ -36,7 +37,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
-from logos_tables.tiers import tier_of
+from logos_tables.tiers import REFUSED_BEFORE_UNSEAL, refused_before_unseal, tier_of
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
@@ -72,6 +73,13 @@ _WORDS = JobWords(
     start_runner=_START_RUNNER,
     register_again=_REGISTER_AGAIN,
     failed="The data host could not compute the release",
+)
+_LOCAL_WORDS = replace(
+    _WORDS,
+    unsupported=(
+        "This Local Node could not compute the release. Update the Local Node and its "
+        "protected runtime, then run this stage again."
+    ),
 )
 #: The Platform files held in memory at once, by run and file hash.
 _frames: FrameCache[pd.DataFrame] = FrameCache(2)
@@ -407,17 +415,40 @@ def grouped_by_roles(
 def ask(
     ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]], op: TableOp = RELATIONS
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One table job per pair of roles with a call of ``op`` (``relations`` unless named) per
-    element of ``calls`` that belongs to the pair: the id of the jobs and the answers, in the order
-    of ``calls``. A file the Platform sent is answered in the engine, any other as a runner job.
+    job_id, answers, _ = _ask(ctx, ws, calls, op)
+    return job_id, answers
+
+
+def _ask(
+    ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]], op: TableOp = RELATIONS
+) -> tuple[str, list[dict[str, Any]], list[str | None]]:
+    """Return a job digest and the answers in call order. Local Nodes get one signed job per
+    call. Other data hosts batch calls by outcome and exposure. A file the Platform sent is
+    answered in the engine.
     The run is never unsealed here, so a call that reads an outcome with another column is refused
     in its answer. Raises ``StepError`` when a job did not finish."""
     info = dataset_info(ctx, ws)
     if not info["dataset_version_id"] or not info["sha256"]:
         raise StepError("DATASET_MISSING", "The run names no dataset to release aggregates from.")
     answers: list[dict[str, Any] | None] = [None] * len(calls)
+    runner_ids: list[str | None] = [None] * len(calls)
     ids: list[str] = []
-    for (outcome, exposure), positions in grouped_by_roles(ws, op, calls).items():
+    groups = grouped_by_roles(ws, op, calls)
+    batches = [(outcome, exposure, positions) for (outcome, exposure), positions in groups.items()]
+    dataset = ctx.params.get("dataset") or {}
+    local = dataset.get("storage") == "local"
+    if local:
+        caps = dataset.get("runner_capabilities")
+        family = DESIGN_NODE_FAMILY_FOR[op]
+        if caps is not None and all(entry["family"] != family for entry in caps["families"]):
+            raise StepError(
+                "LOCAL_NODE_CAPABILITY",
+                f"This Local Node cannot compute {op} yet. Update the Local Node and its "
+                "protected runtime, then run this stage again.",
+            )
+        # Each signed answer has its own row membership and probe accounting.
+        batches = [(y, x, [i]) for y, x, positions in batches for i in positions]
+    for outcome, exposure, positions in batches:
         table = TableAsk(
             filename=info["filename"] or "dataset",
             recipe=cleaning_recipe(ws),
@@ -432,15 +463,20 @@ def ask(
             table=table,
         )
         ids.append(sha256_of(request.model_dump(mode="json", by_alias=True)))
-        for position, found in zip(positions, _answers(ctx, ws, request, table), strict=True):
+        if local and refused_before_unseal(table)[0]:
+            found_answers, runner_id = [{"error": REFUSED_BEFORE_UNSEAL}], None
+        else:
+            found_answers, runner_id = _answers(ctx, ws, request, table)
+        for position, found in zip(positions, found_answers, strict=True):
             answers[position] = found
+            runner_ids[position] = runner_id
     job_id = "job-" + (ids[0] if len(ids) == 1 else sha256_of(ids))[:16]
-    return job_id, [a for a in answers if a is not None]
+    return job_id, [a for a in answers if a is not None], runner_ids
 
 
 def _answers(
     ctx: RunContext, ws: Workspace, request: JobRequest, table: TableAsk
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     """The answers of one table job, in the order of its calls."""
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
@@ -448,13 +484,18 @@ def _answers(
         return answer_screened(
             as_missing(stored(frame), kept_words(table.recipe.steps) if table.recipe else None),
             table,
-        )
+        ), None
     if _platform_stored(ctx):
         # a Platform-stored file has no runner: a file that is not the source's will not change
         # by waiting
         raise StepError("DATASET_CHANGED", _PLATFORM_FILE_CHANGED)
-    result = run_job(ctx, request, int(ctx.settings.table_job_timeout_seconds), _WORDS)
-    return table_answers(result, len(table.calls), _WORDS)
+    local = (ctx.params.get("dataset") or {}).get("storage") == "local"
+    result = run_job(
+        ctx, request, int(ctx.settings.table_job_timeout_seconds), _LOCAL_WORDS if local else _WORDS
+    )
+    return table_answers(result, len(table.calls), _WORDS), ctx.runner_job_id(
+        request
+    ) if local else None
 
 
 def release_missing(ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]) -> str | None:
@@ -467,15 +508,15 @@ def release_missing(ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]])
     if not missing:
         return None
     try:
-        job_id, answers = ask(ctx, ws, list(missing.values()))
+        job_id, answers, runner_ids = _ask(ctx, ws, list(missing.values()))
     except StepError as exc:
         return str(exc)
     for args, answer in zip(missing.values(), answers, strict=True):
         if "error" in answer:
             names = ", ".join(c["name"] for c in args["columns"][:4])
             return f"the data host released nothing for {names}: {answer['error']}"
-    for args, answer in zip(missing.values(), answers, strict=True):
-        log_release(ws, job_id, args, answer)
+    for args, answer, runner_id in zip(missing.values(), answers, runner_ids, strict=True):
+        log_release(ws, job_id, args, answer, runner_id)
     return None
 
 
@@ -589,7 +630,11 @@ def label_problems(
 
 
 def log_release(
-    ws: Workspace, job_id: str, args: dict[str, Any], answer: dict[str, Any]
+    ws: Workspace,
+    job_id: str,
+    args: dict[str, Any],
+    answer: dict[str, Any],
+    node_job_id: str | None = None,
 ) -> dict[str, Any]:
     """Add one answer to the release log and keep the answer for the twin."""
     log = release_log(ws)
@@ -605,6 +650,8 @@ def log_release(
         "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "args_sha256": sha256_of(args),
     }
+    if node_job_id is not None:
+        entry["node_job_id"] = node_job_id
     put(ws, "releases", [*log, entry], Actor.code)
     put(ws, "release_answers", {**mapping(ws, "release_answers"), entry["id"]: answer}, Actor.code)
     return entry

@@ -296,6 +296,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "version": 1,
         "primary": True,
     }
+    leakage_rows = {
+        "seed_sha256": "0" * 64,
+        "fractions": {"exploration": 0.3, "confirmation": 0.7},
+        "parts": ["exploration"],
+        "outcomes": ["score"],
+    }
     samples = {
         "Charter": charter,
         "Intent": research_case["intent"],
@@ -405,6 +411,22 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "step_index": 1,
             "steps_total": 12,
             "step_label": "Build data card",
+        },
+        "ExposureScanArgs": {
+            "outcomes": ["score"],
+            "exposures": ["candidate"],
+            "min_rows": 30,
+            "min_cell": 5,
+            "mask_digest": "1" * 64,
+            "rows": leakage_rows,
+        },
+        "LeakageRows": leakage_rows,
+        "LeakageArgs": {
+            "outcome": "score",
+            "columns": ["candidate"],
+            "threshold": 0.95,
+            "mask_digest": "1" * 64,
+            "rows": leakage_rows,
         },
         "JobRequest": job_request,
         "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},

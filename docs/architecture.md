@@ -6,6 +6,17 @@ to local dataset stages. Missing core computation families end the stage with
 `LOCAL_NODE_CAPABILITY`; unsupported optional computations and fixed `not_computed` refusals
 leave gaps. A null manifest preserves the Python runner's existing capability assumptions.
 
+The dataset owner's Local Node release policy governs whether a signed aggregate waits on
+Desktop. Standard automatically sends eligible Hypothesis exposure scans and supported Design
+table checks (`relations`, `covariate_screen`, `collinearity`, and `unit_icc`) after the Rust gate.
+Strict asks for each release, and the first Confirmation release requires Desktop review under
+either policy. Logos verifies the signed result independently of whether Desktop review occurred.
+Refused or unsupported jobs leave a gap.
+
+The Logos Auto preset governs research actions. Routine reads and computations run automatically
+by default. Hypothesis selection, defining the Design estimand and Plan Lock remain pinned to the
+researcher. An away run can publish an unfinished Design with an estimand gap and no Plan Lock.
+
 Logos is an AI research platform. A researcher states one research case; engines turn it into a
 data card, evidence-linked hypotheses and a reviewed experiment plan; an AI Principal
 Investigator (PI) makes the pipeline decisions a researcher does not want to make.
@@ -987,6 +998,24 @@ A runner can also run on the researcher's machine, next to a file that never lea
   asks the person to review the Platform plan before approval. Only a successful
   release seals the Node's snapshot to that plan. This reuses the same review wire
   protocol; it does not prove plan approval/preregistration on the Platform.
+  Dataset review transitions publish `dataset.local_node_review` on the run event stream in
+  the same transaction as the job state. The stage-scoped event contains the changed job's
+  IDs and review state, plus `pending` for the whole Dataset stage run, so resolving one job
+  cannot hide another hold. Dataset clients replay the stream and use the review snapshot only
+  once when there is no recorded transition. Other stages still read the review snapshot at
+  `GET /projects/{project_id}/runs/{run_id}/local-node-reviews`, optionally filtered by
+  `stage_run_id`. Each snapshot item contains `job_id`, `dataset_version_id`,
+  `stage_run_id` and `review_state` (`pending` or `resolved`). A terminal result accepted
+  from the Node resolves that job's review whether the researcher approved or rejected it.
+  This snapshot survives reconnects and uses the same project access as the run itself.
+- **Local Execution receipts.** The Platform queues an Execution job on a local dataset after
+  checking the accepted lock, its plan and the pinned snapshot. Receipt v2 families
+  `execution_prelude` and `analysis_program` bind to the issued job, its Execution operation
+  and row scope. The engine receives the answer rebuilt from the signed receipt. The project
+  runner ledger exposes receipt metadata only for these jobs so estimates stay sealed until unseal.
+  The Design release log pins each local result to its runner job through `node_job_id`.
+  Execution rehearses that job through the same Local Node gate and checks the answer and golden
+  hashes before computing a program. Older local plans need a new Design run and lock.
 
 ### Sandbox
 
@@ -1312,6 +1341,31 @@ change to a published schema is a new version.
   them. Lose it and each key must be typed again.
   Engine run volumes (`*_runs`) and the oversight store are not backed up. A run whose volume is
   lost heals by a full rerun of its stage, and its sealed results stay in the Platform database.
+
+### Local Dataset Outcome
+
+A signed Local Node advertises `leakage_screen` only when its protected runtime supports it.
+Before asking the researcher to approve an outcome with an exploration split, the stage
+checks this capability. An unchanged local leakage failure after approval blocks another
+identical question. A Dataset stage rerun refreshes the Node capabilities.
+
+The job runs one `leakage` call over exploration, using the cleaned split and its recorded
+mask digest. The Node verifies the digest before screening. The Platform checks receipt v2
+against the Dataset job and exploration scope, then maps signed column positions back to the
+requested registered columns. The flags carry no association values, levels or row data.
+See the Local Node repository's `docs/PLATFORM-CONTRACT.md` for the wire contract.
+
+### Local Hypothesis exposure scans
+
+The Hypothesis stage sends `exposure_scan` to a Local Node that advertises the pinned
+capability. Native requests carry the Dataset snapshot's exploration split and mask
+digest. Batches keep the requested call order and are bounded by the Node capability
+and pair budget. The stage reassembles batches before computing FDR or adjustment evidence.
+
+The Node verifies the split before scanning and releases bounded, rounded, signed test
+summaries with column positions. The Platform verifies the existing Hypothesis job scope
+and restores names using the registered version. See the Local Node repository's
+`docs/PLATFORM-CONTRACT.md` for the wire contract.
 
 ### Local data cards
 

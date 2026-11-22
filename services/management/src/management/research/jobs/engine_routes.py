@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from logos_contract import (
+    EXECUTION_RESULTS,
     EnvelopeEntry,
     EnvelopeReceipt,
     JobRequest,
@@ -10,6 +11,7 @@ from logos_contract import (
     UnsealResult,
     paths,
 )
+from logos_contract.handoff import content_hash
 from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
@@ -31,7 +33,7 @@ router = APIRouter(
 
 @router.post("", status_code=201)
 async def submit(
-    engine_key: str, stage_run_id: UUID, body: JobRequest, db=Depends(get_db)
+    engine_key: str, stage_run_id: UUID, body: JobRequest, request: Request, db=Depends(get_db)
 ) -> dict[str, str]:
     stage = await db.scalar(
         select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
@@ -51,6 +53,28 @@ async def submit(
         raise APIError(403, "SCAN_NOT_ALLOWED", why)
     # The level of disclosure comes from the dataset version, never from the engine's body.
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
+    if version.storage == "local" and body.kind == "execution":
+        ask = body.execution
+        if (
+            engine_key != EXECUTION_RESULTS.split(".")[0]
+            or ask is None
+            or ask.lock is None
+            or body.snapshot_sha256 != version.sha256
+            or ask.lock.spec_hash != content_hash(ask.plan)
+            or ask.plan.pinned.get(ask.snapshot.id) != content_hash(ask.snapshot)
+        ):
+            raise APIError(
+                409,
+                "EXECUTION_LOCK_MISMATCH",
+                "Send the accepted plan and lock for this dataset snapshot.",
+            )
+        accepted = await envelope.check_lock(
+            db, request.app.state, run, ask.lock.id, ask.lock.spec_hash
+        )
+        if accepted != ask.lock:
+            raise APIError(
+                409, "EXECUTION_LOCK_MISMATCH", "Send the lock as accepted in Experiment Design."
+            )
     body = body.model_copy(update={"disclosure": version.disclosure})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=body)
     await db.flush()

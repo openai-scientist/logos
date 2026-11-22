@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "LeakageRows": {
+      "additionalProperties": false,
+      "properties": {
+        "fractions": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "propertyNames": {
+            "enum": [
+              "exploration",
+              "confirmation",
+              "reserve"
+            ]
+          },
+          "title": "Fractions",
+          "type": "object"
+        },
+        "outcomes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2000,
+          "title": "Outcomes",
+          "type": "array"
+        },
+        "parts": {
+          "items": {
+            "const": "exploration",
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Parts",
+          "type": "array"
+        },
+        "seed_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Seed Sha256",
+          "type": "string"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
+        }
+      },
+      "required": [
+        "seed_sha256",
+        "fractions",
+        "parts"
+      ],
+      "title": "LeakageRows",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:ExposureScanArgs",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One bounded call on the recorded exploration split of a Local Node snapshot.",
+  "properties": {
+    "adjust": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "maxProperties": 16,
+      "title": "Adjust",
+      "type": "object"
+    },
+    "cluster": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cluster"
+    },
+    "exposures": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 512,
+      "title": "Exposures",
+      "type": "array"
+    },
+    "mask_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Mask Digest",
+      "type": "string"
+    },
+    "max_levels": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 2,
+      "title": "Max Levels",
+      "type": "integer"
+    },
+    "min_cell": {
+      "maximum": 1000,
+      "minimum": 1,
+      "title": "Min Cell",
+      "type": "integer"
+    },
+    "min_rows": {
+      "maximum": 4194304,
+      "minimum": 3,
+      "title": "Min Rows",
+      "type": "integer"
+    },
+    "outcomes": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "title": "Outcomes",
+      "type": "array"
+    },
+    "rows": {
+      "$ref": "#/$defs/LeakageRows"
+    }
+  },
+  "required": [
+    "outcomes",
+    "exposures",
+    "min_rows",
+    "min_cell",
+    "rows",
+    "mask_digest"
+  ],
+  "title": "ExposureScanArgs",
+  "type": "object"
+}

@@ -1,0 +1,77 @@
+{
+  "public_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "results": {
+    "prelude": {
+      "execution": {
+        "cards": {
+          "H1": {
+            "min_cell": 5,
+            "n_columns": 1,
+            "n_rows": 604,
+            "source": {
+              "filename": "twin",
+              "format": "csv",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "title": "twin",
+            "variables": [
+              {
+                "measure": "nominal",
+                "measure_source": "code",
+                "name": "group",
+                "position": 0,
+                "summary": {
+                  "n_distinct": 2,
+                  "n_missing": 0,
+                  "n_valid": 604
+                },
+                "type": "string",
+                "values": [
+                  {
+                    "count": 300,
+                    "value": "a"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "lock_check": [],
+        "rehearsal": []
+      },
+      "receipt": {
+        "body_json": "{\"version\":2,\"release_id\":\"248d1b246c9f26b69b958895e99e60e11623b8540f26cbb486781ae725d3482d\",\"node_id\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"job\":{\"job_id\":\"11111111-1111-4111-8111-111111111111\",\"project_id\":\"33333333-3333-4333-8333-333333333333\",\"dataset_version_id\":\"44444444-4444-4444-8444-444444444444\",\"snapshot_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"stage\":\"execution\",\"row_scope\":\"whole\",\"request_sha256\":\"787059a1056caf6e938feae3111304cafbdf4f989bb8cb1bee2d0df70bdb0ab9\"},\"runtime_sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"result\":{\"family\":\"execution_prelude\",\"content_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"lock_check\":[],\"rehearsal\":[],\"cards\":{\"H1\":{\"min_cell\":5,\"n_columns\":1,\"n_rows\":604,\"source\":{\"filename\":\"twin\",\"format\":\"csv\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"title\":\"twin\",\"variables\":[{\"measure\":\"nominal\",\"measure_source\":\"code\",\"name\":\"group\",\"position\":0,\"summary\":{\"n_distinct\":2,\"n_missing\":0,\"n_valid\":604},\"type\":\"string\",\"values\":[{\"count\":300,\"value\":\"a\"}]}]}}},\"previous_hash\":\"genesis\"}",
+        "signature": "32f04d3ce3f0835760f57481de717cefb60353c424a8032e4ced138349c0c4cec2d43ec5938424b0de36dede79f4c5bf10b2a84a743cfb0da7f2fe623acbb808"
+      },
+      "runner_version": "local-node/0.1.0",
+      "status": "done"
+    },
+    "program": {
+      "execution": {
+        "diagnostics": [],
+        "estimate": {
+          "ci90_high": 0.98,
+          "ci90_low": 0.82,
+          "ci_high": 1.0,
+          "ci_low": 0.8,
+          "metric": "mean_difference",
+          "min_cell": 300,
+          "n_used": 600,
+          "p_value": 1e-9,
+          "value": 0.9
+        },
+        "experiment_id": "H1-main",
+        "hypothesis_id": "H1",
+        "kind": "main",
+        "n_used": 600
+      },
+      "receipt": {
+        "body_json": "{\"version\":2,\"release_id\":\"12b3d50ec1f6baa5f37b82fc5cdb46562e87fff012a74a9ac08688feabb2954a\",\"node_id\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"job\":{\"job_id\":\"22222222-2222-4222-8222-222222222222\",\"project_id\":\"33333333-3333-4333-8333-333333333333\",\"dataset_version_id\":\"44444444-4444-4444-8444-444444444444\",\"snapshot_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"stage\":\"execution\",\"row_scope\":\"confirmation\",\"request_sha256\":\"a1242518debfd0e3db6e89a8e0c9fea27650a880ceb7ef31dd901e02fd39ac74\"},\"runtime_sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"result\":{\"family\":\"analysis_program\",\"result\":{\"diagnostics\":[],\"estimate\":{\"ci90_high\":0.98,\"ci90_low\":0.82,\"ci_high\":1.0,\"ci_low\":0.8,\"metric\":\"mean_difference\",\"min_cell\":300,\"n_used\":600,\"p_value\":1e-9,\"value\":0.9},\"experiment_id\":\"H1-main\",\"hypothesis_id\":\"H1\",\"kind\":\"main\",\"n_used\":600}},\"previous_hash\":\"genesis\"}",
+        "signature": "445218fab9074904223ba557238b7a361ae925da3d0d665c190439c16c3ff61416ebf6a7e6c4dc29a3c5d26f8f73f0ebe1467245ce0ec1d46fb9650b2db4400a"
+      },
+      "runner_version": "local-node/0.1.0",
+      "status": "done"
+    }
+  }
+}

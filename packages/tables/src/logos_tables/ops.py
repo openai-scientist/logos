@@ -76,12 +76,14 @@ def stored(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.read_parquet(BytesIO(frame.to_parquet()))
 
 
-def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
+def cleaned(
+    frame: pd.DataFrame, recipe: TableRecipe, *, preserve_index: bool = False
+) -> pd.DataFrame:
     """The table with the recipe applied; ``RecipeError`` when a step cannot apply."""
     try:
         steps = [RecipeStep.model_validate(s) for s in recipe.steps]
         checks = {c.id: c for c in (DataCheck.model_validate(x) for x in recipe.checks)}
-        return apply_recipe(frame, steps, checks)
+        return apply_recipe(frame, steps, checks, preserve_index=preserve_index)
     except RecipeError:
         raise
     except (ValueError, KeyError, TypeError) as exc:

@@ -56,6 +56,7 @@ __all__ = [
     "Disclosure",
     "Estimate",
     "ExecutionAsk",
+    "ExposureScanArgs",
     "IngestReport",
     "JobKind",
     "JobContext",
@@ -64,6 +65,8 @@ __all__ = [
     "JobResult",
     "JobState",
     "JobStatus",
+    "LeakageArgs",
+    "LeakageRows",
     "NegativeControl",
     "NotComputed",
     "ProfileAsk",
@@ -142,6 +145,113 @@ TableOp = Literal[
     "estimate",
     "partial_association",
 ]
+
+
+LEAKAGE_NODE_FAMILY = "leakage_screen"
+MAX_LEAKAGE_COLUMNS = 2_000
+EXPOSURE_SCAN_NODE_FAMILY = "exposure_scan"
+MAX_EXPOSURE_CALLS = 16
+MAX_EXPOSURE_PAIRS = 512
+MAX_SCAN_OUTCOMES = 16
+MAX_SCAN_ADJUSTMENTS = 16
+MAX_SCAN_LEVELS = 20
+MAX_SCAN_ROWS = 4_194_304
+LEAKAGE_FLAG = "near-perfect prediction: leakage suspect"
+
+
+# Local Node supports a registered disclosure family for each of these table operations.
+DESIGN_NODE_FAMILY_FOR: dict[TableOp, str] = {
+    "relations": "design_relations",
+    "covariate_screen": "covariate_screen",
+    "collinearity": "collinearity",
+    "unit_icc": "unit_icc",
+}
+
+
+class LeakageRows(ContractModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    seed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fractions: dict[Literal["exploration", "confirmation", "reserve"], float]
+    unit_column: str | None = None
+    outcomes: list[str] = Field(default_factory=list, max_length=MAX_LEAKAGE_COLUMNS)
+    parts: list[Literal["exploration"]] = Field(min_length=1, max_length=1)
+
+    @model_validator(mode="after")
+    def _split(self) -> "LeakageRows":
+        fractions = self.fractions
+        if (
+            not all(0 <= f <= 1 for f in fractions.values())
+            or not fractions.get("exploration")
+            or not fractions.get("confirmation")
+            or abs(sum(fractions.values()) - 1) > 1e-8
+            or len(set(self.outcomes)) != len(self.outcomes)
+        ):
+            raise ValueError("invalid exploration split")
+        return self
+
+
+class LeakageArgs(ContractModel):
+    """The Local Node's single, exploration-only leakage call."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    outcome: str
+    columns: list[str] = Field(max_length=MAX_LEAKAGE_COLUMNS)
+    threshold: float = Field(gt=0, le=1)
+    mask_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    rows: LeakageRows
+
+    @model_validator(mode="after")
+    def _columns(self) -> "LeakageArgs":
+        if (
+            self.outcome in self.columns
+            or self.outcome == self.rows.unit_column
+            or len(set(self.columns)) != len(self.columns)
+        ):
+            raise ValueError("invalid leakage columns")
+        return self
+
+
+class ExposureScanArgs(ContractModel):
+    """One bounded call on the recorded exploration split of a Local Node snapshot."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    outcomes: list[str] = Field(min_length=1, max_length=MAX_SCAN_OUTCOMES)
+    exposures: list[str] = Field(max_length=MAX_EXPOSURE_PAIRS)
+    adjust: dict[str, list[str]] = Field(default_factory=dict, max_length=MAX_SCAN_OUTCOMES)
+    cluster: str | None = None
+    min_rows: int = Field(ge=3, le=MAX_SCAN_ROWS)
+    min_cell: int = Field(ge=1, le=1000)
+    max_levels: int = Field(default=10, ge=2, le=MAX_SCAN_LEVELS)
+    rows: LeakageRows
+    mask_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _variables(self) -> "ExposureScanArgs":
+        if (
+            len(self.outcomes) != len(set(self.outcomes))
+            or len(self.exposures) != len(set(self.exposures))
+            or self.cluster != self.rows.unit_column
+            or self.cluster
+            in {
+                *self.outcomes,
+                *self.exposures,
+                *(c for cols in self.adjust.values() for c in cols),
+            }
+            or any(
+                outcome not in self.outcomes
+                or len(columns) > MAX_SCAN_ADJUSTMENTS
+                or len(columns) != len(set(columns))
+                for outcome, columns in self.adjust.items()
+            )
+        ):
+            raise ValueError("invalid exposure scan variables")
+        return self
+
+    def pairs(self) -> list[tuple[str, str]]:
+        return [(o, e) for o in self.outcomes for e in self.exposures if o != e]
 
 
 class TableCall(ContractModel):

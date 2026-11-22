@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from logos_contract.handoff import AnalysisPlan, Lock
+from logos_contract.jobs import DESIGN_NODE_FAMILY_FOR
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness, RepairScript
 
@@ -166,13 +167,15 @@ async def drive(
     snapshot: dict[str, Any] | None = None,
     hypothesis_set: dict[str, Any] | None = None,
     refuse_lock: str | None = None,
+    local_capabilities: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Approve every question the run asks until it ends; its last state and the question count.
     ``questions`` collects each question's text and the number of review events before it.
     ``refuse_lock`` is what the researcher types when they first refuse the lock question."""
-    run = await h.create(
-        "light", inputs=create_inputs(h, snapshot, hypothesis_set), permission_policy=policy
-    )
+    inputs = create_inputs(h, snapshot, hypothesis_set)
+    if local_capabilities is not None:
+        inputs["params"]["dataset"].update(storage="local", runner_capabilities=local_capabilities)
+    run = await h.create("light", inputs=inputs, permission_policy=policy)
     asked = 0
     for _ in range(900):
         state = await h.state(run)
@@ -230,6 +233,48 @@ def present_run(tmp_path_factory) -> tuple[EngineHarness, dict[str, Any], int]:
         return h, state, asked
 
     return asyncio.run(run())
+
+
+@pytest.mark.slow
+async def test_local_dataset_releases_support_the_decision_rule_diagnosis_and_lock(tmp_path):
+    h, _ = await start(tmp_path)
+    families = [
+        {
+            "family": family,
+            "kind": "table",
+            "op": op,
+            "max_calls": 1,
+            "scopes": ["whole", "exploration", "reserve"],
+        }
+        for op, family in DESIGN_NODE_FAMILY_FOR.items()
+    ]
+    host = h.platform.job_handler
+    calls = []
+
+    def node(request):
+        assert request.table is not None
+        (call,) = request.table.calls
+        assert call.op in DESIGN_NODE_FAMILY_FOR
+        calls.append(call)
+        return host(request)
+
+    h.platform.job_handler = node
+    async with h:
+        state, _ = await drive(h, PRESENT, local_capabilities={"families": families})
+    assert state["phase"] == "published", state
+    states = last_states(h)
+    assert states["decision_rules"] == "green"
+    assert states["design_diagnosis"] == "green"
+    files = uploaded(h)
+    lock, _ = files["lock.json"]
+    assert lock.schema_id == names.LOCK
+    assert {"relations", "covariate_screen", "collinearity"} <= {call.op for call in calls}
+    assert any(
+        call.op == "relations"
+        and call.args["related"] == []
+        and any(c["kind"] == "numeric" for c in call.args["columns"])
+        for call in calls
+    )
 
 
 @pytest.mark.slow
@@ -359,5 +404,8 @@ async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
     assert "experiment_index.json" not in files  # no program exists yet
     actions = [e.payload for e in h.platform.of_type("experiment_design.action")]
     assert any(
-        a["action"].endswith("define_estimand") and a["outcome"] == "queued" for a in actions
+        a["action"].endswith("define_estimand")
+        and a["level"] == "must_ask"
+        and a["outcome"] == "queued"
+        for a in actions
     )

@@ -12,6 +12,7 @@ from logos_contract import (
 )
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.dataset_ingest import (
@@ -24,6 +25,9 @@ from management.db.session import get_db
 from management.infra.file_store import attachment_headers
 from management.projects.models import Project
 from management.research.jobs import service
+from management.research.jobs.models import RunnerJob
+from management.research.models import ResearchRun, StageRun
+from management.research.stage_runs import append_run_event
 from management.runners import releases
 from management.runners.models import Runner
 from management.runners.schemas import LedgerHead, RunnerIdentity
@@ -34,6 +38,63 @@ CLAIM_POLL_SECONDS = 0.5
 
 
 router = APIRouter(prefix="/internal/runner", tags=["runner"])
+
+
+async def _lock_result_job(
+    db: AsyncSession, job_id: UUID, caller: RunnerCaller
+) -> tuple[RunnerJob, tuple[ResearchRun, StageRun] | None]:
+    owners = caller.owners()
+    scope = None
+    if caller.local:
+        job = await service.get_job_of_runner(db, job_id, owners)
+        if job.engine_key == "dataset":
+            stage = await db.get(StageRun, job.stage_run_id)
+            if stage is not None and stage.stage_key == "dataset":
+                # Serialize sequence allocation with engine events before locking the job.
+                run = await db.scalar(
+                    select(ResearchRun)
+                    .where(ResearchRun.id == stage.research_run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if run is not None:
+                    scope = (run, stage)
+    return await service.get_job_of_runner(db, job_id, owners, lock=True), scope
+
+
+async def _dataset_review_changed(
+    db: AsyncSession,
+    scope: tuple[ResearchRun, StageRun] | None,
+    job: RunnerJob,
+    previous: str | None,
+) -> None:
+    if scope is None or job.review_state == previous or job.review_state is None:
+        return
+    run, stage = scope
+    pending = job.review_state == "pending" or (
+        await db.scalar(
+            select(RunnerJob.id)
+            .where(
+                RunnerJob.stage_run_id == stage.id,
+                RunnerJob.id != job.id,
+                RunnerJob.review_state == "pending",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    append_run_event(
+        db,
+        run,
+        stage,
+        "dataset.local_node_review",
+        {
+            "job_id": str(job.id),
+            "dataset_version_id": str(job.dataset_version_id),
+            "review_state": job.review_state,
+            "pending": pending,
+        },
+    )
 
 
 @router.put("/capabilities", status_code=204)
@@ -112,12 +173,15 @@ async def result(
     """The job's result. A Local Node that paired with a key sends a signed receipt with every
     released result; the Platform keeps it as the next link of the Node's release chain and
     acknowledges it. Sending the same release again returns the same acknowledgement."""
-    job = await service.get_job_of_runner(db, job_id, caller.owners(), lock=True)
+    job, scope = await _lock_result_job(db, job_id, caller)
+    previous = job.review_state
     owner = await db.scalar(
         select(DatasetVersion.runner_id).where(DatasetVersion.id == job.dataset_version_id)
     )
     runner = await db.get(Runner, owner) if owner is not None else None
     signed = runner is not None and runner.public_key is not None
+    if signed:
+        releases.validate_exploration_failure(job, body)
     if signed and body.receipt is not None:
         known = await releases.existing(db, body.receipt)
         if known is not None:
@@ -139,6 +203,7 @@ async def result(
             service.finish(job, body)  # raises the usual 409
         release = await releases.append(db, runner, job, body)
         service.finish(job, body)
+        await _dataset_review_changed(db, scope, job, previous)
         return {
             "job_id": str(job.id),
             "state": job.state,
@@ -147,6 +212,7 @@ async def result(
     if body.receipt is not None:
         raise APIError(422, "RECEIPT_UNEXPECTED", "Only a released result carries a receipt")
     service.finish(job, body)
+    await _dataset_review_changed(db, scope, job, previous)
     return {"job_id": str(job.id), "state": job.state}
 
 
@@ -162,11 +228,13 @@ async def review(
     db=Depends(get_db),
 ) -> dict[str, str]:
     """The Local Node holds this job's result until a person reviews it on the Node. The job is
-    not handed out again; engines see `waiting="release_review"`."""
+    not handed out again; engines see `waiting="node_review"`."""
     if body.state != "pending":
         raise APIError(422, "REVIEW_STATE_INVALID", "Only state 'pending' can be reported")
-    job = await service.get_job_of_runner(db, job_id, caller.owners(), lock=True)
+    job, scope = await _lock_result_job(db, job_id, caller)
+    previous = job.review_state
     service.hold_for_review(job)
+    await _dataset_review_changed(db, scope, job, previous)
     return {"job_id": str(job.id), "review_state": "pending"}
 
 

@@ -1,0 +1,28 @@
+{
+  "adjust": {},
+  "cluster": null,
+  "exposures": [
+    "candidate"
+  ],
+  "mask_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "max_levels": 10,
+  "min_cell": 5,
+  "min_rows": 30,
+  "outcomes": [
+    "score"
+  ],
+  "rows": {
+    "fractions": {
+      "confirmation": 0.7,
+      "exploration": 0.3
+    },
+    "outcomes": [
+      "score"
+    ],
+    "parts": [
+      "exploration"
+    ],
+    "seed_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "unit_column": null
+  }
+}

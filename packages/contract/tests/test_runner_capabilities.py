@@ -90,3 +90,26 @@ def test_a_technical_failure_keeps_its_existing_error_shape():
         JobResult(status="failed_technical", error="timeout in poll", runner_version="0").error
         == "timeout in poll"
     )
+
+
+def test_manifest_carries_the_experiment_design_table_families():
+    from logos_contract.jobs import DESIGN_NODE_FAMILY_FOR
+
+    entries = [
+        family(family=name, op=op, max_calls=1, scopes=["whole", "exploration", "reserve"])
+        for op, name in DESIGN_NODE_FAMILY_FOR.items()
+    ]
+    value = CapabilityManifest.model_validate(manifest(families=entries))
+    assert value.model_dump()["families"] == entries
+    assert {entry["op"] for entry in entries} == {
+        "relations",
+        "covariate_screen",
+        "collinearity",
+        "unit_icc",
+    }
+    assert {entry["family"] for entry in entries} == {
+        "design_relations",
+        "covariate_screen",
+        "collinearity",
+        "unit_icc",
+    }

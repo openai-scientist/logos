@@ -26,6 +26,14 @@ def _saved_id(path: Path, request_sha256: str) -> str | None:
     return None
 
 
+def saved_job_id(step_dir: Path, request: JobRequest) -> str | None:
+    return _saved_id(step_dir / JOB_FILE, _request_hash(request))
+
+
+def _request_hash(request: JobRequest) -> str:
+    return sha256(encode(request.model_dump(mode="json", by_alias=True)))
+
+
 def _failed(error: str) -> JobResult:
     return JobResult(status="failed_technical", error=error, runner_version="")
 
@@ -48,7 +56,7 @@ async def run_job(
     A Local Node review can wait without a deadline. Other waits past ``timeout_seconds`` return a
     failed_technical result."""
     path = step_dir / JOB_FILE
-    digest = sha256(encode(request.model_dump(mode="json", by_alias=True)))
+    digest = _request_hash(request)
     job_id = None if fresh else _saved_id(path, digest)
     if job_id is None:
         job_id = await platform.submit_job(request)

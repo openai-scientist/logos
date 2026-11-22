@@ -2,9 +2,12 @@
 a call that reads the outcome with another column, on both ways a table is answered."""
 
 import pytest
+from logos_contract import JobResult
+from logos_contract.handoff import content_hash
+from logos_engine import StepError
 from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
-from logos_experiment_design import covariates, releases
+from logos_experiment_design import covariates, plan, releases
 from tests.support import world
 
 REFUSED = {"error": REFUSED_BEFORE_UNSEAL}
@@ -50,3 +53,55 @@ def test_the_calls_a_release_makes_before_unseal_are_not_refused(tmp_path, platf
     assert REFUSED not in found
     screen = covariates.screen_args(ws, "RemoteWork", ["WorkExp"])
     assert REFUSED not in releases.ask(ctx, ws, [screen], op=covariates.SCREEN)[1]
+
+
+def test_local_node_without_a_design_release_capability_explains_the_runtime_update(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"].update(storage="local", runner_capabilities={"families": []})
+    ctx.sent.clear()
+    with pytest.raises(StepError) as raised:
+        releases.ask(ctx, ws, [releases.spread_args(ws, "JobSat")])
+    assert raised.value.code == "LOCAL_NODE_CAPABILITY"
+    assert "protected runtime" in str(raised.value)
+    assert ctx.sent == []
+
+
+def test_local_node_uses_the_same_pre_unseal_refusal_without_posting_an_outcome_relation(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"]["storage"] = "local"
+    ctx.sent.clear()
+    args = releases.relations_args(ws, PROGRAM)
+    _, found = releases.ask(ctx, ws, [{**args, "related": ["JobSat", "RemoteWork"]}])
+    assert found == [{"error": REFUSED_BEFORE_UNSEAL}]
+    assert ctx.sent == []
+
+
+@pytest.mark.parametrize("reason", ["unsupported", "disclosure"])
+def test_local_node_refusal_leaves_no_logged_release(tmp_path, reason):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"]["storage"] = "local"
+    ctx.sent.clear()
+    before = list(releases.release_log(ws))
+
+    ctx.jobs = lambda _: JobResult(status="not_computed", runner_version="test", error=reason)
+    assert releases.release_missing(ctx, ws, [releases.spread_args(ws, "JobSat")])
+    assert len(ctx.sent) == 1
+    assert releases.release_log(ws) == before
+
+
+def test_local_node_jobs_survive_plan_projection_and_are_hashed(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"]["storage"] = "local"
+    ctx.sent.clear()
+    args = [releases.spread_args(ws, "JobSat"), releases.levels_args(ws, "RemoteWork")]
+    assert releases.release_missing(ctx, ws, args) is None
+    planned = plan.assemble(ws)
+    marks = planned.design_diagnosis["releases"]
+    assert [mark["node_job_id"] for mark in marks] == [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+    ]
+    after_json = type(planned).model_validate_json(planned.model_dump_json())
+    assert content_hash(after_json) == content_hash(planned)
+    after_json.design_diagnosis["releases"][0]["node_job_id"] = marks[1]["node_job_id"]
+    assert content_hash(after_json) != content_hash(planned)

@@ -61,6 +61,31 @@ def test_a_local_rehearsal_comes_from_the_prelude_job(made):
     assert ws.get("skipped") == {"dry_runs": GAP + "dry run"}
 
 
+def test_a_local_prelude_without_a_replayable_design_release_sends_no_program(made):
+    node = FakeNode(made)
+    node.override = lambda request: JobResult(
+        status="done",
+        runner_version="local-node/0.1.0",
+        execution={
+            "lock_check": [],
+            "rehearsal": [
+                {
+                    "hypothesis_id": "H1",
+                    "answer_equal": False,
+                    "golden_equal": False,
+                    "problem": "the Local Node could not replay the logged Design release",
+                },
+            ],
+            "cards": {},
+        },
+    )
+    _, ws = local_run(made, node)
+    assert ws.get("lock_check") == []
+    assert "could not replay the logged Design release" in ws.get("blind_end")[0]
+    assert ws.get("envelope") == {}
+    assert node.ops() == ["prelude"]
+
+
 def test_the_prelude_job_runs_once_per_run(made):
     node = FakeNode(made)
     ctx, ws = local_run(made, node)

@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, get_args
 
 from logos_contract import JobRequest, JobResult, ProfileAsk, ProfileOptions, TableAsk
-from logos_contract.jobs import NotComputed, ProfileResult, TableOp
+from logos_contract.jobs import (
+    DESIGN_NODE_FAMILY_FOR,
+    LEAKAGE_NODE_FAMILY,
+    NotComputed,
+    ProfileResult,
+    TableOp,
+)
 from logos_engine import RunContext, StepError
 
 if TYPE_CHECKING:
@@ -33,12 +39,21 @@ NODE_FAMILY_FOR = {
     "keys": "key_uniqueness",
     "hash": "table_fingerprint",
     "complete": "complete_counts",
+    "leakage": LEAKAGE_NODE_FAMILY,
+    **DESIGN_NODE_FAMILY_FOR,
 }
 _CAPABILITY_MESSAGES = {
     "profile": "This Local Node cannot build a data card yet. Update the Local Node, then run "
     "this stage again.",
+    "leakage": "This Local Node cannot screen for outcome leakage. Update the Local Node and "
+    "its protected runtime, then rerun the Dataset stage.",
     "complete": "This Local Node cannot compute complete-case and split counts yet. Update its "
     "protected runtime, then run this stage again.",
+    **{
+        step: f"This Local Node cannot compute {step} yet. Update the Local Node and its "
+        "protected runtime, then run this stage again."
+        for step in DESIGN_NODE_FAMILY_FOR
+    },
     **{
         step: f"This Local Node cannot compute {step} yet. Update the Local Node, then run "
         "this stage again."
@@ -69,10 +84,20 @@ def is_gap(text: str) -> bool:
 
 
 def supports(ctx: RunContext, step: str) -> bool:
-    caps = dataset_info(ctx).get("runner_capabilities")
+    info = dataset_info(ctx)
+    caps = info.get("runner_capabilities")
     if caps is None:
-        return True
+        return step != "leakage" or not info.get("signed_local_node")
     family = NODE_FAMILY_FOR.get(step)
+    if step == "leakage":
+        return bool(caps.get("runtime_pin_sha256")) and any(
+            f["family"] == family
+            and f.get("kind") == "table"
+            and f.get("op") == step
+            and f.get("scopes") == ["exploration"]
+            and f.get("max_calls") == 1
+            for f in caps["families"]
+        )
     return family is not None and any(f["family"] == family for f in caps["families"])
 
 
@@ -112,7 +137,18 @@ def run_job(ctx: RunContext, request: JobRequest) -> JobResult | NotComputedAnsw
     """Run a job; a scientific refusal is an answer, while a technical failure raises."""
     timeout = ctx.settings.local_job_timeout_seconds
     result = ctx.run_job_blocking(request, timeout_seconds=timeout)
-    if result.status == "failed_technical" and result.error != "timeout in poll":
+    outdated_leakage = (
+        result.status == "not_computed"
+        and result.error == "unsupported"
+        and request.table is not None
+        and len(request.table.calls) == 1
+        and request.table.calls[0].op == "leakage"
+        and dataset_info(ctx).get("runner_capabilities") is not None
+        and supports(ctx, "leakage")
+    )
+    if outdated_leakage or (
+        result.status == "failed_technical" and result.error != "timeout in poll"
+    ):
         # a rerun would find the same failed job: ask the runner once more
         result = ctx.run_job_blocking(request, timeout_seconds=timeout, fresh=True)
     if result.status == "done":

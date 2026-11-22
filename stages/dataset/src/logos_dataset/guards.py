@@ -15,7 +15,7 @@ from logos_dataset.tools.public import (
     import_refusal,
     search_refusal,
 )
-from logos_dataset.tools.question import DEFINE_OUTCOME, outcome_refusal
+from logos_dataset.tools.question import DEFINE_OUTCOME, local_outcome_refusal, outcome_refusal
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA, join_refusal
 
 
@@ -28,10 +28,11 @@ def join_guard(action: ActionType, args: dict[str, Any]) -> str | None:
 
 
 def outcome_guard(action: ActionType, args: dict[str, Any]) -> str | None:
-    """An outcome that is not a column, or a question that was not proposed."""
+    """An invalid outcome proposal, or a Local Node that cannot screen it."""
     if action.name != DEFINE_OUTCOME:
         return None
-    return outcome_refusal(current_workspace(), args)
+    ws = current_workspace()
+    return outcome_refusal(ws, args) or local_outcome_refusal(ws, args)
 
 
 def public_data_guard(action: ActionType, args: dict[str, Any]) -> str | None:

@@ -141,12 +141,16 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     """The rows of the named parts; every row when none are named."""
     if rows is None:
         return frame
+    labels = part_labels(frame, rows)
+    wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
+    return frame[np.isin(labels, wanted)]
+
+
+def part_labels(frame: pd.DataFrame, rows: Rows) -> np.ndarray:
     if rows.unit_column is not None and rows.unit_column not in frame.columns:
         raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
     units = None if rows.unit_column is None else frame[rows.unit_column]
-    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame, rows.outcomes)
-    wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
-    return frame[np.isin(labels, wanted)]
+    return split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame, rows.outcomes)
 
 
 def _population(frame: pd.DataFrame, a: RelationsArgs, filters: list[Filter]) -> pd.DataFrame:

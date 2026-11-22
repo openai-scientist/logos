@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 import pandas as pd
@@ -366,6 +367,9 @@ class StubCtx:
         assert self.jobs is not None, "this run has no data host"
         self.sent.append(request)
         return self.jobs(request)
+
+    def runner_job_id(self, request: JobRequest) -> str | None:
+        return str(UUID(int=len(self.sent))) if self.sent and self.sent[-1] == request else None
 
     def input(self, schema_id: str) -> InputFile | None:
         return next((i for i in self.inputs if i.ref.schema_id == schema_id), None)

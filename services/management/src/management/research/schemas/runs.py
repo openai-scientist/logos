@@ -236,6 +236,13 @@ class RunItem(BaseModel):
     updated_at: datetime
 
 
+class LocalNodeReviewItem(BaseModel):
+    job_id: UUID
+    dataset_version_id: UUID
+    stage_run_id: UUID
+    review_state: Literal["pending", "resolved"]
+
+
 class RunEventItem(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
