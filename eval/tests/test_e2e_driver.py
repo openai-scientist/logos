@@ -733,16 +733,33 @@ class _ResumePlatform:
         self.started.append(stage_run_id)
 
 
-def test_resume_starts_only_the_failed_stage_of_the_named_run() -> None:
-    platform = _ResumePlatform(
-        [
-            {"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"},
-            {"stage_run_id": "b", "stage_key": "execution", "status": "FAILED"},
-        ]
-    )
+@pytest.mark.parametrize(
+    ("listed", "started"),
+    [
+        (
+            [
+                {"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"},
+                {"stage_run_id": "b", "stage_key": "execution", "status": "FAILED"},
+            ],
+            ["b"],
+        ),
+        (  # the failed stage was already started again and waits at a gate
+            [
+                {"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"},
+                {"stage_run_id": "b", "stage_key": "execution", "status": "FAILED"},
+                {"stage_run_id": "c", "stage_key": "execution", "status": "PAUSED"},
+            ],
+            [],
+        ),
+    ],
+)
+def test_resume_starts_only_the_failed_stage_of_the_named_run(
+    listed: list[dict[str, Any]], started: list[str]
+) -> None:
+    platform = _ResumePlatform(listed)
     record = e2e.Record()
     e2e.resume(platform, record, None, "project:run")  # type: ignore[arg-type]
-    assert (record.project_id, record.run_id, platform.started) == ("project", "run", ["b"])
+    assert (record.project_id, record.run_id, platform.started) == ("project", "run", started)
 
 
 def test_resume_of_a_run_with_no_failed_stage_drives_it_on_and_starts_nothing_again(
