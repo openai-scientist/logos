@@ -44,6 +44,7 @@ from management.research.package_build import (
     ensure_labelled,
     newest_accepted,
     package_now,
+    stated_limits,
 )
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
@@ -68,6 +69,10 @@ class ResearchPackage(BaseModel):
     summary: list[dict[str, Any]]
     decisions: list[dict[str, Any]]
     open_questions: list[dict[str, Any]]
+    stated_limits: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="The limits each accepted stage stated for itself: stage, item, label, reason.",
+    )
     run_mode: Literal["exploratory", "confirmatory"] | None = Field(
         default=None,
         description="exploratory unless the case is a test or a compare, or the PI's charter "
@@ -241,7 +246,9 @@ async def start_manuscript(
         )
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    package_hash = manifest(objects, files, run_mode=run_posture(run), **said)["package_hash"]
+    package_hash = manifest(
+        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+    )["package_hash"]
     if package_hash != body.package_hash:
         raise APIError(
             409,
@@ -373,7 +380,9 @@ async def select_answer(
         raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    built = manifest(objects, files, run_mode=run_posture(run), **said)
+    built = manifest(
+        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+    )
     if built["package_hash"] != body.package_hash:
         raise APIError(
             409,

@@ -11,11 +11,13 @@ from typing import Any
 from logos_contract import Phase
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType
 from logos_contract.artifacts import (
+    STATED_LIMITS_FILE,
     InfoTier,
     Signal,
     SignalKind,
     SignalRefs,
     SignalSeverity,
+    StatedLimit,
     signal_id,
 )
 from logos_contract.base import ContractModel, Severity
@@ -33,6 +35,7 @@ from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import (
     BUILTIN_TOOLS,
+    LIMITS,
     HarnessTool,
     action_of,
     agent_tools,
@@ -535,8 +538,14 @@ def _body(built: ContractModel | OutputValue) -> OutputValue:
     return built.model_dump(mode="json") if isinstance(built, ContractModel) else built
 
 
-def _write_records(ctx: RunContext, state: HarnessState) -> None:
-    """The run's own record next to the hand-off: what was decided, asked and checked."""
+def _write_records(ctx: RunContext, state: HarnessState, ws: Workspace, stage: str) -> None:
+    """The run's own record next to the hand-off: what was decided, asked and checked, and the
+    limits the run stated, which the stage artifact publishes."""
+    limits = [
+        StatedLimit(stage=stage, item=r["item"], label=r["label"], reason=r["reason"])
+        for r in ws.get(LIMITS) or []
+    ]
+    ctx.write(STATED_LIMITS_FILE, [x.model_dump(mode="json") for x in limits])
     ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
     ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
     ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
@@ -600,7 +609,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         name, _ = h.handoff
         absent: set[str] = set()
         with span(ctx, "handoff", name):
-            _write_records(ctx, state)
+            _write_records(ctx, state, ws, h.engine_key)
             handoff = _body(h.build_handoff(ws))
             ctx.write(name, handoff)
             for out_name, _, build in h.outputs:

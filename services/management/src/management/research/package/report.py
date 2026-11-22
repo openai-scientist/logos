@@ -549,6 +549,13 @@ class _Builder:
                         f"and {len(mine) - len(shown)} more, listed in research_package.json."
                     )
                 r.add("ul", shown)
+        if limits := as_list(self.pkg.get("stated_limits")):
+            r.add("h", 3, "Limits the stages stated")
+            r.add("p", "Each stage went on past these items it could not meet:")
+            r.add(
+                "ul",
+                [f"{plain(x.get('stage'))}: {x.get('label')}. {x.get('reason')}" for x in limits],
+            )
         studies = as_list(as_dict(get(self.objects, RESULT).get("results")).get("next_study"))
         if studies:
             r.add("p", "What a next study needs:")

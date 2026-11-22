@@ -126,6 +126,62 @@ async def test_the_research_package_is_stable_pinned_to_its_artifacts_and_holds_
         ]
 
 
+@pytest.mark.asyncio
+async def test_a_limit_a_stage_stated_reaches_the_manifest_and_the_report(
+    harness: Harness,
+) -> None:
+    limit = {
+        "stage": "experiment_design",
+        "item": "power_note",
+        "label": "a power calculation for the main test",
+        "reason": "the repair ended before a calculation was made",
+    }
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package"
+        design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        execution = await add_stage(harness, run["id"], "execution", "execution")
+        plan = await add_artifact(
+            harness,
+            run["id"],
+            design,
+            "plan.json",
+            blob(PLAN),
+            version=1,
+            schema_id="experiment_design.plan/v1",
+            metadata={"stated_limits": []},
+        )
+        await add_artifact(
+            harness,
+            run["id"],
+            execution,
+            "bundle.json",
+            blob(BUNDLE),
+            version=1,
+            schema_id="execution.bundle/v1",
+        )
+
+        async def read() -> tuple[dict, str]:
+            manifest = (await client.get(base)).json()["data"]
+            report = (await client.get(f"{base}/report?original=true")).text
+            return manifest, report
+
+        manifest, report = await read()
+        assert manifest["stated_limits"] == []
+        assert limit["label"] not in report
+
+        async with harness.factory() as db:
+            row = await db.get(RunArtifact, plan)
+            row.artifact_metadata = {"stated_limits": [limit, {"junk": 1}]}
+            await db.commit()
+
+        manifest, report = await read()
+        assert manifest["stated_limits"] == [limit]
+        assert limit["label"] in report and limit["reason"] in report
+
+
 # --- a run that ends at Execution, and a manuscript asked for afterwards ----------------------
 
 PLAN_SCHEMA = "experiment_design.plan/v1"
