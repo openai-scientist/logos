@@ -151,15 +151,18 @@ def _margin(h: dict[str, Any]) -> list[Quantity]:
     if margin.get("value") is None:
         return []
     cards = margin.get("card_ids") or []
-    why = str(margin.get("source") or "")
+    rule = str(margin.get("source") or "the size the cited studies report")
     return [
         Quantity(
-            name="equivalence margin",
+            name="margin the cited studies suggest",
             value=f"{margin['value']:g}",
             unit=margin.get("metric"),
             provenance="source" if cards else "chosen",
             ref=cards[0] if cards else None,
-            why=why or None,
+            why=(
+                f"{rule}; it was suggested before the design, and the margin the study locked "
+                "is in the decision rule of the result package"
+            ),
         )
     ]
 

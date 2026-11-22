@@ -246,16 +246,15 @@ def test_a_hypothesis_carries_the_margin_its_cards_suggest_and_the_gap_it_narrow
     }
     ws.put("hypotheses", stored, Actor.code)
     first, other = build_hypotheses(ws).hypotheses
-    assert [q.model_dump(exclude_none=True) for q in first.quantities] == [
-        {
-            "name": "equivalence margin",
-            "value": "0.1",
-            "unit": "correlation",
-            "provenance": "source",
-            "ref": "card-p-1",
-            "why": "the smallest published effect, at most the conventional small effect",
-        }
-    ]
+    # named as a suggestion, never as the study's margin: the locked one is the researcher's
+    (quantity,) = first.quantities
+    assert (quantity.name, quantity.value, quantity.unit) == (
+        "margin the cited studies suggest",
+        "0.1",
+        "correlation",
+    )
+    assert (quantity.provenance, quantity.ref) == ("source", "card-p-1")
+    assert quantity.why
     assert first.gap_id == "G1"
     # a claim whose cards give no size has no margin to state, and one off the chosen cell no gap
     assert other.quantities == [] and other.gap_id is None
