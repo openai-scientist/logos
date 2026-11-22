@@ -95,7 +95,7 @@ def _vietnamese() -> Catalog:
         accept.label: "Chấp nhận stage như hiện tại (khuyến nghị)",
         accept.label.removesuffix(mark): "Chấp nhận stage như hiện tại",
         accept.description: (
-            "Stage kết thúc với kết quả hiện có; những gì code đã quyết được giữ lại."
+            "Stage kết thúc với kết quả hiện có; kết quả của các kiểm tra tự động được giữ lại."
         ),
         send_back.label: "Gửi lại: tôi sẽ gõ ghi chú",
         send_back.description: "Agent làm theo ghi chú của bạn, rồi câu hỏi sẽ quay lại.",

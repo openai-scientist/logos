@@ -57,6 +57,8 @@ from logos_contract.handoff_decisions import (
     COLUMN_TYPE,
     COLUMN_UNIT,
     COVARIATE_ROLE,
+    DIRECTION,
+    FITNESS,
     ROLE_PARTS,
     STATUS_RANK,
     Challenge,
@@ -69,6 +71,7 @@ from logos_contract.handoff_decisions import (
     in_force,
     of_kind,
 )
+from logos_contract.words import DIRECTION_WORDS, TIER_WORDS, VERDICT_WORDS
 
 from logos_engine.harness import Actor, Workspace
 
@@ -101,6 +104,7 @@ __all__ = [
     "stands",
     "status_for",
     "usable",
+    "value_words",
 ]
 
 #: The workspace object that holds a stage's records.
@@ -607,3 +611,22 @@ def note(ws: Workspace, upstream: Iterable[Any] = (), **fields: Any) -> Decision
     if found != held or ws.get(OBJECT) is None:
         ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
     return current
+
+
+def value_words(value: Any, kind: str) -> str:
+    """The value of a record of ``kind`` in words a researcher reads: a direction as what it
+    expects, a verdict or a tier as its meaning, columns as the columns, a value not set as not
+    decided yet."""
+    if kind == ADJUSTMENT_SET:
+        if value is None:
+            return "no columns held steady (not decided yet)"
+        if not value:
+            return "no columns held steady"
+    if value is None:
+        return "nothing decided yet"
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "none"
+    by_kind = {DIRECTION: DIRECTION_WORDS, FITNESS: VERDICT_WORDS, COLUMN_TIME: TIER_WORDS}
+    if str(value) in by_kind.get(kind, {}):
+        return by_kind[kind][str(value)]
+    return str(value).replace("_", " ")

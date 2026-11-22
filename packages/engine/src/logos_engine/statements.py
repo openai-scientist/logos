@@ -46,7 +46,7 @@ from pydantic import BaseModel
 
 from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.context import Answer, AskOption
-from logos_engine.decisions import DecisionRefused, note, of_workspace
+from logos_engine.decisions import DecisionRefused, note, of_workspace, value_words
 from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question
 from logos_engine.harness import frame as framed
 
@@ -320,7 +320,8 @@ def against(reading: Reading, records: Sequence[Decision]) -> Reading:
         if held is None or held.value == s.value or held.by == "researcher":
             continue
         differs.append(
-            f"{s.line}: this differs from the record in force ({held.value}); {ground_words(held)}"
+            f"{s.line}: this differs from what the run has now "
+            f"({value_words(held.value, held.kind)}); {ground_words(held)}"
         )
     return replace(reading, differs=tuple(differs))
 

@@ -2,6 +2,7 @@
 problems still open, with the choice to accept or to send the stage back with a note."""
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from pathlib import PurePosixPath
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 from logos_contract.base import Severity
@@ -108,6 +109,13 @@ def question_words(
     return text
 
 
+def _document_names(files: Sequence[str]) -> str:
+    """The documents a question points to by name, as a researcher calls them: the file
+    ``data_card.md`` is "the data card"."""
+    names = [f"the {PurePosixPath(f).stem.replace('_', ' ').replace('-', ' ')}" for f in files]
+    return " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def _question(
     lines: Sequence[str],
     more_lines: int,
@@ -128,7 +136,9 @@ def _question(
         parts += [*summary]
         if more_summary > 0:
             # the document that holds them, when the researcher can open it now
-            where = f"in {', '.join(reads)}, open now" if reads else "in the result of this stage"
+            where = (
+                f"in {_document_names(reads)}, open now" if reads else "in the result of this stage"
+            )
             parts.append(f"- and {more_summary} more, {where}")
     if lines:
         parts += ["The agent did this for you without asking first:", *(f"- {x}" for x in lines)]
@@ -186,7 +196,8 @@ def _options(last: bool, framed: bool = False) -> list[AskOption]:
         AskOption(
             id=APPROVE,
             label=f"{accept}{RECOMMENDED_MARK}",
-            description="The stage ends with the work as it is and what code decided is kept.",
+            description="The stage ends with the work as it is and the automatic checks' results "
+            "are kept.",
         ),
         AskOption(
             id=SEND_BACK,
