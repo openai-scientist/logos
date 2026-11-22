@@ -1172,7 +1172,7 @@ and posts a `ConsultationResult` to the callback.
 
 `eval/` (`logos_eval`) holds scored benches that call real models: hypothesis cases built from
 recent papers and the Stack Overflow survey cases (`so_survey.py`). Never run one while a live run
-shares the same model gateway: the extra load causes 503s that fail the run. `task bench:dataset`,
+shares the same model gateway: the extra load causes 503s that fail the run.
 `task bench:agent`, `task bench:latency` and `task bench:utility` also live here but call no
 model; `task --list` says what each one measures. The recovery bench is
 not here: it uses simulated data and no model (see [Discovery loop](#discovery-loop)).
