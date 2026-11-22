@@ -157,7 +157,14 @@ class ProposeArgs(BaseModel):
         description="For an effect question: the passages (passage:...) of the documents that "
         "state the exposure was assigned at random, by a lottery, a random draw or a coin flip, "
         "so nobody and nothing chose who got it. Leave empty when people chose, staff chose, or "
-        "no document says how it was assigned; the researcher confirms what you cite.",
+        "no document says how it was assigned. Give assignment_quote with them.",
+    )
+    assignment_quote: str = Field(
+        default="",
+        description="For an effect question: the words of one cited passage, copied exactly, "
+        "that say the exposure was assigned at random. Code looks for them in the passage; a "
+        "quote it does not find leaves the assignment proposed, which identifies nothing until "
+        "the researcher confirms it.",
     )
     # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
     # so a tool call cannot claim it any other way
@@ -975,6 +982,7 @@ def _draft(
                 "question_kind": args.question_kind,
                 "kind_reason": args.kind_reason.strip(),
                 "assignment_refs": list(args.assignment_refs),
+                "assignment_quote": args.assignment_quote.strip(),
             }
             if args.question_kind
             else {}

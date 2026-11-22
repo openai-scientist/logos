@@ -15,6 +15,7 @@ from typing import Any
 
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
+    ASSIGNMENT,
     COLUMN_TIME,
     COVARIATE_ROLE,
     DIRECTION,
@@ -54,6 +55,7 @@ from logos_contract.handoff_finding import (
     ShapeLevel,
 )
 
+from logos_analysis.assignment import assigned_at_random, unclosed
 from logos_analysis.verdict import (
     CONFIRMED,
     MARGIN_PLACE,
@@ -304,7 +306,7 @@ def claim_inputs(
             "decision_rule" in hypothesis
             and _number(_dict(hypothesis.get("decision_rule")).get("sesoi")) is None
         ),
-        "diagram": diagram_holds(plan, hid),
+        "diagram": diagram_holds(plan, hid, records),
     }
 
 
@@ -312,12 +314,13 @@ def claim_inputs(
 DIAGRAM_GAPS = ("diagram_not_built", "diagram_not_valid")
 
 
-def diagram_holds(plan: Mapping[str, Any], hid: str) -> bool:
+def diagram_holds(plan: Mapping[str, Any], hid: str, records: Sequence[Decision] = ()) -> bool:
     """Whether the claim of ``hid`` may rest on its causal diagram: True for a claim that is not
-    causal; for a causal one, False when the plan holds no diagram for it or a gap of the plan
-    says its diagram was not drawn or does not hold."""
+    causal, and for one whose exposure the records hold as assigned at random (the total effect
+    of an assigned exposure needs no diagram); for another causal one, False when the plan holds
+    no diagram for it or a gap of the plan says its diagram was not drawn or does not hold."""
     hypothesis = _hypothesis(plan, hid)
-    if hypothesis.get("claim_type") != "causal":
+    if hypothesis.get("claim_type") != "causal" or assigned_at_random(records, hid) is not None:
         return True
     if "dag" in hypothesis and hypothesis["dag"] is None:
         return False
@@ -1229,9 +1232,6 @@ def settling_step(
 TABLE_ONE = "table_one"
 #: The claim kind each question kind makes before an effect is identified.
 _CLAIM_OF_KIND = {"describe": "describes", "compare": "compares", "associate": "associates"}
-#: The kinds of rival an assignment the documents state rules out: nothing chose the exposure,
-#: so no cause of it, measured or not, and not the outcome, runs back to it.
-_ASSIGNMENT_RULES_OUT = ("confounder", "reverse_order")
 
 
 def question_kind(records: Sequence[Decision], hypothesis: Mapping[str, Any]) -> tuple[str, Any]:
@@ -1253,39 +1253,40 @@ def claim_kind_of(
 ) -> tuple[str, str]:
     """The kind of claim a finding makes and why, in words. A describing or comparing question
     makes that claim and no other. An effect is claimed only on an identification the records
-    state: a random assignment of the exposure that a passage of a document states and the
-    researcher confirmed (the question's kind record is the researcher's, or confirmed, and cites
-    the passage), which rules out a common cause and the reverse order; or an adjustment with no
-    open order and no rival left open, a cause that no column measures included: that rival is
-    closed only by a decision the records hold, never by the adjustment. An agent's
-    reading of an assignment is not an identification:
-    whether a passage describes a random draw is the researcher's to confirm. Otherwise the claim
-    is an association, and the words say what is missing."""
-    kind, record = question_kind(records, hypothesis)
+    state: a random assignment of the exposure (``logos_analysis.assignment``: the researcher
+    confirmed it, or it stands on a passage code found in a document), which rules out a common
+    cause and the reverse order; or an adjustment with no open order and no rival left open, a
+    cause that no column measures included: that rival is closed only by a decision the records
+    hold, never by the adjustment. An agent's reading of an assignment with no such passage is not
+    an identification. Otherwise the claim is an association, and the words say what is
+    missing."""
+    kind, _ = question_kind(records, hypothesis)
     if kind in _CLAIM_OF_KIND:
         return _CLAIM_OF_KIND[kind], ""
     if kind != "effect":
         return "associates", ""
-    rivals = [r for r in _list(hypothesis.get("rivals")) if not _dict(r).get("handled")]
-    passages = [
-        ref for ref in (record.evidence_refs if record is not None else []) if "passage:" in ref
-    ]
+    hid = str(hypothesis.get("id"))
+    all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
+    assigned = assigned_at_random(records, hid)
+    rivals = unclosed(records, hid, all_rivals)
+    proposed = in_force(records, ASSIGNMENT, hid) if records else None
     read = (
-        f"An agent reads the exposure as assigned at random ({', '.join(passages)}); that is an "
-        "identification only once the researcher confirms it. "
-        if record is not None and passages and record.status != "confirmed"
+        "An agent reads the exposure as assigned at random, but no passage code found in a "
+        "document backs it and the researcher has not confirmed it, so it identifies nothing. "
+        if assigned is None and proposed is not None and proposed.status == "proposed"
         else ""
     )
-    if record is not None and record.status == "confirmed" and passages:
-        left = [r for r in rivals if r.get("kind") not in _ASSIGNMENT_RULES_OUT]
-        if not left:
+    if assigned is not None:
+        if not rivals:
+            where = ", ".join(ref for ref in assigned.evidence_refs if "passage:" in ref)
             return "effect", (
-                f"Identified by assignment: {_sentence(record.reason)[:-1]} ({', '.join(passages)})"
-                ", so no common cause of the exposure and not the outcome chose it."
+                f"Identified by assignment: {_sentence(assigned.reason)[:-1]}"
+                + (f" ({where})" if where else "")
+                + ", so no common cause of the exposure and not the outcome chose it."
             )
         return "associates", (
-            "The exposure was assigned as the documents state, but "
-            + "; ".join(str(r.get("statement") or r.get("kind")) for r in left)
+            "The exposure was assigned at random, but "
+            + "; ".join(str(r.get("statement") or r.get("kind")) for r in rivals)
             + " stays open, so the claim stays an association."
         )
     if conditional or open_columns:

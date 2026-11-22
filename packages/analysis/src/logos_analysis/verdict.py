@@ -198,9 +198,10 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/7"
+RULE_ID = "assessment/8"
 #: The codes of the two ceilings on a supported verdict: no margin was stated, and a causal claim
-#: has no diagram that holds.
+#: has no diagram that holds (an exposure the records hold as assigned at random needs none:
+#: ``logos_analysis.finding.diagram_holds``).
 NO_MARGIN, NO_DIAGRAM = "no_margin", "no_diagram"
 #: The state of a second computation that agrees with the first.
 AGREED = "equal"  # the status of a second computation that gives the same number

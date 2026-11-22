@@ -242,7 +242,10 @@ map.
 When the student's claim is the first hypothesis with no columns (origin student, a field
 student_words, no variables), its statement is the student's own words and you never change it. Once
 the evidence map exists, call map_claim_columns with the dataset columns and the direction that
-claim names; if no column fits it, leave it and say so in your reasons.
+claim names; if no column fits it, leave it and say so in your reasons. Read the student's words
+and the documents for what the question asks: pass claim_type and question_kind with it. For an
+effect question whose exposure a document says was assigned at random (a lottery, a random draw, a
+coin flip), pass the passage in assignment_refs and its words, copied exactly, in assignment_quote.
 
 When the object "exploration_notes" exists, the researcher asked each of its questions of the
 exploration rows. Read the notes before you propose: a hypothesis built from a note says so in

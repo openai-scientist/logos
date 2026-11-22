@@ -11,7 +11,7 @@ objects ``entry`` and ``exploration_notes``."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract import IntentKind, ResearchCase
 from logos_contract.artifacts.evidence import claim_key, pair_key
@@ -97,6 +97,32 @@ class MapColumnsArgs(BaseModel):
     exposure: str = Field(description="The dataset column the claim says is the exposure.")
     outcome: str = Field(description="The dataset column the claim says is the outcome.")
     direction: str = Field(description=f"One of {', '.join(DIRECTION_WORDS)}.")
+    claim_type: Literal["association", "causal"] = Field(
+        default="association",
+        description="causal when the student's words ask whether the exposure changes the "
+        "outcome; association when they ask whether the two go together. A describe or compare "
+        "question takes association.",
+    )
+    question_kind: Literal["describe", "compare", "associate", "effect"] | None = Field(
+        default=None,
+        description="What the student's question asks, read from their words: describe, compare, "
+        "associate or effect.",
+    )
+    kind_reason: str = Field(
+        default="", description="Why the question is that kind, in one sentence citing its words."
+    )
+    assignment_refs: list[str] = Field(
+        default_factory=list,
+        description="For an effect question: the passages (passage:...) of the documents that "
+        "state the exposure was assigned at random, by a lottery, a random draw or a coin flip. "
+        "Leave empty when people chose, or no document says how it was assigned.",
+    )
+    assignment_quote: str = Field(
+        default="",
+        description="The words of one cited passage, copied exactly, that say the exposure was "
+        "assigned at random. A quote code does not find in the passage identifies nothing until "
+        "the researcher confirms it.",
+    )
 
 
 def case_claim_call(ws: Workspace) -> tuple[str, BaseModel] | None:
@@ -176,7 +202,19 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
             return {"error": f"the {part} {column!r} is not a column of the dataset dictionary"}
     if args.direction not in DIRECTION_WORDS:
         return {"error": f"the direction must be one of {', '.join(DIRECTION_WORDS)}"}
-    claim = {"exposure": args.exposure, "outcome": args.outcome, "direction": args.direction}
+    if args.question_kind in ("describe", "compare") and args.claim_type == "causal":
+        return {"error": f"a {args.question_kind} question takes claim_type association"}
+    if unknown := [r for r in args.assignment_refs if r not in ledger.readable_refs(ws)]:
+        return {
+            "error": f"assignment_refs {unknown} are no passage the stage holds; cite a passage "
+            "a record of the snapshot rests on, or leave them out"
+        }
+    claim = {
+        "exposure": args.exposure,
+        "outcome": args.outcome,
+        "direction": args.direction,
+        "claim_type": args.claim_type,
+    }
     mapped = {
         **student_hypothesis(ws, claim),
         "id": first["id"],
@@ -184,8 +222,25 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
         "basis": first["basis"],
         "student_words": first["student_words"],
     }
-    ws.put("hypotheses", [mapped if h["id"] == first["id"] else h for h in found], Actor.code)
-    ledger.record_hypothesis(ws, mapped, "researcher")
+    # what the question asks and how its exposure was assigned is the agent's reading, not the
+    # student's word: it is recorded apart, by the agent
+    reading = (
+        {
+            "question_kind": args.question_kind,
+            "kind_reason": args.kind_reason.strip(),
+            "assignment_refs": list(args.assignment_refs),
+            "assignment_quote": args.assignment_quote.strip(),
+        }
+        if args.question_kind
+        else {}
+    )
+    ws.put(
+        "hypotheses",
+        [{**mapped, **reading} if h["id"] == first["id"] else h for h in found],
+        Actor.code,
+    )
+    ledger.record_hypothesis(ws, mapped, "researcher")  # the student stated the pair and direction
+    ledger.record_kind(ws, {**mapped, **reading}, "agent")
     known_gaps(ws)
     return {"id": mapped["id"], "claim_key": mapped["claim_key"]}
 

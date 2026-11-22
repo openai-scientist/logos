@@ -123,6 +123,7 @@ class ClaimAssessment(ContractModel):
         "assessment/5",
         "assessment/6",
         "assessment/7",
+        "assessment/8",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.

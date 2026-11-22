@@ -28,6 +28,8 @@ from logos_contract.base import ContractModel
 __all__ = [
     "ADJUSTMENT_SET",
     "ANSWER_SELECTED",
+    "ASSIGNMENT",
+    "ASSIGNMENTS",
     "AUTHORITY",
     "EXPLORATION_SEEN",
     "REVIEW_FINDING",
@@ -124,6 +126,14 @@ QUESTION_KIND = "question_kind"
 #: The values of a ``question_kind``: describe a quantity, compare groups, an association, an
 #: effect of the exposure.
 QUESTION_KINDS = ("describe", "compare", "associate", "effect")
+#: How the exposure of a hypothesis was assigned, when a document or the researcher states it
+#: (``ASSIGNMENTS``); the subject is its id. Its ``reason`` is the words that say it and its
+#: ``evidence_refs`` the passages (``passage:...``) that hold them. It stands only on a passage
+#: code found in the documents the snapshot holds, or on the researcher's word.
+ASSIGNMENT = "assignment"
+#: The values of an ``assignment``: nobody and nothing chose who got the exposure (a lottery, a
+#: random draw, a coin flip).
+ASSIGNMENTS = ("random",)
 #: The predicted direction of a hypothesis (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``); subject its id.
 DIRECTION = "direction"
 #: How the exposure of a hypothesis would change its outcome; the subject is its id.

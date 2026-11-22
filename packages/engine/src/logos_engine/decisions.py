@@ -48,6 +48,7 @@ from typing import Any
 
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
+    ASSIGNMENT,
     AUTHORITY,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -107,8 +108,9 @@ OBJECT = "decisions"
 
 
 #: The kinds of record a claim rests on: the order of a column with the exposure, the role of a
-#: third column for the pair and the adjustment set of the main program.
-PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET})
+#: third column for the pair, the adjustment set of the main program and how the exposure was
+#: assigned.
+PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET, ASSIGNMENT})
 #: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
 #: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
 #: statement (``passage:file:...``). A literature card speaks of other populations, and a row of
@@ -323,14 +325,16 @@ def record(
     refutations: Sequence[Refutation] = (),
     time_reading: TimeReading | None = None,
     rests_on: Sequence[str] = (),
+    verified: bool = False,
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
     reasoning of a ``covariate_role``, ``refutations`` what the exploration rows say of it, and
     ``time_reading`` the independent reading of the passage an order cites. ``rests_on`` names
     the records it rests on: when one of them does not stand (``stands``), an agent's or code's
-    record is proposed. Raises ``DecisionRefused`` when it may not overrule the record in
-    force."""
+    record is proposed. ``verified`` says code checked the source the record cites (the words are
+    in a passage it holds), which is a ground for a premise. Raises ``DecisionRefused`` when it
+    may not overrule the record in force."""
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
@@ -340,7 +344,8 @@ def record(
         derived=derived,
         guess=guess,
         premise=kind in PREMISE_KINDS,
-        ground=grounded(
+        ground=verified
+        or grounded(
             evidence_refs,
             found,
             kind=kind,
