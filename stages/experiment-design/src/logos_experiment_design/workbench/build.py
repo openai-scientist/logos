@@ -51,7 +51,6 @@ from logos_experiment_design.tools.diagnosis import (
     twin_size,
 )
 from logos_experiment_design.tools.estimands import (
-    COMPARISON_KEY,
     NO_EVENT,
     PER_UNIT,
     estimand_problems,
@@ -117,7 +116,7 @@ def _contrast(
         return None
     labels = {str(x["label"]) for x in levels}
     ordered = ordered_form(ws, exposure, family)
-    said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
+    said = ledger.comparison_reply(ws, hid)
     chosen = (ws.get(state.COMPARISON) or {}).get(hid) or {}
     for contrast in (said.get("contrast"), chosen.get("contrast")):
         if isinstance(contrast, list) and len(contrast) == 2 and set(contrast) <= labels:

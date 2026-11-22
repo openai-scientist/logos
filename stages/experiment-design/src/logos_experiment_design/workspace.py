@@ -349,7 +349,7 @@ def short_list(names: list[str], shown: int = 6) -> str:
 #: readable, so a new object stays closed until it is named here.
 READABLE = (
     "answer_findings", "collinearity",
-    "compile_status", "comparison", "dags", "decision_rules", "decisions", "default_covariates",
+    "compile_status", "dags", "decision_rules", "decisions", "default_covariates",
     "diagnosis", "objections",
     "estimand_approval", "estimands", "exposure_copies", "external_validation", "families",
     "findings", "forecasts",

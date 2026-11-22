@@ -466,16 +466,24 @@ def sync(ws: Workspace, hid: str) -> None:
     _margin(ws, hid)
 
 
+def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
+    """What the researcher's answer to ``ask_comparison`` gave for ``hid``: ``variable``,
+    ``contrast`` (None when the reply gave none) and ``unread``, the parts of the reply that code
+    could not read; empty when they gave none, or said they do not know. Read from the record,
+    never stored."""
+    found = researcher_answer(records(ws), EXPOSURE_FORM, hid)
+    return dict(found.value) if found is not None and isinstance(found.value, dict) else {}
+
+
 def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
-    from logos_experiment_design.tools.estimands import COMPARISON_KEY  # noqa: PLC0415
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     value, words = _form(program), _form_words(program)
-    said = ((ws.get(COMPARISON_KEY) or {}).get("hypotheses") or {}).get(hid) or {}
+    held = researcher_answer(records(ws), EXPOSURE_FORM, hid)
+    if held is not None and not isinstance(held.value, str):
+        return  # the researcher's reply on whom to compare is the record; the design reads it
     chosen = (ws.get(state.COMPARISON) or {}).get(hid)
-    if said.get("contrast"):
-        _part(ws, EXPOSURE_FORM, hid, value, "researcher", f"{words}, as the researcher answered")
-    elif chosen is not None:
+    if chosen is not None:
         by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
         _part(ws, EXPOSURE_FORM, hid, value, by, f"{words}: {_reason(chosen)}", refs)
     else:

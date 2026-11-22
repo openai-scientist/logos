@@ -260,9 +260,7 @@ def choice_lines(ws: Workspace) -> list[str]:
     rows or the claim, for the lock question. A researcher's answer and what code decided are
     not here; a choice that does not hold is a gap."""
     said = {
-        hid
-        for hid, entry in ((ws.get("comparison") or {}).get("hypotheses") or {}).items()
-        if entry.get("contrast")
+        h["id"] for h in hypotheses_of(ws) if ledger.comparison_reply(ws, h["id"]).get("contrast")
     }
     lines = []
     for h in hypotheses_of(ws):
