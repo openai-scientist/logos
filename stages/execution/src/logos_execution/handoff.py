@@ -34,6 +34,7 @@ from logos_execution.redesign import KIND as REDESIGN_KIND
 from logos_execution.report.assessment import unposted_rows, with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
+from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.grade import grade
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
@@ -525,3 +526,8 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 def build_results_md(ws: Workspace) -> str:
     return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
+
+
+def build_finding_md(ws: Workspace) -> str | None:
+    """The finding of each hypothesis as one page a researcher reads (``report.finding_md``)."""
+    return finding_markdown(build_bundle(ws).model_dump(mode="json"))

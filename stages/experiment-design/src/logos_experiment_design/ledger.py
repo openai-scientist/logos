@@ -11,7 +11,6 @@ writer refuses (``DecisionRefused``) leaves the stronger record in force; the st
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -31,6 +30,7 @@ from logos_contract.handoff_decisions import (
     role_of,
     role_subject,
 )
+from logos_engine import statements
 from logos_engine.decisions import (
     OBJECT,
     DecisionRefused,
@@ -42,7 +42,7 @@ from logos_engine.decisions import (
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.actions import answer_text, answered_by
 
-from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping
+from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, variables_of
 
 logger = logging.getLogger("logos_experiment_design.ledger")
 
@@ -110,14 +110,32 @@ def settle_objection(ws: Workspace, kind: str, subject: str) -> None:
         ws.put(OBJECTIONS, kept, Actor.code)
 
 
+def statement_frame(ws: Workspace) -> statements.Frame | None:
+    """What the researcher's own words may settle at a question of this stage: the order of a
+    column, the role of a third column, a cause of both that no column measures and a margin, on
+    the columns of the table and the selected hypotheses."""
+    hypotheses = hypotheses_of(ws)
+    if not hypotheses:
+        return None
+    pairs = list(
+        dict.fromkeys((e, o) for h in hypotheses for e in h["exposure"] for o in h["outcome"])
+    )
+    return statements.Frame(
+        stage=STAGE,
+        columns={n: str((row or {}).get("meaning") or "") for n, row in variables_of(ws).items()},
+        pairs=pairs,
+        hypotheses={
+            h["id"]: (h["exposure"][0], h["outcome"][0])
+            for h in hypotheses
+            if len(h["exposure"]) == len(h["outcome"]) == 1
+        },
+    )
+
+
 def object_to(ws: Workspace, text: str) -> list[str]:
     """Keep the researcher's typed words as an objection to each record of the plan they name by
     its id; the ids named."""
-    named = {
-        r.id: r
-        for r in records(ws)
-        if r.status != "overruled" and re.search(rf"(?<![\w:#]){re.escape(r.id)}(?!\d)", text)
-    }
+    named = statements.named(records(ws), text)
     if not named:
         return []
     held = dict(ws.get(OBJECTIONS) or {})
@@ -351,6 +369,19 @@ def _form_words(program: dict[str, Any]) -> str:
     return f"{exposure} compared with its level {program['reference_level']}"
 
 
+def _placed_by_researcher(ws: Workspace, columns: Sequence[str]) -> list[Decision]:
+    """The researcher's confirmed ``before`` of each of ``columns``, when every one has one; an
+    empty list otherwise (a set with one column nobody confirmed rests on code alone)."""
+    held = records(ws)
+    found = [in_force(held, COLUMN_TIME, c) for c in columns]
+    if not columns or any(
+        r is None or (r.by, r.status, r.value) != ("researcher", "confirmed", "before")
+        for r in found
+    ):
+        return []
+    return [r for r in found if r is not None]
+
+
 def sync(ws: Workspace, hid: str) -> None:
     """Write the parts of the design of ``hid`` as its program and decision rule hold them."""
     from logos_experiment_design.workbench import state  # noqa: PLC0415
@@ -375,6 +406,19 @@ def sync(ws: Workspace, hid: str) -> None:
     elif not on and mapping(ws, "dags").get(hid) is not None:
         why = "the adjustment set of the causal diagram the agent drew"
         _part(ws, ADJUSTMENT_SET, hid, covariates, "agent", why)
+    elif said := _placed_by_researcher(ws, covariates):
+        # code's set is every column the researcher placed before the exposure: it rests on
+        # their answers, which the record names, so it stands and credits them
+        write(
+            ws,
+            kind=ADJUSTMENT_SET,
+            subject=hid,
+            value=covariates,
+            by="code",
+            reason=f"{CODE_SET}; each was placed before the exposure by the researcher's answer",
+            derived=True,
+            rests_on=[r.id for r in said],
+        )
     else:
         _part(ws, ADJUSTMENT_SET, hid, covariates, "code", CODE_SET)
     _exposure_form(ws, hid, program, on)

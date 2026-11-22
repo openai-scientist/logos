@@ -79,9 +79,14 @@ __all__ = [
     "QUESTION_KINDS",
     "SENSITIVE",
     "STATUS_RANK",
+    "TIME_TIERS",
+    "UNMEASURED_CAUSE",
+    "ground_words",
     "in_force",
     "of_kind",
     "role_subject",
+    "settled_order",
+    "unmeasured_causes",
 ]
 
 DecisionBy = Literal["code", "agent", "researcher"]
@@ -125,6 +130,9 @@ DIRECTION = "direction"
 MECHANISM = "mechanism"
 #: What a third column is to the pair of a hypothesis; the subject is ``role_subject(...)``.
 COVARIATE_ROLE = "covariate_role"
+#: A cause of both the exposure and the outcome that no column measures, named in words (the
+#: value); the subject is ``role_subject(exposure, outcome, name)``.
+UNMEASURED_CAUSE = "unmeasured_cause"
 #: The gaps of the evidence map the review works on; the subject is ``gaps``.
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
@@ -524,3 +532,58 @@ def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision |
     if not found:
         return None
     return max(found, key=lambda p: (STATUS_RANK[p[0].status], AUTHORITY[p[0].by], p[1]))[0]
+
+
+#: The tiers of a ``column_time``, earliest first: fixed before the exposure, during it, after it.
+TIME_TIERS = ("before", "concurrent", "after")
+
+
+def _grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
+    """The ``column_time`` in force of ``column`` when a reader can see its ground: the
+    researcher said it, or it stands on a passage whose independent reading agrees."""
+    found = in_force(records, COLUMN_TIME, column)
+    if found is None or found.value not in TIME_TIERS:
+        return None
+    if found.status == "confirmed":
+        return found
+    reading = found.time_reading
+    if found.status == "standing" and reading is not None and reading.agrees:
+        return found
+    return None
+
+
+def settled_order(records: Sequence[Decision], exposure: str, outcome: str) -> Decision | None:
+    """The record that settles that ``exposure`` came before ``outcome``, or None. The outcome's
+    order in force is ``after`` on a ground a reader can see (``_grounded_time``), and the
+    exposure's, when it has one on such a ground, is earlier. Every stage reads the order of a
+    pair with this rule, so an order settled once is not asked or listed as open again."""
+    late = _grounded_time(records, outcome)
+    if late is None or late.value != "after":
+        return None
+    early = _grounded_time(records, exposure)
+    if early is not None and TIME_TIERS.index(early.value) >= TIME_TIERS.index("after"):
+        return None
+    return late
+
+
+def ground_words(record: Decision) -> str:
+    """The ground of a record in one line: the researcher's words, or the passage and the
+    independent reading that agrees with it."""
+    if record.by == "researcher":
+        said = f': "{record.reason}"' if record.reason else ""
+        return f"you said so{said}"
+    reading = record.time_reading
+    if reading is not None and reading.sentence:
+        return f'a document of this run says "{reading.sentence}"; an independent reading agrees'
+    said = f": {record.reason}" if record.reason else ""
+    return f"{record.by} stated it{said}"
+
+
+def unmeasured_causes(records: Sequence[Decision], exposure: str, outcome: str) -> list[Decision]:
+    """The causes of both ``exposure`` and ``outcome`` that no column measures, as the records in
+    force name them, in order of writing."""
+    prefix = role_subject(exposure, outcome, "")
+    subjects = dict.fromkeys(
+        r.subject for r in records if r.kind == UNMEASURED_CAUSE and r.subject.startswith(prefix)
+    )
+    return [r for s in subjects if (r := in_force(records, UNMEASURED_CAUSE, s)) is not None]

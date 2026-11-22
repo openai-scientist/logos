@@ -23,16 +23,16 @@ without evidence the researcher gets no hint."""
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 from itertools import product
-from typing import Any, Literal
+from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
-from logos_engine import AskOption, Finish, Tool
-from logos_engine.agent import run_call_blocking
+from logos_engine import AskOption, Tool, statements
 from logos_engine.context import RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import (
     Actor,
     Ask,
@@ -283,9 +283,9 @@ def question_words(
                 f"code adds a comparison named {TIMING_FORK} and the column that moves only that "
                 "column, and the plan says its timing is not confirmed. A column measured before "
                 "the exposure is adjusted for; one that the exposure could have changed is not. "
-                "Type your own words if that is easier: code reads them column by column, "
-                "records each order they state with your words beside it, and leaves a column "
-                "they do not speak of unanswered.",
+                "Type your own words if that is easier, with no field to fill: each order they "
+                "state is shown back to you in one line and recorded as yours when you confirm "
+                "it; a column they do not speak of stays unanswered.",
                 WHY,
             ),
             f"Idea: {IDEA}",
@@ -325,53 +325,38 @@ def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str
     return {c: words.get(c, UNKNOWN) for c in names}, ""
 
 
-READ_SYSTEM = """You read a researcher's typed reply to a question about when columns of a table \
-were recorded relative to the exposure. For each listed column, say what the reply states of it: \
-before (recorded before the exposure), changed (the exposure could have changed it, or it was \
-recorded after it) or unknown (the reply says nothing of it, or says they do not know). Copy the \
-words of the reply that say it into quote, exactly as typed. Never infer an order the reply does \
-not state."""
-
-
-class _ReadColumn(BaseModel):
-    column: str
-    word: Literal["before", "changed", "unknown"]
-    quote: str = ""
-
-
-class _ReadReply(BaseModel):
-    columns: list[_ReadColumn]
-
-
-def read_typed_reply(ctx: RunContext, names: list[str], text: str) -> dict[str, tuple[str, str]]:
-    """The word a researcher's typed reply states for each of ``names`` and the words of the reply
-    that state it, read by one call of the model. A word stands only when its quote is the
-    researcher's own text; any other column, or a call that fails, stays unanswered."""
-    if not text.strip() or not names:
+def read_typed_reply(
+    ctx: RunContext, ws: Workspace, listed: list[Ranked], text: str
+) -> dict[str, tuple[str, str]]:
+    """The word a researcher's typed reply states for each listed line and the words of the reply
+    that state it, as the researcher confirmed them: the engine's one reader of a researcher's
+    words (``logos_engine.statements``) reads the orders, shows each back in one line, and keeps
+    them only on the researcher's yes. A line on the order of an exposure and its outcome takes
+    what the reply states of the outcome: after reads before (the exposure came first), before
+    reads changed. Any other line, a reading not confirmed, or a call that fails, stays
+    unanswered."""
+    frame = ledger.statement_frame(ws)
+    if frame is None or not text.strip() or not listed:
         return {}
-    task = json.dumps({"columns": names, "reply": text}, ensure_ascii=False)
-    try:
-        result = run_call_blocking(
-            ctx,
-            "timing-reply",
-            role="review",
-            system=READ_SYSTEM,
-            task=task,
-            finish=Finish(_ReadReply, lambda answer, trace: []),
-            repairs=1,
-        )
-    except Exception:  # noqa: BLE001 - a reply nobody could read leaves every column unanswered
-        return {}
+    # the question asks about the exposures of the listed lines only
+    asked = {
+        e for item in listed for h in item.hypotheses for e in hypothesis_of(ws, h)["exposure"]
+    }
+    frame = replace(frame, kinds=(COLUMN_TIME,), pairs=[p for p in frame.pairs if p[0] in asked])
+    reading = statements.against(
+        statements.read(ctx, text, frame), of_workspace(ws, frame.upstream(ws))
+    )
+    confirmed = statements.confirm(ctx, "timing-words", reading, frame)
+    said = {s.subject: s for s in confirmed}
+    orders = {item.column for item in open_orders(ws)}
     found: dict[str, tuple[str, str]] = {}
-    for item in result.output.columns if result.output else []:
-        quote = " ".join(item.quote.split())
-        if (
-            item.column in names
-            and item.word != UNKNOWN
-            and quote
-            and quote.lower() in " ".join(text.split()).lower()
-        ):
-            found[item.column] = (item.word, quote)
+    for item in listed:
+        if item.column in orders:
+            outcome = _order_pair(ws, item)[1]
+            if (s := said.get(outcome)) is not None:
+                found[item.column] = (BEFORE if s.value == "after" else CHANGED, s.quote)
+        elif (s := said.get(item.column)) is not None:
+            found[item.column] = (BEFORE if s.value == "before" else CHANGED, s.quote)
     return found
 
 
@@ -423,7 +408,7 @@ def _ask(
         if answer.option_id != ANSWER:
             # typed words about the orders are read column by column, never collapsed to unknown
             text = answer.text.strip()
-            read = read_typed_reply(ctx, names, text)
+            read = read_typed_reply(ctx, ws, listed, text)
             if read:
                 ws.put(TYPED, {**(ws.get(TYPED) or {}), **read}, Actor.code)
             words = {c: read[c][0] if c in read else UNKNOWN for c in names}

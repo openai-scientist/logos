@@ -1330,7 +1330,9 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
     for risk in h.get("risks") or []:
         line += f" Risk: {risk}."
     ws = current_workspace()
-    line += rivals.line((ws.get(rivals.RIVALS) or {}).get(h["id"]))
+    line += rivals.line(
+        rivals.as_records_stand((ws.get(rivals.RIVALS) or {}).get(h["id"]), h, ledger.held(ws))
+    )
     line += stakes.line(stakes_of(ws, h, family))
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line

@@ -1,0 +1,466 @@
+"""What a researcher states in their own words, at any question of any stage, read into the
+decision records it settles; a statement becomes the researcher's only when they confirm it.
+
+The one path, in three parts:
+
+1. ``read``: one model call reads the words into candidate statements of the kinds a ``Frame``
+   allows: when a column was fixed relative to the exposure (``column_time``), what a column is
+   to the pair (``covariate_role``), a cause of both that no column measures
+   (``unmeasured_cause``) and the smallest difference that matters (``margin``). Each candidate
+   carries the words of the reply that say it. Code keeps a candidate only when that quote is the
+   researcher's own text, its subject is one the frame names and its value one the kind allows.
+   What it cannot place is kept as a part to ask about, never guessed; an ask for a change of the
+   work is kept as a request for the stage's agent.
+2. ``confirm``: one question shows each candidate in one line ("I understood: ...") and each part
+   that was not placed. Only the researcher's own yes confirms; any other answer, or an answer the
+   researcher did not give (an auto run), confirms nothing.
+3. ``record``: each confirmed statement is written through the stage's own writer as a record of
+   the researcher, with their quote as its reason and the question as its evidence.
+
+``take`` runs the three. ``named`` finds the records the words name by their id (an objection to
+one record of a plan), by code alone. The stage's agent then acts on the records with the stage's
+own tools; the words themselves still reach it as the refusal of the call they answered."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
+
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    COVARIATE_ROLE,
+    MARGIN,
+    UNMEASURED_CAUSE,
+    Decision,
+    ground_words,
+    in_force,
+    role_subject,
+)
+from pydantic import BaseModel
+
+from logos_engine.agent import Finish, run_call_blocking
+from logos_engine.context import Answer, AskOption
+from logos_engine.decisions import DecisionRefused, note, of_workspace
+from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question
+from logos_engine.harness import frame as framed
+
+logger = logging.getLogger("logos_engine.statements")
+
+__all__ = [
+    "KINDS",
+    "against",
+    "Frame",
+    "Reading",
+    "Statement",
+    "confirm",
+    "named",
+    "read",
+    "record",
+    "take",
+]
+
+#: The kinds of record a researcher's words may settle.
+KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN)
+#: The orders a statement gives a column, relative to the exposure.
+ORDERS = ("before", "after")
+#: The roles a statement gives a third column; ``cannot_tell`` is no statement.
+ROLES = ("common_cause", "mediator", "collider", "not_a_cause")
+#: The options of the question that confirms; the one that records nothing comes first.
+NOT_MEANT, RECORD = "not_meant", "record"
+HEADER = "Your words"
+#: How many times typed words at the confirming question are read again.
+ROUNDS = 2
+
+_ROLE_WORDS = {
+    "common_cause": "a common cause of {e} and {o}: it changes both, and neither changes it",
+    "mediator": "a step between {e} and {o}: {e} changes it, and it changes {o}",
+    "collider": "changed by both {e} and {o}",
+    "not_a_cause": "neither a cause of {e} nor of {o}",
+}
+
+
+@dataclass(frozen=True)
+class Frame:
+    """What the words may speak of at this question: the stage that records, the columns of the
+    table (name to meaning), the exposure and outcome pairs and the hypotheses (id to pair, for a
+    margin). ``upstream`` gives the records the stage was built on, for a stage that holds none of
+    its own yet (``decisions.of_workspace``). ``kinds`` limits what is read."""
+
+    stage: str
+    columns: Mapping[str, str]
+    pairs: Sequence[tuple[str, str]]
+    hypotheses: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    kinds: tuple[str, ...] = KINDS
+    upstream: Callable[[Workspace], Sequence[Any]] = lambda ws: ()
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One candidate decision: the record it would write and the line the researcher reads."""
+
+    kind: str
+    subject: str
+    value: Any
+    quote: str
+    line: str
+
+
+@dataclass(frozen=True)
+class Reading:
+    statements: tuple[Statement, ...] = ()
+    #: Parts of the words code could not place, in the researcher's words.
+    unplaced: tuple[str, ...] = ()
+    #: Asks for a change of the work, in the researcher's words: the agent's to act on.
+    requests: tuple[str, ...] = ()
+    #: Candidates the model gave whose quote is not the researcher's text: never shown.
+    dropped: int = 0
+    #: For a statement that differs from the record in force: that record and its ground, shown
+    #: beside the line so the researcher sees what their words would replace.
+    differs: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.statements or self.unplaced)
+
+
+READ_SYSTEM = """You read what a researcher typed in answer to a question about their study. \
+Split the words into items. Each item is one of:
+- order: the words say when a column was fixed relative to the exposure: before it (fixed or \
+recorded before the exposure happened) or after it (the exposure could have changed it, or it \
+was recorded later). That the outcome came after the exposure is an order item on the outcome \
+column with the value after.
+- role: the words say what a third column is to an exposure and an outcome: common_cause (it \
+affects both and neither affects it), mediator, collider or not_a_cause.
+- unmeasured_cause: the words name a cause of both the exposure and the outcome that no column \
+of the table measures; the value is its name in a few words, one item per cause.
+- margin: the words state the smallest difference in the outcome that matters, as one number.
+- request: the words ask for a change of the work (adjust for, drop, test, state plainly).
+- unclear: the words state something of the study you cannot put in one of the kinds above.
+An item is a statement only when the words assert it as a fact of this study. Words that only \
+suppose it (if, may, might, could, would), guess it (I think, probably, maybe, I guess) or ask \
+it are one unclear item with those words as its quote, never an order, role, cause or margin. \
+The quote alone, read without the rest of the reply, must say the item: a column named only as \
+a group to compare within states no order and no role, and an outcome named alone states no \
+order. An order needs words of time in its quote (before, after, during, following, a date, a \
+month, a year); a comparison between groups states no order. A role needs words that say the \
+column changes the exposure and the outcome, each.
+Use only the column names and hypothesis ids listed. Copy into quote the words of the reply that \
+say the item, exactly as typed, in the language typed. Never add an item the words do not state; \
+one sentence may give several items, each with its own quote. Leave out greetings and opinions \
+that state nothing."""
+
+
+class _Item(BaseModel):
+    kind: Literal["order", "role", "unmeasured_cause", "margin", "request", "unclear"]
+    column: str = ""
+    exposure: str = ""
+    outcome: str = ""
+    value: str = ""
+    hypothesis: str = ""
+    quote: str
+
+
+class _Read(BaseModel):
+    items: list[_Item]
+
+
+_KIND_OF_ITEM = {
+    "order": COLUMN_TIME,
+    "role": COVARIATE_ROLE,
+    "unmeasured_cause": UNMEASURED_CAUSE,
+    "margin": MARGIN,
+}
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _pair(frame: Frame, item: _Item) -> tuple[str, str] | None:
+    if item.exposure or item.outcome:
+        found = (item.exposure, item.outcome)
+        return found if found in frame.pairs else None
+    return frame.pairs[0] if len(set(frame.pairs)) == 1 else None
+
+
+def _placed(frame: Frame, item: _Item) -> Statement | None:
+    """The statement ``item`` gives, or None when code cannot place it on a record of the frame."""
+    kind = _KIND_OF_ITEM.get(item.kind)
+    if kind is None or kind not in frame.kinds:
+        return None
+    quote, value = " ".join(item.quote.split()), item.value.strip()
+    if kind == COLUMN_TIME:
+        # an order is relative to the exposure alone: the item's, or the one every pair shares
+        exposures = list(dict.fromkeys(e for e, _ in frame.pairs))
+        exposure = item.exposure if item.exposure in exposures else None
+        if exposure is None and not item.exposure and len(exposures) == 1:
+            exposure = exposures[0]
+        if item.column not in frame.columns or value not in ORDERS or exposure is None:
+            return None
+        if item.column == exposure:
+            return None
+        when = "was fixed before" if value == "before" else "came after"
+        return Statement(kind, item.column, value, quote, f"{item.column} {when} {exposure}")
+    if kind == COVARIATE_ROLE:
+        pair = _pair(frame, item)
+        if pair is None or item.column not in frame.columns or item.column in pair:
+            return None
+        if value not in ROLES:
+            return None
+        line = f"{item.column} is " + _ROLE_WORDS[value].format(e=pair[0], o=pair[1])
+        return Statement(kind, role_subject(*pair, item.column), value, quote, line)
+    if kind == UNMEASURED_CAUSE:
+        pair = _pair(frame, item)
+        name = " ".join(value.split())
+        if pair is None or not name or name in frame.columns:
+            return None
+        line = f"{name} changes both {pair[0]} and {pair[1]}, and no column measures it"
+        return Statement(kind, role_subject(*pair, name.casefold()), name, quote, line)
+    # a margin: a positive number on a hypothesis the frame names
+    if item.hypothesis not in frame.hypotheses:
+        return None
+    try:
+        size = float(value)
+    except ValueError:
+        return None
+    if not size > 0:
+        return None
+    outcome = frame.hypotheses[item.hypothesis][1]
+    line = f"the smallest difference in {outcome} that matters for {item.hypothesis} is {value}"
+    return Statement(kind, item.hypothesis, size, quote, line)
+
+
+def read(ctx: Any, text: str, frame: Frame) -> Reading:
+    """The statements ``text`` gives on the records of ``frame``, read by one model call and
+    checked by code. A call that fails reads nothing, and the words stay a request."""
+    words = text.strip()
+    if not words:
+        return Reading()
+    task = json.dumps(
+        {
+            "columns": dict(frame.columns),
+            "pairs": [{"exposure": e, "outcome": o} for e, o in frame.pairs],
+            "hypotheses": {
+                h: {"exposure": e, "outcome": o} for h, (e, o) in frame.hypotheses.items()
+            },
+            "reply": words,
+        },
+        ensure_ascii=False,
+    )
+    try:
+        result = run_call_blocking(
+            ctx,
+            "statements",
+            role="review",
+            system=READ_SYSTEM,
+            task=task,
+            finish=Finish(_Read, lambda answer, trace: []),
+            repairs=1,
+        )
+    except Exception:  # noqa: BLE001 - words nobody could read stay the researcher's request
+        logger.warning("the researcher's words could not be read", exc_info=True)
+        return Reading(requests=(words,))
+    return _checked(result.output.items if result.output else [], words, frame)
+
+
+def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
+    """The reading of ``items``: a candidate stands only on the researcher's own words, once per
+    record; the rest is a part to ask about or a request."""
+    own = _plain(text)
+    statements: dict[tuple[str, str], Statement] = {}
+    unplaced: list[str] = []
+    requests: list[str] = []
+    dropped = 0
+    for item in items:
+        quote = " ".join(item.quote.split())
+        if not quote or _plain(quote) not in own:
+            dropped += 1
+            continue
+        if item.kind == "request":
+            requests.append(quote)
+            continue
+        found = _placed(frame, item)
+        if found is None:
+            unplaced.append(quote)
+            continue
+        key = (found.kind, found.subject)
+        if key in statements and statements[key].value != found.value:
+            # two values for one record: the researcher is asked, nothing is picked
+            unplaced += [statements.pop(key).quote, quote]
+            continue
+        statements.setdefault(key, found)
+    placed = {s.quote for s in statements.values()}
+    return Reading(
+        statements=tuple(statements.values()),
+        unplaced=tuple(dict.fromkeys(q for q in unplaced if q not in placed)),
+        requests=tuple(dict.fromkeys(requests)),
+        dropped=dropped,
+    )
+
+
+def against(reading: Reading, records: Sequence[Decision]) -> Reading:
+    """``reading`` with a line for each statement that differs from the record in force on its
+    subject: what that record holds and on what ground (a document, the agent, code)."""
+    differs = []
+    for s in reading.statements:
+        held = in_force(records, s.kind, s.subject)
+        if held is None or held.value == s.value or held.by == "researcher":
+            continue
+        differs.append(
+            f"{s.line}: this differs from the record in force ({held.value}); {ground_words(held)}"
+        )
+    return replace(reading, differs=tuple(differs))
+
+
+def question_words(reading: Reading) -> str:
+    """The question that confirms ``reading``: each statement in one line, then the parts code
+    could not place and what goes to the agent as it was typed."""
+    lines = []
+    if reading.statements:
+        lines.append("I understood:")
+        lines += [f'- {s.line} (you wrote: "{s.quote}")' for s in reading.statements]
+    if reading.differs:
+        lines.append("Check these first: recording them replaces what the run holds now.")
+        lines += [f"- {d}" for d in reading.differs]
+    if reading.unplaced:
+        lines.append(
+            "I could not place these words on a column or a decision; type them again with the "
+            "column they are about, or leave them:"
+        )
+        lines += [f'- "{q}"' for q in reading.unplaced]
+    if reading.requests:
+        lines.append("Passed to the agent as your request, as you typed it:")
+        lines += [f'- "{q}"' for q in reading.requests]
+    decision = (
+        "Record these lines as your decisions?"
+        if reading.statements
+        else "Some of your words could not be placed. Say them again?"
+    )
+    return framed(
+        decision,
+        "\n".join(lines),
+        'Choose "Record these as mine" if every line says what you meant.'
+        if reading.statements
+        else "Type the words again with the column they are about.",
+        'Choose "Not what I meant" and nothing is recorded; your words still reach the agent as '
+        "you typed them. Or type the lines again in other words.",
+        "A decision you state is yours: later steps act on it and do not ask it again.",
+    )
+
+
+def _options(reading: Reading) -> tuple[AskOption, ...]:
+    found = [
+        AskOption(
+            id=NOT_MEANT,
+            label="Not what I meant" if reading.statements else "Leave them",
+            description="Nothing is recorded; the agent reads your words as you typed them.",
+        )
+    ]
+    if reading.statements:
+        found.append(
+            AskOption(
+                id=RECORD,
+                label="Record these as mine",
+                description="Each line is recorded as your decision, with your words beside it.",
+            )
+        )
+    else:
+        found.append(
+            AskOption(
+                id=RECORD,
+                label="I will type them again",
+                description="Type the words with the column they are about.",
+            )
+        )
+    return tuple(found)
+
+
+def _ask(ctx: Any, key: str, reading: Reading) -> Answer:
+    ask = Ask(
+        header=HEADER,
+        text=question_words(reading),
+        options=_options(reading),
+        recommended=NOT_MEANT,
+        why="Only you can say whether these lines are what you meant.",
+        # an auto run applies the recommendation, which records nothing
+        sealed=True,
+    )
+    return ask_question(ctx, Question(key, lambda _: ask, lambda ws, answer: None))
+
+
+def confirm(ctx: Any, key: str, reading: Reading, frame: Frame) -> tuple[Statement, ...]:
+    """The statements of ``reading`` the researcher confirmed, asked at the question ``key``.
+    Words they type there are read again, at most ``ROUNDS`` times in all; a question the frame
+    refuses confirms nothing."""
+    for round_ in range(ROUNDS):
+        if not reading:
+            return ()
+        try:
+            answer = _ask(ctx, f"{key}#{round_ + 1}", reading)
+        except QuestionRefused:
+            logger.warning("the question that confirms a statement was refused")
+            return ()
+        if answer.by != "researcher":
+            return ()
+        if answer.option_id == RECORD and reading.statements:
+            return reading.statements
+        typed = answer.text.strip()
+        if not typed:
+            return ()
+        reading = read(ctx, typed, frame)
+    return ()
+
+
+def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str) -> list[str]:
+    """Write each confirmed statement as the researcher's record, confirmed, with their quote as
+    the reason and the question that confirmed it as the evidence; the lines written."""
+    written = []
+    for s in statements:
+        try:
+            note(
+                ws,
+                frame.upstream(ws),
+                stage=frame.stage,
+                kind=s.kind,
+                subject=s.subject,
+                value=s.value,
+                by="researcher",
+                reason=s.quote,
+                evidence_refs=[f"said:{key}"],
+            )
+        except DecisionRefused as exc:
+            logger.info("a confirmed statement was not written: %s", exc)
+            continue
+        written.append(s.line)
+    return written
+
+
+def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str, Any]:
+    """Read ``text``, ask the researcher to confirm what was read, and record what they confirm.
+    What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
+    the words not placed and the requests."""
+    reading = against(read(ctx, text, frame), of_workspace(ws, frame.upstream(ws)))
+    confirmed = confirm(ctx, key, reading, frame)
+    written = record(ws, confirmed, frame, key) if confirmed else []
+    told: dict[str, Any] = {}
+    if written:
+        told["recorded_as_researcher"] = written
+    if reading.statements and not confirmed:
+        told["not_confirmed"] = [s.line for s in reading.statements]
+    if reading.unplaced:
+        told["not_placed"] = list(reading.unplaced)
+    if reading.requests:
+        told["requests"] = list(reading.requests)
+    return told
+
+
+def named(records: Sequence[Decision], text: str) -> dict[str, Decision]:
+    """The records ``text`` names by their id, by code: an objection to a record of a plan."""
+    return {
+        r.id: r
+        for r in records
+        if r.status != "overruled" and re.search(rf"(?<![\w:#]){re.escape(r.id)}(?!\d)", text)
+    }

@@ -17,6 +17,8 @@ from typing import Any
 
 from logos_contract import Inputs, PriorUnseal
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
+from logos_contract.handoff_decisions import settled_order
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design.settings import ExperimentDesignSettings
@@ -146,10 +148,19 @@ def dataset_timeline(ws: Workspace) -> Timeline:
 def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
     researcher answered, a column they placed before an exposure and a column they said the
-    exposure could have changed. Nothing else confirms an order, a model's proposed tier least of
-    all."""
+    exposure could have changed, and the order of an exposure and its outcome that a decision
+    record in force settles on a ground a reader can see (``settled_order``). Nothing else
+    confirms an order, a model's proposed tier least of all."""
     timing = ws.get(TIMING) or {}
     said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
+    held = of_workspace(ws)
+    said += [
+        [e, o]
+        for h in hypotheses_of(ws)
+        for e in h.get("exposure") or []
+        for o in h.get("outcome") or []
+        if settled_order(held, e, o) is not None
+    ]
     return _AnsweredTimeline(
         **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
     )

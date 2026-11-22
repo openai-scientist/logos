@@ -3,6 +3,7 @@ per red item, or per outcome when the item belongs to one, every tool call going
 action pipeline."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -205,7 +206,15 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
     token = _tools.set(
         [
             *(
-                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws, spec.contract)
+                _wrapped(
+                    ht,
+                    action_of(spec, ht.action),
+                    pipeline,
+                    spec.settle,
+                    ws,
+                    spec.contract,
+                    statements=spec.statements,
+                )
                 for ht in spec.tools
             ),
             *looks,
@@ -303,10 +312,17 @@ def _wrapped(
     settle: Callable[[RunContext, Workspace], None] | None = None,
     ws: Workspace | None = None,
     contract: Sequence[ContractItem] = (),
+    *,
+    statements: Callable[[Workspace], Any] | None = None,
 ) -> Tool[Any]:
     """The tool with its call routed through ``pipeline.submit``: a queued or refused call
     returns the outcome to the agent instead of the tool's result. A call that does not defer
     settles the deferred work first, and a call waits for the derived objects it ``needs``.
+
+    When the researcher refuses the call with words of their own, the stage's ``statements``
+    frame (``HarnessSpec.statements``) has them read into the records they settle, confirmed by
+    the researcher and recorded as theirs (``logos_engine.statements``); what was recorded joins
+    the refusal the agent reads.
 
     With the run's ``push_progress`` setting, the answer of a call that ran carries the contract
     items it changed (``contract``), so the agent need not ask for the contract status."""
@@ -410,14 +426,30 @@ def _wrapped(
         if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
             # the researcher's pick settles something only code records
             told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
-        elif ht.on_words is not None and mine and mine[-1].answered_by == "researcher":
-            if typed := mine[-1].typed.strip():
-                # the researcher's own words may name something only code records
+        elif mine and mine[-1].answered_by == "researcher" and (typed := mine[-1].typed.strip()):
+            if ht.on_words is not None:
+                # the researcher's own words may name a record by its id
                 told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
+            if statements is not None:
+                # what the words state of the study becomes the researcher's on their yes
+                told = {**told, **await asyncio.to_thread(_take_words, ctx, statements, typed)}
         return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
     return replace(ht.tool, run=run, parameters=shown)
+
+
+def _take_words(ctx: Any, statements: Callable[[Workspace], Any], typed: str) -> dict[str, Any]:
+    """The researcher's words read, confirmed and recorded through the stage's frame; nothing
+    when the stage gives no frame now."""
+    from ..statements import take  # the statements module imports the harness
+
+    ws = current_workspace()
+    found = statements(ws)
+    if found is None:
+        return {}
+    key = "said:" + hashlib.sha256(" ".join(typed.split()).encode()).hexdigest()[:12]
+    return take(ctx, ws, typed, found, key)
 
 
 #: The topic label of the question about a call answered later whose checkpoint has none.
@@ -1247,7 +1279,15 @@ async def _repairs(
         def wrapped_now() -> list[Tool[Any]]:
             """The tools with the schemas the workspace gives them now."""
             return [
-                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws, spec.contract)
+                _wrapped(
+                    ht,
+                    action_of(spec, ht.action),
+                    pipeline,
+                    spec.settle,
+                    ws,
+                    spec.contract,
+                    statements=spec.statements,
+                )
                 for ht in spec.tools
             ]
 

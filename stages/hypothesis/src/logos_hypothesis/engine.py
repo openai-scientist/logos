@@ -582,6 +582,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         guards=[*GUARDS, frozen_after_selection],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
+        statements=ledger.statement_frame,
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
         build_handoff=build_hypotheses,

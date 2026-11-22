@@ -120,7 +120,8 @@ def question(
         content += (
             f"\n{len(found['left_out'])} more cells are left out: the table cannot answer them."
         )
-    return render(CHECKPOINTS[SELECT_GAPS.name], content)
+    approve = _ASKED.label if asked else _OPTIONS[1].label
+    return render(CHECKPOINTS[SELECT_GAPS.name], content, approve=approve)
 
 
 def _student_cell(ws: Workspace) -> tuple[str, str] | None:
@@ -265,6 +266,11 @@ async def _decide(
     Otherwise it is the top gap."""
     ranked = found["ranked"]
     top = ranked[0]["id"]
+    kept = _selection(ranked, [], False, "code", own)["ids"]
+    if set(kept) == {g["id"] for g in ranked}:
+        # every gap is kept whatever the answer (the researcher's own claim, an outcome they
+        # approved): a question with one outcome is not asked; the record says why it stands
+        return kept, True, "researcher"
     options = [*_OPTIONS, _ASKED] if asked else list(_OPTIONS)
     recommended = QUESTION if asked else TOP
     default = list(asked) if asked else [top]

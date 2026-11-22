@@ -118,9 +118,18 @@ def searches(ws: Any, reason: str | None = None) -> list[dict[str, Any]]:
 
 
 def gap_labels(ws: Any) -> list[str]:
-    """Labels of the requirements of the question map that no column covers."""
+    """Labels of the requirements of the question map that no column covers and that another
+    dataset could supply: a quantity the question measures. A population no column narrows is not
+    one: the result then speaks for the whole table, a limit the card states, and a search for the
+    population's name finds other people's surveys, not what this table lacks."""
     rows = question_rows(ws)
-    return list(dict.fromkeys(r["requirement"] for r in rows if r.get("coverage") == "gap"))
+    return list(
+        dict.fromkeys(
+            r["requirement"]
+            for r in rows
+            if r.get("coverage") == "gap" and r.get("kind") != "population"
+        )
+    )
 
 
 def searched_gaps(ws: Any) -> set[str]:

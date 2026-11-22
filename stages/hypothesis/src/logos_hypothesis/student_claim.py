@@ -72,7 +72,7 @@ def question(dictionary: dict[str, dict[str, Any]], refusal: str = "", before: s
         "to know), why (why it matters), outcome (a column), exposure (a column) and direction "
         f"({directions})."
     )
-    return render(CHECKPOINTS[STATE_CLAIM.name], content)
+    return render(CHECKPOINTS[STATE_CLAIM.name], content, approve=_OPTIONS[0].label)
 
 
 def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> str | None:

@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
     COVARIATE_ROLE,
     Decision,
     RoleParts,
@@ -219,31 +220,55 @@ async def answer_challenges(
     return any(c.id in asked and c.state == "changed" for r in after for c in r.challenges)
 
 
-_STATE_WORDS = {
-    "open": "unanswered",
-    "kept": "kept",
-    "changed": "changed",
-}
-
-
 def _short(text: str, limit: int) -> str:
     line = " ".join(text.split())
     return line if len(line) <= limit else line[: limit - 3].rsplit(" ", 1)[0] + "..."
 
 
+def _value(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "none"
+    return str(value).replace("_", " ")
+
+
+def _about(record: Decision) -> str:
+    """What a record decides, in words a researcher reads."""
+    if record.kind == COVARIATE_ROLE and ":" in record.subject and "->" in record.subject:
+        pair, column = record.subject.split(":", 1)
+        exposure, outcome = pair.split("->", 1)
+        return f"what {column} is to {exposure} and {outcome}"
+    if record.kind == COLUMN_TIME:
+        return f"when {record.subject} was recorded"
+    return f"the {record.kind.replace('_', ' ')} of {record.subject}"
+
+
+def _outcome(records: Sequence[Decision], record: Decision, raised: Any) -> str:
+    """What became of a challenge, from the records as they stand: a researcher's record that
+    settles the subject, an open challenge, a record kept, or a change, told apart from a record
+    restated with the same value."""
+    now = in_force(records, record.kind, record.subject)
+    if now is not None and now.by == "researcher" and now.id != record.id:
+        return f"Settled by your answer: {_value(now.value)}."
+    if raised.state == "open":
+        return "The agent has not answered it yet."
+    if raised.state == "kept":
+        return f"The agent kept {_value(record.value)}."
+    if now is not None and now.value == record.value:
+        return f"The agent restated its reasons and kept {_value(record.value)}."
+    return f"The agent changed it to {_value(now.value)}." if now else "The agent changed it."
+
+
 def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
-    """Each challenge the stage raised, with its record, its state and the answer, for the
-    question that commits the records. Plain words."""
+    """Each challenge the stage raised: what the record decides, the challenge, what became of
+    it and the agent's words, for the question that commits the records. Plain words; the state
+    is said from the records, so a label never says the opposite of the answer."""
     found = [(r, c) for r in records for c in r.challenges if c.stage == stage]
     if not found:
         return []
-    lines = ["Challenges to the decisions, and how the deciding agent answered each:"]
+    lines = ["Points the review raised on the decisions, and what became of each:"]
     for r, c in found:
-        line = (
-            f"- On the {r.kind.replace('_', ' ')} of {r.subject}: {_short(c.issue, _ISSUE_SHOWN)} "
-            f"[{_STATE_WORDS.get(c.state, c.state)}]"
-        )
-        if c.answer:
+        line = f"- On {_about(r)}: {_short(c.issue, _ISSUE_SHOWN)} {_outcome(records, r, c)}"
+        if c.answer and c.state != "open":
             line += f" {_short(c.answer, _ISSUE_SHOWN)}"
         lines.append(line)
     return lines

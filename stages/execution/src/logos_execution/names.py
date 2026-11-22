@@ -39,6 +39,9 @@ STORY = STAGE_STORY
 BUNDLE_FILE = "evidence_bundle.json"
 RECORDS_FILE = "records.json"
 RESULTS_FILE = "results.md"
+#: The finding of each hypothesis on one page a researcher reads in two minutes.
+FINDING = f"{ENGINE_KEY}.finding_markdown/v1"
+FINDING_FILE = "finding.md"
 STORY_FILE = "story.json"
 
 #: The parts of the split a program or a procedure runs on.

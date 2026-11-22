@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
+from logos_contract.handoff_decisions import settled_order
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, ledger, premises, programs
@@ -307,13 +308,18 @@ def order_key(exposure: str, outcome: str) -> str:
 
 
 def open_orders(ws: Workspace) -> list[Ranked]:
-    """One entry per exposure and outcome of a selected hypothesis that the timeline neither way
-    orders."""
+    """One entry per exposure and outcome of a selected hypothesis that neither the timeline nor
+    a decision record in force orders on a ground a reader can see (``settled_order``: the
+    researcher's word, or a passage an independent reading agrees with). An order settled once is
+    not asked again."""
     timeline = dataset_timeline(ws)
+    held = ledger.records(ws)
     found: dict[str, Ranked] = {}
     for h in hypotheses_of(ws):
         for exposure, outcome in product(h["exposure"], h["outcome"]):
             if timeline.precedes(exposure, outcome) or timeline.precedes(outcome, exposure):
+                continue
+            if settled_order(held, exposure, outcome) is not None:
                 continue
             key = order_key(exposure, outcome)
             old = found.get(key)
