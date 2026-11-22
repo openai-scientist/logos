@@ -13,7 +13,6 @@ from logos_engine.harness.loop import peek
 from pydantic import BaseModel, Field
 
 from logos_execution import investigation, items, judging, programs
-from logos_execution.report.judge import unjudgeable
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
@@ -31,13 +30,6 @@ def unseal_refusal(ws: Workspace) -> str | None:
         return "the run ended before the unseal: " + "; ".join(ended)
     if unmet := items.unmet(ws, BEFORE_UNSEAL):
         return "these items are not met: " + "; ".join(unmet)
-    if missing := unjudgeable(plan_of(ws)):
-        return (
-            "the locked plan cannot be judged, so the results stay sealed: "
-            + "; ".join(missing)
-            + ". No tool of this stage repairs a locked plan: the design stage must lock one "
-            "that states them"
-        )
     return None
 
 

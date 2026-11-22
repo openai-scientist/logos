@@ -96,9 +96,11 @@ Order of work:
   change a branch. Code also runs one fork for each doubt about the data that the plan carries
   (rows holding a suspect code or far values left out, missing cells imputed with shifted
   outcomes) and posts it. A fork changes no verdict or grade.
-- request_unseal opens the results once the lock, the rehearsal and every posted program are in
-  order. Code then judges, validates and reruns. A flag never changes a verdict; it is a limit
-  that bears on the claim. A causal claim whose identification is fragile (its robustness value
+- request_unseal opens the results once the lock and the confirmatory analysis are in order (a
+  failed rehearsal or dry run is a stated limit). A hypothesis whose plan lacks a test level or an
+  interpretation table is opened too and is reported as not judged, with the reason. Code then
+  judges, validates and reruns. A flag never changes a verdict; it is a limit that bears on the
+  claim. A causal claim whose identification is fragile (its robustness value
   is not larger than the partial R2 bound of the strongest measured covariate) has a limit that
   bears on the claim; an association or prediction claim has none. Do not argue with a verdict:
   report it. Code also assesses each

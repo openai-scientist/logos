@@ -180,10 +180,11 @@ def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return {h["id"]: h for h in plan.hypotheses}
 
 
-def unjudgeable(plan: AnalysisPlan) -> list[str]:
-    """Why the judge cannot read the plan, one sentence per hypothesis; empty when it can. A
-    hypothesis is judged by its test level and its interpretation table, so it needs both."""
-    found = []
+def unjudged(plan: AnalysisPlan) -> dict[str, str]:
+    """The hypotheses the judge cannot read, each with the reason. A hypothesis is judged by its
+    test level and its interpretation table, so it needs both. The lock is valid, so the results
+    still open; such a hypothesis keeps its numbers and gets no verdict."""
+    found = {}
     for h in plan.hypotheses:
         missing = [
             name
@@ -194,8 +195,37 @@ def unjudgeable(plan: AnalysisPlan) -> list[str]:
             if not held
         ]
         if missing:
-            found.append(f"{h['id']} has no {' and no '.join(missing)}")
+            found[h["id"]] = f"the plan has no {' and no '.join(missing)}"
     return found
+
+
+def _not_judged(
+    hypothesis: Mapping[str, Any],
+    experiment_id: str,
+    result: Mapping[str, Any] | None,
+    why: str,
+    p_adjusted: float | None,
+) -> dict[str, Any]:
+    """The verdict of a hypothesis the judge cannot read: no verdict word beyond ``inconclusive``,
+    the reason stated and the number kept. The alpha is never made up."""
+    estimate = (result or {}).get("estimate")
+    return {
+        "hypothesis_id": hypothesis["id"],
+        "experiment_id": experiment_id,
+        "claim_key": hypothesis["claim_key"],
+        "claim_id": _claim_id(hypothesis),
+        "verdict": "inconclusive",
+        "statement": f"Not judged: {why}.",
+        "unresolved": [],
+        "next_step": None,
+        "row": None,
+        "p": estimate["p_value"] if estimate is not None else None,
+        "p_adjusted": p_adjusted if estimate is not None else None,
+        "alpha": (hypothesis.get("decision_rule") or {}).get("alpha"),
+        "gate": "none",
+        "reason": f"not judged: {why}",
+        "not_judged": True,
+    }
 
 
 #: The metrics that never take a negative value, so a predicted sign cannot be read on them.
@@ -396,9 +426,20 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
         return None if found is None else found < hypotheses[hid]["decision_rule"]["alpha"]
 
     verdicts: dict[str, dict[str, Any]] = {}
+    unread = unjudged(plan)
     for hid in order:
         has_p = (result_of(hid) or {}).get("estimate") is not None
         p_adj = adjusted[(hid, DIFFERS)] if has_p else None
+        if hid in unread:
+            verdicts[hid] = _not_judged(
+                hypotheses[hid],
+                hypotheses[hid]["program"]["experiment_id"],
+                result_of(hid),
+                unread[hid],
+                p_adj,
+            )
+            verdicts[hid]["gate"] = "primary" if hid == primary else "open"
+            continue
         verdicts[hid] = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
@@ -451,6 +492,8 @@ def realised_power(
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
+        if verdict.get("not_judged"):
+            continue
         planned = ((diagnosed.get(hid) or {}).get("power") or {}).get("value")
         se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
         if rule.get("direction") == "≈ 0" or rule.get("sesoi") is None or not se:
@@ -474,7 +517,11 @@ def sesoi_sensitivity(
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
-        if rule.get("sesoi") is None or verdict["verdict"] == "not_computed":
+        if (
+            rule.get("sesoi") is None
+            or verdict["verdict"] == "not_computed"
+            or verdict.get("not_judged")
+        ):
             continue
         moved = {}
         for name, factor in (("half", 0.5), ("double", 2.0)):
@@ -523,6 +570,8 @@ def fork_verdict(
     reason; a replication result (``none``) is judged by its own p."""
     hypothesis = _hypotheses(plan)[result["hypothesis_id"]]
     estimate = result.get("estimate")
+    if why := unjudged(plan).get(hypothesis["id"]):
+        return _not_judged(hypothesis, result["experiment_id"], result, why, None)
     alpha = hypothesis["decision_rule"]["alpha"]
     p = None if estimate is None else estimate["p_value"]
     adjusted = None if p is None else min(1.0, p * adjustment)
@@ -996,7 +1045,7 @@ def flags(
     main_result: Mapping[str, Any] | None,
     forks: Sequence[Mapping[str, Any]],
     negative_control: Mapping[str, Any] | None,
-    alpha: float,
+    alpha: float | None,
 ) -> list[str]:
     """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
     ``negative_control`` is the control program's result; entries of another hypothesis are
@@ -1025,10 +1074,11 @@ def flags(
         negative_control is not None
         and negative_control.get("hypothesis_id") == hypothesis_id
         and control is not None
+        and alpha is not None
         and control["p_value"] < alpha
     ):
         raised.append("negative_control_associated")
-    if _permutation_disagrees(main_result, alpha):
+    if alpha is not None and _permutation_disagrees(main_result, alpha):
         raised.append("permutation_disagrees")
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")
