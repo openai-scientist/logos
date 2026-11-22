@@ -35,9 +35,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 markers = [
-    "live: reads the pinned survey files; needs LOGOS_SO_CACHE; opt-in",
     "slow: a small run of a bench or a scenario repeated over many seeds; run before a merge, not on every edit",
 ]
 
