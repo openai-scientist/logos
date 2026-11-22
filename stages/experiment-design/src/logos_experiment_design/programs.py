@@ -545,9 +545,9 @@ def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]
 
 
 def sha(program: IndexedExperiment) -> str:
-    """The digest of what the program computes, which a diagnosis, a compile status or a rehearsal
-    was made for: the words that say where the SESOI came from change no number, so rewording them
-    keeps that work current. The lock hashes the whole program (``plan.program_hashes``)."""
+    """The digest of what the program computes, which a diagnosis or a compile status was made for:
+    the words that say where the SESOI came from change no number, so rewording them keeps that
+    work current. The lock hashes the whole program (``plan.program_hashes``)."""
     return program_sha256(program.model_copy(update={"sesoi_source": None}))
 
 

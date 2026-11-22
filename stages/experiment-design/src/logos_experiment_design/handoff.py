@@ -16,7 +16,6 @@ from logos_engine.harness import Workspace
 
 from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.rehearsal import rehearsal
 from logos_experiment_design.report.render import render_preregistration, render_sap
 from logos_experiment_design.workspace import hypotheses_of
 
@@ -58,10 +57,6 @@ def build_lock(ws: Workspace) -> Lock | None:
     if stored is None or not items.check_lock(ws).ok:
         return None
     return Lock.model_validate(stored)
-
-
-def build_rehearsal(ws: Workspace) -> dict[str, Any]:
-    return rehearsal(assemble(ws))
 
 
 def build_release_log(ws: Workspace) -> list[dict[str, Any]]:

@@ -18,12 +18,12 @@ result state as a limit.
 The program of a hypothesis is a row of the analysis registry. Its golden output runs on a twin
 built only from aggregates the data host releases through one table job (``releases.py``); no
 aggregate that relates a variable to an outcome is ever asked, so the result stays open until the
-plan is locked. Code builds the family structure, the interpretation table, the renders and the
-paper rehearsal (``plan.py``, ``report/``).
+plan is locked. Code builds the family structure, the interpretation table and the renders
+(``plan.py``, ``report/``).
 
 ``handoff.py`` builds the published files: ``exp_plan.md`` (the statistical analysis plan, the
 primary artifact), the experiment index, the analysis plan, the lock when locked, the two renders,
-the rehearsal, the release log and the design diagnosis.
+the release log and the design diagnosis.
 """
 
 from __future__ import annotations
@@ -120,7 +120,6 @@ def harness_spec() -> HarnessSpec:
             (names.LOCK_FILE, names.LOCK, handoff.build_lock),
             (names.SAP_FILE, names.SAP, handoff.build_sap),
             (names.PREREGISTRATION_FILE, names.PREREGISTRATION, handoff.build_preregistration),
-            (names.REHEARSAL_FILE, names.REHEARSAL, handoff.build_rehearsal),
             (names.RELEASE_LOG_FILE, names.RELEASE_LOG, handoff.build_release_log),
             (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
             (names.STORY_FILE, names.STORY, story.build_story),

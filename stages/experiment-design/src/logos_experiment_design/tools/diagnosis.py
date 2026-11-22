@@ -378,7 +378,7 @@ def _diagnose_one(
     entry["twin"] = {
         "releases": [release["id"]],
         # the rows the golden twin has: repeated units shrink it to the rows that carry as much
-        # information as the clustered ones, and the rehearsal draws the twin again at this size
+        # information as the clustered ones
         "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
         "fidelity": {

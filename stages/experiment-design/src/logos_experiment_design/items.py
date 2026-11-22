@@ -171,7 +171,7 @@ OUTCOMES = (
     ),
 )
 #: The share of the stage budget and the turns of the task of the lock. The task of the lock is the
-#: whole design: reading it, the researcher's questions, the rehearsal, the power and the lock,
+#: whole design: reading it, the researcher's questions, the power and the lock,
 #: about twenty calls that each send the conversation again. It gets the budget of that work.
 LOCK_BUDGET_SHARE = 0.6
 LOCK_TURNS = 40
