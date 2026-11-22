@@ -30,7 +30,7 @@ from logos_execution.report.bundle import (
 from logos_execution.report.flags import FLAGS
 from logos_execution.report.headline import headline
 from logos_execution.report.judge import claim_inputs, fork_verdict
-from logos_execution.report.rivals import open_words
+from logos_execution.report.rivals import name_of
 
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
@@ -125,7 +125,6 @@ def assess(
     flags: Sequence[str] = (),
     not_fresh: bool = False,
     rivals: Sequence[Mapping[str, Any]] | None = None,
-    evalue: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
     claim: Mapping[str, Any] | None = None,
@@ -138,8 +137,7 @@ def assess(
     ``not_fresh`` says
     that earlier runs on the same rows saw the claim; ``rivals`` are the rival explanations the
     plan names, each with its ``statement``, ``kind``, ``columns`` and whether the design
-    ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
-    which the reason quotes for a cause no column measures; ``unproven`` is the reason the second
+    ``handled`` it (None when the plan names none); ``unproven`` is the reason the second
     computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
     second computation that gave another number (None when the two agree); ``claim`` is what
     ``report.judge.claim_inputs`` reads of the plan and the fork verdicts: the comparisons that
@@ -163,7 +161,7 @@ def assess(
         differs=differs,
         graded=grade_flags(flags),
         not_fresh=not_fresh,
-        open_rivals=[open_words(r, evalue) for r in unclosed(records, hypothesis_id, rivals or ())],
+        open_rivals=[name_of(r) for r in unclosed(records, hypothesis_id, rivals or ())],
     )
     return {
         key: found[key]
@@ -207,7 +205,6 @@ def with_layers(
                 rivals=hypothesis.get("rivals") or None,
                 records=plan.decisions,
                 hypothesis_id=verdict["hypothesis_id"],
-                evalue=evalue,
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
             )

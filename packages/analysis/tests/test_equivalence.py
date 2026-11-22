@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from scipy import stats
 
-from logos_analysis.equivalence import outside_p, tost_p
+from logos_analysis.equivalence import outside_p, ruled_out_p, tost_p
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REFERENCE = json.loads((FIXTURES / "equivalence_reference.json").read_text())
@@ -14,6 +14,13 @@ REFERENCE = json.loads((FIXTURES / "equivalence_reference.json").read_text())
 def test_the_p_value_matches_toster(case):
     got = tost_p(case["estimate"], case["se"], case["margin"], case["df"])
     assert got == pytest.approx(case["p_equivalence"], rel=1e-9, abs=1e-15)
+
+
+@pytest.mark.parametrize("case", REFERENCE["cases"], ids=lambda case: case["name"])
+def test_the_ruled_out_p_value_is_the_toster_test_against_the_margin_on_that_side(case):
+    args = (case["estimate"], case["se"], case["margin"])
+    assert ruled_out_p(*args, 1, case["df"]) == pytest.approx(case["p_upper"], rel=1e-9, abs=1e-15)
+    assert ruled_out_p(*args, -1, case["df"]) == pytest.approx(case["p_lower"], rel=1e-9, abs=1e-15)
 
 
 def test_the_p_value_is_below_alpha_exactly_when_the_interval_of_level_1_minus_2_alpha_fits():
