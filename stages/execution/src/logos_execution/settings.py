@@ -35,6 +35,9 @@ class ExecutionSettings(BaseModel):
     # blind checks the Engineer may run on the confirmation rows before the unseal; once spent, no
     # new check runs, the findings of the checks that ran are still recorded and the unseal goes on
     investigation_max_checks: int = Field(12, ge=0)
+    # model checks (residuals, influence, spread, form) the Engineer may run on the exploration
+    # rows before the unseal, apart from the blind checks above; once spent no new one runs
+    diagnostic_max_checks: int = Field(12, ge=0)
     # how long a blind check of a table held on the researcher's machine may wait for its runner
     table_job_timeout_seconds: int = Field(1800, ge=1)
     # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and

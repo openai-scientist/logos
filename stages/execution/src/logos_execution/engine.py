@@ -39,7 +39,7 @@ from logos_execution import (
 )
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
-from logos_execution.items import CONTRACT
+from logos_execution.items import CONTRACT, coverage_gaps
 from logos_execution.prelude import PRELUDE
 from logos_execution.report import result_package
 from logos_execution.review import BEFORE_CLAIM, SKEPTIC, decisions_of
@@ -69,8 +69,10 @@ blind checks and the findings before the unseal), and after the unseal
 "claim_acceptances". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
-Order of work:
-- Before the unseal, investigate the data blind, as a blind review does. investigate runs one
+Order of work: the first step is the investigation, before the results open.
+- Before the unseal, investigate the data blind, as a blind review does. Look at each main
+  hypothesis at least once, or say why one cannot be looked at: a hypothesis with no check is a
+  limit the results carry. investigate runs one
   check on the confirmation rows for a hypothesis: marginals, balance, positivity, sparsity,
   missing_by, reliability (the items of a scale, at least two) or collinearity. A check reads an
   outcome only alone or through its empty cells, never with the exposure or a covariate; the seal
@@ -212,6 +214,7 @@ def _gaps(ws: Workspace) -> list[str]:
     return [
         *prelude.blind_gaps(ws),
         *investigation.gaps(ws),
+        *coverage_gaps(ws),
         *result_package.package_gaps(ws),
     ]
 
