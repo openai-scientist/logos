@@ -479,6 +479,7 @@ class ActionPipeline:
             actor,
             Outcome.done,
             note,
+            typed,
             proposal=proposal,
             options=_OPTIONS if chosen else (),
             chosen=chosen,

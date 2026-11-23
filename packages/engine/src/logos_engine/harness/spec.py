@@ -112,6 +112,13 @@ class HarnessSettings(BaseModel):
     note_limit: int = Field(160, ge=40)
     #: The most characters of the call, in words, that a question shows the researcher.
     content_limit: int = Field(300, ge=100)
+    #: The seconds a question in the researcher's language may take to be rewritten, before the
+    #: question's length adds to it, and the most it may reach. A rewrite that runs out of time
+    #: falls back to a translation of the frame alone, which gets half of the base.
+    localize_timeout_s: float = Field(60, gt=0)
+    #: The seconds added for each 1000 characters of the question.
+    localize_timeout_per_kchar_s: float = Field(20, ge=0)
+    localize_timeout_max_s: float = Field(180, gt=0)
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
     #: task gets the spec's turns of one item for each red item of the group.
     outcome_max_turns: int = Field(36, ge=1)
@@ -257,6 +264,11 @@ class HarnessSpec:
     reword_question: Callable[[RunContext, str, list[AskOption], str], Awaitable[Any]] | None = None
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
+    #: What code does with a researcher's note at the end of the stage, given the context, the
+    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
+    #: before the stage revises, off the event loop, so code acts on the words before the agent
+    #: reads them. It must change nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str], None] | None = None
     #: Gaps the stage states from its workspace even when every contract item is met, such as a
     #: floor it did not apply because the researcher's words said otherwise.
     gaps: Callable[[Workspace], list[str]] | None = None
@@ -899,6 +911,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
+                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
                     reads=h.review_reads,
                 )
         return await close(ctx, journal, ws)

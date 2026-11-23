@@ -76,6 +76,8 @@ FRAME_LABELS = (
     "If you choose otherwise",
     "Why it matters",
 )
+#: The label of the line that ends the frame of a checkpoint.
+RISK_LABEL = "Risk"
 
 
 def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str) -> str:
@@ -85,6 +87,12 @@ def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str
     parts = zip(FRAME_LABELS, (decision, data, suggested, otherwise, matters), strict=True)
     return "\n".join(f"{label}: {text}" for label, text in parts if text)
 
+
+#: The suggestion line of a checkpoint around the label of the option that approves: it opens with
+#: ``CHOOSE_OPEN``, and ends with ``ACCEPT_TAIL`` when content is shown, else ``CHOOSE_TAIL``.
+CHOOSE_OPEN = 'Choose "'
+ACCEPT_TAIL = '" if you accept what is shown above.'
+CHOOSE_TAIL = '".'
 
 #: What marks the option code recommends in its label; the suggestion names the option without it.
 _RECOMMENDED = " (recommended)"
@@ -100,15 +108,16 @@ def render(
     shown only when something is."""
     matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
     label = approve.removesuffix(_RECOMMENDED)
-    accept = f'Choose "{label}" if you accept what is shown above.' if content.strip() else ""
+    accept = f"{CHOOSE_OPEN}{label}{ACCEPT_TAIL}" if content.strip() else ""
+    choose = accept or f"{CHOOSE_OPEN}{label}{CHOOSE_TAIL}"
     text = frame(
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
         content,
-        " ".join(filter(None, (accept or f'Choose "{label}".', checkpoint.if_approved))),
+        " ".join(filter(None, (choose, checkpoint.if_approved))),
         REVIEWED_OTHERWISE if reviewing else checkpoint.otherwise or NOT_APPROVED_DEFAULT,
         matters,
     )
-    return f"{text}\nRisk: {checkpoint.risk}"
+    return f"{text}\n{RISK_LABEL}: {checkpoint.risk}"
 
 
 # What marks text written for the code, not for the researcher: an identifier with a hash, a Greek

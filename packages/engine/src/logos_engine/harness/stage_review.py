@@ -1,6 +1,7 @@
 """The question at the end of a stage: what the agent did on the researcher's behalf and the
 problems still open, with the choice to accept or to send the stage back with a note."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 
@@ -25,6 +26,9 @@ _OPEN_REQUESTS = "The researcher accepted while a request of theirs was still op
 #: What opens the agent's answer to the researcher's last note, when the question comes again.
 REPLY_LABEL = "The agent's answer to your note:"
 REQUESTS_LABEL = requests.LABEL
+#: What the answer to a note says when no tool did anything, and what opens the agent's own words.
+NOTHING_DONE = "- the tools did nothing"
+AGENT_SAYS = "The agent says:"
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -272,6 +276,7 @@ async def ask_stage_review(
     policy_chosen: bool = False,
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
+    on_note: Callable[[Workspace, str], None] | None = None,
     header: str = "",
     reads: Sequence[str] = (),
 ) -> None:
@@ -282,7 +287,8 @@ async def ask_stage_review(
     anything or not, at most ``max_rounds`` times; a note after that, or in a stage with no revise
     step (whose question says so), stays as a gap and the run goes on. A stage with nothing left
     for review and no summary asks nothing. A note is written to the
-    workspace as the researcher's only when the researcher gave the answer."""
+    workspace as the researcher's only when the researcher gave the answer; ``on_note`` then reads
+    it by code, off the event loop, before the revision."""
     state = journal.state
     review = state.stage_review or StageReview()
     state.stage_review = review
@@ -347,6 +353,10 @@ async def ask_stage_review(
         review.notes.append(note)
         ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
         journal.save()
+        if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
+            # the researcher's own words, read by code before the agent revises
+            await asyncio.to_thread(on_note, ws, note)
+            journal.save()
         if last:
             review.closed = True
             break
@@ -362,8 +372,8 @@ async def ask_stage_review(
         # the researcher reads why and decides, at most ``max_rounds`` times
         # code states what the tools did; the agent's words follow, after it, as its own account
         done = pass_words(journal.state.entries[before:], checkpoints)
-        done = done or "- the tools did nothing"
-        review.reply = f"{done}\nThe agent says: {revision.reply}" if revision.reply else done
+        done = done or NOTHING_DONE
+        review.reply = f"{done}\n{AGENT_SAYS} {revision.reply}" if revision.reply else done
         journal.save()
     requests.settle(ws)
     if requests.open_of(ws):

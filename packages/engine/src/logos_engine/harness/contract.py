@@ -137,18 +137,21 @@ class Workspace:
         """Every version of ``name``, oldest first."""
         return list(self._versions.get(name, []))
 
-    def researcher_words(self, action: str | None = None) -> list[str]:
+    def researcher_words(self, action: str | None = None, with_approved: bool = False) -> list[str]:
         """What the researcher typed when they did not approve an action of this stage, oldest
         first and without repeats; only those about ``action`` when it is given. They stand as
         instructions for the rest of the stage: the decision log keeps them through a pause, a
-        restart and a send-back. Empty without a journal."""
+        restart and a send-back. ``with_approved`` adds the words typed together with an approval.
+        Empty without a journal."""
         if self._journal is None:
             return []
         return list(
             dict.fromkeys(
                 e.typed
                 for e in self._journal.state.entries
-                if e.typed and (action is None or e.action == action)
+                if e.typed
+                and (with_approved or e.outcome != "done")
+                and (action is None or e.action == action)
             )
         )
 
