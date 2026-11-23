@@ -2,7 +2,6 @@
 clarification round, amendments of a settled case, and the state the run shows
 (case gaps, quality, the case version of each stage run)."""
 
-
 import pytest
 from sqlalchemy import select
 
@@ -56,7 +55,14 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
     async with case_env(tmp_path) as env:
         await settled_run(env)
         before = await case_of(env)
-        assert before["status"] == "settled" and before["version"] == 2
+        settled = before["version"]
+        assert before["status"] == "settled" and before["charter"] is None
+
+        refused = await amend(env, {"success_criteria": ["An effect of 5 points"]})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["code"] == "CASE_AMENDMENT_INVALID"
+        assert "has no charter" in refused.json()["message"]
+        assert (await case_of(env))["version"] == settled
         (first,) = env.fakes["dataset"].requests
         stage = await stage_row(env, "dataset")
 
@@ -65,29 +71,27 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
             {
                 "context": "Only year 9 pupils matter now.",
                 "constraints": ["Public data only"],
-                "success_criteria": ["An effect of 5 points"],
                 "domains": ["Health"],
             },
         )
         assert response.status_code == 200, response.text
         case = await case_of(env)
-        assert case["version"] == 3
+        assert case["version"] == settled + 1
         assert case["context"] == "Only year 9 pupils matter now."
         assert case["constraints"] == ["Public data only"] and case["domains"] == ["Health"]
-        assert case["charter"]["success_criteria"] == ["An effect of 5 points"]
-        assert case["charter"]["objectives"] == before["charter"]["objectives"]
-        assert case["charter"]["profile"]["domain"] == "health"  # the case's domain, not the PI's
+        assert case["charter"] is None
         (amendment,) = case["amendments"]
-        assert amendment["version"] == 3 and amendment["reason"] == "The lab changed the scope"
-        assert amendment["fields"] == ["context", "constraints", "success_criteria", "domains"]
+        assert amendment["version"] == settled + 1
+        assert amendment["reason"] == "The lab changed the scope"
+        assert amendment["fields"] == ["context", "constraints", "domains"]
         assert response.json()["data"]["case"] == case
 
         # A running stage is not restarted and keeps the case it started on.
         assert len(env.fakes["dataset"].requests) == 1
-        assert first.inputs.params["case"]["version"] == 2
+        assert first.inputs.params["case"]["version"] == settled
         assert (await stage_row(env, "dataset")).id == stage.id
         (event,) = await env.events("case.amended")
-        assert event.payload["version"] == 3 and event.actor == "user"
+        assert event.payload["version"] == settled + 1 and event.actor == "user"
         async with env.harness.factory() as db:
             audit = await db.scalar(
                 select(AuditEvent).where(AuditEvent.action == "run.case_amended")
@@ -96,7 +100,7 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
                 await db.scalars(select(PiNote).where(PiNote.research_run_id == env.run_id))
             )
         assert audit.details["fields"] == amendment["fields"]
-        assert any("amended the research case (v3)" in n.text for n in notes)
+        assert any(f"amended the research case (v{settled + 1})" in n.text for n in notes)
 
         # The next stage to start gets the new case; the stage list says which version each ran on.
         await finish_stage(env, "dataset")
@@ -104,16 +108,16 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
         assert sent.inputs.params["case"] == case
         stages = (await env.client.get(env.url("/stages"))).json()["data"]
         assert [(s["stage_key"], s["case_version"]) for s in stages] == [
-            ("dataset", 2),
-            ("hypothesis", 3),
+            ("dataset", settled),
+            ("hypothesis", settled + 1),
         ]
         # The PI sees the same, so it can tell a stage ran on an earlier case.
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
             views = await pipeline_view(db, env.harness.app.state, run)
         assert [(v.stage_key, v.case_version) for v in views] == [
-            ("dataset", 2),
-            ("hypothesis", 3),
+            ("dataset", settled),
+            ("hypothesis", settled + 1),
             ("experiment_design", None),  # not started yet
         ]
 

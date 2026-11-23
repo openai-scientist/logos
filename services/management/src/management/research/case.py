@@ -478,6 +478,8 @@ def amend(run, changes: dict, reason: str) -> Amendment:
                 f"'{name}' is not a field of the research case. Amendable fields: "
                 f"{', '.join(AMENDABLE_FIELDS)}."
             )
+    if case.charter is None and (named := [n for n in changes if n in CHARTER_FIELDS]):
+        raise _invalid(f"This run has no charter, so {', '.join(named)} cannot be amended.")
     data = case.model_dump(mode="json")
     before = {k: v for k, v in data.items() if k not in ("version", "amendments")}
     charter = dict(data["charter"] or {})
