@@ -11,7 +11,7 @@ from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING, lo
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 
-QUESTIONS = ("prior_knowledge", "premortem")
+QUESTIONS = ("prior_knowledge",)
 
 
 def _missing_parts(tmp_path):
@@ -42,6 +42,24 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     gaps = _gaps(ws)
     assert ("protocol_missing", "H1") in gaps
     assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
+
+
+def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_after(tmp_path):
+    from logos_experiment_design import ledger
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+        assert held and lock_refusal(ws) is None  # positive control: nothing said yet
+        ledger.write(
+            ws, kind="column_time", subject=held[0], value="after", by="researcher", reason="said"
+        )
+        assert held[0] in (lock_refusal(ws) or "")
+        # their own answer, to keep adjusting for it with their reason, lets it stay
+        for hid in mapping(ws, "programs"):
+            reason = "it is a baseline value"
+            ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
+        assert lock_refusal(ws) is None
 
 
 def test_an_objection_at_the_lock_stops_it_until_the_agent_closes_it_with_a_reason(tmp_path):

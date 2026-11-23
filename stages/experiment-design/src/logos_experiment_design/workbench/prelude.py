@@ -34,12 +34,6 @@ NOT_DONE = (
         "coverage and bias were not measured",
     ),
     (
-        "premortem_not_done",
-        "premortem",
-        "the researcher was not asked what could explain a result opposite to the prediction "
-        "(record_premortem asks them)",
-    ),
-    (
         "forecasts_not_done",
         "forecasts",
         "no forecast of the verdicts was recorded before the lock (record_student_forecasts "

@@ -105,11 +105,39 @@ def lock_refusal(ws: Workspace) -> str | None:
         return "the plan is locked already"
     if refusal := requests_open(ws):
         return refusal
+    if refusal := after_held(ws):
+        return refusal
     if others := items.unmet(ws):
         return (
             "the lock needs an estimand of each hypothesis and a program with a golden output on "
             "the twin: " + first(others)
         )
+    return None
+
+
+def _owned(ws: Workspace, hid: str, column: str) -> bool:
+    """Whether the researcher decided, with their reason, to keep adjusting for ``column``."""
+    kept = ledger.mediated_answer(ws, hid, column)
+    return kept is not None and kept.value == ledger.KEPT_ADJUSTING
+
+
+def after_held(ws: Workspace) -> str | None:
+    """Why the plan cannot lock on a set that adjusts for a column the researcher said came after
+    the exposure: only their own answer, to keep adjusting for it with their reason, lets it stay.
+    None when no such column is held."""
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        held = [
+            c
+            for c in _covariates(ws, hid)
+            if ledger.researcher_tier(ws, c) == "after" and not _owned(ws, hid, c)
+        ]
+        if held:
+            return (
+                f"{hid}: the plan adjusts for {', '.join(held)}, which you said the exposure "
+                "could have changed, so adjusting for it would hide part of the effect: call "
+                f"set_adjustment for {hid} again without it"
+            )
     return None
 
 

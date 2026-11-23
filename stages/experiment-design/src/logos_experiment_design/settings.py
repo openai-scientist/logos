@@ -54,9 +54,6 @@ class ExperimentDesignSettings(BaseModel):
     implication_level: float = Field(
         0.05, gt=0, lt=1
     )  # level of a test of what a stated role implies on the exploration rows, Holm over anchors
-    implication_power: float = Field(
-        0.8, gt=0, lt=1
-    )  # power a test needs against the relation a role implies before a miss counts against it
     branch_sparse_rows: int = Field(
         10, ge=1
     )  # a level of the exposure or of a categorical covariate with fewer rows than this is sparse

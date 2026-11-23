@@ -73,6 +73,32 @@ def test_the_prelude_keeps_the_rivals_stakes_objective_and_requirements_of_each_
         }, entry["id"]
 
 
+def test_a_rival_the_researcher_added_joins_the_plan_rivals_with_who_wrote_it(prelude):
+    from logos_contract.handoff_decisions import RIVAL, rival_subject
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.plan import rivals_of
+
+    ws, _, _ = prelude
+    h = ws.get("hypotheses")[0]
+    named = rivals_of(h, None, frozenset(), ledger.records(ws))
+    statement = "weaker students select into the programme"
+    value = {"kind": "selection", "statement": statement, "columns": [], "card_ids": []}
+    ledger.write(
+        ws,
+        kind=RIVAL,
+        subject=rival_subject(h["id"], statement),
+        value=value,
+        by="researcher",
+        reason=statement,
+    )
+    listed = rivals_of(h, None, frozenset(), ledger.records(ws))
+    assert listed[: len(named)] == named and all("by" not in r for r in named)
+    assert [(r["statement"], r["kind"], r["by"]) for r in listed[len(named) :]] == [
+        (statement, "selection", "researcher")
+    ]
+
+
 def test_the_prelude_keeps_the_exploration_trace_of_each_hypothesis(prelude):
     ws, _, saved = prelude
     for hypothesis, entry in zip(ws.get("hypotheses"), saved["hypotheses"], strict=True):

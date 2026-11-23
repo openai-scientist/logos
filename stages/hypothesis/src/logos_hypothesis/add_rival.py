@@ -1,0 +1,89 @@
+"""add_rival: a rival explanation the student asks for, or the agent adds, beside the ones the
+review named.
+
+The check and the write are ``logos_engine.rival_records.add``, shared with the design stage. With
+a ``request_id`` the statement is words of the researcher's open request, recorded as theirs, and
+the request is closed; without one the rival is the agent's. The record is a decision of kind
+``rival`` that the hand-off carries and the design stage merges into the plan's rivals."""
+
+from __future__ import annotations
+
+from functools import partial
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff import RivalKind
+from logos_engine import Tool, rival_records
+from logos_engine.context import RunContext
+from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from pydantic import BaseModel, Field
+
+from logos_hypothesis import ledger, snapshot_view
+from logos_hypothesis.hypotheses import _hypotheses
+
+ADD_RIVAL = ActionType(name="hypothesis.add_rival", group=ActionGroup.object_drafting)
+TOOL = "add_rival"
+
+
+class RivalArgs(BaseModel):
+    hypothesis_id: str
+    kind: str = Field(description=f"One of: {', '.join(k.value for k in RivalKind)}.")
+    statement: str = Field(
+        min_length=10,
+        description="The rival in one plain sentence. For a request of the researcher, words of "
+        "the request exactly as typed.",
+    )
+    columns: list[str] = Field(
+        default_factory=list, description="Columns of the dictionary that the rival names."
+    )
+    request_id: str = Field(
+        "",
+        description="The id of the researcher's open request this rival answers; the request is "
+        "closed with it.",
+    )
+
+
+def _write(ws: Workspace, **fields: Any) -> Any:
+    """The record in force after writing, or None when the writer refused it."""
+    if ledger.note(ws, **fields) is not None:
+        return None
+    return ledger.in_force(ledger.held(ws), fields["kind"], fields["subject"])
+
+
+def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    ids = [h["id"] for h in _hypotheses(ws)]
+    if args.hypothesis_id not in ids:
+        return {"error": f"{args.hypothesis_id} is not a hypothesis; the hypotheses are {ids}"}
+    done = rival_records.add(
+        ws,
+        partial(_write, ws),
+        hid=args.hypothesis_id,
+        kind=args.kind,
+        statement=args.statement,
+        columns=args.columns,
+        dictionary=snapshot_view.dictionary(ws.get("snapshot") or {}),
+        request_id=args.request_id,
+        entry=ADD_RIVAL.name,
+    )
+    if "error" in done:
+        return {"error": done["error"]}
+    return {"ok": True, "hypothesis_id": args.hypothesis_id, **done}
+
+
+def tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                TOOL,
+                "Add a rival explanation of one hypothesis: its kind, its words and the columns "
+                "of the dictionary it names. When the researcher asked for it, pass the request's "
+                "id and their words exactly: it is recorded as theirs and the request is closed. "
+                "Without a request it is recorded as yours.",
+                RivalArgs,
+                _add,
+                mutates=True,
+            ),
+            ADD_RIVAL.name,
+        )
+    ]

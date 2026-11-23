@@ -48,9 +48,8 @@ PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED = (
 def record_missing(ws: Workspace) -> None:
     """Make each part the plan still lacks a gap it states: a hypothesis with no protocol, a
     student who gave no forecast, and a question nobody put to the researcher (whom to compare with
-    whom, what they have already seen of the data, what could explain a result opposite to the
-    prediction). The lock waits for none of them."""
-    from logos_experiment_design.tools import comparison, premortem, prior  # noqa: PLC0415
+    whom, what they have already seen of the data). The lock waits for none of them."""
+    from logos_experiment_design.tools import comparison, prior  # noqa: PLC0415
     from logos_experiment_design.workspace import hypotheses_of, mapping  # noqa: PLC0415
 
     for kind in (PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
@@ -89,11 +88,6 @@ def record_missing(ws: Workspace) -> None:
             ws.get(prior.KEY) is None,
             "nobody asked the researcher what they had already seen of the data, so the plan "
             "cannot say the result was unseen",
-        ),
-        (
-            premortem.KEY,
-            ws.get(premortem.KEY) is None,
-            "nobody asked what could explain a result opposite to the prediction",
         ),
     )
     for field, missing, text in asked:

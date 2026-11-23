@@ -29,7 +29,7 @@ from typing import Any
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import adjustment, programs, releases
+from logos_experiment_design import adjustment, ledger, programs, releases
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workbench.state import ADJUSTMENT as ADJUSTMENT_CHOICES
 from logos_experiment_design.workspace import (
@@ -74,18 +74,47 @@ def flagged_columns(ws: Workspace) -> set[str]:
     }
 
 
+def role_set(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
+    """The default set of ``hypothesis`` derived by code from the roles the researcher confirmed
+    and the timeline, in dictionary order. In: the columns the timeline places before the exposure
+    and the columns the researcher called a common cause that no order puts after it. Out: a column
+    the researcher called a mediator or a collider (unless they decided to keep adjusting for
+    it), a column the timeline puts after the outcome or after the exposure, and every column the
+    structural bars of the module text remove."""
+    hid = hypothesis.get("id", "")
+    causes = set(ledger.common_causes_of(ws, hid))
+    entering = {
+        *_eligible(ws, hypothesis, before=True),
+        *(n for n in _eligible(ws, hypothesis, before=False) if n in causes),
+    }
+    timeline = timeline_of(ws)
+    return [
+        name
+        for name in variables_of(ws)
+        if name in entering
+        and ledger.barred_by_role(ws, hid, name) is None
+        and not any(timeline.precedes(o, name) for o in hypothesis["outcome"])
+    ]
+
+
 def candidates_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     """The dictionary columns that may adjust the claim of ``hypothesis``, before the table's own
-    bars (see the module text), in dictionary order."""
-    return _eligible(ws, hypothesis, before=True)
+    bars (see the module text), in dictionary order: ``role_set``."""
+    return role_set(ws, hypothesis)
 
 
 def not_before_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     """The columns that pass every bar of ``candidates_of`` except the time axis: the dictionary
-    says they are not measured before the exposure. The outcome of any hypothesis of the set is not
-    one: the study measures it after the exposure on purpose."""
+    says they are not measured before the exposure and no role of the researcher's brings them
+    in. The outcome of any hypothesis of the set is not one: the study measures it after the
+    exposure on purpose."""
     outcomes = {name for h in ws.get("hypotheses") or [] for name in h["outcome"]}
-    return [name for name in _eligible(ws, hypothesis, before=False) if name not in outcomes]
+    entering = set(role_set(ws, hypothesis))
+    return [
+        name
+        for name in _eligible(ws, hypothesis, before=False)
+        if name not in outcomes and name not in entering
+    ]
 
 
 def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[str]:

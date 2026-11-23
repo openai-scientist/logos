@@ -141,6 +141,19 @@ def answer(
     return {"ok": True, "request": request_id, "state": request["state"]}
 
 
+def close(ws: Workspace, request_id: str, entry: str) -> bool:
+    """Mark the open request ``request_id`` done by ``entry``, a tool that has just written what
+    the request asked for (its own record is the proof, so no later log line is needed); False when
+    no such request is open."""
+    found = held(ws)
+    request = next((r for r in found if r["id"] == request_id and r["state"] == OPEN), None)
+    if request is None:
+        return False
+    request.update(state=DONE, entry=entry)
+    ws.put(REQUESTS, {"requests": found}, Actor.user)
+    return True
+
+
 def carry(review: dict[str, Any] | None, ws: Workspace, anchor: str) -> dict[str, Any]:
     """The review record with each open request among its known risks, once: every known risk is
     published as a blocking finding."""

@@ -245,12 +245,6 @@ def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     return dict(stored)
 
 
-def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
-    """The reasons the researcher gave for a result opposite to the prediction, each
-    ``{id, text}``; empty when none was given. An agent's text is never a reason."""
-    return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
-
-
 def own_earlier_runs(ws: Workspace) -> list[str]:
     """The researcher's own earlier runs on this file that unsealed results, whatever their
     claims: the researcher saw those results before this run chose its claims."""
@@ -379,7 +373,7 @@ READABLE = (
     "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
     "not_studied", "plan_requirements", "population_limitations", "population_requirements",
     "question_population",
-    "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
+    "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
     "robustness", "sensitivity_requests", "set_aside",
     "snapshot", "split", "split_choice", "student_forecasts", "tail_choices", "timing",
     "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
@@ -387,7 +381,6 @@ READABLE = (
     "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
-    "implication_tests",
 )  # fmt: skip
 
 

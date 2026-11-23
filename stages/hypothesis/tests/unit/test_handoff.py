@@ -8,9 +8,10 @@ from logos_contract.handoff import (
     HypothesisSet,
     content_hash,
 )
+from logos_contract.handoff_decisions import role_subject
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import gaps
+from logos_hypothesis import gaps, ledger
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -437,3 +438,16 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip
+    # a common cause that only the researcher's record names still reaches the hand-off
+    assert [c["name"] for c in first.confounders] == ["age"]
+    refused = ledger.note(
+        ws,
+        kind="covariate_role",
+        subject=role_subject("RemoteWork", "JobSat", "Tenure"),
+        value="common_cause",
+        by="researcher",
+        reason="said at the selection",
+    )
+    assert refused is None
+    reached = build_hypothesis_set(ws).hypotheses[0].confounders
+    assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]

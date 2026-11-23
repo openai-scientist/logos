@@ -348,12 +348,23 @@ def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision |
 
 
 def confounders(records: Sequence[Decision], h: dict[str, Any]) -> list[dict[str, Any]]:
-    """The confounders of ``h`` as the hand-off publishes them: each third column the hypothesis
-    named whose record in force calls it a common cause of a pair, with the cards and the reason
-    of that record and who stands behind it."""
+    """The confounders of ``h`` as the hand-off publishes them: each third column whose record in
+    force calls it a common cause of a pair, with the cards and the reason of that record and who
+    stands behind it. The columns the hypothesis named come first; a column only a record names
+    (the researcher's confirmed common cause) follows, so no common cause in force is lost."""
+    entries = [{"name": e["name"], "column": e.get("column")} for e in h.get("confounders") or []]
+    ends = {c for pair in pairs(h) for c in pair}
+    for e, o in pairs(h):
+        prefix = role_subject(e, o, "")
+        for subject in dict.fromkeys(
+            r.subject for r in records if r.kind == COVARIATE_ROLE and r.subject.startswith(prefix)
+        ):
+            column = subject[len(prefix) :]
+            if column not in ends and column not in {x["column"] or x["name"] for x in entries}:
+                entries.append({"name": column, "column": column})
     found = []
-    for entry in h.get("confounders") or []:
-        key = entry.get("column") or entry["name"]
+    for entry in entries:
+        key = entry["column"] or entry["name"]
         held = [in_force(records, COVARIATE_ROLE, role_subject(e, o, key)) for e, o in pairs(h)]
         record = next((r for r in held if r is not None and r.value == "common_cause"), None)
         if record is None:
@@ -364,7 +375,7 @@ def confounders(records: Sequence[Decision], h: dict[str, Any]) -> list[dict[str
             {
                 "name": entry["name"],
                 "card_ids": cards,
-                **({"column": entry["column"]} if entry.get("column") else {}),
+                **({"column": entry["column"]} if entry["column"] else {}),
                 "source": "cards" if cards else "dictionary",
                 "reason": record.reason,
                 "by": record.by,
