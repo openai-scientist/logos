@@ -353,6 +353,19 @@ def test_scale_mean_scores_a_rated_column_whose_labels_are_numbers(frame, card):
     with pytest.raises(NotComputedError) as caught:
         build_analysis(frame, rated, words, keep_all(), 1)
     assert caught.value.reason == "levels"
+    # a number the release's card does not list (it lists the rating from its 1st to its 99th
+    # percentile) is a score, not a dropped row
+    rating.type = "numeric"
+    rating.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
+    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
+    frame.loc[:2, "age"] = "0"
+    frame.loc[3:4, "age"] = "4.0"
+    out = build_analysis(
+        frame, rated, experiment(covariates=["age_score"], transforms=[mean]), keep_all(), 1
+    ).frame
+    kept = out.index.isin(range(5))
+    assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
+    assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
 
 
 def test_scale_mean_leaves_the_rows_of_a_merged_rare_levels_label_without_a_score(frame, card):
@@ -389,8 +402,6 @@ def test_without_steps_the_analysis_is_the_same(frame, card):
     first = build_analysis(frame, card, row, keep_all(), 1)
     second = build_analysis(frame, card, row, keep_all(), 1, [])
     pd.testing.assert_frame_equal(first.frame, second.frame)
-
-
 
 
 def test_an_ordinal_number_covariate_with_a_rare_level_adjusts_a_logistic_fit_as_one_number():
