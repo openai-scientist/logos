@@ -70,16 +70,24 @@ def replication_code(lock: Lock, primary_source: Mapping[str, Any] | None) -> li
             "code_id": PIPELINE_ID,
             "kind": "pipeline",
             "entrypoint": "the source files of " + ", ".join(PIPELINE_PACKAGES) + " as installed, "
-            "in sorted path order, each as its path and its bytes; sha256 is their digest",
+            "in sorted path order, each as its path and its bytes with line feeds for line "
+            "endings; sha256 is their digest",
             "command": "none: the pipeline is the stage itself",
             "sha256": pipeline_digest(),
         },
     ]
 
 
+def _lf(data: bytes) -> bytes:
+    """``data`` with every line ending as a line feed, so a checkout with other line endings
+    hashes the same."""
+    return data.replace(b"\r\n", b"\n")
+
+
 def pipeline_digest() -> str:
     """The sha256 over the installed source files of the pipeline's packages, in sorted path
-    order. Each file counts as its path below its package directory and its bytes."""
+    order. Each file counts as its path below its package directory and its bytes with line
+    endings as line feeds."""
     digest = hashlib.sha256()
     files: list[tuple[str, Path]] = []
     for name in PIPELINE_PACKAGES:
@@ -89,7 +97,7 @@ def pipeline_digest() -> str:
                 (f"{name}/{p.relative_to(root).as_posix()}", p) for p in Path(root).rglob("*.py")
             ]
     for label, path in sorted(files):
-        digest.update(label.encode() + b"\0" + path.read_bytes() + b"\0")
+        digest.update(label.encode() + b"\0" + _lf(path.read_bytes()) + b"\0")
     return digest.hexdigest()
 
 

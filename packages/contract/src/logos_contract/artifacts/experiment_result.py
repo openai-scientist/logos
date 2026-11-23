@@ -23,7 +23,7 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, ConfigDict, Field
 
 from logos_contract.base import PLATFORM_EXPERIMENT_RESULT, ContractModel
-from logos_contract.handoff import ClaimAcceptance
+from logos_contract.handoff import ClaimAcceptance, NextStepKind
 from logos_contract.handoff_finding import ResearchFinding
 from logos_contract.runs import StageModelUse
 
@@ -45,11 +45,13 @@ __all__ = [
     "Identification",
     "Interpretation",
     "MetricDefinition",
+    "NextStepItem",
     "NextStudy",
     "NextStudyPower",
     "Observation",
     "Specification",
     "StrobeCoverage",
+    "TrustBlock",
     "check_result_package",
 ]
 
@@ -474,6 +476,9 @@ class HypothesisVerdict(_Open):
     analysis_ids: list[str]
     comparison_ids: list[str]
     identification: Identification | None = None
+    #: The step code names for the claim and why, in numbers of the run. Left out when none.
+    next_step: NextStepKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    next_step_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConfoundingSensitivity(_Open):
@@ -661,6 +666,14 @@ class Interpretation(_Open):
     facts: list[QuotedFact] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
+class NextStepItem(_Open):
+    """One thing to do next: what, why, and the test or study that would settle it."""
+
+    what: str = Field(min_length=1)
+    why: str
+    test: str
+
+
 class Results(_Open):
     observations: list[Observation]
     descriptives: list[Descriptive]
@@ -687,6 +700,8 @@ class Results(_Open):
     findings: list[ResearchFinding] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: What to do next, from the tests of the explanations and the next study. Left out when empty.
+    next_steps: list[NextStepItem] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The researcher's acceptance of the final claim, one per main hypothesis at most. Left out
     #: when empty.
     claim_acceptances: list[ClaimAcceptance] = Field(
@@ -839,12 +854,28 @@ class StrobeCoverage(_Open):
     missing: list[StrobeMissing]
 
 
+class TrustBlock(_Open):
+    """What a reader weighs a hypothesis with, beside its grade. Every value is read from a
+    computed row and none changes a verdict or a grade. ``specifications`` counts the comparisons
+    computed, ``same_sign`` those with the sign of the primary estimate and ``exclude_zero``
+    those whose interval excludes zero; ``power_at_sesoi`` is the power of the confirmation part
+    at the smallest effect of interest, None when the plan records none."""
+
+    specifications: int = Field(ge=0)
+    same_sign: int = Field(ge=0)
+    exclude_zero: int = Field(ge=0)
+    power_at_sesoi: float | None = None
+    failed_checks: list[str] = Field(default_factory=list)
+
+
 class Quality(_Open):
     gates: list[GateResult]
     assurance: Assurance
     validation: Validation
     #: None when the producer did not build the coverage.
     strobe: StrobeCoverage | None = None
+    #: One block per hypothesis. Left out when the producer built none.
+    trust: dict[str, TrustBlock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class Conventions(_Open):
@@ -882,6 +913,17 @@ class ExperimentResultPackage(_Open):
 # ---------- what shape cannot check ----------
 _UNFINISHED = {"failed", "skipped", "censored", "cancelled"}
 _GATE_CLEARS = {"passed", "not_applicable", "waived"}
+
+
+def _unfilled_marks(node: Any, where: str = "") -> list[str]:
+    """The paths of the texts of ``node`` that still hold a ``{{`` mark."""
+    if isinstance(node, str):
+        return [where] if "{{" in node else []
+    if isinstance(node, list):
+        return [m for i, x in enumerate(node) for m in _unfilled_marks(x, f"{where}/{i}")]
+    if isinstance(node, dict):
+        return [m for k, v in node.items() for m in _unfilled_marks(v, f"{where}/{k}")]
+    return []
 
 
 def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
@@ -1102,6 +1144,10 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         if g.status in {"not_applicable", "waived"} and not (g.rationale or "").strip():
             problems.append(f"gate {g.gate_id} is {g.status.replace('_', ' ')} without a rationale")
     known("validation", "artifact", list(pkg.quality.validation.checksum_failures), artifacts)
+
+    left = _unfilled_marks(pkg.model_dump(mode="json"))
+    if left:
+        problems.append(f"a text holds a mark that no fact fills: {', '.join(left[:3])}")
 
     lock = pkg.protocol.lock
     if lock and lock.ees_version == spec.version and lock.ees_sha256 != spec.sha256:

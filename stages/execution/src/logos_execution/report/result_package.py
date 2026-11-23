@@ -981,8 +981,7 @@ def _next_step_of(verdict: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> 
     if power is not None and wanted is not None and power < wanted:
         return (
             "collect_more_data",
-            f"the confirmation part has a power of {power:g} at the smallest effect of interest, "
-            f"below the {wanted:g} the plan wants, so only more rows can settle it",
+            f"power {power:g} at the SESOI, below {wanted:g}",
         )
     return "", ""
 
@@ -1023,16 +1022,17 @@ def _shown(value: Any) -> str:
     return f"{value:.3g}" if isinstance(value, float) else str(value)
 
 
-def resolve_marks(package: dict[str, Any]) -> dict[str, Any]:
+def resolve_marks(
+    package: dict[str, Any], quoted: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
     """The package with each ``{{key}}`` mark of its published texts (the findings and the
-    interpretation) printed from the fact of ``results.interpretation.facts`` that has that key.
-    A mark with no fact stays as written and is named in ``quality.validation.warnings``."""
+    interpretation) printed from the fact of ``quoted`` (by default
+    ``results.interpretation.facts``) that has that key. A mark with no fact stays as written,
+    is named in ``quality.validation.warnings`` and fails the package check."""
     results = package["results"]
-    facts = {
-        f["key"]: f["value"]
-        for f in (results.get("interpretation") or {}).get("facts") or []
-        if f.get("value") is not None
-    }
+    if quoted is None:
+        quoted = (results.get("interpretation") or {}).get("facts") or []
+    facts = {f["key"]: f["value"] for f in quoted if f.get("value") is not None}
     left: list[str] = []
 
     def fill(match: re.Match[str]) -> str:
@@ -1864,6 +1864,7 @@ def result_package(
     package["quality"]["strobe"] = strobe_coverage(
         package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
     )
+    package = resolve_marks(package, (bundle.interpretation or {}).get("facts") or [])
     return _finish(ExperimentResultPackage.model_validate(package))
 
 
