@@ -20,7 +20,7 @@ from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, S
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
-from ..context import AskOption, RunContext, RunInterrupted
+from ..context import Answer, AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
@@ -115,6 +115,11 @@ class HarnessTool:
     #: context, the arguments and their words, so code records what the words name; what it
     #: returns joins the refusal the agent reads.
     on_words: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
+    #: Makes an option of ``options`` other than approve a call of its own: with the arguments and
+    #: the option's id it gives the arguments of the call that option stands for, or ``None``
+    #: when it stands for none. The researcher's pick is then their approval of that call, so
+    #: it is not asked a second time; code checks the new call like any other (guards, rules).
+    take: Callable[[Any, str], Any | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -424,6 +429,17 @@ def _changes(
     return [row for row in after if earlier.get(row["key"]) != (row["state"], row["reason"])]
 
 
+def _picked(
+    pipeline: ActionPipeline, owner: object, since: int, offered: Sequence[AskOption]
+) -> str:
+    """The id of the option other than approve that the researcher picked in the question of this
+    call, or an empty string."""
+    mine = pipeline.entries_of(owner, since)
+    if not mine or mine[-1].answered_by != "researcher":
+        return ""
+    return mine[-1].chosen if mine[-1].chosen in {o.id for o in offered} - {APPROVE} else ""
+
+
 def _wrapped(
     ht: HarnessTool,
     action: ActionType,
@@ -470,12 +486,13 @@ def _wrapped(
         push = bool(contract) and bool(_setting(ctx, "push_progress", True))
         before = peek(contract, current_workspace()) if push else []
         box: list[Any] = []
+        now = [args]  # the call's arguments; an option the researcher picks may change them
 
         async def do() -> None:
             # the objects the tool declares are not written by an answer while it runs
             held = current_questions()
             async with held.writing(ht.writes) if held is not None else nullcontext():
-                result = await _call(ht.tool, ctx, args)
+                result = await _call(ht.tool, ctx, now[0])
             box.append(result)
             if isinstance(result, dict) and "error" in result:
                 raise ToolRefused(str(result["error"]))
@@ -509,6 +526,29 @@ def _wrapped(
                 options=offered or None,
                 data=data or None,
             )
+            picked = _picked(pipeline, owner, before_entries, offered)
+            if ht.take is not None and picked and not box:
+                # the pick stands for a call of its own: it is the researcher's approval of it
+                swapped = ht.take(args, picked)
+                if swapped is not None:
+                    now[0] = swapped
+                    before_entries = len(pipeline.entries())
+                    outcome = await pipeline.submit(
+                        action,
+                        swapped.model_dump(mode="json")
+                        if isinstance(swapped, BaseModel)
+                        else dict(swapped),
+                        _caller.get(),
+                        do,
+                        ht.hint(swapped) if ht.hint is not None else None,
+                        text=ht.describe(swapped) if ht.describe is not None else None,
+                        answer=Answer(
+                            option_id=APPROVE,
+                            label=next((o.label for o in offered if o.id == picked), ""),
+                            text="",
+                            by="researcher",
+                        ),
+                    )
         finally:
             entry_owner.reset(owning)
         if box:  # the tool ran: its own answer reaches the agent, a refusal included
