@@ -66,6 +66,19 @@ def build_story(ws: Workspace) -> StageStory:
         "Share of missing values in each of {{columns.read}} columns",
     )
 
+    # -- row use: a small table is explored, and what the confirmation share detects is stated
+    use = (ws.get("split") or {}).get("row_use") or {}
+    if use.get("recommendation") == "explore_only":
+        weak = b.fact(
+            "row_use.mde_confirmation", use["mde_confirmation"], "split", unit="sd", precision=2
+        )
+        b.limitation(
+            Validity.statistical_conclusion,
+            f"The table is small, so the rows kept for confirmation detect a standardised "
+            f"difference of {weak} or more; explore, and a confirmation here is weak.",
+            "split",
+        )
+
     # -- labels and where each was confirmed
     rows = dictionary_of(ws)
     unconfirmed = 0

@@ -918,6 +918,7 @@ def decide(
         arms,
         limits.split_target_effect,
         limits.split_min_exploration,
+        limits.split_small_exploration,
     )
 
 
@@ -1141,6 +1142,7 @@ def decision_of(split: dict[str, Any]) -> SplitDecision:
         "required_n",
         "mde",
         "exploration_default",
+        "row_use",
         "reason",
         "code",
         "method",

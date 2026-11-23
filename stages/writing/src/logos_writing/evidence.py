@@ -447,6 +447,16 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
     }
     for key, (value, label, noun) in counts.items():
         _add(ledger, Entry(key, value, "count", label, pkg.design.matrix_id, noun=noun))
+    # the search tree of the execution stage, when the package carries one: how many directions
+    # were tried and how many tests the multiplicity adjustment covers
+    tree = (pkg.model_extra or {}).get("research_tree") or {}
+    found = {
+        "tree.tried": ((tree.get("counts") or {}).get("tried"), "directions tried", "directions"),
+        "tree.tests": ((tree.get("multiplicity") or {}).get("tests"), "tests run", "tests"),
+    }
+    for key, (value, label, noun) in found.items():
+        if isinstance(value, int) and not isinstance(value, bool):
+            _add(ledger, Entry(key, value, "count", label, "research_tree", noun=noun))
     return ledger
 
 

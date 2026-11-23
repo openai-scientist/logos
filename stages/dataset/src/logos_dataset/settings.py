@@ -51,9 +51,10 @@ class DatasetSettings(BaseModel):
     # (task bench:recovery): main effect power 200/200, planted candidate confirmed 191/200, a
     # false supported claim on 10 of the 200 null tables
     reserve_fraction: float = Field(0.15, ge=0, lt=1)
-    # complete rows below this leave no split: the whole table confirms, with no exploration rows,
-    # a limit the plan states; it rejects no table
+    # complete rows below this are a small table: no reserve, an exploration part of
+    # ``split_small_exploration`` and a weak confirmation the plan states; it rejects no table
     split_min_rows: int = Field(200, ge=1)
+    split_small_exploration: float = Field(0.7, gt=0, lt=1)  # rows explored in a small table
     # a split by unit gives every part at least this many units (a few units give standard errors
     # that cannot be trusted); with fewer units the table is not split
     split_min_units: int = Field(30, ge=2)
