@@ -23,7 +23,7 @@ SOURCES = {
     "complete the data card of a research dataset": "describe",
     "dataset-level fields": "dataset",
     "propose research questions": "propose",
-    "what a researcher typed about where their data came from": "provenance_words",
+    "a text about where a researcher's data came from": "provenance_words",
     "whether it confirms the exposure and the outcome": "roles_note",
 }
 
