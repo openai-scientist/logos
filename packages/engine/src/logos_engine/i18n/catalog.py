@@ -473,6 +473,15 @@ def add_words(
 
 
 _SLOT = re.compile(r"\{(\w+)\}")
+#: What a slot matches by the end of its name: a number (``{rows_n}``; ``_c`` is a count that a text
+#: may also give as the word "some"), a word (``{level_w}``), or one item of a list that ``; ``
+#: joins (``{columns_item}``).
+_SLOT_BODY = {
+    "_n": r"\d[\d,.]*",
+    "_c": r"\d[\d,.]*",
+    "_w": r"[^\s,;()]+",
+    "_item": r"[^;\n]+",
+}
 
 
 def _template_rule(
@@ -480,7 +489,9 @@ def _template_rule(
 ) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
     """The rule that finds ``english`` (its ``{name}`` slots filled with anything) and writes
     ``shown`` with the same slots. A slot called ``hid`` is one word; a slot that ends the text
-    runs to the end of the line; a name used twice must repeat the same words."""
+    runs to the end of the line; a name used twice must repeat the same words. A name that ends in
+    ``_n``, ``_c`` or ``_w`` holds a number or a word, and one that ends in ``_item`` stops at the
+    next ``;`` (see ``_SLOT_BODY``)."""
     # a text that opens with the ``hid`` id may be shown without it where its line names the id
     lead = english.startswith("{hid}: ") and shown.startswith("{hid}: ")
     if lead:
@@ -497,7 +508,8 @@ def _template_rule(
         else:
             seen.add(part)
             ends = index == len(parts) - 2 and not parts[-1]
-            body = r"[^\n]+" if ends else r"\w+" if part == "hid" else ".+?"
+            body = _SLOT_BODY.get(part[part.rfind("_") :], "")
+            body = body or (r"[^\n]+" if ends else r"\w+" if part == "hid" else ".+?")
             out.append(f"(?P<{part}>{body})")
     if lead:
         return re.compile("".join(out)), lambda m: (shown if m["hid"] else bare).format_map(
