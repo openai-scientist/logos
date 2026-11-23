@@ -246,6 +246,9 @@ def build_spec() -> EngineSpec:
         # are never sent back to the agent. The end of the stage reviews the same version only
         # when no claim question was reached.
         reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},
+        # the lines the design stage earned from the lock reply come with the plan's ledger; the
+        # first owed question of this stage shows them
+        review_in_ask=True,
         keep_findings_as_risks=lambda ws: True,
         review_records=decisions_of,
         # a locked result has no record the agent may change: it keeps each with its reason

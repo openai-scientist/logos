@@ -13,6 +13,7 @@ from logos_contract.handoff_decisions import MARGIN
 from logos_engine import typed_words
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.stage_review import AGENT_CHANGES
 
 from logos_experiment_design import ledger, plan, timing
 from logos_experiment_design.tools import margin, prior, split_choice, student_forecast
@@ -143,15 +144,25 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
         said = f'{typed}"' + (f" ({line})" if line != typed else "")
         if _CANDIDATE.match(line) is None:
             if _SHAPED.match(line) is not None:
-                ws.note_decided(
+                _echo(
+                    ws,
                     f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_NOT_READ}"
-                    f"{typed_words.NOT_A_LOCK_LINE}."
+                    f"{typed_words.NOT_A_LOCK_LINE}.",
                 )
             continue
         if (reason := _one(ctx, ws, line)) is not None:
             return f"not applied, so nothing is locked: {line!r} {reason}; the researcher fixes it"
-        ws.note_decided(f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_APPLIED}")
+        _echo(ws, f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_APPLIED}")
     return None
+
+
+def _echo(ws: Workspace, line: str) -> None:
+    """A line the lock reply earned, kept as a decided line of this stage and carried with the
+    plan's ledger: the stage has no later question, so the next stage's first gate shows it."""
+    ws.note_decided(line)
+    kept = list(ws.get(AGENT_CHANGES) or [])
+    if line not in kept:
+        put(ws, AGENT_CHANGES, [*kept, line], Actor.code)
 
 
 PRIOR_LOOK_ECHO = (
@@ -167,7 +178,7 @@ def _prose_prior_look(ws: Workspace, text: str) -> None:
     prose = "\n".join(line for line in lines if _CANDIDATE.match(line) is None)
     if typed_words.prior_look_of(prose) == "yes":
         _prior_look(ws, "yes")
-        ws.note_decided(PRIOR_LOOK_ECHO)
+        _echo(ws, PRIOR_LOOK_ECHO)
 
 
 def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
