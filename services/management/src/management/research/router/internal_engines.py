@@ -21,6 +21,7 @@ from management.research import gateway
 from management.research.healing import FAILURE_EVENT_CONFLICT
 from management.research.models import ResearchRun, RunArtifact, RunEvent, StageRun
 from management.research.orchestrator import (
+    answer_gate_for_researcher,
     apply_engine_event,
     engine_action_safely,
     mark_engine_run_lost,
@@ -195,6 +196,13 @@ async def events(
         background.add_task(engine_action_safely, request.app.state, stage.id, "pause")
     elif "resume" in actions:
         background.add_task(engine_action_safely, request.app.state, stage.id, "resume")
+    elif "auto_answer" in actions and stage.open_gate:
+        background.add_task(
+            answer_gate_for_researcher,
+            request.app.state,
+            stage.id,
+            stage.open_gate["gate_id"],
+        )
     return {"accepted": len(accepted), "skipped": skipped}
 
 
