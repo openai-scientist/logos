@@ -96,11 +96,58 @@ def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
     )
 
 
+def _agent_covariate(record: Decision) -> bool:
+    return (
+        record.kind == QUESTION_COLUMN
+        and record.by == "agent"
+        and record.status == "standing"
+        and record.subject.startswith("covariate:")
+    )
+
+
+def carried_covariates(ws: Workspace, mapped: Sequence[Mapping[str, Any]]) -> list[Decision]:
+    """The covariates the agent chose in an earlier run, carried in, when the question map
+    ``mapped`` has the exposure and the outcome the researcher confirmed in that run: for another
+    pair of columns they are not this question's."""
+    records = held(ws)
+    confirmed = {
+        kind: {
+            r.value["column"]
+            for r in records
+            if r.kind == QUESTION_COLUMN
+            and r.by == "researcher"
+            and r.status == "confirmed"
+            and r.subject.startswith(f"{kind}:")
+            and carried_from(r) is not None
+            and isinstance(r.value, Mapping)
+            and r.value.get("column")
+        }
+        for kind in ("exposure", "outcome")
+    }
+    now = {
+        kind: {r["column"] for r in mapped if r.get("kind") == kind and r.get("column")}
+        for kind in ("exposure", "outcome")
+    }
+    if not all(confirmed[k] and confirmed[k] == now[k] for k in confirmed):
+        return []
+    standing = [r for r in records if _agent_covariate(r) and carried_from(r) is not None]
+    return [
+        r
+        for r in standing
+        if in_force(records, QUESTION_COLUMN, r.subject) is r and isinstance(r.value, Mapping)
+    ]
+
+
 def carry(ws: Workspace, carried: Sequence[Decision]) -> None:
     """Take into the records the premises the researcher settled on this file in earlier runs, as
     the Platform sent them: each the researcher's, confirmed, citing the run it came from. Only
-    a record of the researcher is taken; a new answer of theirs supersedes it like any other."""
-    found = [r for r in carried if r.by == "researcher" and r.status == "confirmed"]
+    a record of the researcher is taken, but the covariates of a question map they confirmed, which
+    stay the agent's; a new answer of theirs supersedes any of them like any other."""
+    found = [
+        r
+        for r in carried
+        if (r.by == "researcher" and r.status == "confirmed") or _agent_covariate(r)
+    ]
     have = {r.id for r in held(ws)}
     new = [r for r in found if r.id not in have]
     if new:
@@ -257,6 +304,10 @@ def _provenance(ws: Workspace, new: Mapping[str, Any]) -> None:
             continue
         said = quotes.get(part) or {}
         quote = said.get("quote", "") if said.get("value") == text else ""
+        current = in_force(held(ws), ORIGIN_PART, part)
+        same = current is not None and (current.by, current.value) == ("researcher", text)
+        if same and not quote:
+            continue  # their word in force already, with the quote it was recorded with
         _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="researcher", reason=quote)
 
 

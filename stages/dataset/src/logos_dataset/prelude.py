@@ -24,6 +24,7 @@ from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource, T
 from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
+from logos_contract.handoff_decisions import QUESTION_COLUMN
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, load_views, policy_for
 from logos_engine.harness.schedule import Unit
@@ -120,12 +121,29 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
-    # what the researcher settled on this same file in earlier runs: their records, before any
-    # record of this run. Only facts of the file: an order holds for the exposure it was settled
-    # against, which this stage does not know before its question map, so Design applies it.
+    carry_earlier(ctx, ws)
+
+
+def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
+    """What the researcher settled on this same file in earlier runs: their records, before any
+    record of this run. Facts of the file, and an order only when it was settled against the
+    exposure the researcher confirmed for this file (the exposure is not known to this stage
+    before its question map; another exposure's order is Design's to apply)."""
     views = load_views(ctx)
-    facts = [p.record for p in views.premises if not p.exposure] if views is not None else []
-    ledger.carry(ws, facts)
+    premises = views.premises if views is not None else []
+    exposures = {
+        p.record.value["column"]
+        for p in premises
+        if p.record.kind == QUESTION_COLUMN
+        and p.record.subject.startswith("exposure:")
+        and p.record.by == "researcher"
+        and isinstance(p.record.value, dict)
+        and p.record.value.get("column")
+    }
+    ledger.carry(ws, [p.record for p in premises if set(p.exposure) <= exposures])
+    from logos_dataset.tools.provenance import carry_provenance  # noqa: PLC0415 - tools import us
+
+    carry_provenance(ws)
 
 
 def _extra_sources(ctx: RunContext) -> list[ExtraSource]:
