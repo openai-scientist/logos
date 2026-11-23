@@ -29,7 +29,7 @@ from logos_contract.handoff import (
     EvidenceBundle,
     HypothesisSet,
 )
-from logos_contract.handoff_decisions import COLUMN_TIME, Decision
+from logos_contract.handoff_decisions import COLUMN_TIME, QUESTION_COLUMN, Decision
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -51,6 +51,7 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    is_standing_covariate,
     settled_premises,
 )
 
@@ -714,14 +715,26 @@ async def file_of_run(db, run: ResearchRun) -> str | None:
     )
 
 
-def settles(decision: Decision) -> bool:
+def settles(decision: Decision, raw: dict[str, Any] | None = None) -> bool:
     """Whether ``decision`` is a fact of the file the researcher stated in this run: confirmed by
-    them, of a kind in ``SETTLED_KINDS``, and not a record an earlier run carried in."""
+    them, of a kind in ``SETTLED_KINDS``, and not a record an earlier run carried in. With the
+    published object ``raw`` that holds it, also a covariate that stood in a question map whose
+    exposure or outcome the researcher confirmed: the agent's choice, kept as the agent's."""
+    if carried_from(decision) is not None:
+        return False
+    if is_standing_covariate(decision):
+        return any(
+            isinstance(r, dict)
+            and r.get("kind") == QUESTION_COLUMN
+            and r.get("by") == "researcher"
+            and r.get("status") == "confirmed"
+            and str(r.get("subject", "")).startswith(("exposure:", "outcome:"))
+            for r in (raw or {}).get("decisions") or []
+        )
     return (
         decision.by == "researcher"
         and decision.status == "confirmed"
         and decision.kind in SETTLED_KINDS
-        and carried_from(decision) is None
     )
 
 
@@ -734,6 +747,7 @@ async def record_premise(
     question: str | None,
     observed_at: datetime | None,
     exposure: Sequence[str] = (),
+    raw: dict[str, Any] | None = None,
 ) -> bool:
     """One premise the researcher settled on the run's dataset file: the decision record itself,
     the question it answered when known, the run and the owner of the run. An order
@@ -742,7 +756,7 @@ async def record_premise(
     exposure of the same file supersedes the newest one before it, which stays. Returns True when
     a record was added; writing the same decision again adds nothing."""
     against = sorted(set(exposure)) if decision.kind == COLUMN_TIME else []
-    if not settles(decision) or (decision.kind == COLUMN_TIME and not against):
+    if not settles(decision, raw) or (decision.kind == COLUMN_TIME and not against):
         return False
     file = await file_of_run(db, run)
     if file is None:
@@ -831,7 +845,7 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                 decision = Decision.model_validate(item)
             except ValidationError:
                 continue
-            if not settles(decision):
+            if not settles(decision, raw):
                 continue
             # an order is written once for each exposure it was settled against; a fact of the
             # file once
@@ -844,6 +858,7 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                     question=await _question_of(db, run, decision.subject),
                     observed_at=stage.finished_at,
                     exposure=exposure,
+                    raw=raw,
                 )
 
 

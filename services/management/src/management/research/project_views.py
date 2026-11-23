@@ -34,6 +34,8 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     EXPOSURE_FORM,
     MARGIN,
+    ORIGIN_PART,
+    QUESTION_COLUMN,
     UNMEASURED_CAUSE,
     Decision,
 )
@@ -67,12 +69,16 @@ TIMING = "timing"
 #: the file (when a column was recorded, what it means, its unit and its measure) and the answers
 #: to the questions of a design (the margin, whom to compare, the role of a column, the way the
 #: exposure was assigned, a cause no column measures). A later run asks none of them again; the
-#: researcher can still change one.
+#: researcher can still change one. Where the data came from (each part with the quote of their
+#: words) and the columns they confirmed for the question (the exposure, the outcome, who the
+#: question is about) are theirs too.
 SETTLED_KINDS = (
     COLUMN_TIME,
     COLUMN_MEANING,
     COLUMN_UNIT,
     COLUMN_MEASURE,
+    ORIGIN_PART,
+    QUESTION_COLUMN,
     MARGIN,
     EXPOSURE_FORM,
     COVARIATE_ROLE,
@@ -360,7 +366,22 @@ def premise_of(record: Any) -> Decision | None:
     except ValidationError:
         return None
     settled = decision.by == "researcher" and decision.status == "confirmed"
-    return decision if settled and decision.kind in SETTLED_KINDS else None
+    if settled and decision.kind in SETTLED_KINDS:
+        return decision
+    return decision if is_standing_covariate(decision) else None
+
+
+def is_standing_covariate(decision: Decision) -> bool:
+    """A covariate the agent put in a question map and that stood in it (``project_record`` takes
+    it only from a map whose exposure and outcome the researcher confirmed). It stays the
+    agent's: a later run takes it as the agent's earlier choice, never as the researcher's."""
+    return (
+        decision.kind == QUESTION_COLUMN
+        and decision.by == "agent"
+        and decision.status == "standing"
+        and decision.subject.startswith("covariate:")
+        and decision.value is not None
+    )
 
 
 def exposure_of(record: Any) -> list[str]:
@@ -383,7 +404,8 @@ def settled_premises(
     takes: confirmed, by the researcher, citing the run and the project record it came from. An
     order keeps the exposure it was settled against; one with no exposure is never here. A
     premise of another owner, of another file or of no known file is never here, nor anything an
-    agent or code wrote."""
+    agent or code wrote, but the covariates of a question map the researcher confirmed (the
+    agent's, and shown as its)."""
     if viewer_file is None or owner is None:
         return []
     newest: dict[tuple[str, str, tuple[str, ...]], tuple[Any, Decision]] = {}
