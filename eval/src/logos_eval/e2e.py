@@ -362,6 +362,21 @@ def claim_params(claim: dict[str, str]) -> dict[str, str]:
     return params
 
 
+def endorses(row: dict[str, Any], answers: Sequence[dict[str, Any]]) -> tuple[bool, str]:
+    """Whether the scripted researcher takes the PI's advice on a consultation, and the rule. A
+    student who approved the lock of a stage does not send that stage back on the PI's word; every
+    other piece of advice is taken."""
+    decision = (row.get("result") or {}).get("decision") or {}
+    stage = row.get("stage_key")
+    locked = any(
+        a.get("stage") == stage and str(a.get("rule", "")).startswith(f"{LOCK_PLAN}: approve")
+        for a in answers
+    )
+    if decision.get("action") == "send_back" and locked:
+        return False, "PI send-back not endorsed: the student already approved this stage's lock"
+    return True, "endorse PI"
+
+
 def decide(
     gate: dict[str, Any],
     dissent: set[str] | None = None,
@@ -702,6 +717,16 @@ def drive(
         for row in rows:
             if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
                 endorsed.add(row["id"])
+                takes, rule = endorses(row, record.answers)
+                if not takes:
+                    # the researcher reads the advice and goes on: no wait for this stage
+                    declined.add(row.get("stage_key"))
+                    thinking.discard(row.get("stage_key"))
+                    record.answers.append(
+                        {"stage": row.get("stage_key"), "kind": row["kind"], "rule": rule}
+                    )
+                    print(f"did not endorse the PI's {row['kind']}: {rule}")
+                    continue
                 try:
                     platform.endorse(project_id, run_id, row["id"])
                 except PlatformError as exc:
