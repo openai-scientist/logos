@@ -23,6 +23,7 @@ from logos_contract.artifacts import (
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
+from logos_contract.language import DEFAULT_LANGUAGE
 from logos_engine import StepError, research_ledger
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
@@ -47,6 +48,7 @@ from logos_dataset import (
 )
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
+from logos_dataset.card_words import in_language
 from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
     cleaned_card,
@@ -294,6 +296,12 @@ def _accepted(
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
+    """The card as text, with its fixed words in the language the run is read in."""
+    language = str((ws.get("intent") or {}).get("language") or DEFAULT_LANGUAGE)
+    return in_language(_data_card_text(ws), language)
+
+
+def _data_card_text(ws: Workspace) -> str:
     computed = verdict(ws)
     accepted = _accepted(ws, computed)
     snapshot = build_snapshot(ws)

@@ -110,6 +110,7 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         {
             "kind": case.intent.kind.value,
             "exploring": case.intent.kind == IntentKind.explore_dataset,
+            "language": ctx.language,
             "intent_text": case.intent.text,
             "objective": objective,
             # the outcome the researcher approved for this same question on this file: the
