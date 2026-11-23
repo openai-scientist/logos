@@ -66,6 +66,30 @@
       "title": "ArtifactRef",
       "type": "object"
     },
+    "ChosenFinding": {
+      "description": "A node the search chose, handed to the next round as the claim to lock and confirm.",
+      "properties": {
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "node_id": {
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "hypothesis_id",
+        "line"
+      ],
+      "title": "ChosenFinding",
+      "type": "object"
+    },
     "Decisions": {
       "properties": {
         "actor": {
@@ -495,6 +519,13 @@
             "$ref": "#/$defs/ArtifactRef"
           },
           "title": "Artifacts",
+          "type": "array"
+        },
+        "chosen_findings": {
+          "items": {
+            "$ref": "#/$defs/ChosenFinding"
+          },
+          "title": "Chosen Findings",
           "type": "array"
         },
         "decisions": {

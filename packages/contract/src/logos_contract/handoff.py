@@ -18,6 +18,7 @@ from .handoff_dataset import (
 )
 from .handoff_decisions import Decision, LedgerEntry
 from .handoff_finding import ResearchFinding
+from .tree import ResearchTree
 
 
 class Coverage(StrEnum):
@@ -526,6 +527,12 @@ class AnalysisPlan(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: ``confirm``: the plan is for a confirmatory test on the confirmation rows, and the seal is
+    #: written when it is accepted. ``explore``: the plan is for a search on the exploration rows
+    #: only; no seal is written. Left out when ``confirm``, so a plan without it keeps its hash.
+    row_mode: Literal["confirm", "explore"] = Field(
+        default="confirm", exclude_if=lambda value: value == "confirm"
+    )
 
 
 class Forecast(ContractModel):
@@ -635,6 +642,11 @@ class EvidenceBundle(HandoffObject):
     #: The search that chose the confirmed program: the node ledger (each node's spec, code hash,
     #: status, diagnostics and score) and the commit. Left out when empty, for the same reason.
     search: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Every try of the search as a tree (``logos_contract.tree``). Left out when absent, for the
+    #: same reason.
+    research_tree: ResearchTree | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PaperPack(HandoffObject):

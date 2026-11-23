@@ -1,0 +1,26 @@
+{
+  "$id": "urn:research-contract:ChosenFinding",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A node the search chose, handed to the next round as the claim to lock and confirm.",
+  "properties": {
+    "hypothesis_id": {
+      "title": "Hypothesis Id",
+      "type": "string"
+    },
+    "line": {
+      "title": "Line",
+      "type": "string"
+    },
+    "node_id": {
+      "title": "Node Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "node_id",
+    "hypothesis_id",
+    "line"
+  ],
+  "title": "ChosenFinding",
+  "type": "object"
+}
