@@ -600,6 +600,7 @@ class Runner:
                 default_option_id=options[0].option_id if options else None,
                 selection=selection,
                 opened_at=now(),
+                action=gate.action or None,
             )
         else:
             ids = [await self._draft(str(name)) for name in items]
@@ -611,6 +612,7 @@ class Runner:
                 artifact_ids=ids,
                 selection=selection,
                 opened_at=now(),
+                action=gate.action or None,
             )
         store.update(open_gate=model, open_gate_key=gate.key, gate_seq=seq, gate_phase=step.phase)
         set_phase(store, Phase.awaiting_researcher)
@@ -639,6 +641,7 @@ class Runner:
         default: str,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
     ) -> GateAnswer:
         """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
         open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
@@ -649,7 +652,7 @@ class Runner:
             if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
                 set_phase(store, Phase.awaiting_researcher)
             else:
-                self._open_ask_gate(prompt, options, default, header, data)
+                self._open_ask_gate(prompt, options, default, header, data, action)
         return await self._await_answer(ASK_GATE_KEY)
 
     def _open_ask_gate(
@@ -659,6 +662,7 @@ class Runner:
         default: str,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
     ) -> None:
         store = self.store
         step = self.spec.step(self.ctx.step_key)
@@ -676,6 +680,7 @@ class Runner:
             default_option_id=default,
             opened_at=now(),
             data=data or None,
+            action=action or None,
         )
         store.update(
             open_gate=model, open_gate_key=ASK_GATE_KEY, gate_seq=seq, gate_phase=step.phase

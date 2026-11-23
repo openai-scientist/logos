@@ -62,6 +62,18 @@
     },
     "Gate": {
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action"
+        },
         "artifact_ids": {
           "items": {
             "type": "string"

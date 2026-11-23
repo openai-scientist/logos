@@ -843,6 +843,125 @@ async def _attention(db, run, stage_run) -> None:
     )
 
 
+#: What a gate may be named for the writing stage when the researcher alone decides it: the
+#: claims and their wording, the outcome of an axis or debate question, the sign-off, the export.
+WRITING_KEPT_ACTIONS = frozenset(
+    {
+        "lock_claims",
+        "claim_wording",
+        "axis_outcome",
+        "debate_claim",
+        "desk_decision",
+        "signoff",
+        "export",
+    }
+)
+#: A gate without an action is matched by its step and by its options, apart from "other". The
+#: `review` step asks only the editor's stop-or-send question.
+_WRITING_KEPT_STEPS = frozenset({"evaluate", "draft_discussion", "review", "signoff", "export"})
+_WRITING_KEPT_OPTIONS = (
+    frozenset({"allowed", "weaker"}),
+    frozenset({"finding", "limitation"}),
+    frozenset({"narrow", "drop"}),
+)
+
+
+def _keeps(gate: Gate) -> bool:
+    """True when the researcher alone answers this writing gate, so it is never answered for them:
+    the claims, their wording or strength, the sign-off and the export. A gate with no options or
+    no recommended option is kept too. The `action` the engine names is read first; a gate
+    without one is matched by its step and its options."""
+    if not gate.options or gate.default_option_id in (None, "other"):
+        return True
+    if gate.action is not None:
+        return gate.action in WRITING_KEPT_ACTIONS
+    if gate.step_key in _WRITING_KEPT_STEPS:
+        return True
+    ids = frozenset(option.option_id for option in gate.options) - {"other"}
+    return ids in _WRITING_KEPT_OPTIONS
+
+
+def _auto_answers_gate(app_state, run, stage_run, gate: Gate) -> bool:
+    """A light run's ordinary question of the writing stage is answered with the option the stage
+    recommends. The run carries no explicit permission policy, so light works as `milestones`."""
+    return (
+        app_state.settings.writing_auto_ordinary_gates
+        and run.interaction_mode == "light"
+        and stage_run.engine_key == "writing"
+        and gate.kind == "question"
+        and not _keeps(gate)
+    )
+
+
+async def answer_gate_for_researcher(app_state, stage_id, gate_id) -> None:
+    """Answer an ordinary writing question with its recommended option, as `system` named `auto`,
+    and write what was decided, why and how to reverse it. Any failure leaves the question open
+    and tells the researcher, as if it had not been tried."""
+    async with app_state.session_factory() as db:
+        app_state.notification_hub.bind(db)
+        app_state.run_event_hub.bind(db)
+        stage = await db.get(StageRun, stage_id)
+        run = await db.get(ResearchRun, stage.research_run_id) if stage else None
+        if stage is None or stage.status != "RUNNING" or not stage.open_gate:
+            return
+        if stage.open_gate.get("gate_id") != gate_id:
+            return  # answered or replaced meanwhile
+        run_id = run.id
+        try:
+            gate = Gate.model_validate(stage.open_gate)
+            if not _auto_answers_gate(app_state, run, stage, gate):
+                raise ValueError("the gate is not for the Platform to answer")
+            taken = next(o for o in gate.options if o.option_id == gate.default_option_id)
+            why = gate.prompt.split("\n\n", 1)[1] if "\n\n" in gate.prompt else ""
+            await answer_stage_gate(
+                db,
+                app_state,
+                stage,
+                GateAnswer(
+                    action="answer",
+                    option_id=taken.option_id,
+                    actor="system",
+                    decided_by="auto",
+                ),
+                actor="system",
+                user_id=None,
+                decided_by="auto",
+                gate_id=gate_id,
+                reason="Recommended option of an ordinary question in a light run",
+            )
+            run = await _relock(db, ResearchRun, run_id)
+            stage = await _relock(db, StageRun, stage_id)
+            append_run_event(
+                db,
+                run,
+                stage,
+                "writing.decided",
+                {
+                    "gate_id": gate_id,
+                    "step_key": gate.step_key,
+                    "question": gate.prompt.split("\n\n", 1)[0],
+                    "option_id": taken.option_id,
+                    "taken": taken.label,
+                    "why": why or "It is the option the stage recommends.",
+                    "decided_by": "auto",
+                    "reverse": (
+                        "Run the writing stage again from the run page and answer the question "
+                        "that opens again differently."
+                    ),
+                },
+                actor="system",
+            )
+            await db.commit()
+        except Exception:
+            logger.exception("Could not answer gate %s of stage run %s", gate_id, stage_id)
+            await db.rollback()
+            run = await _relock(db, ResearchRun, run_id)
+            stage = await _relock(db, StageRun, stage_id)
+            if stage.open_gate and stage.open_gate.get("gate_id") == gate_id:
+                await _attention(db, run, stage)
+                await db.commit()
+
+
 async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None:
     """Apply one engine event. Returns what the caller must do after the commit, if anything:
     `resume` (an interrupted engine run) or `pause` (the run reached its budget)."""
@@ -1011,7 +1130,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
             await _end_on_missing_input(db, run, stage_run, missing)
             await db.flush()
             return after_commit
-    if app_state is not None and pi_active(app_state, run):
+    if (
+        app_state is not None
+        and opened_gate is not None
+        and _auto_answers_gate(app_state, run, stage_run, opened_gate)
+    ):
+        # Nobody is told yet: the answer follows the commit; a failed answer asks the researcher.
+        after_commit = after_commit or "auto_answer"
+    elif app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
@@ -3334,7 +3460,10 @@ async def replay_lost_events(db, app_state, run_id, stage_id, events, engine_pha
             source_seq=event.source_seq,
             envelope=event,
         )
-        resume |= await apply_engine_event(db, stage, event, app_state) == "resume"
+        action = await apply_engine_event(db, stage, event, app_state)
+        resume |= action == "resume"
+        if action == "auto_answer":
+            await _attention(db, run, stage)  # a replayed gate may be stale: ask, do not answer
         stage.last_source_seq = event.source_seq
     await db.flush()
     if stage.status == "RUNNING" and engine_phase in TERMINAL_PHASES:

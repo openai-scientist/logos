@@ -110,6 +110,8 @@ class GateSpec:
     when: Callable[[RunContext], bool] | None = None
     # A short topic label (at most 12 characters) shown above a question gate.
     header: str = ""
+    # What the gate decides, as a stable name (``Gate.action``); empty when it has none.
+    action: str = ""
 
 
 @dataclass
