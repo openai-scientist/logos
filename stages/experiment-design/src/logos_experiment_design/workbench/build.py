@@ -1264,6 +1264,10 @@ add_words(
     "vi",
     anchored=[
         (
+            re.compile(r"^(H\d+): the time of (\w+) against (\w+) is not confirmed$", re.M),
+            lambda m: f"{m[1]}: thời điểm của {m[2]} so với {m[3]} chưa được xác nhận",
+        ),
+        (
             re.compile(
                 r"^(H\d+): the wide adjustment reads n=(\d+) exploration rows \(fewer[^\n]*\)",
                 re.M,

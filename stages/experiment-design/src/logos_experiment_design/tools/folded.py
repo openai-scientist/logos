@@ -19,6 +19,7 @@ from logos_experiment_design.tools import margin, prior, split_choice, student_f
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workspace import (
     dated_before,
+    floor_dated,
     hypotheses_of,
     mapping,
     prior_knowledge_of,
@@ -171,10 +172,13 @@ def _floor(ctx: RunContext, ws: Workspace, column: str, value: str, typed: str) 
     if typed_words.plain(value) in _NO_COLUMNS:
         said = []
     known = variables_of(ws)
+    line = timeline_of(ws)
     for name in said:
         if name == column or name not in known:
             return f"names {name}, which is not another column of the table"
-        if not dated_before(timeline_of(ws), name, [column]):
+        # a column dated after the outcome, or with it, is no earlier measure; one with no
+        # confirmed time stays allowed, and the plan states that its time is not confirmed
+        if floor_dated(line, name, column) and not dated_before(line, name, [column]):
             return f"names {name}, which is not recorded before {column}"
     held = ws.get("floor_choices") or {}
     put(ws, "floor_choices", {**held, column: {"earlier": said, "words": typed}}, Actor.user)

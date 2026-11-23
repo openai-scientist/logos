@@ -169,6 +169,14 @@ def timeline_of(ws: Workspace) -> Timeline:
     )
 
 
+def floor_dated(timeline: Timeline, name: str, other: str) -> bool:
+    """Whether the timeline settles the order of the two columns: both are confirmed, or the
+    researcher's reply placed one before the other."""
+    a, b = timeline.columns.get(name), timeline.columns.get(other)
+    both = a is not None and b is not None and a.status == "confirmed" and b.status == "confirmed"
+    return both or timeline.precedes(name, other) or timeline.precedes(other, name)
+
+
 def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool:
     """Whether a confirmed order on the timeline puts ``name`` before every column of
     ``exposure``."""

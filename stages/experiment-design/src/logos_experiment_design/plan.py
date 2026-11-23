@@ -61,6 +61,7 @@ from logos_experiment_design.workspace import (
     diagnosis_alpha,
     emulation_held,
     findings_of,
+    floor_dated,
     hypotheses_of,
     intent_ceiling,
     label_limits_of,
@@ -254,6 +255,19 @@ def exploratory_why(ws: Workspace, hid: str) -> str:
 
 #: The statistic of a floor or ceiling finding, by the end of the scale it names.
 _ENDS = {"floor_share": "floor", "ceiling_share": "ceiling"}
+
+
+def floor_timing_notes(ws: Workspace, hid: str) -> list[str]:
+    """One limit for each column of the floor rule whose time against the outcome the timeline does
+    not confirm: the rule reads it as measured earlier, and the plan says that is not confirmed."""
+    line = timeline_of(ws)
+    rules = (mapping(ws, "programs").get(hid) or {}).get("drop_rows") or []
+    return [
+        f"{hid}: the time of {name} against {rule['variable']} is not confirmed"
+        for rule in rules
+        for name in rule["when_above"]
+        if not floor_dated(line, name, rule["variable"])
+    ]
 
 
 def floor_ceiling_limitations(ws: Workspace, outcomes: list[str]) -> list[dict[str, Any]]:
@@ -498,6 +512,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             *covariates.limitation_texts(ws, hid),
             *unadjusted_notes(ws, hid),
             *adjustment.copy_check_notes(ws, hid),
+            *floor_timing_notes(ws, hid),
         ],
         **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
