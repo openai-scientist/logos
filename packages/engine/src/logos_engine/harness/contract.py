@@ -215,11 +215,13 @@ class ContractItem:
     #: gap; a call that is queued for an away researcher leaves the item waiting, not a gap.
     #: ``None`` when the item asks nothing at the limit.
     at_time_limit: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
-    #: The one tool call code makes for this red item when a repair task of it ends with the item
-    #: still red and it is about to go to the researcher (the agent gave up, or the task spent its
-    #: turns or its budget), so the question that only the researcher can answer is put by code on
-    #: the evidence held. It is made through the action pipeline like ``by_code``, once for each
-    #: such ending and at most three times for the item. ``None`` when the item asks nothing then.
+    #: The one tool call code makes for this red item when its repair has ended with the item still
+    #: red (the agent gave up, or the task spent its turns or its budget), so the question that
+    #: only the researcher can answer is put by code on the evidence held, and put again until the
+    #: item is met. Each ask is a gate for the researcher, so there is no cap. It is made through
+    #: the action pipeline like ``by_code``. The item gets no further agent task meanwhile, except
+    #: one to make a change the researcher typed. ``None`` when the item asks nothing then, or
+    #: when the call is not ready (the answer of the function).
     at_task_end: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
     #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
     #: recipe"). Empty: the key with spaces for underscores.
