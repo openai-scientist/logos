@@ -56,6 +56,31 @@ class GapType(StrEnum):
     theory = "theory"
 
 
+#: The one word set of the gap types: what each says of the map cells that carry it, after a
+#: count of them ("3 map cells ..."). Every place that renders a gap type reads this.
+GAP_WORDS: dict[GapType, str] = {
+    GapType.no_studies: "map cells hold no included study",
+    GapType.conflicting: "map cells hold studies whose results disagree",
+    GapType.only_cross_sectional: (
+        "map cells rest on cross-sectional studies only, which cannot show the order of events"
+    ),
+    GapType.not_in_this_population: (
+        "map cells hold studies of another population than the one this review asks about"
+    ),
+    GapType.high_risk_of_bias: (
+        "map cells rest on studies a quick appraisal of the abstract judged at high risk of bias"
+    ),
+    GapType.magnitude_shape: (
+        "map cells have cards but no effect number, or only a dichotomised one"
+    ),
+    GapType.measurement: "map cells measure the concept in different ways or weakly",
+    GapType.heterogeneity: (
+        "map cells know the average effect but not how it differs between groups"
+    ),
+    GapType.theory: "map cells have no mechanism, or a theory not tried in this setting",
+}
+
+
 class Design(StrEnum):
     """Study designs, strongest first."""
 
