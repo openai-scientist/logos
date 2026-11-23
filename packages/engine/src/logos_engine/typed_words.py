@@ -7,11 +7,14 @@ list in each language. A word matches without its accents and without regard to 
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Mapping
 
 __all__ = [
     "ASSIGNMENT_VALUES",
+    "INTENTS",
+    "intent_of",
     "KEYS",
     "NO_MARGIN_WORDS",
     "SPLIT_VALUES",
@@ -66,8 +69,44 @@ TIMES: Mapping[str, tuple[str, ...]] = {
 }
 
 
+#: What a researcher says the analysis is for, and the phrases that say it (plain).
+INTENTS: Mapping[str, tuple[str, ...]] = {
+    "confirmatory": (
+        "confirmatory",
+        "phan tich xac nhan",
+        "nghien cuu xac nhan",
+        "phan tich kiem dinh",
+    ),
+    "exploratory": (
+        "exploratory",
+        "phan tich kham pha",
+        "nghien cuu kham pha",
+    ),
+    "descriptive": (
+        "descriptive",
+        "phan tich mo ta",
+        "nghien cuu mo ta",
+    ),
+}
+#: Words that turn a phrase around ("this is not an exploratory analysis"): a unit that holds one
+#: states no intent, since code cannot tell what it affirms.
+_NEGATIONS = ("not", "no", "isnt", "khong", "chua", "chang", "dau phai")
+
+
 def _squeeze(word: str) -> str:
     return " ".join(plain(word).split())
+
+
+def intent_of(text: str) -> str | None:
+    """The intent the researcher's ``text`` states, by code: one of ``INTENTS``, or None when it
+    states none, states two, or turns the phrase around. Each line and sentence is read alone."""
+    found: set[str] = set()
+    for unit in re.split(r"[\n.;!?]+", text):
+        said = f" {_squeeze(unit)} "
+        if any(f" {n} " in said for n in _NEGATIONS):
+            continue
+        found |= {k for k, names in INTENTS.items() if any(f" {n} " in said for n in names)}
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def canonical(table: Mapping[str, tuple[str, ...]], word: str) -> str | None:

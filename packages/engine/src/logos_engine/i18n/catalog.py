@@ -199,6 +199,17 @@ def _vietnamese() -> Catalog:
                 "trong ghi chú"
             ),
         ),
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(requests.DECLINED_HEAD)}(.*?)"
+                rf"{re.escape(requests.DECLINED_MID)}(.*?){re.escape(requests.DECLINED_UNDO)}$",
+                re.M | re.S,
+            ),
+            lambda m: (
+                f'{m[1]}Agent đã từ chối yêu cầu "{m[2]}" của bạn: {m[3]} Muốn làm việc đó, hãy '
+                "nói trong ghi chú ở bước duyệt này."
+            ),
+        ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
         choose(CHOOSE_TAIL, '".'),
         _line(requests.LABEL, "Các yêu cầu của bạn và tình trạng từng yêu cầu:"),

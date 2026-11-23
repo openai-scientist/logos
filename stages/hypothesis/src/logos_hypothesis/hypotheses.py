@@ -24,6 +24,7 @@ from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
@@ -206,6 +207,13 @@ class ProposeArgs(BaseModel):
         "each with its parts. None is required; name only one whose parts you can state.",
     )
     constructs: list[Construct] = Field(default_factory=list)
+    request_id: str = Field(
+        default="",
+        description="The id of the researcher's open request that asks for this hypothesis. The "
+        "hypothesis is then stored as theirs, the request is closed, and their words stay "
+        "quoted as its source (draft_estimand.student_quote). You still write the statement, "
+        "the columns and the prediction.",
+    )
     scan_rank: int | None = Field(
         default=None,
         ge=1,
@@ -650,7 +658,14 @@ def parts_problems(
     agent's: this checks the shape of the argument, never its content. A confounder only cards
     name, with no column, needs no parts."""
     problems = []
+    after = ledger.after_exposure(ws)
     for c in confounders:
+        if c.column in after:
+            problems.append(
+                f"confounder {c.name!r} names {c.column!r}, which you placed after the "
+                f"exposure: it is a {ledger.MEDIATOR_NOT_ADJUSTED}, so it is no confounder"
+            )
+            continue
         if c.parts is None and c.column is None:
             continue
         if c.parts is None:
@@ -929,6 +944,12 @@ def _draft(
     reason there are none (a string), or None when no check ran."""
     if ws.get("evidence_map") is None:
         return {"error": "the evidence map is not built; call build_map first"}
+    quote = ""
+    if args.request_id:
+        request = next((r for r in asked.open_of(ws) if r["id"] == args.request_id), None)
+        if request is None:
+            return {"error": f"no open request {args.request_id}"}
+        quote, actor = request["quote"], Actor.user  # the researcher asked for it: it is theirs
     trace: dict[str, Any] | None = None
     if args.scan_rank is not None:
         # a proposal on a candidate of the scan: its columns are checked against the log
@@ -1001,7 +1022,11 @@ def _draft(
         "outcome": args.outcome,
         "card_ids": list(args.card_ids),
         "variables": args.variables.model_dump(mode="json"),
-        "draft_estimand": args.draft_estimand.model_dump(mode="json"),
+        "draft_estimand": {
+            **args.draft_estimand.model_dump(mode="json"),
+            # what the student asked for, kept as typed
+            **({"student_quote": quote} if quote else {}),
+        },
         "prediction": args.prediction,
         "direction_reason": args.direction_reason.strip(),
         "falsify": falsification(
@@ -1084,6 +1109,8 @@ def record_hypothesis(
     stored = _draft(ws, args, actor, verdicts)
     if "error" in stored:
         return stored
+    if args.request_id:
+        actor = Actor.user  # the researcher's request: the hypothesis is theirs
     found = _hypotheses(ws)
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
@@ -1091,8 +1118,10 @@ def record_hypothesis(
     else:
         ws.put("hypotheses", [*found, stored], actor)
     refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
+    closed = bool(args.request_id) and asked.close(ws, args.request_id, PROPOSE.name)
     return {
         "id": stored["id"],
+        **({"request_closed": closed} if args.request_id else {}),
         "claim_key": stored["claim_key"],
         **({"revised": True} if revised else {}),
         # a premise that may not overrule the one in force is not recorded; the hypothesis stands
@@ -1636,6 +1665,20 @@ def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str
     return [d for d in dropped if d.get("id") not in held]
 
 
+def requests_open(ws: Workspace) -> str | None:
+    """Why the set is not offered while the researcher has an open request: what they asked for,
+    a hypothesis or a rival of their own among it, is answered before they approve (S4)."""
+    if not (waiting := asked.open_of(ws)):
+        return None
+    return (
+        f"the set is not offered: {len(waiting)} request(s) of the researcher are open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request: a rival or "
+        "hypothesis they asked for is stored as theirs with add_rival and the request's id, "
+        "anything else is done by a tool that changed the work, or declined with a reason they "
+        "read. Then call select_set again"
+    )
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -1644,6 +1687,8 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name != SELECT_SET:
         return None
     ws = current_workspace()
+    if refusal := requests_open(ws):
+        return refusal
     ids, dropped, _ = with_pairs(
         ws,
         with_student(ws, list(args.get("ids") or [])),

@@ -26,7 +26,15 @@ from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import exploration, ledger, refutation, roles, snapshot_view, time_order
+from logos_hypothesis import (
+    exploration,
+    ledger,
+    refutation,
+    roles,
+    snapshot_view,
+    study_intent,
+    time_order,
+)
 from logos_hypothesis.evidence import brief, findings, rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
 from logos_hypothesis.evidence.models import Card, GapType, Protocol, Record
@@ -351,6 +359,8 @@ def before_handoff(ctx: RunContext, ws: Workspace) -> None:
     write_rivals(ctx, ws)
     roles.challenge(ctx, ws)
     refutation.check(ctx, ws)
+    study_intent.note(ws)
+    ledger.record_after_roles(ws)
 
 
 def rival_findings(ws: Workspace) -> list[str]:
