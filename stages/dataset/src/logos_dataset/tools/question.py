@@ -988,9 +988,15 @@ def _exposure_shown(ws: Workspace) -> str:
         return ""
     named = next((r for r in dictionary_of(ws) if r["column"] == row["column"]), {})
     meaning = str(named.get("meaning") or "").strip()
-    return f"The exposure is {row['column']} ({row['coverage']})" + (
-        f": {meaning}." if meaning else "."
+    # the requirement is the researcher's own words for it; a model's reading of the column can
+    # drop what their question says (paid classes read as classes)
+    said = str(row.get("requirement") or "").strip()
+    head = (
+        f"The exposure is {said} (column {row['column']}, {row['coverage']})"
+        if said
+        else f"The exposure is {row['column']} ({row['coverage']})"
     )
+    return head + (f": {meaning}." if meaning else ".")
 
 
 def question_tools() -> list[HarnessTool]:
