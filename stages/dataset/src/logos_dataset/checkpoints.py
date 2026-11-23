@@ -3,6 +3,8 @@
 from dataclasses import replace
 
 from logos_engine.harness import Checkpoint
+from logos_engine.harness.requests import checkpoint_words
+from logos_engine.i18n import add_words
 
 _WORDS: dict[str, Checkpoint] = {
     "dataset.describe_columns": Checkpoint(
@@ -340,3 +342,42 @@ STAGE_REVIEW_HEADER = "Stage review"
 CHECKPOINTS: dict[str, Checkpoint] = {
     name: replace(words, header=HEADERS[name]) for name, words in _WORDS.items()
 }
+
+#: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
+_LABELS_VI = {
+    "dataset.describe_columns": "việc mô hình viết ý nghĩa của các cột",
+    "dataset.set_dictionary_row": "đổi ý nghĩa hoặc cách dùng của một cột",
+    "dataset.confirm_key_meaning": "xác nhận ý nghĩa mô hình nêu cho một cột khóa",
+    "dataset.set_source_attributes": "nêu cách thu thập dữ liệu và nhóm lớn hơn nó thuộc về",
+    "dataset.set_survey_design": "nói một cột là trọng số, cụm hay tầng của khảo sát",
+    "dataset.set_provenance": "xác nhận hoặc sửa nguồn gốc của dữ liệu",
+    "dataset.state_blank_meaning": "nói một ô trống của cột có nghĩa gì",
+    "dataset.confirm_sensitive": "nói một cột có chứa thuộc tính nhạy cảm của một người không",
+    "dataset.propose_check": "thêm một kiểm tra mà dữ liệu phải qua",
+    "dataset.replace_check": "thay một kiểm tra đề xuất bằng bản đã sửa",
+    "dataset.record_no_rule": "ghi rằng một cột số không có khoảng hợp lệ hoặc đơn vị",
+    "dataset.write_recipe_step": "đổi một bước của công thức làm sạch",
+    "dataset.record_requirement": "báo cho kế hoạch phân tích một quy tắc loại một số giá trị",
+    "dataset.answer_word": "nói một từ có nghĩa gì trong các cột chứa nó",
+    "dataset.confirm_rule": "nói một quy tắc về giá trị của cột có đúng với dữ liệu không",
+    "dataset.propose_questions": "việc mô hình gợi ý câu hỏi nghiên cứu",
+    "dataset.map_question": "nối câu hỏi của bạn với các cột trả lời nó",
+    "dataset.confirm_roles": "xác nhận cột nào là yếu tố nghiên cứu của câu hỏi",
+    "dataset.explain_finding": "diễn giải lý do một phát hiện của bước sàng lọc đúng",
+    "dataset.quote_method": "ghi lại tài liệu nói gì về cách dữ liệu hình thành",
+    "dataset.group_labels": "đề xuất nhóm cho nhiều nhãn của một cột",
+    "dataset.propose_variant": "đưa ra các biến thể câu hỏi mà nhiều dòng hơn trả lời được",
+    "dataset.read_sample": "xem vài dòng dữ liệu công khai để biết các ô được viết ra sao",
+    "dataset.encode_order": "mã hóa các nhãn chữ có thứ tự của một cột thành số",
+    "dataset.undo_kind_fix": "hoàn tác một thay đổi mã đã làm trên giá trị của một cột",
+    "dataset.ask_population": "nói câu hỏi của bạn nói về ai",
+    "dataset.define_outcome": "chọn cột kết quả của nghiên cứu",
+    "dataset.join_public_data": "nối dữ liệu của bạn với nguồn thứ hai qua khóa chung",
+    "dataset.harmonise_pair": "ghép một cột của bạn với cột tương ứng của nguồn kiểm chứng",
+    "dataset.accept_fitness": "chấp nhận kết luận dữ liệu có hợp với câu hỏi không",
+    "dataset.read_document": "đọc tài liệu đi kèm bộ dữ liệu",
+    "dataset.search_public_data": "tìm bộ dữ liệu ở các kho dữ liệu công khai",
+    "dataset.import_public_data": "nhập một bộ dữ liệu công khai làm dữ liệu chính của lượt chạy",
+}
+_english = checkpoint_words(CHECKPOINTS)
+add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})
