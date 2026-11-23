@@ -159,8 +159,8 @@ class Settings(BaseSettings):
     stage_max_heals: int = Field(default=3, ge=0, le=10)
     # In a light run the Platform answers an ordinary question of the writing stage with the
     # option the stage recommends and records what it decided; the claim, its wording, the sign-off
-    # and the export stay questions. false: every question waits for the researcher.
-    writing_auto_ordinary_gates: bool = True
+    # and the export stay questions. false (default): every question waits for the researcher.
+    writing_auto_ordinary_gates: bool = False
     # A claimed job goes back to the queue once its own time limit plus this margin has passed.
     job_claim_margin_seconds: int = Field(default=300, ge=0)
     # A job claimed this many times without a result is finished as a technical failure.
