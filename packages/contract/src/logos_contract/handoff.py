@@ -601,6 +601,9 @@ class EvidenceBundle(HandoffObject):
     findings: list[ResearchFinding] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The search that chose the confirmed program: the node ledger (each node's spec, code hash,
+    #: status, diagnostics and score) and the commit. Left out when empty, for the same reason.
+    search: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class PaperPack(HandoffObject):

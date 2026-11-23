@@ -1,4 +1,5 @@
 {
+  "diagnostics": null,
   "error": {
     "line": 2,
     "phase": "analyze",

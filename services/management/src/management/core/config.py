@@ -161,6 +161,8 @@ class Settings(BaseSettings):
     job_claim_margin_seconds: int = Field(default=300, ge=0)
     # A job claimed this many times without a result is finished as a technical failure.
     job_max_claims: int = Field(default=3, ge=1)
+    # Commit entries one lock's envelope takes; each commit is confirmed at most once.
+    envelope_max_commits: int = Field(default=3, ge=1)
     # How long one claim call waits for a job before it answers that there is none.
     job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
     # A local runner that has not called the Platform for this long counts as offline.

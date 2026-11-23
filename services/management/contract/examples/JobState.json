@@ -2,10 +2,12 @@
   "job_id": "j1",
   "result": {
     "bundle": null,
+    "confirm_failure": null,
     "environment": null,
     "error": null,
     "not_computed": null,
     "profile": null,
+    "receipt": null,
     "recomputed": null,
     "runner_version": "example",
     "status": "done",

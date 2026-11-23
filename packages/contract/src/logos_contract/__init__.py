@@ -61,6 +61,7 @@ from .case import (
 )
 from .connectors import ChecksumState, LicenceClass
 from .envelope import (
+    CommitRecord,
     EnvelopeEntry,
     EnvelopeReceipt,
     UnsealRequest,
@@ -113,10 +114,13 @@ from .imports import EXTRA_SOURCES_PARAM, IMPORT_HOSTS, DatasetImport, ExtraSour
 from .jobs import (
     BundleAsk,
     BundleControl,
+    BundleDiagnostics,
     BundleError,
     BundleEstimate,
+    BundlePurpose,
     BundleResult,
     BundleSplit,
+    ConfirmFailure,
     DiagnosticResult,
     Estimate,
     IngestReport,
@@ -262,6 +266,7 @@ __all__ = [
     "Stakes",
     "StakesScenario",
     "content_hash",
+    "CommitRecord",
     "EnvelopeEntry",
     "EnvelopeReceipt",
     "UnsealRequest",
@@ -368,9 +373,12 @@ __all__ = [
     "EXECUTION_RESULTS",
     "BundleAsk",
     "BundleControl",
+    "BundleDiagnostics",
     "BundleError",
     "BundleEstimate",
+    "BundlePurpose",
     "BundleResult",
+    "ConfirmFailure",
     "BundleSplit",
     "DiagnosticResult",
     "Disclosure",

@@ -93,6 +93,18 @@
       "title": "Columns",
       "type": "array"
     },
+    "commit_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Commit Sha256"
+    },
     "control": {
       "anyOf": [
         {
@@ -104,15 +116,56 @@
       ],
       "default": null
     },
+    "exposure": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exposure"
+    },
     "filename": {
       "title": "Filename",
       "type": "string"
+    },
+    "folds": {
+      "default": 5,
+      "maximum": 10,
+      "minimum": 2,
+      "title": "Folds",
+      "type": "integer"
     },
     "max_unpacked_bytes": {
       "default": 1500000000,
       "minimum": 1,
       "title": "Max Unpacked Bytes",
       "type": "integer"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Outcome"
+    },
+    "purpose": {
+      "default": "explore",
+      "enum": [
+        "explore",
+        "search",
+        "confirm"
+      ],
+      "title": "Purpose",
+      "type": "string"
     },
     "split": {
       "$ref": "#/$defs/BundleSplit"
