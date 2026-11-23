@@ -16,6 +16,8 @@ import re
 from dataclasses import replace
 from typing import Any
 
+from logos_contract.artifacts import DATASET_DATA_CARD
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 from logos_contract.language import NAMES, difference, numbers
 from pydantic import BaseModel
 
@@ -142,25 +144,68 @@ _TYPED_ALONE = re.compile(
 _MARK = re.compile(r"\[\[key\d+\]\]")
 
 
-def _protect(question: str) -> tuple[str, list[str]]:
-    """``question`` with each typed line replaced by a marker, and the lines in marker order."""
-    held: list[str] = []
+def _columns(ctx: Any) -> list[str]:
+    """The column names of the run's data, from the data card and the snapshot the run holds as
+    inputs; empty when it holds neither (a stage before the data is described)."""
+    names: list[str] = []
+    for schema, read in (
+        (DATASET_DATA_CARD, lambda d: [v.get("name") for v in d.get("variables") or []]),
+        (HANDOFF_SCHEMAS[DatasetSnapshot], lambda d: [r.get("column") for r in d["dictionary"]]),
+    ):
+        file = getattr(ctx, "input", lambda _: None)(schema)
+        if file is None:
+            continue
+        try:
+            names += [n for n in read(json.loads(file.path.read_bytes())) if isinstance(n, str)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return list(dict.fromkeys(n for n in names if len(n) > 1))
+
+
+def _protect(
+    question: str, columns: tuple[str, ...] | list[str] = (), held: list[str] | None = None
+) -> tuple[str, list[str]]:
+    """``question`` with each typed line, and each whole-word occurrence of a column name,
+    replaced by a marker, and the held texts in marker order. ``held`` carries the markers of the
+    other texts of the same question, so the numbers stay unique."""
+    held = [] if held is None else held
 
     def mark(found: re.Match[str]) -> str:
         held.append(found.group(1))
         return f"[[key{len(held) - 1}]]"
 
-    return _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question)), held
+    text = _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question))
+    present = sorted((c for c in columns if c in text), key=len, reverse=True)
+    if present:
+        names = "|".join(map(re.escape, present))
+        word = re.compile(rf"{_MARK.pattern}|(?<!\w)({names})(?!\w)")
+        text = word.sub(lambda m: mark(m) if m.group(1) else m.group(0), text)
+    return text, held
 
 
 def _restore(text: str, held: list[str]) -> str:
     return _MARK.sub(lambda m: held[int(m.group(0)[5:-2])], text)
 
 
+def _restored(shown: Shown, held: list[str]) -> Shown:
+    """``shown`` with every marker, in the prompt and in the options, put back."""
+    options = [
+        o.model_copy(
+            update={"label": _restore(o.label, held), "description": _restore(o.description, held)}
+        )
+        for o in shown.options
+    ]
+    return replace(shown, prompt=_restore(shown.prompt, held), options=options)
+
+
 def _markers(p: _Pair) -> str | None:
-    for mark in _MARK.findall(p.source["question"]):
-        if p.said.question.count(mark) != p.source["question"].count(mark):
-            return f"the marker {mark} must stay once, as written"
+    pairs = [(p.source["question"], p.said.question), (p.source["why"], p.said.why)]
+    for o, said in p.options():
+        pairs += [(o["label"], said.label), (o["description"], said.description)]
+    for before, after in pairs:
+        for mark in _MARK.findall(before):
+            if after.count(mark) != before.count(mark):
+                return f"the marker {mark} must stay once, as written"
     return None
 
 
@@ -178,8 +223,8 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
         ToolRule('Keep word for word each sentence given in "binding".', _binding,
                  "copy the binding sentence exactly"),
         ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
-                 "student types, so never translate, move or drop it.", _markers,
-                 "copy each marker exactly, once"),
+                 "student types or a column of the data, so never translate, move or drop it.",
+                 _markers, "copy each marker exactly, once"),
         ToolRule(f'The label of the recommended option, and only that one, ends with "{mark}".',
                  _marked, "mark only the recommended option"),
     )  # fmt: skip
@@ -268,13 +313,23 @@ class Rewriting:
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
-        protected, held = _protect(question)
+        columns = _columns(ctx)
+        protected, held = _protect(question, columns)
+        why_text, _ = _protect(why, columns, held)
+        words = [
+            {
+                "id": o.id,
+                "label": _protect(o.label, columns, held)[0],
+                "description": _protect(o.description, columns, held)[0],
+            }
+            for o in options
+        ]
         source: dict[str, Any] = {
             "header": header,
             "question": protected,
-            "why": why,
+            "why": why_text,
             # Only the words go to the model; facts, refs and strategy are copied back by id.
-            "options": [o.model_dump(include={"id", "label", "description"}) for o in options],
+            "options": words,
         }
         binding = {s: t for s, t in self.catalog.binding.items() if s in question}
         if binding:
@@ -300,17 +355,16 @@ class Rewriting:
         if said is None:
             framed = await self._framed(ctx, source, options, digest)
             if framed is not None:
-                return replace(framed, prompt=_restore(framed.prompt, held))
+                return _restored(framed, held)
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
         given = {o.id: o for o in options}
-        return Shown(
-            _restore(
-                f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}", held
-            ),
+        shown = Shown(
+            f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
             [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
             said.header.strip(),
         )
+        return _restored(shown, held)
 
     async def _framed(
         self, ctx: Any, source: dict[str, Any], options: list[AskOption], digest: str
