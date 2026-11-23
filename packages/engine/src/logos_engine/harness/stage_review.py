@@ -2,6 +2,7 @@
 problems still open, with the choice to accept or to send the stage back with a note."""
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 
@@ -39,6 +40,40 @@ AGENT_CHANGES_SHOWN = "agent_changes_shown"
 NOTE_REPLY = "note_reply"
 CHANGED_FROM_NOTE = 'From your note "'
 CHANGED_UNDO = " To change it, answer at the next question or in the next stage's review note."
+#: The one line of what an earlier stage left of the researcher's requests: how many, how many
+#: done, how many not done, and how many the agent answered in its own words.
+STEP_LINE = "{n} requests at the {stage} step: {done} done, {left} not done"
+STEP_LINE_WORDS = ", {words} answered in the agent's words"
+_STATE = re.compile(
+    rf'": (?P<said>{re.escape(requests.DONE_BY)}.+|{re.escape(requests.NOT_DONE_BUDGET)}'
+    rf"|{re.escape(requests.STILL_OPEN)})\.{re.escape(CHANGED_UNDO)}$",
+    re.S,
+)
+
+
+def collapse_earlier(lines: Sequence[tuple[str, str]], stage: str) -> list[str]:
+    """The lines of what the agent changed from a note, as the first screen of ``stage`` shows
+    them: each ``(text, written by)`` of another stage that is a request's reply line counts into
+    one line for that stage (``STEP_LINE``); every other line stays whole."""
+    counts: dict[str, list[int]] = {}
+    out: list[str] = []
+    for text, by in lines:
+        if by in ("", stage) or not text.startswith(CHANGED_FROM_NOTE):
+            out.append(text)
+            continue
+        found = _STATE.search(text)
+        c = counts.setdefault(by, [0, 0, 0, 0])
+        c[0] += 1
+        if found is None:
+            c[3] += 1  # the agent's own account of the note, not a state of one request
+        elif found["said"].startswith(requests.DONE_BY):
+            c[1] += 1
+        else:
+            c[2] += 1
+    for by, (n, done, left, words) in counts.items():
+        line = STEP_LINE.format(n=n, stage=by, done=done, left=left)
+        out.append(line + (STEP_LINE_WORDS.format(words=words) if words else ""))
+    return out
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:

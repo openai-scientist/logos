@@ -126,7 +126,13 @@ _TIME_REASONS_VI = {
 }
 
 
-NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
+#: The stages as a researcher calls them, in a line about what an earlier stage left.
+_STEP_VI = {
+    "dataset": "dữ liệu",
+    "hypothesis": "giả thuyết",
+    "experiment_design": "thiết kế thí nghiệm",
+}
+NOT_DONE_BUDGET_VI ="chưa làm: hết ngân sách của lượt sửa"
 
 
 def _request_state(reply: str, done_by: Callable[[str], str]) -> str:
@@ -210,7 +216,22 @@ def _vietnamese() -> Catalog:
             f"{m[5]} Muốn đổi, hãy nói trong ghi chú ở bước duyệt này."
         )
 
+    def left_of_step(m: re.Match[str]) -> str:
+        step = _STEP_VI.get(m[3], m[3])
+        extra = f", {m[6]} đã trả lời bằng lời của agent" if m[6] else ""
+        return f"{m[1]}{m[2]} yêu cầu ở bước {step}: {m[4]} đã xong, {m[5]} chưa làm{extra}"
+
+    step_line = (
+        re.escape(stage_review.STEP_LINE)
+        .replace(r"\{n\}", r"(\d+)")
+        .replace(r"\{stage\}", r"(\S+)")
+        .replace(r"\{done\}", r"(\d+)")
+        .replace(r"\{left\}", r"(\d+)")
+    )
+    step_words = re.escape(stage_review.STEP_LINE_WORDS).replace(r"\{words\}", r"(\d+)")
+
     anchored = [
+        (re.compile(rf"^((?:- )?){step_line}(?:{step_words})?$", re.M), left_of_step),
         (
             re.compile(
                 rf"^((?:- )?){re.escape(DECIDED_TOPIC)}(.*?){re.escape(DECIDED_TOOK)}(.*?)\""
