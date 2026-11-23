@@ -398,6 +398,16 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
     assert files["dataset_snapshot.json"][0].schema_id == "dataset.snapshot/v1"
+    checks = {c["check_id"]: c for c in snapshot.ida_summary["checks"]}
+    # a check that ran and hit nothing is none_found, apart from one that hit something (positive
+    # control) and one that did not apply, which carries its reason
+    assert checks["missing_pattern"]["result"] == "none_found"
+    hit = checks["missing_model"]
+    assert (hit["result"], hit["n_findings"]) == ("found", 1)
+    assert (checks["little_mcar"]["result"], checks["little_mcar"]["reason"]) == (
+        "not_applicable",
+        "no_missing_pattern; not_read",
+    )
     card_lines = files["data_card.md"][1].decode("utf-8").splitlines()
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
