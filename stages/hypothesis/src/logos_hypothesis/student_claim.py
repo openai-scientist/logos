@@ -230,16 +230,69 @@ def _take(
         return None
     claim = {k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")}
     # a part the researcher typed replaces what was decided at the data step
+    prefilled = set()
     for part, said in (decided or {}).items():
         if not str(claim.get(part) or "").strip():
             claim[part] = said
+            prefilled.add(part)
     claim = {
         k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v for k, v in claim.items()
     }
     if (refusal := claim_refusal(claim, dictionary)) is None:
         ws.put(KEY, {"status": "stated", **claim}, Actor.user)
         earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
+        record_parts(ws, claim, prefilled)
     return refusal
+
+
+#: The decision kind of one part of the student's claim (the question, the exposure, the outcome).
+CLAIM_PART = "claim_part"
+RECORDED_PARTS = ("question", "exposure", "outcome")
+
+
+def _source(snapshot: dict[str, Any], part: str, value: str) -> tuple[list[str], str]:
+    """The data-step record a prefilled ``part`` came from: its reference and the words it
+    rests on. The question is the ledger entry the researcher's own words are in; a column is
+    the researcher's confirmed ``question_column`` record, with the requirement it answers."""
+    if part == "question":
+        for e in snapshot.get("ledger") or []:
+            said = " ".join(str(e.get("quote") or e.get("value") or "").split())
+            if e.get("kind") == "question" and e.get("by") == "researcher" and said == value:
+                return [f"ledger:{e['id']}"], value
+        return ["question_map:question"], value
+    for d in snapshot.get("decisions") or []:
+        found = d.get("value") if isinstance(d.get("value"), dict) else {}
+        if (
+            d.get("kind") == "question_column"
+            and d.get("by") == "researcher"
+            and str(d.get("subject", "")).startswith(f"{part}:")
+            and found.get("column") == value
+        ):
+            return [f"decision:{d['id']}"], str(d["subject"]).partition(":")[2]
+    return [], ""
+
+
+def record_parts(ws: Workspace, claim: dict[str, Any], prefilled: set[str]) -> None:
+    """Record the question, the exposure and the outcome of the claim, each by the researcher.
+    A part taken from the data step cites the record and the words it came from; a part the
+    researcher typed holds their own words, with no source."""
+    snapshot = ws.get("snapshot") or {}
+    for part in RECORDED_PARTS:
+        value = str(claim[part])
+        refs, quote = _source(snapshot, part, value) if part in prefilled else ([], "")
+        ledger.note(
+            ws,
+            kind=CLAIM_PART,
+            subject=part,
+            value=value,
+            by="researcher",
+            reason=(
+                f"decided at the data step: {quote!r}"
+                if refs
+                else "typed by the researcher in the claim question"
+            ),
+            evidence_refs=refs,
+        )
 
 
 def ask_claim(ctx: RunContext, ws: Workspace) -> None:
