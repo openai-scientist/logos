@@ -162,10 +162,13 @@ def _columns(ctx: Any) -> list[str]:
     return list(dict.fromkeys(n for n in names if len(n) > 1))
 
 
-def _protect(question: str, columns: tuple[str, ...] | list[str] = ()) -> tuple[str, list[str]]:
+def _protect(
+    question: str, columns: tuple[str, ...] | list[str] = (), held: list[str] | None = None
+) -> tuple[str, list[str]]:
     """``question`` with each typed line, and each whole-word occurrence of a column name,
-    replaced by a marker, and the held texts in marker order."""
-    held: list[str] = []
+    replaced by a marker, and the held texts in marker order. ``held`` carries the markers of the
+    other texts of the same question, so the numbers stay unique."""
+    held = [] if held is None else held
 
     def mark(found: re.Match[str]) -> str:
         held.append(found.group(1))
@@ -184,10 +187,25 @@ def _restore(text: str, held: list[str]) -> str:
     return _MARK.sub(lambda m: held[int(m.group(0)[5:-2])], text)
 
 
+def _restored(shown: Shown, held: list[str]) -> Shown:
+    """``shown`` with every marker, in the prompt and in the options, put back."""
+    options = [
+        o.model_copy(
+            update={"label": _restore(o.label, held), "description": _restore(o.description, held)}
+        )
+        for o in shown.options
+    ]
+    return replace(shown, prompt=_restore(shown.prompt, held), options=options)
+
+
 def _markers(p: _Pair) -> str | None:
-    for mark in _MARK.findall(p.source["question"]):
-        if p.said.question.count(mark) != p.source["question"].count(mark):
-            return f"the marker {mark} must stay once, as written"
+    pairs = [(p.source["question"], p.said.question), (p.source["why"], p.said.why)]
+    for o, said in p.options():
+        pairs += [(o["label"], said.label), (o["description"], said.description)]
+    for before, after in pairs:
+        for mark in _MARK.findall(before):
+            if after.count(mark) != before.count(mark):
+                return f"the marker {mark} must stay once, as written"
     return None
 
 
@@ -295,13 +313,23 @@ class Rewriting:
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
-        protected, held = _protect(question, _columns(ctx))
+        columns = _columns(ctx)
+        protected, held = _protect(question, columns)
+        why_text, _ = _protect(why, columns, held)
+        words = [
+            {
+                "id": o.id,
+                "label": _protect(o.label, columns, held)[0],
+                "description": _protect(o.description, columns, held)[0],
+            }
+            for o in options
+        ]
         source: dict[str, Any] = {
             "header": header,
             "question": protected,
-            "why": why,
+            "why": why_text,
             # Only the words go to the model; facts, refs and strategy are copied back by id.
-            "options": [o.model_dump(include={"id", "label", "description"}) for o in options],
+            "options": words,
         }
         binding = {s: t for s, t in self.catalog.binding.items() if s in question}
         if binding:
@@ -327,17 +355,16 @@ class Rewriting:
         if said is None:
             framed = await self._framed(ctx, source, options, digest)
             if framed is not None:
-                return replace(framed, prompt=_restore(framed.prompt, held))
+                return _restored(framed, held)
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
         given = {o.id: o for o in options}
-        return Shown(
-            _restore(
-                f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}", held
-            ),
+        shown = Shown(
+            f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
             [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
             said.header.strip(),
         )
+        return _restored(shown, held)
 
     async def _framed(
         self, ctx: Any, source: dict[str, Any], options: list[AskOption], digest: str
