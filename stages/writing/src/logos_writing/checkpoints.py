@@ -406,10 +406,13 @@ def _checkpoint_answer(
             recommended.option_id,
             f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
             "have it rebuilt with your note.",
+            # A checkpoint is the researcher's to settle: the step's cap on questions an agent
+            # asks must not leave it unapproved with no gate shown. Notes and edits bound it.
+            counted=False,
             action="hard_rule_failed" if built_failed else "",
         )
     except AskLimitReached:
-        # No question left in the step: the recommended way is taken, but no one approved it.
+        # A run with no way to ask: the recommended way is taken, but no one approved it.
         return _decide(ctx, feedback, key, recommended, "agent", earlier=earlier)
     if answer.params.get("edits") or answer.params.get("choice"):
         _ledger(

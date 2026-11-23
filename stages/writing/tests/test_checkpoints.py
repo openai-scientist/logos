@@ -20,7 +20,7 @@ class Ctx:
         self.asked: list[tuple[str, list[str], str]] = []
         self.events: list[str] = []
 
-    def ask(self, question, options, recommended, why, action=""):
+    def ask(self, question, options, recommended, why, action="", counted=True):
         self.asked.append((question, [o.id for o in options], recommended))
         if not self.answers:
             raise AskLimitReached("no more")
