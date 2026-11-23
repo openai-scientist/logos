@@ -62,6 +62,14 @@ class Catalog:
     anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] = field(
         default_factory=list
     )
+    #: what a request was done by, in ``language``, keyed by the English words the harness gives
+    #: (``requests.checkpoint_words``); a label with no entry here shows no English
+    labels: dict[str, str] = field(default_factory=dict)
+
+    def done_by(self, label: str) -> str:
+        """``đã xong`` with the label of what did the request, when ``language`` has one."""
+        shown = self.labels.get(label.rstrip("."))
+        return f"đã xong bởi {shown}" if shown else "đã xong"
 
     def text(self, text: str) -> str:
         """``text`` with every fixed phrase and line label of the harness translated."""
@@ -121,7 +129,7 @@ _TIME_REASONS_VI = {
 NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
 
 
-def _request_state(reply: str) -> str:
+def _request_state(reply: str, done_by: Callable[[str], str]) -> str:
     """The reply of a request line when it says only where the request stands (``done by X.``,
     ``still open.`` or not done for lack of budget); any other reply is the agent's own words and
     stays as written."""
@@ -130,7 +138,7 @@ def _request_state(reply: str) -> str:
     if reply == f"{requests.NOT_DONE_BUDGET}.":
         return f"{NOT_DONE_BUDGET_VI}."
     if reply.startswith(requests.DONE_BY) and reply.endswith(".") and "\n" not in reply:
-        return f"đã xong bởi {reply[len(requests.DONE_BY):]}"
+        return f"{done_by(reply[len(requests.DONE_BY):])}."
     return reply
 
 
@@ -218,7 +226,8 @@ def _vietnamese() -> Catalog:
                 re.M | re.S,
             ),
             lambda m: (
-                f'{m[1]}Từ ghi chú của bạn "{m[2]}": {_request_state(m[3])} Muốn đổi, hãy trả '
+                f'{m[1]}Từ ghi chú của bạn "{m[2]}": '
+                f"{_request_state(m[3], catalog.done_by)} Muốn đổi, hãy trả "
                 "lời ở câu hỏi kế tiếp hoặc trong ghi chú review của stage sau."
             ),
         ),
@@ -297,7 +306,10 @@ def _vietnamese() -> Catalog:
         ),
         _tail(state + re.escape(requests.STILL_OPEN) + "$", "vẫn còn mở"),
         _tail(state + re.escape(requests.NOT_DONE_BUDGET) + "$", NOT_DONE_BUDGET_VI),
-        _tail(state + re.escape(requests.DONE_BY), "đã xong bởi "),
+        (
+            re.compile(state + re.escape(requests.DONE_BY) + "(.+)$", re.M),
+            lambda m: catalog.done_by(m[1]),
+        ),
         _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
         (
             re.compile(
@@ -339,10 +351,12 @@ def _vietnamese() -> Catalog:
         "confounder": "yếu tố gây nhiễu",
         "sample": "mẫu",
     }
-    return Catalog(
+    catalog = Catalog(
         "vi", "bạn", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers,
         glossary=glossary, anchored=anchored,
+        labels={"your own answer": "chính câu trả lời của bạn"},
     )  # fmt: skip
+    return catalog
 
 
 #: The catalog of each language other than English, which code writes.
@@ -355,10 +369,13 @@ def add_words(
     phrases: dict[str, str] | None = None,
     anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] | None = None,
     headers: dict[str, str] | None = None,
+    labels: dict[str, str] | None = None,
 ) -> None:
     """Register the words a stage writes itself (its question, its options, its topic label) in
-    ``language``, so the gate shows them translated when no rewrite of the question passes."""
+    ``language``, so the gate shows them translated when no rewrite of the question passes.
+    ``labels`` give what a request was done by, keyed by the English words of the checkpoint."""
     catalog = CATALOGS[language]
+    catalog.labels.update(labels or {})
     catalog.phrases.update(phrases or {})
     catalog.anchored.extend(anchored or [])
     catalog.headers.update(headers or {})
