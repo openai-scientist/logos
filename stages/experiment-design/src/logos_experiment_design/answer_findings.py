@@ -22,5 +22,6 @@ def findings_of(ws: Workspace, hid: str) -> list[dict[str, Any]]:
 def replace(ws: Workspace, hid: str, kind: str, found: list[dict[str, Any]]) -> None:
     """Make ``found`` the findings of ``kind`` for ``hid``: an earlier one of that kind goes, so a
     value stated again is judged once."""
-    kept = [f for f in findings_of(ws, hid) if f["kind"] != kind]
-    put(ws, KEY, {**mapping(ws, KEY), hid: [*kept, *found]}, Actor.code)
+    with ws.exclusive():
+        kept = [f for f in findings_of(ws, hid) if f["kind"] != kind]
+        put(ws, KEY, {**mapping(ws, KEY), hid: [*kept, *found]}, Actor.code)

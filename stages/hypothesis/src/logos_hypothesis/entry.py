@@ -180,7 +180,8 @@ def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     if not entry or student_ids(ws):
         return {"error": "the claim of the case is stored already"}
     stored = case_hypothesis(ws, entry)
-    ws.put("hypotheses", [*_hypotheses(ws), stored], Actor.code)
+    with ws.exclusive():
+        ws.put("hypotheses", [*_hypotheses(ws), stored], Actor.code)
     ledger.record_hypothesis(ws, stored, "researcher")  # the student stated it
     known_gaps(ws)
     return {"id": stored["id"]}

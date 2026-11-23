@@ -606,6 +606,13 @@ def log_release(
     ws: Workspace, job_id: str, args: dict[str, Any], answer: dict[str, Any]
 ) -> dict[str, Any]:
     """Add one answer to the release log and keep the answer for the twin."""
+    with ws.exclusive():
+        return _log_release(ws, job_id, args, answer)
+
+
+def _log_release(
+    ws: Workspace, job_id: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
     log = release_log(ws)
     entry = {
         "id": f"release-{len(log) + 1}",

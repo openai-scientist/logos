@@ -101,14 +101,15 @@ def carry(ws: Workspace, carried: Sequence[Decision]) -> None:
     the Platform sent them: each the researcher's, confirmed, citing the run it came from. Only
     a record of the researcher is taken; a new answer of theirs supersedes it like any other."""
     found = [r for r in carried if r.by == "researcher" and r.status == "confirmed"]
-    have = {r.id for r in held(ws)}
-    new = [r for r in found if r.id not in have]
-    if new:
-        ws.put(
-            decisions.OBJECT,
-            [r.model_dump(mode="json") for r in [*held(ws), *new]],
-            Actor.code,
-        )
+    with ws.exclusive():
+        have = {r.id for r in held(ws)}
+        new = [r for r in found if r.id not in have]
+        if new:
+            ws.put(
+                decisions.OBJECT,
+                [r.model_dump(mode="json") for r in [*held(ws), *new]],
+                Actor.code,
+            )
 
 
 def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, Any]:
