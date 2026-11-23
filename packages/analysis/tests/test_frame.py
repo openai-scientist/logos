@@ -622,3 +622,6 @@ def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     assert len(alone) > len(beside)
     shared = main.model_copy(update={"complete_on": ["age"]})
     assert build_analysis(frame, card, shared, keep_all(), 1).frame.index.equals(beside.index)
+    # a column the card does not describe takes no row out
+    unknown = main.model_copy(update={"complete_on": ["nowhere"]})
+    assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)

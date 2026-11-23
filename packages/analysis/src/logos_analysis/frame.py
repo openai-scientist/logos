@@ -485,7 +485,13 @@ def build_analysis(
     produced = {t.into for t in row.transforms if t.into} - set(variables)
     # the program's own variables, and the ones every design of its hypothesis must have a value
     # in (``complete_on``), which only take rows out
-    shared = [n for n in row.complete_on if n not in row_variables(row)]
+    # a column the card does not describe is no cell of this table (the twin of a design carries
+    # the columns of that design alone, and has no incomplete row)
+    shared = [
+        n
+        for n in row.complete_on
+        if n not in row_variables(row) and n in variables and n in table.columns
+    ]
     needed = {
         *(n for n in [*row_variables(row), *shared] if n not in produced),
         *(n for t in row.transforms for n in t.variables if n not in produced),
