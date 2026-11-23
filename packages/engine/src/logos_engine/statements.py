@@ -44,6 +44,7 @@ from logos_contract.handoff_decisions import (
 )
 from pydantic import BaseModel
 
+from logos_engine import researcher_additions as additions
 from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.context import Answer, AskOption
 from logos_engine.decisions import DecisionRefused, note, of_workspace, value_words
@@ -556,9 +557,10 @@ def confirm(
     unasked. ``records`` are the records in force, for the lines that say what a statement would
     replace. A question the frame refuses confirms nothing."""
     shown = against(reading, records, frame)
-    if owed(ctx) and shown.statements and not shown.differs and not shown.unplaced:
+    if owed(ctx) and (shown.statements or shown.unplaced) and not shown.differs:
         # every statement carries a quote code found in the researcher's own text and replaces
-        # no record: it is recorded with the quote, and no click confirms it
+        # no record: it is recorded with the quote, and no click confirms it; the words not
+        # placed are kept whole in the ledger (``take``), not asked about
         return shown.statements, shown
     for round_ in range(ROUNDS + 1):
         if not shown:
@@ -622,6 +624,8 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         told["not_confirmed"] = [s.line for s in shown.statements]
     if shown.unplaced:
         told["not_placed"] = list(shown.unplaced)
+        for unit in additions.keep_unplaced(ws, shown.unplaced):
+            ws.note_decided(f"{additions.UNPLACED_LINE}{unit}{additions.UNPLACED_TAIL}")
     if shown.open:
         told["left_open"] = [c for c, _ in shown.open]
     if shown.requests:
