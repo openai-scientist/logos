@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
+from logos_contract.actions import PermissionPolicy, Preset
 from logos_contract.artifacts import PROJECT_VIEWS
 from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
@@ -292,7 +293,7 @@ class StubCtx:
         self.run_id = f"stub-run-{next(_runs)}"
         self.request = SimpleNamespace(
             inputs=Inputs(prior_unseals=prior_unseals or []),
-            permission_policy=None,
+            permission_policy=PermissionPolicy(presets={self.engine_key: Preset.co_work}),
             interaction_mode=InteractionMode.light,
             stage_key=self.engine_key,
         )
