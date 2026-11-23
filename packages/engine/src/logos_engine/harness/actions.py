@@ -13,6 +13,7 @@ from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..quotes import quoted_once
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
@@ -636,6 +637,7 @@ class ActionPipeline:
         if asking and (asked := self._requests()):
             # what the researcher asked in the words that refused it, and where each stands
             notes = f"{notes}\n{asked}" if notes else asked
+        notes = quoted_once(notes)  # the researcher's paragraph is quoted once in a question
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args, self._content_limit)

@@ -30,6 +30,7 @@ share of the token budget and its own span.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -99,12 +100,40 @@ def _self_checked(spec: CallSpec, finish: Finish[Any]) -> Finish[Any]:
     return replace(finish, check=check)
 
 
+def _watched(finish: Finish[Any], seen: list[str]) -> Finish[Any]:
+    """``finish`` that also keeps in ``seen`` the problems of every answer it rejects, so a call
+    cut at its time limit still says what its earlier tries broke."""
+    check = finish.check
+    validate = finish.validate
+
+    def watch_check(output: Any, trace: Any) -> list[str]:
+        found = check(output, trace)
+        seen.extend(found)
+        return found
+
+    if validate is None:
+        return replace(finish, check=watch_check)
+
+    async def watch_validate(raw: dict[str, Any], trace: Any) -> Any:
+        checked = validate(raw, trace)
+        output, found = await checked if inspect.isawaitable(checked) else checked
+        seen.extend(found)
+        return output, found
+
+    return replace(finish, check=watch_check, validate=watch_validate)
+
+
 def _event(
-    ctx: Any, spec: CallSpec, result: AgentResult[Any] | None, ms: int, ended: str | None
+    ctx: Any,
+    spec: CallSpec,
+    result: AgentResult[Any] | None,
+    ms: int,
+    ended: str | None,
+    earlier: Sequence[str] = (),
 ) -> None:
     """The ``agent.call`` event and the span of one call. ``ended`` names a call that ended
     without an answer for a reason other than a rejected answer (``timeout``, a provider
-    outage)."""
+    outage). ``earlier`` holds the problems of the tries before a timeout."""
     answered = result is not None and result.output is not None
     timeout = ended == TIMEOUT
     payload = {
@@ -114,9 +143,10 @@ def _event(
         "timeout": timeout,
         "ms": ms,
     }
-    if not answered and result is not None and result.problems:
-        # why the words of code stood in place: the rules the last try broke
-        payload["problems"] = [p[:300] for p in result.problems[:6]]
+    if not answered and (why := (result.problems if result is not None else None) or earlier):
+        # why the words of code stood in place: the rules the last try broke, or on a timeout
+        # the rules the tries before it broke
+        payload["problems"] = [p[:300] for p in list(why)[:6]]
     if result is not None and result.trace.dropped:
         payload["dropped"] = [p[:300] for p in result.trace.dropped[:6]]
     summary = f"{spec.name}: {payload['check']}{' (timeout)' if timeout else ''}"
@@ -144,8 +174,9 @@ async def call(
     result: AgentResult[Any] | None = None
     ended: str | None = None
     limit = _limit(spec)
+    tried: list[str] = []
     if "finish" in kwargs:
-        kwargs["finish"] = _self_checked(spec, kwargs["finish"])
+        kwargs["finish"] = _watched(_self_checked(spec, kwargs["finish"]), tried)
     if limit:
         # the client cuts its request at the limit and frees its slot, on the clock of the wait
         # below (its wait for a slot included), so the caller never gives up on a request that
@@ -167,7 +198,7 @@ async def call(
         return None
     if result is not None and isinstance(result.error, CallDeadline):
         ended = TIMEOUT
-    _event(ctx, spec, result, _ms(started), ended)
+    _event(ctx, spec, result, _ms(started), ended, tried)
     if ended == TIMEOUT:
         return None
     if whole:

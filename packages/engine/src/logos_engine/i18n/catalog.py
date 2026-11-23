@@ -39,6 +39,7 @@ from logos_engine.harness.questions import (
     WHY,
 )
 from logos_engine.harness.stage_review import CHANGED_FROM_NOTE, CHANGED_UNDO, RECOMMENDED_MARK
+from logos_engine.quotes import QUOTED_ABOVE
 from logos_engine.researcher_additions import UNPLACED_LINE, UNPLACED_TAIL
 
 __all__ = ["CATALOGS", "Catalog", "bind_sentence"]
@@ -190,6 +191,7 @@ def _vietnamese() -> Catalog:
         stage_review.AGENT_SAYS: "Agent nói:",
         "Review: ": "Xem lại: ",
         " The idea: ": " Ý tưởng: ",
+        QUOTED_ABOVE: "lời bạn đã được trích ở trên",
     }
     words = ("Quyết định", "Dữ liệu cho thấy", "Đề xuất", "Nếu bạn chọn khác", "Vì sao quan trọng")
     line_labels = {**dict(zip(FRAME_LABELS, words, strict=True)), RISK_LABEL: "Rủi ro"}
