@@ -130,8 +130,8 @@ async def _snapshot(db, app_state, run) -> DatasetSnapshot:
     return snapshot
 
 
-async def exploration_part(db, app_state, run) -> tuple[list[dict[str, Any]], str]:
-    """The exploration rows of the run's table as records, and the digest of the split's labels.
+async def checked(db, app_state, run) -> tuple[DatasetVersion, DatasetSnapshot]:
+    """The run's Platform-held dataset version and its accepted snapshot with a decided split.
 
     409 when the run has no Platform-held dataset or no accepted split; the file of a local
     dataset never reaches the Platform."""
@@ -142,7 +142,24 @@ async def exploration_part(db, app_state, run) -> tuple[list[dict[str, Any]], st
         raise APIError(
             409, "DATASET_IS_LOCAL", "The file of this dataset stays on the researcher's machine."
         )
-    snapshot = await _snapshot(db, app_state, run)
+    return version, await _snapshot(db, app_state, run)
+
+
+async def explorable(db, app_state, run) -> bool:
+    """Whether the exploration rows can be asked for now: the precondition `exploration_part`
+    applies, so an option offered on it is an option the Platform accepts."""
+    try:
+        await checked(db, app_state, run)
+    except APIError:
+        return False
+    return True
+
+
+async def exploration_part(db, app_state, run) -> tuple[list[dict[str, Any]], str]:
+    """The exploration rows of the run's table as records, and the digest of the split's labels.
+
+    409 under the conditions of `checked`, and when the split keeps no exploration rows."""
+    version, snapshot = await checked(db, app_state, run)
     name = Path(version.original_filename).name or "data.csv"
     with tempfile.TemporaryDirectory(prefix="exploration_") as root:
         path = Path(root) / name

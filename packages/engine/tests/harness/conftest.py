@@ -11,6 +11,7 @@ class FakeCtx:
     """The part of a run context the harness uses: writes, emits and a scripted researcher."""
 
     engine_key = "toy"
+    language = "en"
 
     def __init__(self, replies: list[str] | None = None):
         self.writes: dict[str, Any] = {}

@@ -662,6 +662,7 @@ def drive(
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
     endorsed: set[str] = set()
+    declined: set[str | None] = set()  # stages whose PI advice the Platform refused
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
@@ -697,11 +698,27 @@ def drive(
             ):
                 selections[event.get("stage_run_id") or ""] = payload["selection"]
         rows = platform.open_consultations(project_id, run_id)
-        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE}
+        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE} - declined
         for row in rows:
             if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
-                platform.endorse(project_id, run_id, row["id"])
                 endorsed.add(row["id"])
+                try:
+                    platform.endorse(project_id, run_id, row["id"])
+                except PlatformError as exc:
+                    if not 400 <= exc.status < 500:
+                        raise
+                    # the researcher reads the refusal and decides the stage by hand: no wait
+                    declined.add(row.get("stage_key"))
+                    thinking.discard(row.get("stage_key"))
+                    record.answers.append(
+                        {
+                            "stage": row.get("stage_key"),
+                            "kind": row["kind"],
+                            "rule": f"PI advice refused: {exc.code}",
+                        }
+                    )
+                    print(f"the PI's {row['kind']} was refused: {exc.code}: {exc.message}")
+                    continue
                 record.answers.append(
                     {"stage": row.get("stage_key"), "kind": row["kind"], "rule": "endorse PI"}
                 )

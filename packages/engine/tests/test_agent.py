@@ -44,6 +44,7 @@ class StubCtx:
     """Just what run_agent touches: a client, usage, emit, checkpoint."""
 
     engine_key = "demo"
+    language = "en"
 
     def __init__(self, replies):
         self.factory = FakeLLMFactory(tool_replies={"stage": replies})

@@ -280,6 +280,7 @@ class StubCtx:
     """What the prelude, the tools and the checks use of a run context, kept in memory."""
 
     engine_key = "experiment_design"
+    language = "en"
 
     def __init__(
         self,

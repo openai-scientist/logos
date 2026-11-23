@@ -225,6 +225,7 @@ class ToyCtx:
     """What ``work`` and the agent loop use from a run context, with a scripted model."""
 
     engine_key = "toy"
+    language = "en"
 
     def __init__(
         self, replies: list[Reply], budget: int = 1_000, params: dict[str, Any] | None = None
