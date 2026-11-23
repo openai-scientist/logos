@@ -20,6 +20,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
+from logos_engine.i18n import add_words
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, ledger
@@ -55,6 +56,16 @@ QUESTION_PARTS = ("topic", "question", "why")
 #: The most column names the question lists; the rest are counted.
 _SHOWN_COLUMNS = 60
 RECORD_TOOL = "record_student_claim"
+#: What opens the parts of the claim already decided at the data step, and how to change one.
+DECIDED_HEAD = "Already decided at the data step, so not asked again"
+DECIDED_EDIT = "Type a value for any of them to replace it."
+add_words(
+    "vi",
+    phrases={
+        DECIDED_HEAD: "Đã quyết ở bước dữ liệu, nên không hỏi lại",
+        DECIDED_EDIT: "Gõ giá trị khác cho phần nào để thay phần đó.",
+    },
+)
 
 
 def decided_pair(snapshot: dict[str, Any] | None, dictionary: dict[str, Any]) -> dict[str, str]:
@@ -73,6 +84,33 @@ def decided_pair(snapshot: dict[str, Any] | None, dictionary: dict[str, Any]) ->
     return {}
 
 
+def decided_words(snapshot: dict[str, Any] | None) -> dict[str, str]:
+    """The parts of the claim the researcher already said in their own words at the data step:
+    the question as they typed it (the root question of the ledger, else the question the
+    confirmed question map carries). Only verbatim words; no part is written from the agent's."""
+    entries = [
+        e
+        for e in (snapshot or {}).get("ledger") or []
+        if e.get("kind") == "question" and e.get("by") == "researcher"
+    ]
+    typed = next((str(e.get("quote") or e.get("value") or "") for e in entries), "")
+    if not typed.strip():
+        typed = next(
+            (
+                str(r["question"])
+                for r in (snapshot or {}).get("question_map") or []
+                if r.get("coverage_by") == "researcher" and str(r.get("question") or "").strip()
+            ),
+            "",
+        )
+    return {"question": " ".join(typed.split())} if typed.strip() else {}
+
+
+def decided_of(snapshot: dict[str, Any] | None, dictionary: dict[str, Any]) -> dict[str, str]:
+    """Everything of the claim decided at the data step: the pair of columns and the question."""
+    return {**decided_words(snapshot), **decided_pair(snapshot, dictionary)}
+
+
 def question(
     dictionary: dict[str, dict[str, Any]],
     refusal: str = "",
@@ -88,19 +126,27 @@ def question(
     if (more := len(names) - _SHOWN_COLUMNS) > 0:
         shown += f", and {more} more"
     directions = "; ".join(f"{key} ({words})" for key, words in DIRECTION_WORDS.items())
+    decided = decided or {}
+    parts = {
+        "topic": "topic (what the study is about)",
+        "question": "question (what you want to know)",
+        "why": "why (why it matters)",
+        "outcome": "outcome (a column)",
+        "exposure": "exposure (a column)",
+        "direction": f"direction ({directions})",
+    }
+    left = [words for part, words in parts.items() if part not in decided]
+    number = {1: "one answer", 2: "two answers", 3: "three answers", 4: "four answers"}.get(
+        len(left), f"{len(left)} answers"
+    )
+    asked = f"send {number}: {', '.join(left[:-1])} and {left[-1]}." if len(left) > 1 else (
+        f"send {number}: {left[0]}."
+    )
     if decided:
-        asked = (
-            "send four answers: topic (what the study is about), question (what you want to "
-            "know), why (why it matters) and direction "
-            f"({directions}). You already decided at the data step, so they are not asked "
-            f"again: exposure {decided['exposure']}, outcome {decided['outcome']}."
-        )
-    else:
-        asked = (
-            "send six answers: topic (what the study is about), question (what you want "
-            "to know), why (why it matters), outcome (a column), exposure (a column) and "
-            f"direction ({directions})."
-        )
+        # each decided part is shown with the researcher's own words, and a value typed in its
+        # place replaces it
+        said = "; ".join(f"{part} {value!r}" for part, value in decided.items())
+        asked += f" {DECIDED_HEAD}: {said}. {DECIDED_EDIT}"
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
         + (f"{before} It is asked again so you can keep it or change it. " if before else "")
@@ -183,7 +229,10 @@ def _take(
         ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
         return None
     claim = {k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")}
-    claim.update(decided or {})
+    # a part the researcher typed replaces what was decided at the data step
+    for part, said in (decided or {}).items():
+        if not str(claim.get(part) or "").strip():
+            claim[part] = said
     claim = {
         k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v for k, v in claim.items()
     }
@@ -211,7 +260,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         ws.put(KEY, {"status": "skipped", "reason": "the researcher is away"}, Actor.code)
         return
     refusal = ""
-    decided = decided_pair(snapshot, dictionary)
+    decided = decided_of(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
         asked = question(dictionary, refusal, decided=decided)
         answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False)
@@ -226,7 +275,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
     snapshot = ws.get("snapshot")
     dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
     refusal = ""
-    decided = decided_pair(snapshot, dictionary)
+    decided = decided_of(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
         asked = question(dictionary, refusal, before, decided)
         answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False)
