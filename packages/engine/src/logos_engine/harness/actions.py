@@ -652,7 +652,7 @@ class ActionPipeline:
         from . import requests  # noqa: PLC0415 - requests imports this module
 
         requests.settle(self._ws)
-        found = requests.lines(self._ws)
+        found = requests.lines(self._ws, words=requests.checkpoint_words(self._checkpoints))
         return "\n".join([requests.LABEL, *found]) if found else ""
 
     def _history(self, action: ActionType) -> str:

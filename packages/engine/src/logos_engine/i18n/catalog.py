@@ -115,11 +115,17 @@ _TIME_REASONS_VI = {
 }
 
 
+NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
+
+
 def _request_state(reply: str) -> str:
-    """The reply of a request line when it says only where the request stands (``done by X.`` or
-    ``still open.``); any other reply is the agent's own words and stays as written."""
+    """The reply of a request line when it says only where the request stands (``done by X.``,
+    ``still open.`` or not done for lack of budget); any other reply is the agent's own words and
+    stays as written."""
     if reply == f"{requests.STILL_OPEN}.":
         return "vẫn còn mở."
+    if reply == f"{requests.NOT_DONE_BUDGET}.":
+        return f"{NOT_DONE_BUDGET_VI}."
     if reply.startswith(requests.DONE_BY) and reply.endswith(".") and "\n" not in reply:
         return f"đã xong bởi {reply[len(requests.DONE_BY):]}"
     return reply
@@ -287,6 +293,7 @@ def _vietnamese() -> Catalog:
             "Tôi hiểu yêu cầu của bạn là các bản ghi sau (nếu sai, hãy nói với tôi):",
         ),
         _tail(state + re.escape(requests.STILL_OPEN) + "$", "vẫn còn mở"),
+        _tail(state + re.escape(requests.NOT_DONE_BUDGET) + "$", NOT_DONE_BUDGET_VI),
         _tail(state + re.escape(requests.DONE_BY), "đã xong bởi "),
         _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
         (

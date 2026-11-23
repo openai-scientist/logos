@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from logos_contract.actions import CATALOGUE, ActionType, Level, Presence
+from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from pydantic import BaseModel, Field, ValidationError
 
@@ -205,6 +205,26 @@ def current_tools() -> list[Tool[Any]]:
     return list(found)
 
 
+#: The groups of tools that only look, compute, spend or accept; a revision of what the
+#: researcher asked for changes records and text, so it has none of them.
+_NOT_EDITS = (
+    ActionGroup.read_compute,
+    ActionGroup.spending,
+    ActionGroup.acceptance,
+    ActionGroup.unseal,
+)
+_edits: ContextVar[frozenset[str]] = ContextVar("harness_edit_tools", default=frozenset())
+
+
+def revision_tools() -> list[Tool[Any]]:
+    """The tools of ``current_tools`` a revision needs, and no more: the tools that record or
+    edit (every group but reading, computing, spending, accepting and unsealing), the closing of a
+    request, and the look at an object. Each tool the agent is offered costs its schema in every
+    turn, so a revision that answers requests is not offered the rest."""
+    keep = _edits.get() | {"answer_request", "read_object"}
+    return [t for t in current_tools() if t.name in keep]
+
+
 @contextmanager
 def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]:
     """Make the engine's tools, wrapped through ``pipeline``, what ``current_tools`` returns. An
@@ -232,9 +252,15 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
             *project_tools(),
         ]
     )
+    edits = _edits.set(
+        frozenset(
+            ht.tool.name for ht in spec.tools if action_of(spec, ht.action).group not in _NOT_EDITS
+        )
+    )
     try:
         yield
     finally:
+        _edits.reset(edits)
         _tools.reset(token)
 
 

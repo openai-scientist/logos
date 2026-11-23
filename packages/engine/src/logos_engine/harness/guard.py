@@ -20,8 +20,8 @@ from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
-from .loop import current_tools, current_workspace
-from .requests import unanswered
+from .loop import current_tools, current_workspace, revision_tools
+from .requests import open_of, unanswered
 from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
@@ -380,8 +380,12 @@ def agent_fix(
 
     async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
-        # the same share of the stage budget a contract item may spend
-        cap = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
+        # the share of the stage budget a contract item may spend, and one share more for each
+        # request of the researcher still open, up to the cap
+        s = ctx.settings
+        waiting = len(open_of(ws)) if close_requests else 0
+        share = min(s.revise_budget_cap, s.item_budget_share + s.revise_request_share * waiting)
+        cap = max(1, int(share * ctx.budget.remaining))
         task = (
             "An independent review or the researcher found these problems in the output. Repair "
             "what your tools can repair, then call finish. Leave what they cannot repair as it "
@@ -401,7 +405,7 @@ def agent_fix(
             system=system_prompt,
             task=task,
             frame_results=True,
-            tools=current_tools(),
+            tools=revision_tools() if close_requests else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
@@ -412,7 +416,10 @@ def agent_fix(
             if before.get(path) != after.get(path)
         )
         said = result.output.note.strip() if result.output is not None else ""
-        return Revision(changed, said)
+        ran_out = (
+            close_requests and result.stopped in ("tokens", "turns") and bool(open_of(ws))
+        )
+        return Revision(changed, said, ran_out)
 
     return fix
 

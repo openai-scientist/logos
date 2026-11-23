@@ -99,6 +99,11 @@ class HarnessSettings(BaseModel):
     #: The share of the stage token budget one contract item may spend before it goes to the
     #: researcher.
     item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: The share of the stage token budget one open request of the researcher adds to the budget
+    #: of the revision that answers it, on top of ``item_budget_share``.
+    revise_request_share: float = Field(0.04, ge=0, le=1)
+    #: The most share of the stage token budget a revision may spend, whatever the requests.
+    revise_budget_cap: float = Field(0.4, gt=0, le=1)
     #: The most repair tasks one contract item gets before it goes to the researcher.
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
