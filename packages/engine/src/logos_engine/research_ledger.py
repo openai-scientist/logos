@@ -169,7 +169,7 @@ def _answers(ws: Workspace) -> list[LedgerEntry]:
                 source="student",
                 state="confirmed",
                 by="researcher",
-                at=e.at.isoformat(),
+                at=e.at.date().isoformat(),
                 quote=text or None,
                 stage=stage,
             )
