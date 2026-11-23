@@ -28,6 +28,7 @@ from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
+from logos_hypothesis.hypotheses import SET_BY_POLICY
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 
@@ -891,9 +892,11 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
         # the away researcher states no claim, and the run records that it assumed so
-        claim, gap_choice = h.platform.of_type("hypothesis.assumption")
+        claim, gap_choice, by_policy = h.platform.of_type("hypothesis.assumption")
         assert claim.payload["question"].startswith("Does the student state a claim")
         assert gap_choice.payload["question"].startswith("Which gaps")
+        # and that the set it handed over was chosen by the policy, not approved by a researcher
+        assert by_policy.payload["question"] == SET_BY_POLICY
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]
 
 
