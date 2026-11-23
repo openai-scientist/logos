@@ -24,6 +24,7 @@ from logos_contract.language import NAMES, numbers
 from pydantic import BaseModel
 
 from logos_engine.agent import Finish
+from logos_engine.ask_text import ASK_MAX_CHARS
 from logos_engine.context import OTHER_OPTION as OTHER
 from logos_engine.context import AskOption, Shown
 from logos_engine.framing import RULE as OUTSIDE
@@ -48,7 +49,6 @@ class _Option(BaseModel):
 class _Said(BaseModel):
     header: str
     question: str
-    why: str
     options: list[_Option]
 
 
@@ -56,7 +56,6 @@ class _Frame(BaseModel):
     """The sentences the stage wrote on the lines of a frame, translated; the data block is not."""
 
     header: str
-    why: str
     lines: list[str]
     options: list[_Option]
 
@@ -70,8 +69,8 @@ class _Pair:
     def texts(self) -> tuple[list[str], list[str]]:
         s, r = self.source, self.said
         options = [f"{o['label']} {o['description']}" for o in s["options"]]
-        before = [s["question"], s["why"], *options]
-        after = [r.question, r.why, *(f"{o.label} {o.description}" for o in r.options)]
+        before = [s["question"], *options]
+        after = [r.question, *(f"{o.label} {o.description}" for o in r.options)]
         return before, after
 
     def options(self) -> list[tuple[dict[str, Any], _Option]]:
@@ -79,9 +78,7 @@ class _Pair:
 
 
 def _as_said(frame: _Frame) -> _Said:
-    return _Said(
-        header=frame.header, question="\n".join(frame.lines), why=frame.why, options=frame.options
-    )
+    return _Said(header=frame.header, question="\n".join(frame.lines), options=frame.options)
 
 
 def _ids(p: _Pair) -> str | None:
@@ -93,12 +90,22 @@ def _ids(p: _Pair) -> str | None:
 def _numbers(p: _Pair) -> str | None:
     before, after = p.texts()
     # the set of numbers, not how often each stands: a count of "0" in a source that says it six
-    # times may be said in words or once in the rewrite, while a number that is lost or new fails
+    # times may be said in words or once in the rewrite, while a number that is lost or new fails.
+    # The background may lend a number to the text; the text keeps every number it was given.
     kept, said = set(numbers(*before)), set(numbers(*after))
-    lost, added = sorted(kept - said), sorted(said - kept)
+    lent = set(numbers(str(p.source.get("background", "")), str(p.source.get("student", ""))))
+    lost, added = sorted(kept - said), sorted(said - kept - lent)
     if not lost and not added:
         return None
     return f"the numbers must be the ones of the original (missing {lost}, not in it {added})"
+
+
+def _short(p: _Pair) -> str | None:
+    """The prompt stays within the limit of a gate, with room for the mark and the pointer."""
+    room = ASK_MAX_CHARS - 120
+    if len(p.said.question) <= room:
+        return None
+    return f"the question has {len(p.said.question)} characters; write at most {room}"
 
 
 def _filled(p: _Pair) -> str | None:
@@ -158,6 +165,23 @@ _TYPED_ALONE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _MARK = re.compile(r"\[\[key\d+\]\]")
+
+
+def _student(ctx: Any) -> dict[str, Any]:
+    """What the student already told the run: their goal in their own words (from the run's
+    inputs) and the answers they typed at earlier gates of this step; empty parts are left out."""
+    params = getattr(getattr(getattr(ctx, "request", None), "inputs", None), "params", None) or {}
+    goal = next((" ".join(str(params[k]).split()) for k in _GOAL_KEYS if params.get(k)), "")
+    read = getattr(ctx, "researcher_said", None)
+    said = read() if callable(read) else []
+    return {
+        **({"goal": goal[:400]} if goal else {}),
+        **({"already_answered": said} if said else {}),
+    }
+
+
+#: The inputs of a run that hold the student's goal in their words.
+_GOAL_KEYS = ("objective", "goal", "research_goal", "problem", "question")
 
 
 def _columns(ctx: Any) -> list[str]:
@@ -231,7 +255,7 @@ def _restored(shown: Shown, held: list[str]) -> Shown:
 
 
 def _markers(p: _Pair) -> str | None:
-    pairs = [(p.source["question"], p.said.question), (p.source["why"], p.said.why)]
+    pairs = [(p.source["question"], p.said.question)]
     for o, said in p.options():
         pairs += [(o["label"], said.label), (o["description"], said.description)]
     for before, after in pairs:
@@ -270,6 +294,8 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
                  "give each option its label and description"),
         ToolRule(f"The topic label has 1 to {HEADER_MAX} characters.", _header,
                  "shorten the topic label"),
+        ToolRule(f"The question has at most {ASK_MAX_CHARS - 120} characters.", _short,
+                 "say it shorter: the decision, then the facts it needs"),
         ToolRule('Keep word for word each sentence given in "binding".', _binding,
                  "copy the binding sentence exactly"),
         ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
@@ -297,7 +323,17 @@ place of the column's name.
 - Explain a statistical term in a few words the first time it appears.
 - Name the role of a variable in the words of the student's own field, not of epidemiology: an \
 "exposure" is the factor the study looks at, an "outcome" what it explains.
-- Write "why" as one or two sentences on why the decision is the student's.
+- Write a SHORT question, not a translation of every block: the decision in one sentence, then at \
+most three short lines of the facts the decision needs, nothing else. "background" holds why it \
+matters, the risk and what approving does: it is not shown, so put a line of it in an option's \
+description only when it changes the choice, and never print it in the question.
+- "student" holds the student's goal in their words and what they already answered. Never ask what \
+it already holds: propose it in the student's own words and ask only to confirm or adjust. Do not \
+print again a list the student gave or has seen (the columns, the problem text).
+- A claim the student states before any result is a hypothesis (the glossary term), never a \
+conclusion. Explain a statistical term once, in a few words, then use it plainly.
+- When the options are real alternatives, word each as the choice it is, with its consequence in \
+a few words; do not turn them into approve and reject.
 - Give a topic label of a few words.
 - Mark no option as recommended: code adds that mark itself.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
@@ -313,8 +349,8 @@ translated on its own; never merge, split or add one.
 - Say the same thing: the same facts and consequences, nothing left out. Replace the name of a \
 tool, a field, a status value or an internal id with what it means for their study. Keep as \
 written only the names of the data's columns, citations, licence names and dataset titles.
-- Translate "header" (a topic label of a few words), "why" and each option's label and description \
-too. Mark no option as recommended: code adds that mark itself.
+- Translate "header" (a topic label of a few words) and each option's label and description too; \
+"background" is only for you to read. Mark no option as recommended: code adds that mark itself.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
 its {name}."""
 
@@ -384,7 +420,7 @@ class Rewriting:
         columns = _columns(ctx)
         fixed = self.catalog.fixed
         protected, held = _protect(question, columns, fixed=fixed)
-        why_text, _ = _protect(why, columns, held, fixed)
+        background, _ = _protect(why, columns, held, fixed)
         words = [
             {
                 "id": o.id,
@@ -397,7 +433,11 @@ class Rewriting:
         source: dict[str, Any] = {
             "header": header,
             "question": protected,
-            "why": why_text,
+            # what the question is built from and the reasons behind it: the writer reads it, the
+            # student is not shown it, and it lends numbers to the text
+            "background": background,
+            # who the student is and what they already said: never asked again
+            "student": _student(ctx),
             # Only the words go to the model; facts, refs and strategy are copied back by id.
             "options": words,
         }
@@ -429,7 +469,7 @@ class Rewriting:
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
         shown = Shown(
-            f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
+            said.question.strip(),
             [*_marked(options, said.options, self.catalog), other],
             said.header.strip(),
         )
@@ -451,7 +491,7 @@ class Rewriting:
         task: dict[str, Any] = {
             "header": source["header"],
             "lines": texts,
-            "why": source["why"],
+            "background": source["background"],
             "options": source["options"],
             **({"binding": source["binding"]} if "binding" in source else {}),
         }
@@ -480,4 +520,4 @@ class Rewriting:
         for (i, label, _), line in zip(found, said.lines, strict=True):
             rows[i] = f"{label}: {line.strip()}"
         shown = _marked(options, said.options, self.catalog)
-        return self.catalog.shown("\n".join(rows), shown, said.why.strip(), said.header.strip())
+        return self.catalog.shown("\n".join(rows), shown, "", said.header.strip())

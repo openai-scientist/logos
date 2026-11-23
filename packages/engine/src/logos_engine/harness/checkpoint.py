@@ -6,6 +6,8 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
+from ..ask_text import split_background, with_background
+
 #: The defaults of the settings ``note_limit`` and ``content_limit``.
 NOTE_LIMIT = 160
 CONTENT_LIMIT = 300
@@ -26,6 +28,7 @@ class Checkpoint:
     idea: str = ""  # the established idea behind the decision, with its source; optional
     otherwise: str = ""  # what follows when the researcher does not approve; optional
     header: str = ""  # a topic label of at most 12 characters; set, the question has the full frame
+    yours: bool = False  # the decision is the researcher's alone: the ask carries the mark
 
 
 def _value(value: Any) -> str:
@@ -82,10 +85,21 @@ RISK_LABEL = "Risk"
 
 def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str) -> str:
     """The frame of every decision: the decision in one sentence, what the data shows (numbers
-    printed by code), the suggested choice with its reason, what follows from another choice, and
-    why it matters. A part without words is left out."""
-    parts = zip(FRAME_LABELS, (decision, data, suggested, otherwise, matters), strict=True)
-    return "\n".join(f"{label}: {text}" for label, text in parts if text)
+    printed by code), the suggested choice with its reason, and what follows from another choice
+    when that is more than the default. Why it matters goes after the background line: the
+    researcher is not shown it, the record keeps it. A part without words is left out."""
+    parts = zip(
+        FRAME_LABELS,
+        (decision, data, suggested, "" if otherwise == NOT_APPROVED_DEFAULT else otherwise, ""),
+        strict=True,
+    )
+    body = "\n".join(f"{label}: {text}" for label, text in parts if text)
+    kept = []
+    if otherwise == NOT_APPROVED_DEFAULT:
+        kept.append(f"{FRAME_LABELS[3]}: {otherwise}")
+    if matters:
+        kept.append(f"{FRAME_LABELS[4]}: {matters}")
+    return with_background(body, "\n".join(kept))
 
 
 #: The suggestion line of a checkpoint around the label of the option that approves: it opens with
@@ -101,23 +115,26 @@ _RECOMMENDED = " (recommended)"
 def render(
     checkpoint: Checkpoint, content: str, reviewing: bool = False, approve: str = "Approve"
 ) -> str:
-    """The question as the frame: the decision, the content in words, the suggestion (the option
-    that approves, by the label the researcher sees, ``approve``, and what it does), what another
-    choice does, and why it matters with the idea behind it when the checkpoint has one; then the
-    risk. ``reviewing`` is for an action that already ran. The suggestion points to what is
-    shown only when something is."""
+    """The question as the frame: the decision and the content in words. When the checkpoint says
+    what follows another choice, or ``reviewing`` (an action that already ran, so what stays is
+    said), that line follows. What approving does, why it matters with the idea behind it, and the
+    risk go after the background line: the approving option says what approving does, and the
+    record keeps the rest."""
     matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
-    label = approve.removesuffix(_RECOMMENDED)
-    accept = f"{CHOOSE_OPEN}{label}{ACCEPT_TAIL}" if content.strip() else ""
-    choose = accept or f"{CHOOSE_OPEN}{label}{CHOOSE_TAIL}"
     text = frame(
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
         content,
-        " ".join(filter(None, (choose, checkpoint.if_approved))),
+        "",
         REVIEWED_OTHERWISE if reviewing else checkpoint.otherwise or NOT_APPROVED_DEFAULT,
         matters,
     )
-    return f"{text}\n{RISK_LABEL}: {checkpoint.risk}"
+    body, background = split_background(text)
+    kept = [
+        background,
+        f"If approved: {checkpoint.if_approved}",
+        f"{RISK_LABEL}: {checkpoint.risk}",
+    ]
+    return with_background(body, "\n".join(filter(None, kept)))
 
 
 # What marks text written for the code, not for the researcher: an identifier with a hash, a Greek

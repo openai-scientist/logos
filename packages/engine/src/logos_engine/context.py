@@ -46,6 +46,7 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
+from .ask_text import ASK_MAX_CHARS, IN_REPORT, YOURS_TAG, capped, split_background
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
@@ -355,6 +356,19 @@ OTHER_OPTION = AskOption(
     description="Write your own answer in your own words.",
 )
 WHY_LABEL = "Why you are asked"
+#: The option every ask carries: the researcher types a question instead of deciding, the agent
+#: answers it and the same decision is asked again.
+ASK_MORE_ID = "ask_more"
+ASK_MORE_LABEL = "Ask more: type your question"
+ASK_MORE_DOES = "Type a question; the agent answers it and asks this decision again."
+#: The engines whose gates carry no such option: their gates are matched by their option ids.
+NO_ASK_MORE = frozenset({"writing"})
+#: The most options a question gate holds, the one that types an answer included.
+GATE_OPTIONS_MAX = 4
+#: How many times one ask is put again after the researcher's question.
+ASK_MORE_ROUNDS = 3
+ASKED_LABEL = "You asked: "
+ANSWER_LABEL = "The agent answers: "
 
 
 def without_repeated_why(prompt: str) -> str:
@@ -402,7 +416,7 @@ class AsWritten:
     async def present(
         self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
-        return Shown(f"{question}\n\n{WHY_LABEL}: {why}", [*options, OTHER_OPTION], header)
+        return Shown(question, [*options, OTHER_OPTION], header)
 
 
 # (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
@@ -974,6 +988,7 @@ class RunContext:
         sealed: bool = False,
         header: str = "",
         action: str = "",
+        yours: bool = False,
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
@@ -986,6 +1001,7 @@ class RunContext:
                 sealed=sealed,
                 header=header,
                 action=action,
+                yours=yours,
             )
         )
 
@@ -1001,8 +1017,12 @@ class RunContext:
         header: str = "",
         data: dict[str, Any] | None = None,
         action: str = "",
+        yours: bool = False,
     ) -> Answer:
-        """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
+        """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
+        the option that asks more). The prompt shows the part of ``question`` before its
+        background line, at most ``ASK_MAX_CHARS`` characters; ``yours`` adds the mark that the
+        decision is the researcher's alone.
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
         ``header`` is a short topic label the researcher sees above the question; ``data`` is
         what the gate carries beside the words (``Gate.data``); ``action`` names what the
@@ -1056,7 +1076,16 @@ class RunContext:
                 asked_at = time.monotonic()
                 try:
                     answer = await self._settle_ask(
-                        question, options, recommended, why, fresh, sealed, header, data, action
+                        question,
+                        options,
+                        recommended,
+                        why,
+                        fresh,
+                        sealed,
+                        header,
+                        data,
+                        action,
+                        yours,
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
@@ -1089,6 +1118,7 @@ class RunContext:
         header: str = "",
         data: dict[str, Any] | None = None,
         action: str = "",
+        yours: bool = False,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -1109,10 +1139,34 @@ class RunContext:
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
         default = OTHER_OPTION.id if sealed else recommended
-        shown = await self._presenter.present(self, question, options, why, header)
-        given = await self._asker(
-            without_repeated_why(shown.prompt), shown.options, default, shown.header, data, action
+        body, background = split_background(question)
+        # the writer of the prompt reads the background and the agent's own reason; neither is
+        # shown, both stay in the event and the stored question
+        shown = await self._presenter.present(
+            self, body, options, "\n".join(x for x in (background, why) if x), header
         )
+        more = self._engine_key not in NO_ASK_MORE
+        reply = ""
+        for round_ in range(ASK_MORE_ROUNDS + 1):
+            prompt = self._prompt_of(shown.prompt, yours, reply)
+            offered = [*shown.options]
+            # a gate holds at most four options (``Gate.validate_gate``): the option that asks
+            # more goes in when there is room for it
+            if more and round_ < ASK_MORE_ROUNDS and len(offered) < GATE_OPTIONS_MAX:
+                offered += self._ask_more_option()
+            given = await self._asker(
+                prompt,
+                offered,
+                default,
+                shown.header,
+                data,
+                action,
+            )
+            if given.option_id != ASK_MORE_ID or given.actor != "user":
+                break
+            if self._ask_close is not None:
+                self._ask_close()  # this answer is spent: the next ask opens its own gate
+            reply = await self._answer_more(body, background, options, given.text or "")
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(
@@ -1125,12 +1179,57 @@ class RunContext:
             gate_id=self.last_gate_id,
         )
 
+    def _ask_more_option(self) -> list[AskOption]:
+        gate = self._presenter.gate
+        return [
+            AskOption(id=ASK_MORE_ID, label=gate(ASK_MORE_LABEL), description=gate(ASK_MORE_DOES))
+        ]
+
+    def _prompt_of(self, prompt: str, yours: bool, reply: str) -> str:
+        """What the gate shows: the prompt within ``ASK_MAX_CHARS``, the mark of a decision that is
+        the researcher's alone, and the answer to the question they just asked."""
+        gate = self._presenter.gate
+        tail = [gate(YOURS_TAG)] if yours else []
+        if reply:
+            tail.append(reply)
+        room = ASK_MAX_CHARS - sum(len(x) + 2 for x in tail)
+        head = capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        return "\n\n".join([head, *tail])
+
+    async def _answer_more(
+        self, body: str, background: str, options: list[AskOption], typed: str
+    ) -> str:
+        """The lines that show the researcher's question and the agent's answer to it."""
+        from .ask_more import answer  # noqa: PLC0415 - the call machinery imports this module
+
+        gate = self._presenter.gate
+        said = await answer(self, body, background, options, typed)
+        asked = " ".join(typed.split())[:200]
+        return f"{gate(ASKED_LABEL)}{asked}\n{gate(ANSWER_LABEL)}{said}"
+
     def _read_asked(self) -> list[dict[str, Any]]:
         try:
             data = json.loads((self._store.step_dir(self.step_key) / ASKED_FILE).read_bytes())
         except (OSError, ValueError):
             return []
         return data if isinstance(data, list) else []
+
+    def researcher_said(self, limit: int = 6) -> list[dict[str, str]]:
+        """The researcher's own answers at the gates of this step so far, newest last: the decision
+        they were asked (its first line) and the words or option they gave."""
+        found = []
+        for entry in self._read_asked():
+            answer = entry.get("answer") or {}
+            if answer.get("by") != "researcher":
+                continue
+            asked = split_background(str(entry.get("question", "")))[0].split("\n")[0]
+            found.append(
+                {
+                    "asked": asked[:160],
+                    "answer": (answer.get("text") or answer.get("label") or "")[:200],
+                }
+            )
+        return found[-limit:]
 
     def _write_asked(self, entries: list[dict[str, Any]]) -> None:
         write_atomic(self._store.step_dir(self.step_key) / ASKED_FILE, encode(entries))

@@ -316,7 +316,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
     decided = decided_of(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
         asked = question(dictionary, refusal, decided=decided)
-        answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False)
+        answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
@@ -331,7 +331,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
     decided = decided_of(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
         asked = question(dictionary, refusal, before, decided)
-        answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False)
+        answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)

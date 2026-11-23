@@ -795,7 +795,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if not (h.review_in_ask and owed_request(ctx.request)) or action.name not in (
             h.reviewed_actions
         ):
-            # any other gate shows the decided lines no gate showed yet, once
+            # the decided lines belong to the question that reviews them: a gate about something
+            # else shows none, and they stay in the journal until a reviewed action asks
+            if action.name not in h.reviewed_actions:
+                return words
             fresh = _unshown_decided(ws, journal, h.engine_key)
             if not fresh:
                 return words

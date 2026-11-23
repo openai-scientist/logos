@@ -85,6 +85,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A column that is a key, is measured after the outcome or repeats the outcome makes "
         "a weak claim. The checks show this, and the claim stays until you choose otherwise.",
         otherwise="Skip: the review proposes the claims itself and records that you stated none.",
+        yours=True,
     ),
     "hypothesis.record_claim": Checkpoint(
         decides="Store the claim you stated as a hypothesis.",

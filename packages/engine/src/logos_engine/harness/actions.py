@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
+from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
 from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
@@ -367,7 +368,7 @@ class ActionPipeline:
             asking = _pipeline_asking.set(True)
             try:
                 header = self._header(action)
-                shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
+                shown = list(options or (self._framed_options(action) if header else _OPTIONS))
                 question = self._question(
                     action, args, text, asking=True, notes=notes, options=shown
                 )
@@ -391,6 +392,7 @@ class ActionPipeline:
                     counted=False,
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
+                    **({"yours": True} if self._yours(action) else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)
@@ -600,7 +602,8 @@ class ActionPipeline:
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=self._question(action, args, text, asking, notes),
+            # the inbox shows the short part only
+            question=split_background(self._question(action, args, text, asking, notes))[0],
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -612,6 +615,22 @@ class ActionPipeline:
         )
         self._publish(item)
         return item
+
+    def _framed_options(self, action: ActionType) -> list[AskOption]:
+        """Approve and reject, each saying what picking it does: approving says what the call
+        does, refusing what follows when the checkpoint says more than the default."""
+        checkpoint = self._checkpoints.get(action.name)
+        if checkpoint is None:
+            return list(FRAMED_OPTIONS)
+        approve, reject = FRAMED_OPTIONS
+        return [
+            approve.model_copy(update={"description": checkpoint.if_approved}),
+            reject.model_copy(update={"description": checkpoint.otherwise or reject.description}),
+        ]
+
+    def _yours(self, action: ActionType) -> bool:
+        checkpoint = self._checkpoints.get(action.name)
+        return checkpoint is not None and checkpoint.yours
 
     def _why_asked(self, action: ActionType) -> str:
         if not self._policy_chosen:

@@ -62,6 +62,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "it again after your note; a claim you never accept stays open in the report, and the "
         "run still ends.",
         header="Final claim",
+        yours=True,
     ),
     "execution.deviate": Checkpoint(
         decides="Record a departure from the locked plan.",

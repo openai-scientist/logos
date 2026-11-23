@@ -21,8 +21,17 @@ from logos_contract.handoff_decisions import CLAIM_PART
 from logos_contract.words import DECISION_KIND_WORDS, DIRECTION_WORDS
 
 from logos_engine import rival_records, typed_words
+from logos_engine.ask_text import IN_REPORT, YOURS_TAG
 from logos_engine.challenges import FULL_IN_CARD
-from logos_engine.context import OTHER_OPTION, AskOption, Shown
+from logos_engine.context import (
+    ANSWER_LABEL,
+    ASK_MORE_DOES,
+    ASK_MORE_LABEL,
+    ASKED_LABEL,
+    OTHER_OPTION,
+    AskOption,
+    Shown,
+)
 from logos_engine.harness import requests, stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
 from logos_engine.harness.checkpoint import (
@@ -105,7 +114,7 @@ class Catalog:
     def shown(self, question: str, options: list[AskOption], why: str, header: str) -> Shown:
         """The question with only the harness's own words translated."""
         return Shown(
-            f"{self.text(question)}\n\n{self.why_label}: {self.text(why)}",
+            self.text(question),
             [*(self.option(o) for o in options), self.option(OTHER_OPTION)],
             self.headers.get(header, header),
         )
@@ -204,6 +213,12 @@ def _vietnamese() -> Catalog:
     phrases = {
         OTHER_OPTION.label: "Không chọn cái nào: tự gõ câu trả lời",
         OTHER_OPTION.description: "Viết câu trả lời bằng lời của bạn.",
+        ASK_MORE_LABEL: "Hỏi thêm: gõ câu hỏi của bạn",
+        ASK_MORE_DOES: "Gõ một câu hỏi; agent trả lời rồi hỏi lại quyết định này.",
+        YOURS_TAG: "(quyết định của bạn)",
+        IN_REPORT: "Phần còn lại nằm trong báo cáo của bước này.",
+        ASKED_LABEL: "Bạn hỏi: ",
+        ANSWER_LABEL: "Agent trả lời: ",
         approve.label: "Đồng ý (khuyến nghị)",
         approve.label.removesuffix(mark): "Đồng ý",
         approve.description: "Agent làm tiếp đúng như mô tả ở trên.",
@@ -454,7 +469,10 @@ def _vietnamese() -> Catalog:
         "missing value": "giá trị thiếu",
         "lock": "khóa",
         "sealed": "niêm phong",
-        "claim": "kết luận",
+        # a claim the student states before any result is a hypothesis; only the one the results
+        # support or reject is a conclusion
+        "claim": "giả thuyết",
+        "final claim": "kết luận cuối",
         "confounder": "yếu tố gây nhiễu",
         "sample": "mẫu",
     }
