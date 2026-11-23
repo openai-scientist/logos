@@ -136,13 +136,17 @@ def _marked(p: _Pair) -> str | None:
 #: A line the researcher types (``margin H1: 0.3``), inside quotes or alone on a line: code reads
 #: it by its words, so no rewrite may touch it. It is replaced by a marker before the call and put
 #: back after.
-_KEYS = "|".join(map(re.escape, [*KEYS, *SHOWN_KEYS]))
+#: The key of a line, with the hypothesis it may name; a key the researcher is shown in Vietnamese
+#: (``SHOWN_KEYS``) may name any subject (a hypothesis or a column: ``cột sàn G3: G1``).
+_KEYS = "|".join(map(re.escape, KEYS))
+_SHOWN = "|".join(map(re.escape, SHOWN_KEYS))
+_KEYED = rf"(?:(?:{_KEYS})(?:[ ]+H\d+)?|(?:{_SHOWN})(?:[ ]+\w+)?)"
 _TYPED_IN_QUOTES = re.compile(
-    rf"(?<=['\"“‘])((?:{_KEYS})(?:[ ]+H\d+)?[ ]*:[^'\"”’\n]*)(?=['\"”’])",
+    rf"(?<=['\"“‘])({_KEYED}[ ]*:[^'\"”’\n]*)(?=['\"”’])",
     re.IGNORECASE,
 )
 _TYPED_ALONE = re.compile(
-    rf"^((?:{_KEYS})(?:[ ]+H\d+)?[ ]*:[ ]*(?:<[^>\n]*>|[\w. -]{{1,30}}))[ ]*$",
+    rf"^({_KEYED}[ ]*:[ ]*(?:<[^>\n]*>|[\w. -]{{1,30}}))[ ]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _MARK = re.compile(r"\[\[key\d+\]\]")
