@@ -37,7 +37,7 @@ from logos_contract.handoff_decisions import (
     LedgerEntry,
 )
 
-from logos_engine import decisions
+from logos_engine import decisions, researcher_additions
 from logos_engine.harness import Actor, Workspace, requests
 from logos_engine.harness.stage_review import RESEARCHER_NOTES
 
@@ -187,6 +187,7 @@ def entries(ws: Workspace, limits: Sequence[Mapping[str, Any]] = ()) -> list[Led
     own = [
         *_from_decisions(decisions.of_workspace(ws)),
         *_words(ws),
+        *researcher_additions.entries(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
     ]

@@ -106,7 +106,11 @@ ASK_SUFFIX = "ask"
 
 
 def answer_logger(
-    ctx: HarnessHost, journal: "Journal", policy: PermissionPolicy, step_key: str
+    ctx: HarnessHost,
+    journal: "Journal",
+    policy: PermissionPolicy,
+    step_key: str,
+    on_typed: Callable[[str], None] | None = None,
 ) -> AnswerLog:
     """A call for ``RunContext.bind_answer_log``: each question a step puts through ``ctx.ask``
     leaves one line in the journal, ``<step>.ask``. A researcher's answer is a ``must_ask`` line
@@ -138,6 +142,8 @@ def answer_logger(
             answered_by=answer.by,
         )
         journal.state.entries.append(entry)
+        if on_typed is not None and by_researcher and entry.typed:
+            on_typed(entry.typed)
         journal.save()
         ctx.emit(
             f"{ctx.engine_key}.action",
@@ -542,6 +548,10 @@ class ActionPipeline:
             question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)
+        if typed and answered_by == "researcher":
+            from . import requests  # noqa: PLC0415 - requests imports this module
+
+            requests.open_objections(self._ws, typed, str(getattr(self._ws.ctx, "engine_key", "")))
         return outcome
 
     def leave_gap(self, item_key: str, limit: str) -> None:
