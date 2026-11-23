@@ -678,6 +678,16 @@ def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researc
     passes it to the tool."""
     from logos_engine.harness.actions import _answer_text, _answered_by  # noqa: PLC0415
 
+    from logos_experiment_design.tools.split_choice import (  # noqa: PLC0415
+        KEEP_SPLIT,
+        split_question_due,
+    )
+    from logos_experiment_design.workspace import split_choice_of  # noqa: PLC0415
+
+    if split_question_due(ws) and not split_choice_of(ws):
+        # the researcher answers the split question first: the split stays as it is
+        ctx.reply = ("researcher", KEEP_SPLIT, "")
+        call(ctx, ws, "choose_split")
     # the gate passes on only the words a researcher typed
     who, typed = _answered_by.set(by), _answer_text.set(said if by == "researcher" else "")
     try:

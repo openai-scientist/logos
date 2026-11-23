@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from logos_execution import investigation, items, judging, programs
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
+from logos_execution.workspace import all_rows_chosen, lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 RERUN = CATALOGUE["execution.rerun"]
@@ -38,8 +38,9 @@ class NoArgs(BaseModel):
 
 
 def _must_ask(_args: BaseModel) -> Level:
-    """The results open only on the researcher's answer, whatever the preset."""
-    return Level.must_ask
+    """The results open only on the researcher's answer, whatever the preset; a plan that gave up
+    its confirmation part has nothing to hold, so code opens them."""
+    return Level.auto if all_rows_chosen(current_workspace()) else Level.must_ask
 
 
 def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
@@ -53,7 +54,9 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
             entry_ids=sorted(programs.receipts(ws)),
-            approved_by="user",  # the action pipeline runs this only after the researcher approves
+            # the pipeline runs this only after the researcher approves, except for a plan with no
+            # confirmation part, which opens on its own
+            approved_by="auto" if all_rows_chosen(ws) else "user",
             contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
         )
         try:

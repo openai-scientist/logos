@@ -85,6 +85,20 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
     ),
+    "experiment_design.choose_split": Checkpoint(
+        idea=(
+            "Rows used to pick a claim cannot also test it. When you looked at the data, or the "
+            "part set aside is too small, a test on it says little."
+        ),
+        decides="Say what the split does: use every row without a confirmation part, keep the "
+        "split, or collect more data first.",
+        why="Only you know what you looked at, and only you decide how much the data can be asked "
+        "to prove.",
+        if_approved="The plan records your choice. With every row, every result is exploratory "
+        "and no claim reads supported. With more data first, the stage waits for a new file.",
+        risk="Keeping a split that is too small can miss a real effect; using every row gives up "
+        "the test.",
+    ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",
         why="A guess written down before any result can be compared with the result later. The "

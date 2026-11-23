@@ -35,6 +35,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    no_split,
     put,
     split_kind,
     split_of,
@@ -108,10 +109,10 @@ def split_entry(
     diagnosis ``entry`` needs for the minimum power when the entry holds a closed form; otherwise
     it is the dataset's default (``required_n_source`` says which)."""
     split = split_of(ws)
-    kind = split.get("kind") or "none"
+    kind = split_kind(ws)
     min_power = limits_of(ws).min_power
     agrees = power >= min_power
-    part = "every row" if kind == "none" else "the size of the confirmation part"
+    part = "every row" if no_split(ws) else "the size of the confirmation part"
     at_sesoi = None if entry is None else science.required_n_at_sesoi(entry, min_power)
     return {
         "kind": kind,
@@ -386,7 +387,7 @@ def _diagnose_one(
             **science_label.spread_gap(big, answer, measured),
         },
         "relations": RELATIONS_TEXT
-        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else "")
+        + (ALL_ROWS_TEXT if no_split(ws) and program.population else "")
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(

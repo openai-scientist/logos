@@ -22,12 +22,14 @@ from logos_experiment_design.tools.own_question import considered_lines, own_que
 from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
+    ALL_ROWS,
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
     mapping,
     margin_said,
     put,
+    split_kind,
     split_of,
 )
 
@@ -139,6 +141,11 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
     fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    if split_kind(ws) == ALL_ROWS:
+        return (
+            "no confirmation part, by your choice: every row is used, and every result is "
+            "exploratory"
+        )
     if not fractions:
         return "no split: all rows are used for the confirmatory test"
     parts = [

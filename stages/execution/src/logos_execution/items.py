@@ -14,8 +14,8 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 from logos_execution import exploration, handoff, programs
 from logos_execution.data.subgroups import LINEAR_FAMILIES
 from logos_execution.tools import acceptance
-from logos_execution.tools.interpret import check_interpretation, interpretation_call
-from logos_execution.workspace import listing, mapping, plan_of
+from logos_execution.tools.interpret import NoArgs, check_interpretation, interpretation_call
+from logos_execution.workspace import all_rows_chosen, listing, mapping, plan_of
 
 _SHOWN = 3
 
@@ -94,6 +94,17 @@ def check_unseal(ws: Workspace) -> CheckResult:
     if ws.get("unseal") is None:
         return CheckResult(False, "the results are sealed; call request_unseal")
     return CheckResult(True)
+
+
+def unseal_call(ws: Workspace) -> tuple[str, NoArgs] | None:
+    """The call that opens the results of a plan with no confirmation part, once its programs are
+    posted; None for a plan that holds a confirmation part, whose results open on the researcher's
+    answer only."""
+    if ws.get("unseal") is not None or ws.get("blind_end") or not all_rows_chosen(ws):
+        return None
+    if unmet(ws, ("lock", "confirmatory")):
+        return None
+    return "request_unseal", NoArgs()
 
 
 def check_verdicts(ws: Workspace) -> CheckResult:
@@ -213,6 +224,7 @@ _ITEMS = [
         check_unseal,
         requires=("lock", "rehearsal", "confirmatory", "robustness"),
         boundary="S2",
+        by_code=unseal_call,
     ),
     ContractItem("verdicts", "verdicts", check_verdicts, requires=("unseal",)),
     ContractItem("replication", "replication", check_replication, requires=("unseal",)),

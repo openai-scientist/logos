@@ -66,7 +66,23 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/8")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/9")
+
+
+@pytest.mark.parametrize(
+    ("verdict", "all_rows", "value"),
+    [
+        ("supported", True, "exploratory"),
+        ("supported", False, "supported"),  # control: a split run keeps its verdict
+        ("contradicted", True, "unsupported"),  # control: only a supported verdict changes
+    ],
+)
+def test_a_supported_verdict_on_every_row_is_an_exploratory_claim_and_never_supported(
+    verdict, all_rows, value
+):
+    found = assess(COMPUTED, verdict, all_rows=all_rows)
+    assert found["value"] == value
+    assert ("exploratory_all" in found["codes"]) is (value == "exploratory")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
