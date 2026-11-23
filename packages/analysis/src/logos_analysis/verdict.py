@@ -267,7 +267,10 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/8"
+RULE_ID = "assessment/9"
+#: The value and the code of a supported verdict read on every row with no part held back to test
+#: it: the claim is consistent with the hypothesis and not confirmed.
+EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 #: The codes of the two ceilings on a supported verdict: no margin was stated, and a causal claim
 #: has no diagram that holds (an exposure the records hold as assigned at random needs none:
 #: ``logos_analysis.finding.diagram_holds``).
@@ -354,6 +357,7 @@ def judge_claim(
     sesoi: float | None = None,
     margin: bool = True,
     diagram: bool = True,
+    all_rows: bool = False,
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -382,7 +386,10 @@ def judge_claim(
     (its ``ci_low`` and ``ci_high``) and ``sesoi`` place the leading answer's interval against
     the margin in the reason's words; a comparison may carry its own ``estimate``. ``margin`` is
     False when the plan states no smallest effect that matters, and ``diagram`` False for a causal
-    claim whose diagram is missing or does not hold.
+    claim whose diagram is missing or does not hold. ``all_rows`` is True when the researcher chose
+    every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
+    (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
+    verdict keeps its own value.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -581,6 +588,14 @@ def judge_claim(
                 "no smallest effect that matters was stated, so the estimate is reported with its "
                 "interval and no verdict of supported"
                 + (f": {words}" if (words := place_words(estimate, None)) else "")
+            )
+        elif all_rows:
+            value = EXPLORATORY
+            codes.insert(0, EXPLORATORY_ALL)
+            parts[0] = (
+                "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
+                "was held back to test it"
+                + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
     elif verdict == "trivial":
         codes = ["trivial"]

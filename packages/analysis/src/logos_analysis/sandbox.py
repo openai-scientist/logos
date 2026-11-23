@@ -43,10 +43,27 @@ class Control:
     alpha: float
 
 
+DEFAULT_OVERLAP_BOUNDS = (0.05, 0.95)
+
+
+@dataclass(frozen=True)
+class Search:
+    """The k-fold scoring the harness runs in place of ``analyze``."""
+
+    folds: int
+    seed: int
+    outcome: str
+    exposure: str | None = None
+    #: A held-out exposure probability outside these bounds lacks overlap. The one default; the
+    #: locked selection rule sets it per search.
+    overlap_bounds: tuple[float, float] = DEFAULT_OVERLAP_BOUNDS
+
+
 @dataclass(frozen=True)
 class Limits:
     seconds: float
     control: Control | None = None
+    search: Search | None = None
 
 
 @dataclass(frozen=True)
@@ -145,12 +162,23 @@ class DockerSandbox:
 
 
 def params(limits: Limits) -> dict:
-    """The content of ``params.json``: the seconds of the run and its negative control."""
+    """The content of ``params.json``: the seconds of the run and its negative control, and the
+    k-fold search only when the run is one."""
     control = None
     if limits.control is not None:
         c = limits.control
         control = {"exposure": c.exposure, "k": c.k, "seed": c.seed, "alpha": c.alpha}
-    return {"seconds": limits.seconds, "control": control}
+    found: dict = {"seconds": limits.seconds, "control": control}
+    if limits.search is not None:
+        s = limits.search
+        found["search"] = {
+            "folds": s.folds,
+            "seed": s.seed,
+            "outcome": s.outcome,
+            "exposure": s.exposure,
+            "overlap_bounds": list(s.overlap_bounds),
+        }
+    return found
 
 
 def inputs(code: str, parquet: bytes, limits: Limits) -> bytes:

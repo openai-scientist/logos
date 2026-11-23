@@ -15,7 +15,7 @@ from typing import Any
 
 from logos_analysis.rivals import unclosed
 from logos_analysis.verdict import judge_claim
-from logos_contract.handoff import AnalysisPlan
+from logos_contract.handoff import AnalysisPlan, SplitKind
 from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
@@ -130,6 +130,7 @@ def assess(
     claim: Mapping[str, Any] | None = None,
     records: Sequence[Decision] = (),
     hypothesis_id: str = "",
+    all_rows: bool = False,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -162,6 +163,7 @@ def assess(
         graded=grade_flags(flags),
         not_fresh=not_fresh,
         open_rivals=[name_of(r) for r in unclosed(records, hypothesis_id, rivals or ())],
+        all_rows=all_rows,
     )
     return {
         key: found[key]
@@ -211,6 +213,9 @@ def with_layers(
                 hypothesis_id=verdict["hypothesis_id"],
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
+                # the researcher chose every row with no confirmation part: the claim is exploratory
+                all_rows=(hypothesis.get("split_choice") or {}).get("kind")
+                == SplitKind.exploratory_all,
             )
             if verdict.get("not_judged"):
                 # the judge could not read the plan: the claim stays inconclusive and says why

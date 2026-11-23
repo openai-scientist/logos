@@ -11,8 +11,12 @@ def fresh(tmp_path):
 
 @pytest.fixture(scope="module")
 def planned():
-    """Every part of the plan written up to the lock; read it, do not change it."""
-    return world.filled("lock")
+    """Every part of the plan written up to the lock, the split question answered; read it, do
+    not change it."""
+    ctx, ws = world.filled("lock")
+    ctx.reply = ("researcher", "split_anyway", "")
+    assert "error" not in world.call(ctx, ws, "choose_split")
+    return ctx, ws
 
 
 @pytest.fixture(scope="module")

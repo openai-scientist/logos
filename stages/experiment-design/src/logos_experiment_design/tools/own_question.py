@@ -150,7 +150,8 @@ def _shown(ws: Workspace, columns: list[str]) -> list[str]:
             for lv in levels
         )
         lines.append(f"- {column}: {said}")
-    return ["What the released rows show (rows outside the sealed confirmation part):", *lines]
+    head = "What the released rows show (rows outside the confirmation part, if there is one):"
+    return [head, *lines]
 
 
 def own_ask(ws: Workspace, args: OwnQuestionArgs) -> Ask:

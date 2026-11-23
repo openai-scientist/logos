@@ -6,8 +6,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_contract.handoff import Fitness
+from logos_contract.handoff_dataset import DataLimit
 
-from logos_dataset.data.pair_fitness import NON_PROBABILITY, named_columns
+from logos_dataset.data.pair_fitness import NON_PROBABILITY, named_columns, no_covariate_reason
 from logos_dataset.data.recipe import UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision
 
@@ -79,6 +80,76 @@ def _scale_shift_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
 
 def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["text"] for a in anomalies[:_SHOWN])
+
+
+def self_reported(
+    question_map: Sequence[Mapping[str, Any]], attributes: Mapping[str, Any]
+) -> list[str] | None:
+    """The exposure and outcome columns whose own measurement group says self-report; a column in
+    no group takes the table-level word. None when the source states no groups: the table-level
+    word then stands for every column."""
+    groups = attributes.get("measurement_groups") or []
+    if not groups:
+        return None
+    by_column = {c: g["measurement"] for g in groups for c in g["columns"]}
+    table = attributes.get("measurement")
+    columns = sorted(
+        {
+            str(r["column"])
+            for r in question_map
+            if r["kind"] in ("exposure", "outcome") and r.get("column")
+        }
+    )
+    return [c for c in columns if by_column.get(c, table) == "self_report"]
+
+
+def limit_records(
+    rules: Sequence[str],
+    reasons: Sequence[str],
+    question_map: Sequence[Mapping[str, Any]],
+    attributes: Mapping[str, Any],
+    pairs: Sequence[Any] = (),
+    arms: Sequence[int] | None = None,
+) -> list[DataLimit]:
+    """The limits a later record can settle, from the rules that fired (``rules`` and ``reasons``
+    run in step) and the pairs whose positivity waits for the covariates of a plan. The other
+    limits stay text in ``table_limits``."""
+    found: list[DataLimit] = []
+    for rule, text in zip(rules, reasons, strict=True):
+        if rule == "self_report":
+            columns = self_reported(question_map, attributes) or []
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="measurement",
+                    subject=",".join(columns) or "table",
+                    text=text,
+                    settled_by="measurement",
+                )
+            )
+        elif rule == "underpowered":
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="allocation",
+                    subject="allocation",
+                    text=text,
+                    settled_by="split.allocation",
+                    arms=None if arms is None else [int(a) for a in arms],
+                )
+            )
+    found += [
+        DataLimit(
+            rule="positivity_no_covariate",
+            kind="covariates",
+            subject=f"{p.exposure}/{p.outcome}",
+            text=p.positivity.reason,
+            settled_by="plan.covariates",
+        )
+        for p in pairs
+        if p.positivity.reason == no_covariate_reason(p.exposure)
+    ]
+    return found
 
 
 def _by_role(question_map: Sequence[Mapping[str, Any]], chosen: Any) -> str:
@@ -180,6 +251,13 @@ def fitness(
         reasons.append(incomplete)
     for key, value, rule, reason in _ATTRIBUTE_LIMITS:
         if source_attributes.get(key) == value:
+            reported = self_reported(question_map, source_attributes)
+            if rule == "self_report" and reported:
+                reason = f"self-reported answers ({', '.join(reported)})"
+            elif rule == "self_report" and reported is not None:
+                # every column of the question was made another way: the table-level word is not
+                # a limit of this question
+                continue
             rules.append(rule)
             reasons.append(reason)
     sampling, represents = source_attributes.get("sampling"), source_attributes.get("represents")
@@ -222,9 +300,8 @@ def fitness(
         rules.append("underpowered")
         reasons.append(
             f"the rows kept for checking your claim are fewer than the {split.required_n} that "
-            "one comparison of two equal groups needs to find a small difference (0.2 standard "
-            "deviations, the default), so it may miss a real difference of that size; a "
-            "comparison of unequal groups needs more"
+            "the comparison needs, at the sizes of its groups, to find a small difference (0.2 "
+            "standard deviations, the default), so it may miss a real difference of that size"
         )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")

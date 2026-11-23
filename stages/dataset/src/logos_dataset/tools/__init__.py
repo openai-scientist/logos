@@ -13,6 +13,7 @@ from logos_dataset.tools.cleaning import (
     WRITE_RECIPE_STEP,
     cleaning_tools,
 )
+from logos_dataset.tools.data_source import PROPOSE_DATA_SOURCE, data_source_tools
 from logos_dataset.tools.design import SET_SURVEY_DESIGN, design_tools
 from logos_dataset.tools.dictionary import (
     CONFIRM_KEY_MEANING,
@@ -49,6 +50,7 @@ ACTIONS = {
         CONFIRM_SOURCE_ATTRIBUTES,
         SET_SURVEY_DESIGN,
         SET_PROVENANCE,
+        PROPOSE_DATA_SOURCE,
         CONFIRM_SENSITIVE,
         PROPOSE_CHECK,
         REPLACE_CHECK,
@@ -85,6 +87,7 @@ def dataset_tools() -> list[HarnessTool]:
         *order_tools(),
         *design_tools(),
         *provenance_tools(),
+        *data_source_tools(),
         *sensitive_tools(),
         *cleaning_tools(),
         *question_tools(),

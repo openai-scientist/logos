@@ -24,6 +24,7 @@ from management.research.package import (
     manifest,
 )
 from management.research.project_record import run_premises
+from management.research.seal import latest_seal
 
 EXECUTION_STAGE = "execution"
 #: The only kinds of file a package holds: computed results and words. A table of rows is never
@@ -169,13 +170,25 @@ async def stated_limits(db: AsyncSession, run: ResearchRun) -> list[dict[str, An
     return found
 
 
+async def seal_is_open(db: AsyncSession, run: ResearchRun) -> bool:
+    """True when the run's stored seal holds no confirmatory part: nothing was sealed, so an
+    unseal entry opened results that were never held."""
+    seal = await latest_seal(db, run)
+    return seal is not None and seal.confirmatory is False
+
+
 async def package_now(db: AsyncSession, store: FileStore, run: ResearchRun):
     """The package of the run now: its objects, its manifest, the bytes of each member and what
     the researcher said. The transaction ends before the files are read."""
     said = await answered(db, run)
     objects, files, blobs = await build_package(db, store, run)
     built = manifest(
-        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
     )
     return objects, built, blobs, said
 

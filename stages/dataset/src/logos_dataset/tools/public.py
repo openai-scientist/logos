@@ -759,6 +759,7 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
         citation=citation,
         source_url=candidate.source_url,
         title=candidate.title,
+        doi=candidate.doi,
     )
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / planned.filename

@@ -84,6 +84,32 @@ async def test_a_stage_ends_with_a_gap_for_an_action_the_researcher_kept_refusin
     assert _gaps(HarnessState(entries=pipeline.entries())) == []
 
 
+@pytest.mark.parametrize(
+    ("asked", "listed"),
+    [
+        # a request made in the words of the reject: the gate asked again lists it with its state
+        (["add a rival H2 about selection"], True),
+        # control: no request, no list
+        ([], False),
+    ],
+)
+async def test_a_pinned_gate_asked_again_lists_the_requests_with_their_state(
+    pipeline, ctx, ws, asked, listed
+):
+    from logos_engine.harness import requests
+
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["other", "reject"]
+    ctx.texts = ["add a rival H2 about selection"]
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    requests.add(ws, asked, "hypothesis")
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    shown = ctx.asked[-1]
+    assert (requests.LABEL in shown) is listed
+    assert ("add a rival H2 about selection: still open" in shown.replace('"', "")) is listed
+    assert (requests.LABEL in ctx.asked[0]) is False
+
+
 async def test_a_proposal_refused_three_times_is_not_asked_again_but_a_changed_one_is(
     pipeline, ctx
 ):

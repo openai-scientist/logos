@@ -39,6 +39,7 @@ from logos_dataset.data.pair_fitness import (
     incomplete_reason,
     pair_fitness,
     pairs_of,
+    weakest_arms,
 )
 from logos_dataset.data.recipe import (
     CUT_BY,
@@ -884,7 +885,9 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
     }
 
 
-def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
+def decide(
+    ws: Workspace, n_rows: int, n_complete: int, arms: tuple[int, int] | None = None
+) -> SplitDecision:
     limits = limits_of(ws)
     return decide_split(
         n_rows,
@@ -900,6 +903,7 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         limits.split_min_units,
         limits.min_cell,
         limits.split_keeps_exploration,
+        arms,
     )
 
 
@@ -993,7 +997,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     )
     if not columns:
         return None
-    decision = decide(ws, n_rows, n_complete)
+    arms = weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    decision = decide(ws, n_rows, n_complete, arms)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     outcomes = declared_outcomes(ws)
     split = tables.ask_one(
@@ -1021,6 +1026,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             **decision.model_dump(mode="json"),
             "n_rows": n_rows,
             "n_complete": n_complete,
+            **({"arms": list(arms)} if arms else {}),
             "parts": parts,
             "mask_digest": mask,
             "overlap": split.get("overlap"),

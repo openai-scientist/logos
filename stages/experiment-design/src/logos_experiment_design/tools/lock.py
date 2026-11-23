@@ -8,13 +8,16 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
-from logos_engine.context import RunContext
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
+from logos_engine.harness import requests as asked
+from logos_engine.harness.actions import APPROVE
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
+from logos_experiment_design.tools import mediated
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -22,12 +25,14 @@ from logos_experiment_design.tools.own_question import considered_lines, own_que
 from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
+    ALL_ROWS,
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
     mapping,
     margin_said,
     put,
+    split_kind,
     split_of,
 )
 
@@ -79,12 +84,27 @@ TEACH_BACK_MISSING = (
 )
 
 
+def requests_open(ws: Workspace) -> str | None:
+    """Why nothing locks while the researcher has an open request: what they objected to or asked
+    for is answered before they lock (S4)."""
+    if not (waiting := asked.open_of(ws)):
+        return None
+    return (
+        f"nothing is locked: {len(waiting)} request(s) of the researcher are open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request, done by a "
+        "tool that changed the plan or declined with a reason they read, then call lock_plan "
+        "again, which asks them again"
+    )
+
+
 def lock_refusal(ws: Workspace) -> str | None:
     """Why the plan cannot be locked yet: a hypothesis has no estimand, or no program the registry
     accepts with a golden output on the twin. Nothing else waits: every other missing part is a gap
     the plan states, and the researcher approves the lock with a teach-back sentence."""
     if ws.get("lock") is not None and items.check_lock(ws).ok:
         return "the plan is locked already"
+    if refusal := requests_open(ws):
+        return refusal
     if others := items.unmet(ws):
         return (
             "the lock needs an estimand of each hypothesis and a program with a golden output on "
@@ -139,6 +159,11 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
     fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    if split_kind(ws) == ALL_ROWS:
+        return (
+            "no confirmation part, by your choice: every row is used, and every result is "
+            "exploratory"
+        )
     if not fractions:
         return "no split: all rows are used for the confirmatory test"
     parts = [
@@ -435,6 +460,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         if "estimate" not in answer
     ]
     reading = explanation.strip()
+    asked_head = "Your requests and where each stands:"
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
@@ -452,6 +478,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join([GAPS_HEAD, *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(capped_lines(ws)),
         "\n".join(risks.risk_lines(ws)),
+        "\n".join([asked_head, *asked.lines(ws)]) if asked.held(ws) else "",
         LOCK_NOTE,
         TEACH_BACK_ASK,
     ]
@@ -472,9 +499,26 @@ def change_asked(named: list[str]) -> str:
     )
 
 
+def mediated_refusal(ctx: RunContext, ws: Workspace) -> str | None:
+    """Why the plan cannot lock on a set that adjusts for a column said to be a mediator: the
+    researcher has not decided (they are asked now, once), or removed it and the set still holds
+    it."""
+    for h in hypotheses_of(ws):
+        held = _covariates(ws, h["id"])
+        kept, refusal = mediated.settle(ctx, ws, h["id"], held)
+        if refusal:
+            return refusal
+        if kept != held:
+            return (
+                f"{h['id']}: the researcher removed {', '.join(c for c in held if c not in kept)} "
+                f"from the set; call set_adjustment for {h['id']} again, which leaves it out"
+            )
+    return None
+
+
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if reason := lock_refusal(ws):
+    if reason := lock_refusal(ws) or mediated_refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
     if said and (named := ledger.object_to(ws, said)):
@@ -535,6 +579,43 @@ def record_objection(_ctx: RunContext, _args: Any, text: str) -> dict[str, Any] 
     }
 
 
+OBJECT = "object"
+OBJECT_WORDS = "The researcher objected to locking the plan and did not say why."
+
+
+def lock_options(_args: Any) -> list[AskOption]:
+    """The lock question's own options: approve, or object. Typed words under other are an
+    objection too."""
+    return [
+        AskOption(
+            id=APPROVE,
+            label="Lock the plan (recommended)",
+            description="Type your teach-back sentence with it; the plan, programs and golden "
+            "outputs are pinned.",
+        ),
+        AskOption(
+            id=OBJECT,
+            label="I object: the plan is not right yet",
+            description="Nothing is locked; choose Other and type what is wrong, and it stays "
+            "open until the agent has done it or declined it with a reason.",
+        ),
+    ]
+
+
+def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
+    """The researcher's pick of ``object``: an open request, in their words when they typed any."""
+    if chosen != OBJECT:
+        return None
+    ws, words = current_workspace(), answer_text() or OBJECT_WORDS
+    asked.add(ws, [words], ledger.STAGE)
+    return {
+        **(record_objection(_ctx, _args, words) or {}),
+        "next": "the researcher objects to the lock: it is an open request; close it with "
+        "answer_request (done by a tool that changed the plan, or declined with why, which they "
+        "read), then call lock_plan again",
+    }
+
+
 def lock_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -554,6 +635,9 @@ def lock_tools() -> list[HarnessTool]:
             ),
             data=lock_records,
             on_words=record_objection,
+            options=lock_options,
+            on_option=object_to_lock,
+            precheck=lambda _args: requests_open(current_workspace()),
         ),
         HarnessTool(
             Tool(

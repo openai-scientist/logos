@@ -179,12 +179,20 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
                 "design cannot adjust for it and the table cannot tell it from the hypothesis",
             )
         elif rival["kind"] != "confounder":
+            held = (ws.get(state.ADJUSTMENT) or {}).get(hid, {}).get("covariates")
+            held = covariates.default_of(ws, hid) if held is None else held
+            inside = [c for c in columns if c in held]
             state.add_gap(
                 ws,
                 "rival_not_adjusted",
                 field,
                 f"{hid}: the rival '{rival['statement']}' is a {rival['kind']}, not a confounder: "
-                "adjusting for it would bias the estimate, so the design leaves it out",
+                + (
+                    f"the design adjusts for {', '.join(inside)}, which holds part of that path "
+                    "fixed, so the estimate leaves that part out; this stays a limit"
+                    if inside
+                    else "adjusting for it would bias the estimate, so the design leaves it out"
+                ),
             )
         else:
             for column in columns:

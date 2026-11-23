@@ -267,6 +267,22 @@ def _weakest_contrast(variable: Mapping[str, Any], counts: Sequence[int]) -> tup
     return best, total - best
 
 
+def weakest_arms(
+    exposures: Sequence[str],
+    variables: Mapping[str, Mapping[str, Any]],
+    level_counts: Mapping[str, Sequence[int | None]],
+) -> tuple[int, int] | None:
+    """The two group sizes of the exposure whose weakest comparison is the most unequal, or None
+    when no exposure reads its rows per level. Sizes the split by the real arms."""
+    arms = []
+    for exposure in exposures:
+        variable = variables.get(exposure)
+        counts = [c for c in level_counts.get(exposure) or [] if c]
+        if variable is not None and reads_levels(variable) and len(counts) >= 2:
+            arms.append(_weakest_contrast(variable, counts))
+    return min(arms, key=lambda a: min(a) / sum(a), default=None)
+
+
 def _weak_contrast(
     exposure: str, complete: int, share: float, facts: PairFacts, limits: DatasetSettings
 ) -> str | None:
@@ -510,12 +526,17 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if reason := _not_judged(("positivity",), (exposure,), facts, skips_fine):
         return PairDimension(status="unknown", reason=reason)
     if no_covariate:
-        reason = (
-            f"the question names no covariate, so nothing shows whether every kind of row could "
-            f"have received each level of {exposure}"
-        )
-        return PairDimension(status="unknown", reason=reason)
+        return PairDimension(status="unknown", reason=no_covariate_reason(exposure))
     return PairDimension(status="ok")
+
+
+def no_covariate_reason(exposure: str) -> str:
+    """The positivity reason of a pair whose question names no covariate; the plan may name them
+    later, so the snapshot also records it as a limit a later record settles."""
+    return (
+        f"the question names no covariate, so nothing shows whether every kind of row could "
+        f"have received each level of {exposure}"
+    )
 
 
 def _clusters_errors(exposure: str, outcome: str, facts: PairFacts) -> bool:

@@ -2,8 +2,9 @@
 accepts with a golden output on the twin, and the researcher's approval with a teach-back
 sentence. Every other part the plan lacks is a gap it states."""
 
+import pytest
 from logos_contract.actions import CATALOGUE, ActionGroup
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING, lock_refusal
@@ -41,6 +42,53 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     gaps = _gaps(ws)
     assert ("protocol_missing", "H1") in gaps
     assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
+
+
+def test_an_objection_at_the_lock_stops_it_until_the_agent_closes_it_with_a_reason(tmp_path):
+    from logos_engine.harness import requests
+    from logos_engine.harness.actions import _answer_text
+
+    from logos_experiment_design.tools.lock import OBJECT, lock_options, object_to_lock
+
+    ctx, ws = _missing_parts(tmp_path)
+    assert {o.id for o in lock_options(None)} == {"approve", OBJECT}
+    said = _answer_text.set("Fedu came before the tutoring")
+    try:
+        with bound_workspace(ws):
+            object_to_lock(ctx, None, OBJECT)
+    finally:
+        _answer_text.reset(said)
+    [held] = requests.open_of(ws)
+    assert held["quote"] == "Fedu came before the tutoring"
+    assert "error" in world.lock(ctx, ws) and ws.get("lock") is None
+    # declining needs a reason; with it nothing is open and the same approval locks
+    assert "error" in requests.answer(ws, [], held["id"], "declined", reason="short")
+    assert requests.answer(ws, [], held["id"], "declined", reason="the record says so, see Fedu#2")
+    assert world.lock(ctx, ws).get("ok") and ws.get("lock") is not None
+
+
+@pytest.mark.parametrize(
+    ("mediator", "reply", "locks"),
+    [
+        # the set adjusts for a column a mediator rival names: no lock until the student answers
+        (True, ("researcher", "approve", ""), False),
+        (True, ("researcher", "other", "recorded before, by the school"), True),
+        # control: no mediator rival, nothing to ask
+        (False, ("researcher", "approve", ""), True),
+    ],
+)
+def test_a_set_with_a_mediated_column_does_not_lock_until_the_student_answers(
+    tmp_path, mediator, reply, locks
+):
+    ctx, ws = _missing_parts(tmp_path)
+    column = mapping(ws, "programs")["H1"]["covariates"][0]
+    if mediator:
+        rival = {"statement": f"acts through {column}", "kind": "mediator", "columns": [column]}
+        found = [{**h, "inquiry": {"rivals": [rival]}} for h in ws.get("hypotheses")]
+        ws.put("hypotheses", found, Actor.code)
+    ctx.reply = reply
+    assert ("error" not in world.lock(ctx, ws)) is locks
+    assert (ws.get("lock") is not None) is locks
 
 
 def test_the_students_forecast_is_locked_when_the_model_wrote_none(tmp_path):

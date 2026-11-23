@@ -28,8 +28,8 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    reads_all_rows,
     shown_levels,
-    split_kind,
     variables_of,
     word_labels,
 )
@@ -111,7 +111,7 @@ def build(ws: Workspace, hid: str, choice: dict[str, Any]) -> dict[str, Any]:
         controls=[],
         outcome=[outcome],
         exposure=[estimand["exposure"]["variable"]],
-        rows="all" if split_kind(ws) == "none" else "confirmation",
+        rows="all" if reads_all_rows(ws) else "confirmation",
         plan_section=f"Hypothesis {hid}",
         role="primary" if hypothesis and hypothesis["primary"] else "secondary",
         alpha=limits_of(ws).alpha,

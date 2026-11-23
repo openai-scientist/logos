@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract import Inputs, PriorUnseal
+from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_contract.handoff_decisions import settled_order
 from logos_engine.decisions import of_workspace
@@ -203,8 +203,34 @@ def split_of(ws: Workspace) -> dict[str, Any]:
     return mapping(ws, "split")
 
 
+SPLIT_CHOICE = "split_choice"
+ALL_ROWS = SplitKind.exploratory_all.value
+
+
+def split_choice_of(ws: Workspace) -> dict[str, Any]:
+    """The researcher's answer about the split (``{kind, option, power, reason}``); empty until
+    they answered. Only a researcher's recorded reply counts."""
+    return dict(ws.get(SPLIT_CHOICE) or {})
+
+
 def split_kind(ws: Workspace) -> str:
+    """The kind of split the plan uses: the dataset's, or ``exploratory_all`` when the researcher
+    chose every row with no confirmation part."""
+    if split_choice_of(ws).get("kind") == ALL_ROWS:
+        return ALL_ROWS
     return str(split_of(ws).get("kind") or "none")
+
+
+def no_split(ws: Workspace) -> bool:
+    """Whether the dataset made no split, so a release reads every row. A researcher who chose
+    every row still has the dataset's mask: a release keeps off its confirmation part."""
+    return str(split_of(ws).get("kind") or "none") == SplitKind.none.value
+
+
+def reads_all_rows(ws: Workspace) -> bool:
+    """Whether the programs read every row: the dataset made no split, or the researcher chose
+    every row."""
+    return split_kind(ws) in (SplitKind.none.value, ALL_ROWS)
 
 
 NOT_ASKED = "the researcher was not asked, or did not reply"
@@ -242,6 +268,8 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
     was chosen. A claim that is not fresh cannot be a test of what the data do not yet show; one
     chosen after results on the same rows were seen is chosen with them in view."""
     found: list[str] = []
+    if (choice := split_choice_of(ws)).get("limit"):
+        found.append(str(choice["limit"]))
     prior = prior_knowledge_of(ws)
     if prior["status"] == "recorded":
         found.append(
@@ -353,8 +381,9 @@ READABLE = (
     "question_population",
     "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
     "robustness", "sensitivity_requests", "set_aside",
-    "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
-    "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
+    "snapshot", "split", "split_choice", "student_forecasts", "tail_choices", "timing",
+    "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
+    "variables", "waivers",
     "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",

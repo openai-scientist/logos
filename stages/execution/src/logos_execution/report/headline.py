@@ -334,6 +334,8 @@ def strongest_limit(
         return "invalid", f"Not valid: {assessment.get('reason')}."
     if assessment.get("value") == "conditional":
         return "conditional", f"The answer is conditional: {assessment.get('reason')}."
+    if assessment.get("value") == "exploratory":
+        return "exploratory", f"Exploratory, not confirmed: {assessment.get('reason')}."
     if moved := _margin_moves(verdict):
         return (
             "margin_sensitive",

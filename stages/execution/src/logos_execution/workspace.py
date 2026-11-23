@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 from logos_contract.artifacts import DataCard
 from logos_contract.data_content import content_sha256
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock, SplitKind
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.reading import TableError
@@ -174,6 +174,16 @@ def base_seed(lock: Lock) -> int:
 
 def sealed(ws: Workspace) -> bool:
     return ws.get("unseal") is None
+
+
+def all_rows_chosen(ws: Workspace) -> bool:
+    """Whether the locked plan records the researcher's choice of every row with no confirmation
+    part for every hypothesis: the Platform then holds no confirmatory seal, and the results open
+    without a question."""
+    hypotheses = AnalysisPlan.model_validate(ws.get("plan")).hypotheses
+    return bool(hypotheses) and all(
+        (h.get("split_choice") or {}).get("kind") == SplitKind.exploratory_all for h in hypotheses
+    )
 
 
 def hypothesis_ids(plan: AnalysisPlan) -> list[str]:

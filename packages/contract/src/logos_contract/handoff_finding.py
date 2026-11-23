@@ -197,6 +197,9 @@ class FindingLimit(ContractModel):
     text: str
     source: Literal["claim", "plan", "table", "shape", "rows", "computation"]
     changes_claim: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: What a data limit is about and the record that settles it; left out when not a data limit.
+    subject: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    settled_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingReview(ContractModel):
@@ -434,6 +437,7 @@ _CLAIM_WORDS = {
     "inconclusive": "Inconclusive",
     "invalid": "Withheld as invalid",
     "conditional": "Conditional",
+    "exploratory": "Exploratory, not confirmed",
 }
 _BY_WORDS = {"researcher": "the researcher", "agent": "an agent", "code": "a rule of code"}
 _STATE_WORDS = {

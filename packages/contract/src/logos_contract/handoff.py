@@ -9,6 +9,7 @@ from .base import ContractModel
 from .envelope import as_sent
 from .handoff_dataset import (
     Confirmation,
+    DataLimit,
     Finding,
     Lead,
     PairFitness,
@@ -36,6 +37,9 @@ class SplitKind(StrEnum):
     none = "none"
     two_way = "two_way"
     three_way = "three_way"
+    #: The researcher chose to use every row with no confirmation part. Every result is
+    #: exploratory, and a claim never reads confirmed or supported.
+    exploratory_all = "exploratory_all"
 
 
 class ContributionType(StrEnum):
@@ -162,6 +166,9 @@ class DatasetSnapshot(HandoffObject):
     # hash its lock pinned.
     #: What limits every claim on this table (self-report, one cross-section), one line each.
     table_limits: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The limits among ``table_limits`` and the pair reasons that a later record can settle, each
+    #: with its kind, subject and settling record; left out when empty, for the same reason.
+    limit_records: list[DataLimit] = Field(default_factory=list, exclude_if=lambda value: not value)
     timeline: Timeline | None = Field(default=None, exclude_if=lambda value: value is None)
     findings: list[Finding] = Field(default_factory=list, exclude_if=lambda value: not value)
     pair_fitness: list[PairFitness] = Field(
@@ -594,6 +601,9 @@ class EvidenceBundle(HandoffObject):
     findings: list[ResearchFinding] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The search that chose the confirmed program: the node ledger (each node's spec, code hash,
+    #: status, diagnostics and score) and the commit. Left out when empty, for the same reason.
+    search: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class PaperPack(HandoffObject):

@@ -121,11 +121,15 @@ async def claim_next(
     return None
 
 
-def finish(job: RunnerJob, result: JobResult) -> None:
+def require_claimed(job: RunnerJob) -> None:
     if job.state == "finished":
         raise APIError(409, "JOB_FINISHED", "This job already has a result")
     if job.state != "running":
         raise APIError(409, "JOB_NOT_CLAIMED", "Only a claimed job can take a result")
+
+
+def finish(job: RunnerJob, result: JobResult) -> None:
+    require_claimed(job)
     job.result = result.model_dump(mode="json", by_alias=True)
     job.state = "finished"
 

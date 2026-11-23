@@ -4,11 +4,13 @@ A seal is written when the experiment design stage is accepted, from the publish
 experiment index, the case and the case's dataset block.
 """
 
+import json
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import Seal
+from logos_contract import Seal, SplitKind
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
@@ -21,10 +23,17 @@ from management.authority.service import digest_of, record_decision
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.case import load
-from management.research.jobs.models import ResearchSeal
-from management.research.models import RunArtifact
+from management.research.jobs.envelope_models import EnvelopeEntryRow
+from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.models import RunArtifact, StageRun
 
 logger = logging.getLogger("management.seal")
+
+#: The stage whose jobs read every row by design (counts and summaries of the table, drawn before
+#: the split exists); the jobs of every later stage are checked against the confirmation part.
+DATASET_ENGINE = DATASET_DATA_CARD.split(".")[0]
+#: The parts a job may read before the lock without reading the confirmation part.
+OUTSIDE_CONFIRMATION = ("exploration", "reserve")
 
 
 def seal_digest(row: ResearchSeal) -> str:
@@ -82,6 +91,125 @@ async def run_split_digest(db, app_state, run) -> str | None:
     return await _split_digest(db, app_state, run, case.dataset.card_sha256)
 
 
+def reads_confirmation(request: dict[str, Any]) -> bool:
+    """Whether a job request read, or cannot be shown not to have read, the confirmation part. It
+    fails closed: a request whose rows or parts cannot be told counts as a read. A bundle reads the
+    exploration rows only, and the estimate operation reads them whatever it is asked."""
+    kind = request.get("kind")
+    if kind == "bundle":
+        return False
+    table = request.get("table")
+    if kind != "table" or not isinstance(table, dict):
+        return True
+    calls = table.get("calls")
+    if not isinstance(calls, list) or not calls:
+        return True
+    for call in calls:
+        if not isinstance(call, dict):
+            return True
+        if call.get("op") == "estimate":
+            continue
+        rows = (call.get("args") or {}).get("rows")
+        parts = rows.get("parts") if isinstance(rows, dict) else None
+        if not isinstance(parts, list) or not parts:
+            return True  # no rows argument is every row
+        if any(part not in OUTSIDE_CONFIRMATION for part in parts):
+            return True
+    return False
+
+
+async def plan_chose_every_row(app_state, plan: RunArtifact) -> bool:
+    """Whether the accepted plan records the researcher's choice of every row with no confirmation
+    part, on every hypothesis."""
+    body = b"".join([chunk async for chunk in app_state.file_store.open(plan.storage_key)])
+    try:
+        hypotheses = json.loads(body).get("hypotheses")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(hypotheses, list) or not hypotheses:
+        return False
+    return all(
+        isinstance(h, dict)
+        and (h.get("split_choice") or {}).get("kind") == SplitKind.exploratory_all.value
+        for h in hypotheses
+    )
+
+
+async def confirmation_touched(db, app_state, run) -> str | None:
+    """Why the run can no longer give up its confirmation part, or None: a job read it or cannot be
+    shown not to have, the envelope holds a result, or the run has a seal already. A dataset job
+    created before the split mask existed cannot have read a part; one created after counts like
+    any other, and when the mask time cannot be established every dataset job counts."""
+    digest = await run_split_digest(db, app_state, run)
+    jobs = (
+        await db.execute(
+            select(
+                RunnerJob.id,
+                RunnerJob.request,
+                RunnerJob.engine_key,
+                RunnerJob.created_at,
+                RunnerJob.result,
+            )
+            .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
+            .where(StageRun.research_run_id == run.id)
+        )
+    ).all()
+    # the mask's own time: the earliest dataset job whose stored answer (``result.table``, one
+    # answer per call) holds the card's mask digest, which is the job that drew the split. The
+    # platform keeps no mask record of its own. With no such job the time is unknown and no
+    # dataset job is excused.
+    drawn = [
+        created_at
+        for _, _, engine_key, created_at, result in jobs
+        if digest
+        and engine_key == DATASET_ENGINE
+        and any(
+            isinstance(answer, dict) and answer.get("mask_digest") == digest
+            for answer in (result or {}).get("table") or []
+        )
+    ]
+    mask_at = min(drawn) if drawn else None
+    for job_id, request, engine_key, created_at, _ in jobs:
+        if engine_key == DATASET_ENGINE and mask_at is not None and created_at <= mask_at:
+            continue
+        if reads_confirmation(request if isinstance(request, dict) else {}):
+            when = (
+                "; the time of the split mask could not be established, so every dataset job counts"
+                if engine_key == DATASET_ENGINE and mask_at is None
+                else ""
+            )
+            return (
+                f"job {job_id} read, or cannot be shown not to have read, the confirmation "
+                f"part{when}"
+            )
+    held = await db.scalar(
+        select(EnvelopeEntryRow.id).where(EnvelopeEntryRow.research_run_id == run.id).limit(1)
+    )
+    if held is not None:
+        return "the envelope already holds a result of this run"
+    if await db.scalar(
+        select(ResearchSeal.id).where(ResearchSeal.research_run_id == run.id).limit(1)
+    ):
+        return "the run has a seal already"
+    return None
+
+
+async def seal_confirmatory(db, app_state, run, plan: RunArtifact) -> bool:
+    """Whether the seal about to be written holds a confirmatory part. False only when the plan
+    records the choice of every row and nothing of the confirmation part was read; the accept is
+    refused when the plan records the choice and something was."""
+    if not await plan_chose_every_row(app_state, plan):
+        return True
+    if reason := await confirmation_touched(db, app_state, run):
+        raise APIError(
+            409,
+            "SPLIT_CHOICE_TOO_LATE",
+            f"The plan gives up its confirmation part, but {reason}. Reopen the lock and keep the "
+            "split, or start again from a new version of the file.",
+        )
+    return False
+
+
 async def seals_on_accept(db, run, stage_run) -> bool:
     """Whether accepting this stage locks the plan: the run has a dataset block and the stage
     published an experiment index."""
@@ -114,7 +242,7 @@ async def write_seal(
         snapshot_sha256=case.dataset.snapshot_sha256,
         card_sha256=case.dataset.card_sha256,
         split_mask_sha256=await _split_digest(db, app_state, run, case.dataset.card_sha256),
-        confirmatory=True,
+        confirmatory=await seal_confirmatory(db, app_state, run, plan),
     )
     receipt = await record_decision(
         db,

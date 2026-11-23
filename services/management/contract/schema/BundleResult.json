@@ -1,5 +1,104 @@
 {
   "$defs": {
+    "BundleDiagnostics": {
+      "description": "What the harness measured on the held-out folds of a search bundle. The harness computes\nevery field from the predictions the bundle's hooks gave; the bundle reports no score. A field\nthe bundle's hooks could not give is none.",
+      "properties": {
+        "converged": {
+          "title": "Converged",
+          "type": "boolean"
+        },
+        "exposure_cv_loss": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure Cv Loss"
+        },
+        "fold_failures": {
+          "minimum": 0,
+          "title": "Fold Failures",
+          "type": "integer"
+        },
+        "folds": {
+          "minimum": 2,
+          "title": "Folds",
+          "type": "integer"
+        },
+        "not_applicable": {
+          "additionalProperties": {
+            "enum": [
+              "no_exposure",
+              "exposure_not_binary",
+              "no_covariate"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "exposure_cv_loss",
+              "overlap_outside_share",
+              "smd_max"
+            ]
+          },
+          "title": "Not Applicable",
+          "type": "object"
+        },
+        "outcome_cv_loss": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome Cv Loss"
+        },
+        "overlap_outside_share": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overlap Outside Share"
+        },
+        "smd_max": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Smd Max"
+        }
+      },
+      "required": [
+        "converged",
+        "fold_failures",
+        "folds"
+      ],
+      "title": "BundleDiagnostics",
+      "type": "object"
+    },
     "BundleError": {
       "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only.",
       "properties": {
@@ -137,6 +236,17 @@
   "$id": "urn:research-contract:BundleResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "diagnostics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleDiagnostics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "error": {
       "anyOf": [
         {

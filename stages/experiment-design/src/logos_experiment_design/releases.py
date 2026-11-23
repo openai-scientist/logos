@@ -44,11 +44,11 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    no_split,
     put,
     release_log,
     short_list,
     shown_levels,
-    split_kind,
     split_of,
     variables_of,
 )
@@ -111,7 +111,7 @@ def analysis_columns(program: dict[str, Any], known: Any) -> list[str]:
 def released_parts(ws: Workspace) -> list[str]:
     """The parts of the split a release reads: every part but the confirmation part; none when the
     run has no split."""
-    if split_kind(ws) == "none":
+    if no_split(ws):
         return []
     return sorted(p for p in split_of(ws).get("fractions") or {} if p != "confirmation")
 
@@ -129,7 +129,7 @@ def rows_arg(ws: Workspace) -> dict[str, Any] | None:
     A split by unit adds the ``unit_column`` it kept whole, and the ``outcomes`` the split left out
     when it told the copies come too, so the rows are the rows the dataset stage drew. ``None`` when
     the run has no split: such a release reads every row."""
-    if split_kind(ws) == "none":
+    if no_split(ws):
         return None
     split = split_of(ws)
     unit = split.get("unit_column") if split.get("method") == "by_unit" else None
@@ -174,7 +174,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
         for f in sent_filters(ws, program)
     ]
-    no_split = split_kind(ws) == "none"
+    unsplit = no_split(ws)
     related = [n for n in columns if n in analysed and n not in outcomes]
     args = {
         "columns": [
@@ -188,8 +188,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         ],
         "related": related,
         **exposure_fit(program, related, known),
-        "population": [] if no_split else filters,
-        **({"complete_within": filters} if no_split and filters else {}),
+        "population": [] if unsplit else filters,
+        **({"complete_within": filters} if unsplit and filters else {}),
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }
