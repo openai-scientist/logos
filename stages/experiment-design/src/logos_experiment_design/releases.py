@@ -168,6 +168,9 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     known = variables_of(ws)
     limits = limits_of(ws)
     columns = programs.read_columns(program, known)
+    # the columns a row must also have a value in: released so the estimate can leave out the rows
+    # that lack one, and read by nothing else
+    columns += [n for n in program.get("complete_on") or [] if n in known and n not in columns]
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
     filters = [

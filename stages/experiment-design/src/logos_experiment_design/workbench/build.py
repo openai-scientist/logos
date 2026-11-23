@@ -9,6 +9,7 @@ code holds. Nothing here asks the researcher or reads a data row."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_analysis import twin
@@ -19,6 +20,7 @@ from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.i18n import add_words
 
 from logos_experiment_design import (
     adjustment,
@@ -34,6 +36,7 @@ from logos_experiment_design import (
 from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
     label_reason,
+    on_common_rows,
 )
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import (
@@ -844,7 +847,7 @@ def try_adjustment(
     split = releases.rows_arg(ws)
     if held is None or split is None:
         return {"error": f"{hid} has no design or the table has no exploration rows"}
-    row = programs.versioned({**held, "covariates": list(columns)})
+    row = programs.versioned(on_common_rows(ws, hid, {**held, "covariates": list(columns)}))
     invalid, _ = program_problems(ws, hid, row)
     if invalid:
         return {"error": invalid[0]}
@@ -889,11 +892,27 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
             + (f"; the designs beside it read {beside}" if beside else "")
             + (
                 ". They do not read the same rows: a row missing a covariate leaves that design "
-                "alone, so a difference between them may come from the rows."
+                "alone, so a difference between them may come from the rows. The plan reads the "
+                "same complete rows for the main program and its adjustment forks."
                 if differ
                 else "."
             )
         )
+        wide = set(adjustment.wide_set(ws, row))
+        used = next(
+            (
+                e["n_used"]
+                for e in (ws.get(state.TRIED) or {}).get(hid, [])
+                if set(e["covariates"]) == wide and "n_used" in e
+            ),
+            None,
+        )
+        if used is not None and used < first["n_used"]:
+            # counted on the exploration rows: the confirmation rows are not read before the unseal
+            ws.note_decided(
+                f"{hid}: the wide adjustment reads n={used} exploration rows (fewer than the main "
+                "set because of missing data in the columns it adds)"
+            )
     thin = adjustment.rows_per_parameter(ws, hid, row)
     if thin is not None and thin < adjustment.MIN_ROWS_PER_PARAMETER:
         state.add_gap(
@@ -1056,6 +1075,9 @@ def build_hypothesis(
             # plan states the estimate under each
             for columns in outlook.needed(ws, hid):
                 try_adjustment(ctx, ws, hid, columns, "code")
+            # the wide adjustment keeps its own complete cases: its rows are counted here
+            if (wide := adjustment.wide_set(ws, row)) and set(wide) != set(row["covariates"]):
+                try_adjustment(ctx, ws, hid, wide, "code")
             _sample_lines(ws, hid, row)
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
             # the power is measured for the design that is locked, not after every answer; a
@@ -1153,3 +1175,20 @@ def rebuild(ctx: RunContext, ws: Workspace, h: dict[str, Any]) -> None:
     kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     clear(ws, hid)
     build_hypothesis(ctx, ws, h, family, kept)
+
+
+add_words(
+    "vi",
+    anchored=[
+        (
+            re.compile(
+                r"^(H\d+): the wide adjustment reads n=(\d+) exploration rows \(fewer[^\n]*\)",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}: đặc tả rộng dùng n={m[2]} dòng "
+                "(ít hơn chính vì thiếu dữ liệu ở các cột thêm)"
+            ),
+        )
+    ],
+)
