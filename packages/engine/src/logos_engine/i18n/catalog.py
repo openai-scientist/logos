@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from logos_engine import rival_records, typed_words
+from logos_engine.challenges import FULL_IN_CARD
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import requests, stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
@@ -219,6 +220,7 @@ def _vietnamese() -> Catalog:
         " The idea: ": " Ý tưởng: ",
         QUOTED_ABOVE: "lời bạn đã được trích ở trên",
         QUOTED_REST: " (phần còn lại đã được trích ở trên)",
+        FULL_IN_CARD: "(xem đầy đủ trong thẻ)",
     }
     words = ("Quyết định", "Dữ liệu cho thấy", "Đề xuất", "Nếu bạn chọn khác", "Vì sao quan trọng")
     line_labels = {**dict(zip(FRAME_LABELS, words, strict=True)), RISK_LABEL: "Rủi ro"}

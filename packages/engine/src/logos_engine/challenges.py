@@ -48,8 +48,9 @@ TOOL = "answer_challenge"
 MIN_FACT_WORDS = 3
 #: The turns of the answering agent: a base, and two for each open challenge, up to a cap.
 _BASE_TURNS, _TURNS_EACH, _MAX_TURNS = 3, 2, 16
-_ISSUE_SHOWN = 100
-_ANSWER_SHOWN = 70
+_ISSUE_SHOWN = 220
+#: What follows a challenge line cut after a sentence: the card holds the whole text.
+FULL_IN_CARD = "(see the full text in the card)"
 _VERB = {"keep": "reject", "limit": "accept"}
 _LEAD = {"keep": "Rejects", "limit": "Holds as a limit:"}
 
@@ -222,9 +223,16 @@ async def answer_challenges(
     return any(c.id in asked and c.state == "changed" for r in after for c in r.challenges)
 
 
-def _short(text: str, limit: int) -> str:
+def _sentences(text: str, limit: int = _ISSUE_SHOWN) -> str:
+    """``text`` cut after a whole sentence: as many sentences as fit in ``limit`` characters, and
+    at least the first, with ``FULL_IN_CARD`` after a cut. Never cut inside a sentence."""
     line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 3].rsplit(" ", 1)[0] + "..."
+    if len(line) <= limit:
+        return line
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", line)]
+    fit = [e for e in ends if e <= limit]
+    end = fit[-1] if fit else (ends[0] if ends else len(line))
+    return line if end >= len(line) else f"{line[:end].rstrip()} {FULL_IN_CARD}"
 
 
 def _about(record: Decision) -> str:
@@ -270,10 +278,12 @@ def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
         return []
     lines = ["Points the review raised on the decisions, and what became of each:"]
     for r, c in found:
-        line = f"- On {_about(r)}: {_short(c.issue, _ISSUE_SHOWN)} {_outcome(records, r, c)}"
+        # A limit the agent holds is a kept challenge, and a kept challenge has no mark that
+        # tells a limit from a rejection, so no kept line is cut.
+        whole = c.state == "kept"
+        issue = " ".join(c.issue.split()) if whole else _sentences(c.issue)
+        line = f"- On {_about(r)}: {issue} {_outcome(records, r, c)}"
         if c.answer and c.state != "open":
-            # the fact the answer quotes is the challenge's own words, shown just above
-            said = re.sub(r'^(.*?) "[^"]*": ', r"\1 ", c.answer, count=1)
-            line += f" {_short(said, _ANSWER_SHOWN)}"
+            line += f" {' '.join(c.answer.split()) if whole else _sentences(c.answer)}"
         lines.append(line)
     return lines
