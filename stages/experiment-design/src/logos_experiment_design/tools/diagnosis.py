@@ -29,10 +29,11 @@ from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
 from logos_experiment_design.science import noncentrality
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
-from logos_experiment_design.tools.decision import label_for
+from logos_experiment_design.tools.decision import label_for, power_label
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
     hypotheses_of,
+    intent_ceiling,
     limits_of,
     mapping,
     no_split,
@@ -411,6 +412,12 @@ def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     rules = mapping(ws, "decision_rules")
     rule = rules.get(hid)
     must = label_for(ws, hid, entry)
+    if rule is not None and (intent := intent_ceiling(ws, hid)) is not None:
+        ws.note_decided(
+            f"{hid}: label {must}: you said this is {'an' if intent == 'exploratory' else 'a'} "
+            f"{intent} analysis; power alone gave {power_label(ws, hid, entry)}. A confirmatory "
+            "intent would never raise a label that power made exploratory."
+        )
     if rule is None or rule.get("label") == must:
         return False
     settled = {**rule, "label": must}

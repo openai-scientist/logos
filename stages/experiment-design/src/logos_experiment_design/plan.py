@@ -62,6 +62,7 @@ from logos_experiment_design.workspace import (
     emulation_held,
     findings_of,
     hypotheses_of,
+    intent_ceiling,
     label_limits_of,
     limits_of,
     mapping,
@@ -188,6 +189,15 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     written by code; without a current diagnosis, the sentence that says it has not run."""
     if rule is None:
         return ""
+    if (intent := intent_ceiling(ws, hid)) is not None:
+        return (
+            f"You said this is {'an' if intent == 'exploratory' else 'a'} {intent} analysis, so "
+            "the label is exploratory whatever the power. " + _power_reason(ws, hid, rule)
+        ).strip()
+    return _power_reason(ws, hid, rule)
+
+
+def _power_reason(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is None:
         return "The design diagnosis has not run for the current program and SESOI."

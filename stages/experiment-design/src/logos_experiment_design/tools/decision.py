@@ -19,6 +19,7 @@ from logos_experiment_design import ledger, releases
 from logos_experiment_design.families import measure_words, metric_of
 from logos_experiment_design.workspace import (
     hypothesis_of,
+    intent_ceiling,
     label_limits_of,
     limits_of,
     mapping,
@@ -58,12 +59,21 @@ ACCEPT, DECLINE = "approve", "reject"
 NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 
 
-def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
-    """The label a diagnosis allows: exploratory when its power is below min_power, or when a limit
-    of the diagnosis applies, or when the result may be seen (the researcher looked at the data, or
-    the claim is not fresh)."""
+def power_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
+    """The label the diagnosis alone allows: exploratory when its power is below min_power, or when
+    a limit of the diagnosis applies, or when the result may be seen (the researcher looked at the
+    data, or the claim is not fresh)."""
     below = entry["power"]["value"] < limits_of(ws).min_power
     return "exploratory" if below or label_limits_of(ws, hid, entry) else "confirmatory"
+
+
+def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
+    """The weaker of the label the power allows and what the student said the analysis is for: an
+    exploratory or descriptive intent keeps the label exploratory, and a confirmatory intent never
+    raises a label the power made exploratory."""
+    if intent_ceiling(ws, hid) is not None:
+        return "exploratory"
+    return power_label(ws, hid, entry)
 
 
 def _metric(ws: Workspace, hid: str) -> str | None:
