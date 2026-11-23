@@ -53,6 +53,9 @@ _FIELD_MAX = 500
 #: What code read of the researcher's typed words (``provenance_words``): the parts with their
 #: quotes, a proposal until the researcher approves the screen that shows it.
 PROPOSED = "provenance_proposed"
+#: What code read of the uploaded documentation: the parts it states, each with its quote. These
+#: are the agent's proposals, never the researcher's answers.
+DOCS_READ = "provenance_read_documents"
 #: How many times a typed correction is read again and shown on a screen of its own.
 READ_ROUNDS = 2
 
@@ -262,6 +265,8 @@ def proposals(ws: Any) -> dict[str, tuple[str, str]]:
     }
     if primary.get("origin") == "public" or primary.get("doi"):
         found["data_kind"] = ("published", "the file came from a public repository")
+    for part, said in ((ws.get(DOCS_READ) or {}).get("parts") or {}).items():
+        found[part] = (said["value"], f'your documentation: "{said["quote"]}"')
     held = ws.get(DATA_SOURCE) or {}
     for part, text in (held.get("fields") or {}).items():
         found[part] = (text, held["sources"][part])
@@ -459,9 +464,7 @@ def _decide(ws: Any) -> None:
         put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
     stored = ws.get("provenance") or {}
     proposed = [
-        record.label(part)
-        for part in prefill(ws)
-        if stored.get(STATE_PREFIX + part) != "confirmed"
+        record.label(part) for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"
     ]
     if proposed:
         ws.note_decided(

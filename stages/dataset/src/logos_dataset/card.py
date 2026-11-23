@@ -453,6 +453,7 @@ def render_markdown(
     fix_lines: Sequence[str] = (),
     order_lines: Sequence[str] = (),
     confirm_lines: Sequence[str] = (),
+    provided_by_author: bool = False,
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -488,7 +489,10 @@ def render_markdown(
         lines += ["", "## Where the data came from", "", *record.provenance_lines(provenance)]
     lines += ["", "## Open items", "", *(record.open_items(card) or ["- none"])]
     lines += ["", "## Source and how to cite it", ""]
-    lines += [*record.source_lines(card), f"- Rows: {card.n_rows}; columns: {card.n_columns}"]
+    cited = record.source_lines(card)
+    if provided_by_author and not card.source.citation:
+        cited[-1] = "- How to cite: none; the data were provided by the author"
+    lines += [*cited, f"- Rows: {card.n_rows}; columns: {card.n_columns}"]
     lines += [f"- {_design_line(card, attributes)}"]
     if snapshot is not None and attributes is not None:
         found = audit.lines(card, snapshot, accepted_by, attributes, meaning_sources or {})

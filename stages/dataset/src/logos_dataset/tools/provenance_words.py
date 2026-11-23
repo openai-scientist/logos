@@ -19,12 +19,12 @@ from logos_engine.harness.calls import CallSpec, call_blocking
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel
 
-from logos_dataset import record
+from logos_dataset import documents, record
 from logos_dataset.ask import REPAIRS, SUBMIT, prompt_json, repair_problems
 from logos_dataset.prompts import load, render
 from logos_dataset.record import FIELDS, STATE_PREFIX
 from logos_dataset.tools import data_source
-from logos_dataset.tools.provenance import _FIELD_MAX, PROPOSED, ProvenanceArgs
+from logos_dataset.tools.provenance import _FIELD_MAX, DOCS_READ, PROPOSED, ProvenanceArgs
 from logos_dataset.workspace import put
 
 #: The parts the words can state. The kind of data is not one: it is a choice of code's list, not a
@@ -165,6 +165,53 @@ def read(ctx: RunContext, ws: Workspace, words: str) -> dict[str, dict[str, str]
     """Read ``words`` into parts, each with its value and quote, keep the proposal in the
     workspace and look up a DOI the words hold. The parts kept, by part; empty when the words state
     none or the model fails. Runs in a worker thread (it makes a blocking model call)."""
+    found = _extract(ctx, words, "read-provenance-words")
+    kept = _news(ws, found)
+    if not kept:
+        return {}
+    earlier = (ws.get(PROPOSED) or {}).get("parts") or {}
+    said = words.strip()
+    put(ws, PROPOSED, {"words": said, "parts": {**earlier, **kept}, "shown": False}, Actor.code)
+    if "doi" in kept:
+        doi = data_source.ProposeArgs(doi=kept["doi"]["value"])
+        data_source.propose_from(ctx, ws, doi, [words])
+    return kept
+
+
+_DOC_CHARS = 12000
+
+
+def read_documents(ctx: RunContext, ws: Workspace) -> dict[str, dict[str, str]]:
+    """For data the researcher uploaded: read the uploaded documentation (codebook, README) into
+    the parts of the provenance record with the same constrained call as the researcher's words,
+    once. A part is kept only with its quote from the documentation. A DOI it names is resolved by
+    the given-DOI lookup; a citation in plain text is kept as written. Nothing is asked."""
+    if ws.get(DOCS_READ) is not None or not data_source.uploaded(ws):
+        return {}
+    words = "\n\n".join(d["text"] for d in documents.documents_of(ws))[:_DOC_CHARS].strip()
+    found = _extract(ctx, words, "read-provenance-documents") if words else {}
+    put(ws, DOCS_READ, {"parts": found}, Actor.code)
+    if "doi" in found:
+        given = data_source.ProposeArgs(doi=found["doi"]["value"], quote=found["doi"]["quote"])
+        data_source.propose_from(ctx, ws, given)
+    return found
+
+
+def review_lines(ws: Workspace) -> list[str]:
+    """The block of the stage review that shows what code read of the uploaded documentation:
+    each part with its quote, and how to correct it. Nothing is asked."""
+    read = (ws.get(DOCS_READ) or {}).get("parts") or {}
+    if not read:
+        return []
+    return [
+        "Agent đã đọc từ tài liệu của bạn:",
+        *[f'- {record.label(p)}: {s["value"]} (trích: "{s["quote"]}")' for p, s in read.items()],
+        "Sai thì sửa (sửa qua ghi chú).",
+    ]
+
+
+def _extract(ctx: RunContext, words: str, nonce_name: str) -> dict[str, dict[str, str]]:
+    """The parts ``words`` state, each with its value and the quote it was taken from."""
     words = words.strip()
     if not words:
         return {}
@@ -173,7 +220,7 @@ def read(ctx: RunContext, ws: Workspace, words: str) -> dict[str, dict[str, str]
     task = render(
         template["user"],
         parts=prompt_json(meaning),
-        words=frame(words, nonce_for(ctx, "read-provenance-words")),
+        words=frame(words, nonce_for(ctx, nonce_name)),
     )
     result = call_blocking(
         ctx,
@@ -192,12 +239,4 @@ def read(ctx: RunContext, ws: Workspace, words: str) -> dict[str, dict[str, str]
     found: dict[str, dict[str, str]] = {}
     for item in result.output.parts:
         found.setdefault(item.part, {"value": item.value, "quote": item.quote})
-    kept = _news(ws, found)
-    if not kept:
-        return {}
-    earlier = (ws.get(PROPOSED) or {}).get("parts") or {}
-    put(ws, PROPOSED, {"words": words, "parts": {**earlier, **kept}, "shown": False}, Actor.code)
-    if "doi" in kept:
-        doi = data_source.ProposeArgs(doi=kept["doi"]["value"])
-        data_source.propose_from(ctx, ws, doi, [words])
-    return kept
+    return found

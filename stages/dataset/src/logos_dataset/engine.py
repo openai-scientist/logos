@@ -605,8 +605,15 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     confirmations.ask_timing(ctx, ws)
+    provenance_words.read_documents(ctx, ws)
     ask_provenance(ctx, ws)
     consequences.phrase(ctx, ws)
+
+
+def _review_lines(ws: Workspace) -> list[str]:
+    """The lines of the stage review: the verdict, then what the agent read of the documentation."""
+    lines = end_of_stage_lines(ws)
+    return [*lines, *provenance_words.review_lines(ws)] if lines else lines
 
 
 def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
@@ -650,7 +657,7 @@ def harness_spec() -> HarnessSpec:
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
-        stage_review_summary=end_of_stage_lines,
+        stage_review_summary=_review_lines,
         stage_review_header=STAGE_REVIEW_HEADER,
         # the limits the researcher accepts at that question are in the card: it opens first
         review_reads=(names.DATA_CARD_MARKDOWN_FILE,),

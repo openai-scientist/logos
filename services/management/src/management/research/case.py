@@ -180,7 +180,7 @@ def with_data_reference(case: ResearchCase, source_type: str, details: dict | No
     doi = public_provenance(source_type, details).get("doi")
     if not doi:
         return case
-    return _with_reference(case, Reference(citation=doi, note=_DATA_NOTE, role="data"))
+    return _with_reference(case, Reference(citation=doi, note=_DATA_NOTE, role="data", by="agent"))
 
 
 _DATA_NOTE = "the dataset the run analyses"
@@ -225,7 +225,25 @@ def snapshot_reference(source: dict | None) -> Reference | None:
     start with a surname. Nothing is made up: a proposed or missing part gives no reference."""
     states = (source or {}).get("states") or {}
     doi, citation = (source or {}).get("doi"), (source or {}).get("citation")
-    if states.get("doi") != "confirmed" or states.get("citation") != "confirmed":
+    if (
+        (source or {}).get("by") == "agent"
+        and states.get("citation") == "proposed"
+        and not isinstance(doi, str)
+        and isinstance(citation, str)
+    ):
+        # a citation the documentation gives in plain text, kept as written, with no DOI to match
+        try:
+            return Reference(citation=citation, note=_DATA_NOTE, role="data", by="agent")
+        except ValidationError:
+            return None
+    # a source the agent stands behind (a DOI record, or a citation it read) is carried as the
+    # agent's; any other source needs both parts confirmed
+    held = ("proposed", "confirmed")
+    agent = (source or {}).get("by") == "agent" and {
+        states.get("doi"),
+        states.get("citation"),
+    } <= set(held)
+    if not agent and (states.get("doi") != "confirmed" or states.get("citation") != "confirmed"):
         return None
     if not isinstance(doi, str) or not isinstance(citation, str):
         return None
@@ -238,7 +256,9 @@ def snapshot_reference(source: dict | None) -> Reference | None:
     # the DOI follows a citation that does not carry it
     for text in (citation, f"{citation} doi:{doi.strip()}"):
         try:
-            reference = Reference(citation=text, note=_DATA_NOTE, role="data")
+            reference = Reference(
+                citation=text, note=_DATA_NOTE, role="data", by="agent" if agent else None
+            )
         except ValidationError:  # longer than a reference may be
             return None
         if reference.doi == wanted:
