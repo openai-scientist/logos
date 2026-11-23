@@ -19,15 +19,16 @@ _KINDS = ("confounding_evalue", "confounding_evalue_gap")
 def confounding_sensitivity(
     plan: AnalysisPlan, bundle: EvidenceBundle, compared: Collection[str]
 ) -> list[dict[str, Any]]:
-    """One entry for each confirmatory hypothesis whose main program has a comparison in
-    ``compared``, in plan order."""
+    """One entry for each hypothesis, whatever its label, whose main program has a comparison in
+    ``compared``, in plan order. The E-value is a description of how strong an unmeasured cause
+    would have to be; it changes no verdict and no grade."""
     entries: Mapping[str, Mapping[str, Any]] = {
         e["hypothesis_id"]: e for e in bundle.robustness if e.get("kind") in _KINDS
     }
     found: list[dict[str, Any]] = []
     for hypothesis in plan.hypotheses:
         hid, comparison_id = hypothesis["id"], hypothesis["program"]["experiment_id"]
-        if hypothesis.get("label") != "confirmatory" or comparison_id not in compared:
+        if comparison_id not in compared:
             continue
         base = {"comparison_id": comparison_id, "hypothesis_id": hid}
         entry = entries.get(hid)

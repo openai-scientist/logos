@@ -932,6 +932,39 @@ def _other_estimates(
     return found
 
 
+def _trust(
+    plan: AnalysisPlan,
+    comparisons: Sequence[Mapping[str, Any]],
+    checks: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Beside the grade, per hypothesis, what a reader weighs it with: how many specifications
+    were computed, how many of them have the sign of the primary estimate and how many have an
+    interval that excludes zero, the power of the confirmation part at the smallest effect of
+    interest (None when the plan records none) and the checks that failed. Every value is read
+    from a computed row; none of them changes a verdict or a grade."""
+    found: dict[str, dict[str, Any]] = {}
+    for h in plan.hypotheses:
+        hid = h["id"]
+        own = [c for c in comparisons if c["analysis_id"] == f"{hid}-analysis"]
+        main = next((c for c in own if c["role"] == "primary"), None)
+        found[hid] = {
+            "specifications": len(own),
+            "same_sign": 0
+            if main is None
+            else sum((c["estimate"] > 0) == (main["estimate"] > 0) for c in own),
+            "exclude_zero": sum(
+                c["ci_low"] is not None and not c["ci_low"] <= 0 <= c["ci_high"] for c in own
+            ),
+            "power_at_sesoi": (h.get("split_choice") or {}).get("power"),
+            "failed_checks": [
+                c["check_id"]
+                for c in checks
+                if c["analysis_id"] == f"{hid}-analysis" and c["status"] == "violated"
+            ],
+        }
+    return found
+
+
 def _next_step_of(verdict: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> tuple[str, str]:
     """The next step of a main verdict and why, by code: the step the finding settled; else the
     step of the first flag of the verdict that names one; else more data, when the confirmation
@@ -1824,6 +1857,7 @@ def result_package(
             "warnings": warnings,
         },
     }
+    package["quality"]["trust"] = _trust(plan, comparisons, checks)
     package["quality"]["strobe"] = strobe_coverage(
         package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
     )
