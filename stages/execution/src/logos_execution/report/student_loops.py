@@ -103,7 +103,11 @@ def _estimand(plan: AnalysisPlan, hid: str, card: Mapping[str, Any]) -> str:
 
 
 def _not_computed(reason: str, source_id: str | None = None) -> dict[str, Any]:
-    return {"status": "not_computed", "source_id": source_id, "reason": reason}
+    return {
+        "status": "not_computed",
+        "source_id": source_id,
+        "reason": f"power on an external validation sample: not computed ({reason})",
+    }
 
 
 def validation_power(
