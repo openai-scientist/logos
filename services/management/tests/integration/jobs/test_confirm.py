@@ -222,6 +222,30 @@ async def test_a_commit_past_the_cap_of_the_lock_is_refused(confirming):
     assert over.status_code == 409 and over.json()["code"] == "COMMIT_CAP"
 
 
+async def test_an_unseal_need_not_name_a_commit_but_must_name_every_confirm_result(confirming):
+    harness, _, stage, version = confirming
+    timed_out = {"status": "not_computed", "not_computed": "timeout", "runner_version": "1.0"}
+    async with harness.client() as client:
+        await post(client, stage, entry("H1-main"))
+        await commit(client, stage)
+        job_id = (await submit(client, stage, version, purpose="confirm")).json()["job_id"]
+        await client.post(CLAIM, headers=RUNNER_KEY)
+        await client.post(
+            f"/api/v1/internal/runner/jobs/{job_id}/result", json=timed_out, headers=RUNNER_KEY
+        )
+        without_confirm = await unseal(client, stage, unseal_body(("H1-main",)))
+        released = await unseal(client, stage, unseal_body(("H1-main", "confirm:commit-1")))
+    assert without_confirm.status_code == 409
+    assert without_confirm.json()["code"] == "ENTRIES_LEFT_OUT"
+    assert "confirm:commit-1" in without_confirm.json()["message"]
+    assert released.status_code == 200, released.text
+    assert {e["entry_id"] for e in released.json()["entries"]} == {
+        "H1-main",
+        "commit-1",
+        "confirm:commit-1",
+    }
+
+
 async def test_a_commit_is_no_confirmatory_result_and_holds_no_number_but_a_hash(confirming):
     harness, db, stage, _ = confirming
     async with harness.client() as client:

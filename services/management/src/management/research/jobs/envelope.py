@@ -331,7 +331,10 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
             "The envelope has no result for: " + ", ".join(absent) + ". "
             "Post every result, then ask again.",
         )
-    if left_out := sorted(held - asked):
+    # A commit holds no value, so leaving it unnamed hides nothing; every other entry, the
+    # Platform's own confirm results included, must be named.
+    owed = {row.entry_id for row in rows if row.kind != "commit"}
+    if left_out := sorted(owed - asked):
         raise APIError(
             409,
             "ENTRIES_LEFT_OUT",
