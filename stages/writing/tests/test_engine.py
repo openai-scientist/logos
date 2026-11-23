@@ -361,7 +361,7 @@ async def test_reviewers_who_disagree_are_settled_and_the_other_comment_kept(tmp
 
 
 async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_path):
-    h = await _start(tmp_path)
+    h = await _start(tmp_path, light_policy_approval=False)
     try:
         run_id = await _create(h, "light")
 
