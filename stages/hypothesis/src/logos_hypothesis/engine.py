@@ -639,6 +639,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         checkpoints=CHECKPOINTS,
         stage_review=True,
         stage_review_summary=review_lines,
+        # only owed gates are asked: the counts and the agent-decided lines join the set question
+        review_in_ask=True,
         # the counts of the search and the evidence map the researcher accepts open first
         review_reads=(names.STORY_FILE,),
         budgets=BUDGETS,

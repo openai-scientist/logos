@@ -45,7 +45,7 @@ from .project import (
     same_question,
     where_answered,
 )
-from .questions import Ask, Question, QuestionRefused, ask_question
+from .questions import Ask, Question, QuestionRefused, ask_or_decide, ask_question, owed
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -93,7 +93,9 @@ __all__ = [
     "Verification",
     "Workspace",
     "add_signal",
+    "ask_or_decide",
     "ask_question",
+    "owed",
     "agent_fix",
     "answer_text",
     "answered_by",

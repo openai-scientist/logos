@@ -279,8 +279,13 @@ async def ask_stage_review(
     on_note: Callable[[Workspace, str], None] | None = None,
     header: str = "",
     reads: Sequence[str] = (),
+    once: bool = False,
 ) -> None:
-    """Ask the researcher once, near the end of the stage, about what the agent did for them and
+    """With ``once`` (only owed gates are asked) the stage is asked one round: a note is revised
+    once and the agent's answer to it goes to the gaps, with no second question. The lines of what
+    the agent decided in place of a question (``HarnessState.decided``) join the lines it did.
+
+    Ask the researcher once, near the end of the stage, about what the agent did for them and
     what the stage's code decided (``summary``). Accept ends the question and runs ``on_accepted``
     only when the researcher gave the answer. A note goes to ``revise`` as the researcher's
     instruction and the question comes again with the agent's answer, whether the note changed
@@ -295,10 +300,12 @@ async def ask_stage_review(
     forced = False  # the one extra round after an accept over an open request
     while not review.closed:
         requests.settle(ws)
-        lines = done_lines(state.inbox, checkpoints)
+        did = done_lines(state.inbox, checkpoints)
+        lines = [*did, *state.decided]
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
-        if not lines and not unmet and not decided and not requests.open_of(ws):
+        # a line of what the agent decided is no reason to ask: it joins the next owed question
+        if not (did if once else lines) and not unmet and not decided and not requests.open_of(ws):
             review.closed = True
             break
         # a stage with no revise step cannot act on a note: the question says so
@@ -374,6 +381,9 @@ async def ask_stage_review(
         done = pass_words(journal.state.entries[before:], checkpoints)
         done = done or NOTHING_DONE
         review.reply = f"{done}\n{AGENT_SAYS} {revision.reply}" if revision.reply else done
+        if once:
+            review.gaps.append(f"the agent's answer to the note {note!r}: {review.reply}")
+            review.closed = True
         journal.save()
     requests.settle(ws)
     if requests.open_of(ws):

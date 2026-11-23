@@ -25,6 +25,7 @@ from logos_engine.harness import (
     answered_by,
     bound_workspace,
     current_workspace,
+    owed,
 )
 from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
@@ -43,7 +44,7 @@ from logos_dataset.record import (
 from logos_dataset.tools.common import on
 from logos_dataset.tools.data_source import DATA_SOURCE, typed_words
 from logos_dataset.tools.dictionary import attributes_question, confirm_attributes
-from logos_dataset.workspace import PRIMARY, dictionary_of, put, sources_of
+from logos_dataset.workspace import PRIMARY, dictionary_of, put, short_list, sources_of
 
 SET_PROVENANCE = ActionType(
     name="dataset.set_provenance", group=ActionGroup.content_judgment, floor=Level.must_ask
@@ -416,6 +417,9 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
         # a recorded answer is asked again only for statements about the source nobody confirmed
         if ws.get("provenance") is not None and not open_attributes:
             return
+    if owed(ctx):
+        _decide(ws)
+        return
     if policy_for(ctx.request).presence is Presence.away:
         return
     question, options, answer = _present(ctx, ws)
@@ -434,6 +438,37 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
         why = "a typed answer that states no part of the record is not an approval of it"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
+
+
+def _decide(ws: Any) -> None:
+    """Only the researcher's owed answers are asked, and where the data came from is not put to
+    them again. The parts code read from their own words (each with the quote) are recorded as
+    theirs, with no screen; what the documents state stays a proposal, not confirmed, and a part
+    nobody said stays a limit. One line says so."""
+    read = ws.get(PROPOSED) or {}
+    said = read.get("parts") or {}
+    stored = ws.get("provenance") or {}
+    if said:
+        parts = {
+            name: said[name]["value"]
+            if name in said
+            else (stored[name] if stored.get(STATE_PREFIX + name) == "confirmed" else NOT_STATED)
+            for name in FIELDS
+        }
+        put(ws, "provenance", _stored(parts), Actor.user)
+        put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
+    stored = ws.get("provenance") or {}
+    proposed = [
+        record.label(part)
+        for part in prefill(ws)
+        if stored.get(STATE_PREFIX + part) != "confirmed"
+    ]
+    if proposed:
+        ws.note_decided(
+            f"Where the data came from: the documents state {short_list(proposed)}; these stay "
+            "proposals, not confirmed by you, and a part nobody stated stays a limit. To confirm "
+            "or correct one, say it in your note."
+        )
 
 
 def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:

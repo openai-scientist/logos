@@ -44,6 +44,7 @@ from logos_engine.harness import (
     frame,
     where_answered,
 )
+from logos_engine.harness.questions import owed as asks_only_owed
 from pydantic import BaseModel
 
 from logos_experiment_design import covariates, ledger
@@ -726,8 +727,17 @@ def _record(
         listed.append(item)
     asked = [item.column for item in listed]
     carried = {} if again else _carried(ctx, ws, listed)
+    # A light run asks only what is owed: a column the researcher already placed in an earlier
+    # stage is not asked again (an order settled against another exposure is), and nothing new
+    # is recorded for it.
+    covered = (
+        {c for c in earlier_timing(ctx) if c not in carried and c not in order_names}
+        if asks_only_owed(ctx) and not again
+        else set()
+    )
+    asked = [c for c in asked if c not in covered]
     # only the columns without an earlier answer of the researcher are put to them
-    rest = [item for item in listed if item.column not in carried]
+    rest = [item for item in listed if item.column not in carried and item.column not in covered]
     if only_carried and (not carried or rest):
         return {"ok": True, "carried": False}
     try:
@@ -781,7 +791,7 @@ def _record(
             )
         )
     for item in ranked:
-        if item.column in order_names:
+        if item.column in order_names or item.column in covered:
             continue
         if item.column not in asked:
             keep(
@@ -841,7 +851,11 @@ def _record(
     )
     premises = {p.record_id for p in settled_orders(ctx)}
     for item in ranked:
-        if item.column not in order_names and whose.get(item.column) == "researcher":
+        if (
+            item.column not in order_names
+            and item.column not in covered
+            and whose.get(item.column) == "researcher"
+        ):
             current = researcher_answer(ledger.records(ws), COLUMN_TIME, item.column)
             word = words.get(item.column, "")
             if word == UNKNOWN and item.column not in unsure:
