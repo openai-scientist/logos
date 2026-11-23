@@ -257,6 +257,11 @@ class HarnessSpec:
     reword_question: Callable[[RunContext, str, list[AskOption], str], Awaitable[Any]] | None = None
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
+    #: What code does with a researcher's note at the end of the stage, given the context, the
+    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
+    #: before the stage revises, off the event loop, so code acts on the words before the agent
+    #: reads them. It must change nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str], None] | None = None
     #: Gaps the stage states from its workspace even when every contract item is met, such as a
     #: floor it did not apply because the researcher's words said otherwise.
     gaps: Callable[[Workspace], list[str]] | None = None
@@ -899,6 +904,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
+                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
                     reads=h.review_reads,
                 )
         return await close(ctx, journal, ws)

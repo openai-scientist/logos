@@ -192,6 +192,46 @@ async def test_a_note_keeps_the_summary_unaccepted(tmp_path):
     assert accepted == []
 
 
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        # the researcher's note is read by code before a revise that does nothing but finish
+        (NOTE, [NOTE]),
+        # control: a send-back with no words is the harness's own note, which code never reads
+        ("", []),
+    ],
+)
+async def test_a_note_is_read_by_code_before_the_agent_revises(tmp_path, text, read):
+    called: list[str] = []
+    held: list[object] = []
+
+    def on_note(ctx, ws, note):
+        called.append(note)
+        ws.put("note_marker", {"note": note}, Actor.code)
+
+    async def finish_only(ctx, ws, findings: list[HarnessFinding]) -> Revision:
+        held.append(ws.get("note_marker"))
+        return Revision(frozenset())
+
+    spec = to_engine_spec(
+        replace(
+            TOY_WITH_REVIEW,
+            tools=[HarnessTool(set_greeting_tool, DRAFT.name)],
+            actions={**TOY.actions, DRAFT.name: DRAFT},
+            reviewers=[],
+            stage_review=True,
+            review_object="greeting",
+            fix=finish_only,
+            on_note=on_note,
+            checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
+        )
+    )
+    # the request the note opens stays open, so accepting asks once more
+    await _run(tmp_path, spec, [(SEND_BACK, text), ("approve", None), ("approve", None)])
+    assert called == read
+    assert held[0] == ({"note": text} if read else None)
+
+
 async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
     seen: list[str] = []
     _, gaps, body = await _run(
