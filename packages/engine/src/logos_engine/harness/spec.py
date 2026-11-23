@@ -65,6 +65,7 @@ from .schedule import Unit, chain
 from .signals import SIGNALS, add_signal, drop_signal
 from .stage_review import (
     AGENT_CHANGES_SHOWN,
+    DECIDED_SHOWN,
     NOTE_REPLY,
     ask_stage_review,
     asks_at_the_end,
@@ -75,10 +76,6 @@ logger = logging.getLogger("logos_engine.harness")
 
 #: The workspace object an upstream hand-off's ledger lines are kept in (``research_ledger``).
 RESEARCH_LEDGER = "research_ledger"
-
-#: The workspace object that keeps the decided lines of this stage a gate already showed, so a
-#: later gate does not show them again.
-DECIDED_SHOWN = "decided_shown"
 
 
 def _unshown_decided(ws: Workspace, journal: Any) -> list[str]:
@@ -788,7 +785,12 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ]
         if carried:
             ws.put(AGENT_CHANGES_SHOWN, [*shown, *(e["id"] for e in carried)], Actor.code)
-        kept = [x for x in journal.state.decided if x not in {e["value"] for e in carried}]
+        seen = set(ws.get(DECIDED_SHOWN) or [])
+        kept = [
+            x
+            for x in journal.state.decided
+            if x not in {e["value"] for e in carried} and x not in seen
+        ]
         decided_lines = [*(e["value"] for e in carried), *kept]
         ws.put(DECIDED_SHOWN, sorted({*(ws.get(DECIDED_SHOWN) or []), *kept}), Actor.code)
         decided = [DECIDED_LABEL, *(f"- {x}" for x in decided_lines)]
