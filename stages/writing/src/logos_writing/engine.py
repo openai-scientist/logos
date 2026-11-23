@@ -270,6 +270,10 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         )
         if todo:
             prompt += "\nStill open besides your signature:\n- " + "\n- ".join(todo)
+        by_policy = checkpoints.policy_lines(checkpoints.load_state(ctx, feedback))
+        if by_policy:
+            prompt += "\nApproved by the light-mode policy, not by you:\n- "
+            prompt += "\n- ".join(by_policy)
         if ctx.exists("review", c.ISSUES):
             backlog = ctx.read_json("review", c.ISSUES)["issues"]
             open_ = decisions.undecided(

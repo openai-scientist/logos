@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from logos_contract import InteractionMode
 from logos_engine import Answer, AskLimitReached, StepError
@@ -10,14 +12,15 @@ from logos_writing.feedback import Feedback
 class Ctx:
     """What a checkpoint needs of a run: its id, its mode, questions and events."""
 
-    def __init__(self, mode=InteractionMode.light, answers=()):
+    def __init__(self, mode=InteractionMode.light, answers=(), policy=False):
         self.run_id = "run-1"
         self.mode = mode
+        self.settings = SimpleNamespace(light_policy_approval=policy)
         self.answers = list(answers)
         self.asked: list[tuple[str, list[str], str]] = []
         self.events: list[str] = []
 
-    def ask(self, question, options, recommended, why):
+    def ask(self, question, options, recommended, why, action=""):
         self.asked.append((question, [o.id for o in options], recommended))
         if not self.answers:
             raise AskLimitReached("no more")
@@ -211,3 +214,42 @@ def test_an_edit_sent_with_its_approval_is_approved_when_no_hard_rule_fails(tmp_
         edit=lambda held, params: (_option("edited", key="P4"), "edited", {}),
     )
     assert taken == "edited" and decision.approved and len(ctx.asked) == 4
+
+
+@pytest.mark.parametrize(
+    ("case", "key", "options", "policy", "asked"),
+    [
+        ("clean built way", "P2", [_option("built")], True, False),
+        ("the lock is the researcher's", "P1", [_option("built", key="P1")], True, True),
+        ("a hard rule fails", "P2", [_option("built", hard=1)], True, True),
+        (
+            "another way is recommended",
+            "P2",
+            [_option("built", soft_failed=1), _option("A")],
+            True,
+            True,
+        ),
+        ("the policy is off", "P2", [_option("built")], False, True),
+        ("built again after the policy approved it", "P2", [_option("built")], True, True),
+    ],
+)
+def test_the_light_policy_approves_only_a_clean_built_checkpoint_and_says_so(
+    tmp_path, case, key, options, policy, asked
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", "")], policy=policy)
+    if case.startswith("built again"):
+        _show(ctx, feedback, key, options)
+        ctx.answers = [("built", "")]
+        ctx.asked.clear()
+    _, decision = _show(ctx, feedback, key, options)
+    assert bool(ctx.asked) is asked
+    if asked:
+        assert decision.by == "researcher"
+        return
+    assert decision.by == "policy" and decision.approved
+    entry = checkpoints.load_state(ctx, feedback)[key]
+    assert entry["by"] == "policy" and entry["reverse"]
+    last = feedback.load(ctx, "approvals")[-1]
+    assert last["by"] == "policy" and last["actor"] == "system" and last["action"] == "approve"
+    assert "writing.policy_approved" in ctx.events
