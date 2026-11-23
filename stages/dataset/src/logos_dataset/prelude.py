@@ -504,7 +504,9 @@ def _read_documents(
         members += found
         gaps += zip_gaps
     names = [v["name"] for v in (card or {}).get("variables", [])]
-    records, unread = documents.stored(members, ctx.settings.document_max_chars, names)
+    records, unread = documents.stored(
+        members, ctx.settings.document_max_chars, names, ctx.settings.document_max_pages
+    )
     if gaps or unread:
         put(ws, "data_card", {**card, "gaps": [*card["gaps"], *gaps, *unread]}, Actor.code)
     # the last write of the prelude to the card and the dictionary: the description of the columns
