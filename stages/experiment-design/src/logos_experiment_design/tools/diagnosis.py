@@ -19,6 +19,8 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import names, programs, releases
@@ -54,6 +56,32 @@ _PART_WORDS = {
     science.REPLICATES: "running the design on fresh simulated tables, with no effect and with it",
     science.GOLDEN: "fixing the reference output",
 }
+#: What the researcher reads for each part of a diagnosis, and for the start of the whole.
+add_sentences(
+    {
+        "en": {
+            PROGRESS: "Trying the design of {hid} on simulated tables to see what effect it can "
+            "detect; this takes up to {minutes} minutes.",
+            f"{PROGRESS}.{science.TWIN}": "{hid}: drawing a simulated table and timing one fit.",
+            f"{PROGRESS}.{science.STRENGTH}": "{hid}: finding the effect size the design is "
+            "planned to detect.",
+            f"{PROGRESS}.{science.REPLICATES}": "{hid}: running the design on fresh simulated "
+            "tables, {done} of {total}.",
+            f"{PROGRESS}.{science.GOLDEN}": "{hid}: fixing the reference output.",
+        },
+        "vi": {
+            PROGRESS: "Đang thử thiết kế của {hid} trên các bảng mô phỏng để xem nó phát hiện "
+            "được hiệu ứng cỡ nào; việc này mất tối đa khoảng {minutes} phút.",
+            f"{PROGRESS}.{science.TWIN}": "{hid}: đang dựng một bảng mô phỏng và đo thời gian một "
+            "lần khớp mô hình.",
+            f"{PROGRESS}.{science.STRENGTH}": "{hid}: đang tìm cỡ hiệu ứng mà thiết kế được lập "
+            "kế hoạch để phát hiện.",
+            f"{PROGRESS}.{science.REPLICATES}": "{hid}: đang chạy thiết kế trên các bảng mô phỏng "
+            "mới, xong {done}/{total}.",
+            f"{PROGRESS}.{science.GOLDEN}": "{hid}: đang chốt kết quả đối chiếu.",
+        },
+    }
+)
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
 #: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
@@ -260,7 +288,14 @@ def _say_progress(ctx: RunContext, hid: str) -> science.Progress:
         ctx.emit(
             PROGRESS,
             {"phase": "power", "hypothesis_id": hid, "part": part, "done": done, "total": total},
-            f"{hid}: {_PART_WORDS[part]}{where}",
+            narrate(
+                ctx,
+                f"{PROGRESS}.{part}",
+                f"{hid}: {_PART_WORDS[part]}{where}",
+                hid=hid,
+                done=done,
+                total=total,
+            ),
             check=False,
         )
 

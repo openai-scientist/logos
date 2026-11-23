@@ -23,6 +23,7 @@ from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.i18n import add_words
+from logos_engine.narrate import narrate
 
 from logos_experiment_design import (
     adjustment,
@@ -674,8 +675,15 @@ def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
                 "hypothesis_id": hid,
                 "seconds_cap": ctx.settings.diagnosis_seconds,
             },
-            f"Measuring on simulated tables what the design of {hid} can detect at the stated "
-            f"effect; this takes up to {round(ctx.settings.diagnosis_seconds / 60)} minutes",
+            narrate(
+                ctx,
+                PROGRESS,
+                f"Measuring on simulated tables what the design of {hid} can detect at the "
+                f"stated effect; this takes up to {round(ctx.settings.diagnosis_seconds / 60)} "
+                "minutes",
+                hid=hid,
+                minutes=round(ctx.settings.diagnosis_seconds / 60),
+            ),
             check=False,
         )
         try:
@@ -987,9 +995,7 @@ def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -
     without = explore_row(ctx, ws, hid, {**row, "drop_rows": []}, split)
     if "n_used" not in without:
         return
-    kept = {
-        f["column"] for f in ws.get("outcome_floors") or [] if f.get("status") == "keep"
-    }
+    kept = {f["column"] for f in ws.get("outcome_floors") or [] if f.get("status") == "keep"}
     for rule in row["drop_rows"]:
         column = rule["variable"]
         if column in kept:
