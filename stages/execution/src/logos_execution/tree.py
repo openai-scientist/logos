@@ -42,7 +42,7 @@ _WORDS = {
         "are exploratory, adjusted for {tests} tests (Benjamini-Hochberg).",
         "rows_all": "all rows",
         "rows_part": "exploration rows",
-        "registry": "the plan's program",
+        "registry": "the planned analysis (baseline)",
         "code": "own code",
         "template": "a standard linear model",
         "robustness": "sensitivity check",
@@ -72,7 +72,7 @@ _WORDS = {
         "đã hiệu chỉnh cho {tests} phép kiểm định (Benjamini-Hochberg).",
         "rows_all": "toàn bộ hàng",
         "rows_part": "hàng khám phá",
-        "registry": "chương trình của kế hoạch",
+        "registry": "phân tích theo kế hoạch (mốc so sánh)",
         "code": "mã tự viết",
         "template": "mô hình tuyến tính chuẩn",
         "robustness": "kiểm tra độ nhạy",
@@ -215,12 +215,16 @@ def fit_key(node: dict[str, Any], settings: Any) -> tuple[Any, ...]:
 
 
 def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
-    """The best node of a hypothesis among the first approaches and their improvements."""
+    """The best node of a hypothesis among the first approaches and their improvements. The
+    planned program (the baseline) never competes: code nodes rank among themselves by held-out
+    fit, and the baseline stands in only when no code node ran."""
     pool = [
         n
         for n in found["nodes"]
         if n["hypothesis_id"] == hid and n["ok"] and n["stage"] in (INITIAL, TUNE)
     ]
+    code = [n for n in pool if n["approach"] != REGISTRY]
+    pool = code or pool
     return min(pool, key=lambda n: fit_key(n, settings)) if pool else None
 
 
@@ -267,7 +271,9 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
         else:
             status, reason = GOOD, None
             p_bh = adjusted.get(node["node_id"])
-            if node["stage"] in (INITIAL, TUNE):
+            if node["approach"] == REGISTRY:
+                reason = "baseline"
+            elif node["stage"] in (INITIAL, TUNE):
                 top = best.get(node["hypothesis_id"])
                 if top is not None and top != node["node_id"]:
                     status, reason = DROPPED, f"outranked:{top}"
@@ -375,11 +381,13 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
     sensitivity check), the counts, the number of tests and the header sentence."""
     tree = research_tree(ws)
     language = state(ws)["language"]
+    baseline = {n["node_id"] for n in state(ws)["nodes"] if n["approach"] == REGISTRY}
     kept = [
         n
         for n in tree["nodes"]
         if n["status"] in (GOOD, CHOSEN) and n["stage"] != ROBUST and n["estimate"] is not None
     ]
+    kept.sort(key=lambda n: n["node_id"] not in baseline)  # the baselines first, tree order kept
     return {
         "kept": kept,
         "counts": tree["counts"],
