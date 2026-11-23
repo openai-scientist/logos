@@ -3,7 +3,8 @@
 A stage cannot see other runs, so the Platform tells a new experiment design or execution stage run
 which claims were tested before: other runs whose dataset file has the same sha256 or the same
 content hash (the same data saved again) and whose envelope was unsealed, grouped by the columns
-and scope of their locked plan. A claim key follows the words a model chose for its concepts, so
+and scope of their locked plan. The run's own earlier plans count too once a send-back superseded
+them after their lock was unsealed. A claim key follows the words a model chose for its concepts, so
 the same columns can carry several; a plan that names no columns groups by its claim key. Each
 group is told under the claim key this run gives those columns. Every look at the data spends it,
 whoever looked, so runs of other owners count too. The runs of the same owner are listed by id; the
@@ -15,18 +16,19 @@ from uuid import UUID
 
 from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, HYPOTHESIS_HYPOTHESES, PriorUnseal
 from logos_contract.artifacts import claim_scope, pair_key
-from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, HypothesisSet
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, HypothesisSet, Lock
 from sqlalchemy import or_, select
 
 from management.datasets.models import DatasetVersion
 from management.research.jobs.envelope_models import EnvelopeUnseal
-from management.research.models import ResearchRun, StageRun
+from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.seal import latest_artifact
 
 DESIGN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 #: The stage runs that get the label.
 LABELLED_ENGINES = (DESIGN_ENGINE_KEY, "execution")
 PLAN_SCHEMA = HANDOFF_SCHEMAS[AnalysisPlan]
+LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
 HYPOTHESIS_ENGINE_KEY = HYPOTHESIS_HYPOTHESES.split(".")[0]
 #: Stands for a run whose locked plan cannot be read: it is counted under an empty key.
 UNREADABLE = ("", "")
@@ -62,6 +64,53 @@ async def _claims(db, app_state, run_id: UUID) -> dict[tuple[str, str], str]:
     claim key that run gave it."""
     try:
         body = await _accepted_body(db, app_state, run_id, DESIGN_ENGINE_KEY, PLAN_SCHEMA)
+    except OSError:
+        return {UNREADABLE: ""}
+    return _claims_of_plan(body)
+
+
+async def _body(app_state, artifact: RunArtifact) -> bytes:
+    return b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+
+
+async def _spent_in_run(db, app_state, run: ResearchRun) -> dict[tuple[str, str], str]:
+    """The claims of this run's own earlier plans whose lock was unsealed and that a send-back has
+    since superseded. A plan still accepted is never counted against its own unseal."""
+    opened = set(
+        await db.scalars(
+            select(EnvelopeUnseal.lock_id).where(EnvelopeUnseal.research_run_id == run.id)
+        )
+    )
+    if not opened:
+        return {}
+    superseded = await db.scalars(
+        select(StageRun).where(
+            StageRun.research_run_id == run.id,
+            StageRun.engine_key == DESIGN_ENGINE_KEY,
+            StageRun.status == "SUPERSEDED",
+        )
+    )
+    found: dict[tuple[str, str], str] = {}
+    for stage in superseded:
+        lock = await latest_artifact(db, stage, LOCK_SCHEMA)
+        if lock is None:
+            continue
+        try:
+            if Lock.model_validate_json(await _body(app_state, lock)).id not in opened:
+                continue
+            plan = await latest_artifact(db, stage, PLAN_SCHEMA)
+            body = await _body(app_state, plan) if plan is not None else None
+        except (ValueError, OSError):
+            continue
+        for group, claim_key in _claims_of_plan(body).items():
+            found.setdefault(group, claim_key)
+    return found
+
+
+def _claims_of_plan(body: bytes | None) -> dict[tuple[str, str], str]:
+    """For the (columns, claim scope) of each hypothesis in a plan, its claim key; an unreadable
+    or missing plan counts under an empty key."""
+    try:
         if body is None:
             return {UNREADABLE: ""}
         found = {
@@ -75,7 +124,7 @@ async def _claims(db, app_state, run_id: UUID) -> dict[tuple[str, str], str]:
             ): hypothesis["claim_key"]
             for hypothesis in AnalysisPlan.model_validate_json(body).hypotheses
         }
-    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return {UNREADABLE: ""}
     return found or {UNREADABLE: ""}
 
@@ -119,10 +168,12 @@ async def unsealed_on_same_data(db, run: ResearchRun) -> list[tuple[UUID, UUID |
 
 
 async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
-    """The earlier unsealed claims on this run's data; empty on a first run. Runs of the same owner
-    are listed by id; runs of other owners only add to a count."""
+    """The earlier unsealed claims on this run's data, this run's own superseded plans included;
+    empty on a first run. Runs of the same owner are listed by id; runs of other owners only add
+    to a count."""
     earlier = await unsealed_on_same_data(db, run)
-    if not earlier:
+    spent = await _spent_in_run(db, app_state, run)
+    if not earlier and not spent:
         return []
     version = await db.get(DatasetVersion, run.dataset_version_id)
     own: dict[tuple[str, str], list[str]] = {}
@@ -136,6 +187,9 @@ async def prior_unseals(db, app_state, run: ResearchRun) -> list[PriorUnseal]:
                 own.setdefault(group, []).append(str(run_id))
             else:
                 others[group] = others.get(group, 0) + 1
+    for group in sorted(spent):
+        earlier_key.setdefault(group, spent[group])
+        own.setdefault(group, []).append(str(run.id))
     current = await _claim_of_columns(db, app_state, run)
     return [
         PriorUnseal(

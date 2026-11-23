@@ -3,7 +3,7 @@ and the data card, and handed to later stages."""
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -17,6 +17,7 @@ from logos_contract.base import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
 )
+from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
 from logos_contract.jobs import JobResult
 from sqlalchemy import select
 
@@ -24,6 +25,7 @@ from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import _with_run_seal
@@ -40,7 +42,8 @@ ENGINES = {
 }
 PIPELINES = {
     "default": [{"stage_key": "experiment_design", "engine": "experiment_design"}],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
+    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS[:-1]]
+    + [{"stage_key": "execution", "engine": "execution", "loop_back_to": ["experiment_design"]}],
 }
 ENGINE_KEY = {"X-Service-Key": "test-service-key"}
 MASK = "c" * 64
@@ -228,6 +231,56 @@ async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_
         "fetched_at": None,
         "selection": None,
     }
+
+
+LOCK = Lock(
+    id="lock-1",
+    version=1,
+    spec_hash="s" * 64,
+    program_hash="p" * 64,
+    golden_outputs_hash="g" * 64,
+    snapshot_version=1,
+    split_digest=MASK,
+    locked_by="owner",
+    locked_at="2026-11-01T00:00:00Z",
+)
+
+
+@pytest.mark.parametrize("unsealed", [False, True])  # False is the positive control
+async def test_a_lock_after_an_unseal_of_the_same_run_is_not_confirmatory_and_is_labelled(
+    env, unsealed
+):
+    harness, client, session, project, _, fakes = env
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[Lock], LOCK.model_dump_json().encode())
+    )
+    run = await _sealed_run(env, finish=True)
+    if unsealed:
+        async with harness.factory() as db:
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=UUID(run["id"]),
+                    lock_id=LOCK.id,
+                    unsealed_at=datetime.now(UTC),
+                    last_confirmatory_at=datetime.now(UTC),
+                    approved_by="owner",
+                )
+            )
+            await db.commit()
+    execution = await _stage(harness, run["id"], "execution")
+    sent = await client.post(
+        f"{PROJECTS}/{project['id']}/runs/{run['id']}/stages/{execution.id}/send-back",
+        json={"target_stage_key": "experiment_design", "note": "another hypothesis"},
+        headers=mutation_headers(session["csrf_token"]),
+    )
+    assert sent.status_code == 200, sent.text
+    await _accept(harness, client, session, project, run, fakes, "experiment_design")
+
+    first, second = await _seals(harness)
+    assert (first.confirmatory, second.confirmatory) == (True, not unsealed)
+    assert second.split_mask_sha256 == first.split_mask_sha256
+    labelled = fakes["execution"].requests[-1].inputs.prior_unseals
+    assert any(run["id"] in p.run_ids for p in labelled) is unsealed
 
 
 async def test_a_stage_after_experiment_design_gets_the_seal_and_earlier_ones_do_not(env):
