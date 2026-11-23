@@ -50,7 +50,11 @@ def record_missing(ws: Workspace) -> None:
     student who gave no forecast, and a question nobody put to the researcher (whom to compare with
     whom, what they have already seen of the data). The lock waits for none of them."""
     from logos_experiment_design.tools import comparison, prior  # noqa: PLC0415
-    from logos_experiment_design.workspace import hypotheses_of, mapping  # noqa: PLC0415
+    from logos_experiment_design.workspace import (  # noqa: PLC0415
+        hypotheses_of,
+        mapping,
+        prior_knowledge_of,
+    )
 
     for kind in (PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
         state.drop_gaps(ws, kind)
@@ -85,9 +89,8 @@ def record_missing(ws: Workspace) -> None:
         ),
         (
             prior.KEY,
-            ws.get(prior.KEY) is None,
-            "nobody asked the researcher what they had already seen of the data, so the plan "
-            "cannot say the result was unseen",
+            prior_knowledge_of(ws)["status"] == "not_recorded",
+            "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa",
         ),
     )
     for field, missing, text in asked:

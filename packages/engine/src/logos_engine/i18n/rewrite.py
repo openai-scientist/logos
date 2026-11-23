@@ -28,7 +28,7 @@ from logos_engine.harness.checkpoint import FRAME_LABELS, RISK_LABEL
 from logos_engine.harness.questions import HEADER_MAX
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
 from logos_engine.harness.tool_rules import ToolRule, describe
-from logos_engine.typed_words import KEYS
+from logos_engine.typed_words import KEYS, SHOWN_KEYS
 
 from .catalog import Catalog
 
@@ -130,7 +130,7 @@ def _marked(p: _Pair) -> str | None:
 #: A line the researcher types (``margin H1: 0.3``), inside quotes or alone on a line: code reads
 #: it by its words, so no rewrite may touch it. It is replaced by a marker before the call and put
 #: back after.
-_KEYS = "|".join(map(re.escape, KEYS))
+_KEYS = "|".join(map(re.escape, [*KEYS, *SHOWN_KEYS]))
 _TYPED_IN_QUOTES = re.compile(
     rf"(?<=['\"“‘])((?:{_KEYS})(?:[ ]+H\d+)?[ ]*:[^'\"”’\n]*)(?=['\"”’])",
     re.IGNORECASE,

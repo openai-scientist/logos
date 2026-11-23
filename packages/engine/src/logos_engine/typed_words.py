@@ -14,6 +14,8 @@ __all__ = [
     "ASSIGNMENT_VALUES",
     "KEYS",
     "NO_MARGIN_WORDS",
+    "PRIOR_LOOK_VALUES",
+    "SHOWN_KEYS",
     "SPLIT_VALUES",
     "TIMES",
     "canonical",
@@ -35,6 +37,16 @@ KEYS: Mapping[str, tuple[str, ...]] = {
     "forecast": ("forecast", "du doan"),
     "split": ("split", "chia"),
     "assignment": ("assignment", "gan"),
+    "prior_look": ("prior_look", "prior look", "da xem du lieu ket qua"),
+}
+#: The key of a typed line as the researcher is shown it in Vietnamese (accents kept), for the
+#: rewrite that must leave such a line as it is.
+SHOWN_KEYS = ("đã xem dữ liệu kết quả",)
+#: What a ``prior_look`` line may say: whether the researcher looked at the outcome data.
+PRIOR_LOOK_VALUES: Mapping[str, tuple[str, ...]] = {
+    "yes": ("yes", "co"),
+    "no": ("no", "chua"),
+    "unknown": ("unknown", "khong ro", "chua khai bao"),
 }
 #: What a ``split`` line may say.
 SPLIT_VALUES: Mapping[str, tuple[str, ...]] = {
@@ -66,6 +78,10 @@ TIMES: Mapping[str, tuple[str, ...]] = {
 }
 
 
+#: How many words a key may take, longest first, so a long key is not read as its first words.
+_SIZES = sorted({len(name.split()) for names in KEYS.values() for name in names}, reverse=True)
+
+
 def _squeeze(word: str) -> str:
     return " ".join(plain(word).split())
 
@@ -86,7 +102,7 @@ def canonical_line(line: str) -> str:
     words = head.split()
     if not colon:
         return line
-    for size in (2, 1):
+    for size in _SIZES:
         key = canonical(KEYS, " ".join(words[:size]))
         if key is not None and len(words) - size <= 1:
             ids = words[size:]
@@ -99,5 +115,7 @@ def canonical_line(line: str) -> str:
     elif key == "split" and (found := canonical(SPLIT_VALUES, value)) is not None:
         value = found
     elif key == "assignment" and (found := canonical(ASSIGNMENT_VALUES, value)) is not None:
+        value = found
+    elif key == "prior_look" and (found := canonical(PRIOR_LOOK_VALUES, value)) is not None:
         value = found
     return f"{' '.join([key, *ids])}: {value}"

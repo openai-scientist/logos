@@ -15,8 +15,13 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import ledger, plan, timing
-from logos_experiment_design.tools import margin, split_choice, student_forecast
-from logos_experiment_design.workspace import hypotheses_of, mapping, put
+from logos_experiment_design.tools import margin, prior, split_choice, student_forecast
+from logos_experiment_design.workspace import (
+    hypotheses_of,
+    mapping,
+    prior_knowledge_of,
+    put,
+)
 
 #: Set when a light run decided a question for the agent: only then does the lock list the parts.
 DECIDED = "light_decided"
@@ -25,8 +30,13 @@ HEAD = (
     "note, for example 'margin H1: 0.3':"
 )
 _CANDIDATE = re.compile(
-    r"^\s*(margin|forecast|split|assignment)\b[^\n]*:", re.IGNORECASE | re.MULTILINE
+    r"^\s*(margin|forecast|split|assignment|prior_look)\b[^\n]*:", re.IGNORECASE | re.MULTILINE
 )
+_PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORECASE)
+#: The line the lock shows for what the researcher said of having looked at the outcome, by what
+#: the plan holds: not stated, looked, or did not look.
+_PRIOR_SHOWN = {"not_recorded": "chưa khai báo", "recorded": "có", "none_seen": "chưa"}
+PRIOR_LOOK_LIMIT = "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa"
 _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
@@ -34,7 +44,21 @@ _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
 def lines(ws: Workspace) -> list[str]:
-    """One line for each part the researcher has not given and the agent settled."""
+    """One line for each part the researcher has not given and the agent settled, then the line of
+    what they said of having looked at the outcome, which the lock always shows."""
+    return [*_decided_lines(ws), *_prior_look_lines(ws)]
+
+
+def _prior_look_lines(ws: Workspace) -> list[str]:
+    shown = _PRIOR_SHOWN.get(prior_knowledge_of(ws)["status"], "chưa khai báo")
+    return [
+        f"{typed_words.SHOWN_KEYS[0]}: {shown}",
+        "To state it, write 'đã xem dữ liệu kết quả: có' or 'đã xem dữ liệu kết quả: chưa' in "
+        "the lock note. Only you can say it; the agent assumes nothing.",
+    ]
+
+
+def _decided_lines(ws: Workspace) -> list[str]:
     if not ws.get(DECIDED):
         return []
     found = []
@@ -118,13 +142,15 @@ def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
     ids = {h["id"] for h in hypotheses_of(ws)}
     if (assignment := _ASSIGNMENT.match(line)) is not None:
         return _by_measured(ws, assignment.group(1), line)
+    if (looked := _PRIOR_LOOK.match(line)) is not None:
+        return _prior_look(ws, looked.group(1).lower())
     if (split := _SPLIT.match(line)) is not None:
         return _split(ws, split.group(1).lower())
     keyed = _KEYED.match(line)
     if keyed is None:
         return (
             "is not 'margin H1: <number>', 'forecast H1: <number>', 'split: every row|keep' or "
-            "'assignment: by_measured'"
+            "'assignment: by_measured' or 'prior_look: yes|no|unknown'"
         )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
     if hid not in ids:
@@ -175,6 +201,18 @@ def _by_measured(ws: Workspace, named: str | None, line: str) -> str | None:
             "and no unmeasured cause recorded"
         )
     ledger.researcher_by_measured(ws, hid, line)
+    return None
+
+
+def _prior_look(ws: Workspace, word: str) -> str | None:
+    """Record the researcher's word on having looked at the outcome. ``yes`` is the prior look the
+    claim's weak-confirmation ceiling reads; ``unknown`` leaves the plan's limit standing."""
+    status, text, reason = {
+        "yes": ("recorded", "the researcher stated that they looked at the outcome data", ""),
+        "no": ("none_seen", "", ""),
+        "unknown": ("not_recorded", "", "the researcher said they do not know"),
+    }[word]
+    prior._store(ws, status, text, reason, Actor.user)  # noqa: SLF001
     return None
 
 
