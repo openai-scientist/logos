@@ -6,7 +6,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class _Record(BaseModel):
@@ -144,15 +144,18 @@ class Peco(_Record):
     @classmethod
     def _plain_population(cls, data: Any) -> Any:
         """A protocol stored with one ``population`` string reads as its ``kind_of_person``."""
-        if isinstance(data, dict) and "population" in data and "kind_of_person" not in data:
+        if isinstance(data, dict) and "population" in data:
             rest = {k: v for k, v in data.items() if k != "population"}
+            if "kind_of_person" in data:
+                return rest
             return {"kind_of_person": data["population"], **rest}
         return data
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def population(self) -> str:
-        """The kind of person and, when given, the stratum: how the review's people read to a
-        reader of a card or a hypothesis."""
+        """The kind of person and, when given, the stratum in brackets: the one string this field
+        always held, kept in the stored shape so a reader of the base sees what it saw before."""
         return f"{self.kind_of_person} ({self.stratum})" if self.stratum else self.kind_of_person
 
 

@@ -235,7 +235,7 @@ def _task(
         if earlier is not None:
             item["earlier_decisions"] = earlier[record.record_id]
         items.append(item)
-    peco = protocol.peco.model_dump(mode="json", exclude={"stratum"})
+    peco = protocol.peco.model_dump(mode="json", exclude={"stratum", "population"})
     task: dict[str, Any] = {
         "question": protocol.question,
         "peco": peco,

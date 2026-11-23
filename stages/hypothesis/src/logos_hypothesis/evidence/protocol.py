@@ -207,7 +207,7 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
     empty = [
         name
         for name, text in args.peco.model_dump().items()
-        if name != "stratum" and not text.strip()
+        if name not in ("stratum", "population") and not text.strip()
     ]
     if empty:
         return (
