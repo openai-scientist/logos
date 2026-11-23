@@ -87,6 +87,7 @@ class OpenAlexProvider:
             breaker=self.breaker,
             spacer=self._spacer,
             sleep=self._sleep,
+            keyed=bool(self._api_key),
         )
         try:
             return response.json()

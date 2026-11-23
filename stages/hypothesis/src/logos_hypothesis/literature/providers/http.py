@@ -17,6 +17,8 @@ Sleep = Callable[[float], Awaitable[None]]
 MAX_WAIT_SEC = 60.0
 LONG_RETRY_AFTER_SEC = 300.0
 _RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
+#: What a rate-limit error adds when the source was asked without an API key.
+NO_KEY = "no API key configured"
 
 
 class ProviderError(Exception):
@@ -134,8 +136,10 @@ async def request_with_retry(
     breaker: CircuitBreaker | None = None,
     spacer: RateSpacer | None = None,
     sleep: Sleep = asyncio.sleep,
+    keyed: bool = True,
 ) -> httpx.Response:
-    """Send a request with bounded retries on 429/5xx/transport errors.
+    """Send a request with bounded retries on 429/5xx/transport errors. ``keyed`` is False when
+    the source runs without an API key, and a 429 then says so: the quota is the shared one.
 
     Raises :class:`ProviderError` when retries are exhausted or the error is not retryable.
     API keys must never be placed in ``url`` so error messages stay free of secrets.
@@ -162,7 +166,7 @@ async def request_with_retry(
                     breaker.on_success()
                 return response
             if status == 429:
-                last_error = "HTTP 429 (rate limited)"
+                last_error = "HTTP 429 (rate limited" + ("" if keyed else f"; {NO_KEY}") + ")"
                 wait = _retry_after(response, attempt)
                 if wait > LONG_RETRY_AFTER_SEC:
                     # Every later request would get the same answer until then: stop asking.
