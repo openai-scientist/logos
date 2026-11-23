@@ -483,8 +483,11 @@ def build_analysis(
     variables = {v.name: v for v in card.variables}
     row = _in_card_spelling(row, variables)
     produced = {t.into for t in row.transforms if t.into} - set(variables)
+    # the program's own variables, and the ones every design of its hypothesis must have a value
+    # in (``complete_on``), which only take rows out
+    shared = [n for n in row.complete_on if n not in row_variables(row)]
     needed = {
-        *(n for n in row_variables(row) if n not in produced),
+        *(n for n in [*row_variables(row), *shared] if n not in produced),
         *(n for t in row.transforms for n in t.variables if n not in produced),
     }
     kept = table.loc[keep]
@@ -496,7 +499,9 @@ def build_analysis(
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
     columns = _Columns({}, {})
     unplaced: dict[str, pd.Series] = {}
-    counted = _counted_covariates(row, variables) | _scored_outcome(row, variables)
+    counted = _counted_covariates(
+        row.model_copy(update={"covariates": [*row.covariates, *shared]}), variables
+    ) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
             raise NotComputedError("missing_variable")
@@ -531,6 +536,9 @@ def build_analysis(
         prepared.append(frame.copy())
     dropped = _dropped_unseen(frame, row, unplaced)
     frame = frame.dropna(how="any")
+    if shared:
+        absent = pd.DataFrame({n: columns.series[n].isna() for n in shared}).any(axis=1)
+        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
     design = None
     if card.design is not None and any(
         (card.design.weight, card.design.cluster, card.design.strata)

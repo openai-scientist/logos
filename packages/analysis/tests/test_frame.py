@@ -610,3 +610,15 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
     # Positive control: without the table the copies are drawn alone and the digest differs.
     with pytest.raises(SplitMismatch, match="differs"):
         rebuild_split(len(table), recorded)
+
+
+def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
+    """``complete_on`` takes a row out of a design that does not use the column, so a design with
+    no covariate reads the rows of the design that adjusts for one."""
+    frame.loc[:49, "age"] = ""
+    main, fork = experiment(), experiment(covariates=["age"])
+    alone = build_analysis(frame, card, main, keep_all(), 1).frame
+    beside = build_analysis(frame, card, fork, keep_all(), 1).frame
+    assert len(alone) > len(beside)
+    shared = main.model_copy(update={"complete_on": ["age"]})
+    assert build_analysis(frame, card, shared, keep_all(), 1).frame.index.equals(beside.index)
