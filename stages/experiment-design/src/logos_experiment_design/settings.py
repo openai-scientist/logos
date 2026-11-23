@@ -68,3 +68,6 @@ class ExperimentDesignSettings(BaseModel):
     # deferred; a starting value until calibration
     question_checks: bool = True  # check each question of a tool against the frame of a question
     # and put it through the question queue before the researcher sees it; off asks it directly
+    # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
+    # the items still red are open gaps of the stage, never a silent stop
+    enforce_budgets: bool = True
