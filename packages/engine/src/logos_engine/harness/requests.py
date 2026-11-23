@@ -76,6 +76,15 @@ def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]
     return added
 
 
+def open_objections(ws: Workspace, typed: str, stage: str) -> list[dict[str, Any]]:
+    """Open a request for each line of the researcher's ``typed`` words that is an objection
+    (``researcher_additions``), once: the request carries the line as typed and closes as any
+    request does. The requests opened now."""
+    from ..researcher_additions import OBJECTION, read  # noqa: PLC0415 - it imports the harness
+
+    return add(ws, [a.quote for a in read(typed) if a.kind == OBJECTION], stage)
+
+
 def open_of(ws: Workspace) -> list[dict[str, Any]]:
     return [r for r in held(ws) if r["state"] == OPEN]
 

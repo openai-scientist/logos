@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, create_model
 from ..budget import StageCapReached
 from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
+from . import requests
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
 from .calls import Budgets, CallSpec
 from .checkpoint import Checkpoint
@@ -762,7 +763,15 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
         journal = Journal.open(ctx, resumed_state(ctx, h))
-        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        ctx.bind_answer_log(
+            answer_logger(
+                ctx,
+                journal,
+                policy_for(ctx.request),
+                ctx.step_key,
+                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
+            )
+        )
         ws = Workspace(ctx, journal)
 
         def send_back(action: ActionType) -> str:
@@ -832,7 +841,15 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # The work step's final state seeds this step; this step's own saved state wins on a rerun.
         seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
         journal = Journal.open(ctx, seed)
-        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        ctx.bind_answer_log(
+            answer_logger(
+                ctx,
+                journal,
+                policy_for(ctx.request),
+                ctx.step_key,
+                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
+            )
+        )
         state = journal.state
         ws = Workspace(ctx, journal)
         if h.before_handoff is not None:
