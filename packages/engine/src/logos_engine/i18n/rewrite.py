@@ -352,6 +352,11 @@ class Rewriting:
         frame = _FRAME_PROSE.format(name=NAMES[catalog.language], address=catalog.address)
         self.frame_system = f"{describe(frame, self.rules)}{terms}\n\n{OUTSIDE}"
 
+    def gate(self, prompt: str) -> str:
+        """An artifact-review prompt has no options and carries code's numbers and ids, so only
+        the fixed phrases and templates the catalog holds are translated: no model call."""
+        return self.catalog.text(prompt)
+
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
