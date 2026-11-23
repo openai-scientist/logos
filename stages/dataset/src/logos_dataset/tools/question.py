@@ -16,7 +16,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
-from logos_engine.context import RunContext
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
     HarnessTool,
@@ -24,6 +24,12 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
     keep_answer,
+)
+from logos_engine.harness.alternatives import (
+    ALTERNATIVES_MAX,
+    chosen_key,
+    options_of,
+    plain_words,
 )
 from logos_engine.harness.tool_rules import (
     ToolRule,
@@ -735,11 +741,26 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
 # -- define_outcome ----------------------------------------------------------------------------
 
 
+class OutcomeAlt(BaseModel):
+    column: str = Field(description="Another column of the dictionary the student could take.")
+    does: str = Field(
+        description="One line: what the study explains if the student takes this column instead. "
+        "State no number of your own."
+    )
+
+
 class OutcomeArgs(BaseModel):
     question_id: str | None = Field(
         None, description="The chosen question, when questions were proposed; otherwise none."
     )
     column: str = Field(description="The outcome column of the dictionary.")
+    alternatives: list[OutcomeAlt] = Field(
+        default_factory=list,
+        description="Up to two other columns that could reasonably be this study's outcome, each "
+        "with what it would mean; the student sees them as the choices beside your pick. Code "
+        "drops one that is not a valid outcome here. Leave it empty when your pick is the only "
+        "reasonable one.",
+    )
 
 
 _LEAKAGE_NOT_JUDGED = (
@@ -833,6 +854,58 @@ OUTCOME_RULES = (
         "map the question first, or name its outcome column",
     ),
 )
+
+
+def _valid_alternatives(ws: Workspace, args: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(column, does)`` of the alternatives the agent proposed that pass the rules of an outcome
+    here, at most ``ALTERNATIVES_MAX``; when none does, the other outcome columns of the question
+    map, in words code wrote."""
+    pick = args.get("column")
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found: list[tuple[str, str]] = []
+    for alt in args.get("alternatives") or []:
+        column = alt.get("column") if isinstance(alt, dict) else getattr(alt, "column", None)
+        says = alt.get("does") if isinstance(alt, dict) else getattr(alt, "does", "")
+        if column == pick or any(column == c for c, _ in found):
+            continue
+        call = _Outcome(ws, column, args.get("question_id"))
+        if violations(OUTCOME_RULES, call):
+            continue
+        card = [str(v) for v in variables if v.get("name") == column]
+        if (line := plain_words(str(says or ""), [*card, str(pick)])) is not None:
+            found.append((column, line))
+    if not found:
+        mapped = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome"]
+        for column in dict.fromkeys(c for c in mapped if c and c != pick):
+            if not violations(OUTCOME_RULES, _Outcome(ws, column, args.get("question_id"))):
+                found.append((column, f"The study explains {column} instead of {pick}."))
+    return found[:ALTERNATIVES_MAX]
+
+
+def _outcome_options(args: Any) -> list[AskOption] | None:
+    """The pick of the agent first and recommended, then the alternatives that passed; ``None``
+    when none did, so the gate keeps approve and reject."""
+    plain = args.model_dump() if isinstance(args, OutcomeArgs) else dict(args)
+    found = _valid_alternatives(current_workspace(), plain)
+    if not found:
+        return None
+    column = str(plain["column"])
+    return options_of(
+        column,
+        f"Fixes {column} as the outcome with the exposure shown; code then flags the columns that "
+        "predict it almost perfectly.",
+        [(c, c, says) for c, says in found],
+    )
+
+
+def _outcome_taken(args: Any, chosen: str) -> dict[str, Any] | None:
+    """The call of the alternative the researcher picked: the same question with its column."""
+    plain = args.model_dump() if isinstance(args, OutcomeArgs) else dict(args)
+    column = chosen_key(chosen)
+    valid = {c for c, _ in _valid_alternatives(current_workspace(), plain)}
+    if column is None or column not in valid:
+        return None
+    return {**plain, "column": column, "alternatives": []}
 
 
 def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
@@ -1028,6 +1101,8 @@ def question_tools() -> list[HarnessTool]:
             ),
             DEFINE_OUTCOME,
             describe=on(OutcomeArgs, _describe_outcome),
+            options=_outcome_options,
+            take=_outcome_taken,
             defers=True,
             schema=_outcome_schema,
         ),
