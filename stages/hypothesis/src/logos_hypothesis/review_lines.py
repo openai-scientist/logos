@@ -27,6 +27,7 @@ from logos_hypothesis.evidence.search import (
     source_causes,
     unsent_sources,
 )
+from logos_hypothesis.literature.models import SKIPPED_NO_KEY
 
 #: The most papers the question lists; the others are counted.
 _PAPERS = 20
@@ -89,6 +90,7 @@ _CAUSES_VI = {
     CAUSE_TIMEOUT: "quá thời gian chờ",
     CAUSE_UNREACHABLE: "không kết nối được",
     CAUSE_NOT_CONFIGURED: "chưa cấu hình",
+    SKIPPED_NO_KEY: "bỏ qua, không có khóa",
     CAUSE_UNKNOWN: "dừng sau các lỗi trước đó",
     "no API key configured": "chưa cấu hình khóa API",
     "refused": "bị từ chối",
