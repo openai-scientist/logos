@@ -66,6 +66,7 @@ from logos_experiment_design.workspace import (
     prior_knowledge_of,
     seen_limits,
     sensitivity_requests_of,
+    split_choice_of,
     validation_sources_of,
     variables_of,
 )
@@ -401,6 +402,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             *not_filtered(ws, hid),
         ],
         "prior_knowledge": prior_knowledge_of(ws),
+        # absent until the researcher answered the split question, so other plans keep their hash
+        **({"split_choice": found} if (found := split_choice_of(ws)) else {}),
         "estimand": _estimand(ws, hid, said),
         # what the result speaks for, stated by code from the program; left out when the question
         # names no population and the program keeps every row, so those plans keep their hash

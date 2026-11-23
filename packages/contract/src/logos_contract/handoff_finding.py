@@ -437,6 +437,7 @@ _CLAIM_WORDS = {
     "inconclusive": "Inconclusive",
     "invalid": "Withheld as invalid",
     "conditional": "Conditional",
+    "exploratory": "Exploratory, not confirmed",
 }
 _BY_WORDS = {"researcher": "the researcher", "agent": "an agent", "code": "a rule of code"}
 _STATE_WORDS = {

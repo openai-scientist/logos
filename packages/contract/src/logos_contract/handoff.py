@@ -37,6 +37,9 @@ class SplitKind(StrEnum):
     none = "none"
     two_way = "two_way"
     three_way = "three_way"
+    #: The researcher chose to use every row with no confirmation part. Every result is
+    #: exploratory, and a claim never reads confirmed or supported.
+    exploratory_all = "exploratory_all"
 
 
 class ContributionType(StrEnum):

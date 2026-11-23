@@ -3,6 +3,7 @@ and the data card, and handed to later stages."""
 
 import hashlib
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -16,13 +17,14 @@ from logos_contract.base import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
 )
+from logos_contract.jobs import JobResult
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
-from management.research.jobs.models import ResearchSeal
+from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import _with_run_seal
 from tests.fakes.engines import seed_models
@@ -416,3 +418,127 @@ async def test_a_table_job_is_bound_to_the_runs_split_and_to_the_platforms_unsea
         MASK,
         False,
     )
+
+
+EVERY_ROW_PLAN = {
+    "hypotheses": [
+        {"id": "H1", "split_choice": {"kind": "exploratory_all"}},
+        {"id": "H2", "split_choice": {"kind": "exploratory_all"}},
+    ]
+}
+OUTSIDE = {"seed_sha256": "0" * 64, "fractions": {"exploration": 1.0}, "parts": ["exploration"]}
+
+
+def _job(call: dict, version_id: str) -> dict:
+    return {
+        "kind": "table",
+        "dataset_version_id": version_id,
+        "snapshot_sha256": "a" * 64,
+        "table": {"filename": "d.csv", "calls": [call]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("call", "open_seal", "dataset_job"),
+    [
+        ({"op": "relations", "args": {"rows": OUTSIDE}}, True, None),  # the control
+        (
+            {"op": "relations", "args": {"rows": {**OUTSIDE, "parts": ["confirmation"]}}},
+            False,
+            None,
+        ),
+        ({"op": "relations", "args": {}}, False, None),  # no rows argument: every row
+        ({"op": "relations", "args": {"rows": {**OUTSIDE, "parts": ["mystery"]}}}, False, None),
+        ({"op": "relations", "args": {"rows": "all"}}, False, None),  # a shape that cannot be read
+        # a dataset job that began before the mask cannot have read a part; one after counts
+        ({"op": "relations", "args": {"rows": OUTSIDE}}, True, "before"),
+        ({"op": "relations", "args": {"rows": OUTSIDE}}, False, "between"),  # after the draw
+        ({"op": "relations", "args": {"rows": OUTSIDE}}, False, "after"),
+        # no job holds the mask digest: its time is unknown and every dataset job counts
+        ({"op": "relations", "args": {"rows": OUTSIDE}}, False, "undrawn"),
+    ],
+)
+async def test_a_plan_that_chose_every_row_is_accepted_only_if_no_confirmation_row_was_read(
+    env, call, open_seal, dataset_job
+):
+    harness, client, session, project, version, fakes = env
+    fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
+    body = {
+        "domains": ["education"],
+        "intent": {"kind": "test", "text": "Check whether the school explains exam scores"},
+        "problem": "Does the school explain exam scores?",
+        "dataset_version_id": version["id"],
+    }
+    headers = mutation_headers(session["csrf_token"])
+    started = await client.post(f"{PROJECTS}/{project['id']}/runs", json=body, headers=headers)
+    run = started.json()["data"]
+    await _accept(harness, client, session, project, run, fakes, "dataset")
+    if dataset_job:
+        # a dataset job that reads every row: only its time against the mask decides
+        dataset_stage = await _stage(harness, run["id"], "dataset")
+        every_row = _job({"op": "relations", "args": {}}, version["id"])
+        async with harness.factory() as db:
+            card_at = await db.scalar(
+                select(RunArtifact.created_at).where(
+                    RunArtifact.run_id == UUID(run["id"]),
+                    RunArtifact.schema_id == DATASET_DATA_CARD,
+                )
+            )
+            shift = timedelta(
+                minutes={"before": -20, "between": -1, "after": 1, "undrawn": -20}[dataset_job]
+            )
+            if dataset_job != "undrawn":
+                # the job that drew the split, as the runner stores it: a table call with a split
+                # whose answer holds the mask digest, ten minutes before the card
+                drawn = _job(
+                    {"op": "complete", "args": {"split": {"seed_sha256": "s" * 64}}},
+                    version["id"],
+                )
+                db.add(
+                    RunnerJob(
+                        stage_run_id=dataset_stage.id,
+                        engine_key="dataset",
+                        dataset_version_id=UUID(version["id"]),
+                        kind="table",
+                        request=drawn,
+                        state="finished",
+                        result=JobResult(
+                            status="done",
+                            runner_version="test",
+                            table=[{"parts": {"exploration": 5}, "mask_digest": MASK}],
+                        ).model_dump(mode="json", by_alias=True),
+                        created_at=card_at - timedelta(minutes=10),
+                    )
+                )
+            db.add(
+                RunnerJob(
+                    stage_run_id=dataset_stage.id,
+                    engine_key="dataset",
+                    dataset_version_id=UUID(version["id"]),
+                    kind="table",
+                    request=every_row,
+                    state="finished",
+                    created_at=card_at + shift,
+                )
+            )
+            await db.commit()
+    stage = await _stage(harness, run["id"], "experiment_design")
+    path = f"/api/v1/internal/engines/experiment_design/runs/{stage.id}/jobs"
+    async with harness.client() as engine:
+        sent = await engine.post(path, json=_job(call, version["id"]), headers=ENGINE_KEY)
+    assert sent.status_code == 201, sent.text
+    await fakes["experiment_design"].open_review_gate(stage.engine_run_id)
+    base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
+    current = (await client.get(base)).json()["data"]["current_stage"]
+    stage_url = f"{base}/stages/{current['stage_run_id']}"
+    gate = current["open_gate"]["gate_id"]
+    await client.post(f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=headers)
+    accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
+
+    seals = await _seals(harness)
+    if open_seal:
+        assert accepted.status_code == 200, accepted.text
+        assert [s.confirmatory for s in seals] == [False]
+    else:
+        assert accepted.status_code == 409 and seals == []
+        assert accepted.json()["error"]["code"] == "SPLIT_CHOICE_TOO_LATE"

@@ -16,7 +16,12 @@ from logos_experiment_design.report.render import render_hash, render_sap
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.own_question import OWN_QUESTIONS
 from logos_experiment_design.workbench.task import lock_task
-from logos_experiment_design.workspace import hypotheses_of, mapping
+from logos_experiment_design.workspace import (
+    SPLIT_CHOICE,
+    hypotheses_of,
+    mapping,
+    split_choice_of,
+)
 
 _SHOWN = 3
 
@@ -54,6 +59,44 @@ def programs_problems(ws: Workspace) -> list[str]:
         if diagnosis is None or not (diagnosis.get("golden") or {}).get("sha256"):
             found.append(f"{hid}: the program has no golden output on the twin")
     return found
+
+
+def split_problems(ws: Workspace) -> list[str]:
+    """The researcher chose to collect more data first: the plan waits for a new version of the
+    file, which starts a new run. It is a pause for the researcher, never a failure."""
+    from logos_experiment_design.tools.split_choice import (  # noqa: PLC0415
+        split_question_due,
+    )
+
+    choice = split_choice_of(ws)
+    if not choice and split_question_due(ws):
+        return [
+            "the researcher looked at the data or the confirmation part is too small to test the "
+            "claim, so the split question must be answered (choose_split asks it) before the lock"
+        ]
+    if choice.get("option") != "collect_more":
+        return []
+    return [
+        "you chose to collect more data first; send a new version of the file to start the "
+        "design again, and until then nothing is locked"
+    ]
+
+
+def split_task(ws: Workspace) -> str:
+    if not split_choice_of(ws):
+        return (
+            "The researcher must say what the split does before the lock. Call choose_split: it "
+            "asks them, and you pass no text. Do nothing else."
+        )
+    return (
+        "The researcher chose to collect more data first, and no step of this stage can change "
+        "that. Call cannot_repair with the reason: the researcher chose to collect more data "
+        "first. Do nothing else."
+    )
+
+
+def check_split(ws: Workspace) -> CheckResult:
+    return _red(split_problems(ws))
 
 
 def check_estimands(ws: Workspace) -> CheckResult:
@@ -137,6 +180,7 @@ def unmet(ws: Workspace) -> list[str]:
     return [
         f"{key}: {found[0]}"
         for key, found in (
+            ("split", split_problems(ws)),
             ("estimands", estimands_problems(ws)),
             ("programs", programs_problems(ws)),
         )
@@ -157,13 +201,22 @@ OUTCOMES = (
 LOCK_BUDGET_SHARE = 0.6
 LOCK_TURNS = 40
 CONTRACT = [
+    ContractItem(
+        "split",
+        SPLIT_CHOICE,
+        check_split,
+        boundary="S2",  # the researcher gave up testing on this data: the stage waits for more
+        label="the split",
+        if_stuck="The plan stays unlocked until you send a new version of the file.",
+        task=split_task,
+    ),
     ContractItem("estimands", "estimands", check_estimands, outcome=ANALYSIS),
     ContractItem("programs", "programs", check_programs, ("estimands",), outcome=ANALYSIS),
     ContractItem(
         "lock",
         "lock",
         check_lock,
-        ("estimands", "programs"),
+        ("split", "estimands", "programs"),
         boundary="S4",  # the lock of a plan is the researcher's decision: it never becomes a gap
         give_up_refusal=lock_give_up_refusal,
         task=lock_task,

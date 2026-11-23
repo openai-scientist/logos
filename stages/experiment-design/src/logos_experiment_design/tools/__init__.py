@@ -30,6 +30,7 @@ from logos_experiment_design.tools.own_question import (
 )
 from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
+from logos_experiment_design.tools.split_choice import CHOOSE_SPLIT, split_choice_tools
 from logos_experiment_design.tools.student_forecast import (
     RECORD_STUDENT_FORECASTS,
     student_forecast_tools,
@@ -49,6 +50,7 @@ ACTIONS = {
         SET_EXTERNAL_VALIDATION,
         RUN_DIAGNOSIS,
         RECORD_PRIOR_KNOWLEDGE,
+        CHOOSE_SPLIT,
         RECORD_STUDENT_FORECASTS,
         RECORD_PREMORTEM,
         CONFIRM_TIMING,
@@ -80,6 +82,7 @@ def design_tools() -> list[HarnessTool]:
         *diagnosis_tools(),
         *timing_tools(),
         *prior_tools(),
+        *split_choice_tools(),
         *student_forecast_tools(),
         *premortem_tools(),
         *family_tools(),

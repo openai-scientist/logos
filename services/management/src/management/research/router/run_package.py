@@ -44,6 +44,7 @@ from management.research.package_build import (
     ensure_labelled,
     newest_accepted,
     package_now,
+    seal_is_open,
     stated_limits,
 )
 from management.research.platform_settings import load_platform_settings
@@ -247,7 +248,12 @@ async def start_manuscript(
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
     package_hash = manifest(
-        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
     )["package_hash"]
     if package_hash != body.package_hash:
         raise APIError(
@@ -381,7 +387,12 @@ async def select_answer(
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
     built = manifest(
-        objects, files, run_mode=run_posture(run), limits=await stated_limits(db, run), **said
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
     )
     if built["package_hash"] != body.package_hash:
         raise APIError(

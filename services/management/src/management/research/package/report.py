@@ -867,7 +867,11 @@ class _Builder:
                 rows.append(
                     (
                         _who(d.get("by")),
-                        f"Opened the sealed results: {d.get('detail')}",
+                        (
+                            f"The results were open, with no unseal step: {d.get('detail')}"
+                            if d.get("open_seal")
+                            else f"Opened the sealed results: {d.get('detail')}"
+                        ),
                         d.get("at") or "",
                     )
                 )

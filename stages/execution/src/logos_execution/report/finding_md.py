@@ -46,6 +46,8 @@ _CLAIM = {
     "inconclusive": "The data do not settle the question",
     "invalid": "No answer can be given",
     "conditional": "The answer turns on a fact you own",
+    "exploratory": "The data agree with the prediction on all rows; this is exploratory, not "
+    "confirmed",
 }
 #: A locked verdict that says more than the claim value: no difference that matters, or the
 #: other direction.

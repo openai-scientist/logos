@@ -958,6 +958,14 @@ def _road_lines(
             "- No planned result was computed: a check before the unseal stopped the run, and the "
             "stage's gaps say which. The plan goes back to the design stage."
         )
+    elif plan.hypotheses and all(
+        (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
+    ):
+        lines.append(
+            "- A confirmation part was drawn, but the researcher chose all rows, exploratory, "
+            "before any confirmation value was read. Code computed every planned result from the "
+            "locked plan on every row; no result is a confirmation."
+        )
     else:
         lines.append(
             "- Code computed every planned result from the locked plan and kept it sealed until "

@@ -1349,7 +1349,7 @@ def result_package(
         finding = findings.get(hid)
         if (
             finding is not None
-            and found.get("value") in (*_WITHHELD, "conditional")
+            and found.get("value") in (*_WITHHELD, "conditional", "exploratory")
             and v["verdict"] in _KEPT_VERDICTS
         ):
             # the reason is the field a reader of the package is sure to read: a claim withheld
