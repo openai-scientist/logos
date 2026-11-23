@@ -60,6 +60,7 @@ from logos_experiment_design.tools.estimands import (
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.workbench import choices, outlook, state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     diagnosis_alpha,
@@ -133,11 +134,13 @@ def _contrast(
         ws,
         "comparison_not_set",
         hid,
-        f"{hid}: nobody said which group of {exposure} the hypothesis is about. The design "
-        f"compares {compared} with {reference}, so a positive estimate means {compared} is "
-        f"higher; if the hypothesis means the other order, its predicted sign is tested "
-        "backwards. The agent sets the order with set_comparison, or the researcher answers "
-        "ask_comparison.",
+        say(
+            "comparison_not_set",
+            hid=hid,
+            exposure=exposure,
+            compared=compared,
+            reference=reference,
+        ),
     )
     return [reference, compared]
 
@@ -178,8 +181,7 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
                 ws,
                 "rival_without_column",
                 field,
-                f"{hid}: the rival '{rival['statement']}' names no column of the table, so the "
-                "design cannot adjust for it and the table cannot tell it from the hypothesis",
+                say("rival_without_column", hid=hid, statement=rival["statement"]),
             )
         elif rival["kind"] != "confounder":
             continue  # its limit is stated once the set is built (``_rival_limits``)
@@ -195,8 +197,13 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
                         ws,
                         "rival_column_barred",
                         f"{field}.{column}",
-                        f"{hid}: {column} would adjust for the rival '{rival['statement']}' but "
-                        f"code bars it: {why}",
+                        say(
+                            "rival_column_barred",
+                            hid=hid,
+                            column=column,
+                            statement=rival["statement"],
+                            why=why,
+                        ),
                     )
                 else:
                     found.append(column)
@@ -217,13 +224,12 @@ def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None
             ws,
             "rival_not_adjusted",
             f"{hid}.rival{index + 1}",
-            f"{hid}: the rival '{rival['statement']}' is a {rival['kind']}, not a confounder: "
-            + (
-                f"the design adjusts for {', '.join(inside)}, which holds part of that path "
-                "fixed, so the estimate leaves that part out; this stays a limit"
-                if inside
-                else f"the design does not adjust for {', '.join(columns)}, so the estimate "
-                "keeps that path"
+            say(
+                "rival_adjusted" if inside else "rival_not_adjusted",
+                hid=hid,
+                statement=rival["statement"],
+                kind=rival["kind"],
+                columns=", ".join(inside or columns),
             ),
         )
 
@@ -393,7 +399,7 @@ def _dag(
             ws,
             DIAGRAM_NOT_BUILT,
             hid,
-            f"{hid}: no causal diagram ({result['error']}), so the claim stays an association",
+            say("diagram_not_built", hid=hid, error=result["error"]),
         )
         return None
     return mapping(ws, "dags").get(hid)
@@ -419,8 +425,7 @@ def _diagram_gap(ws: Workspace, h: dict[str, Any]) -> None:
             ws,
             DIAGRAM_NOT_VALID,
             hid,
-            f"{hid}: the causal diagram does not hold ({issues[0]}), so the claim stays an "
-            "association",
+            say("diagram_not_valid", hid=hid, issue=issues[0]),
         )
 
 
@@ -443,8 +448,7 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
             ws,
             "sesoi_not_set",
             hid,
-            f"{hid}: no smallest effect that matters was set, so the design has no power at it "
-            "and the result says a direction, not whether the difference matters",
+            say("sesoi_not_set", hid=hid),
         )
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
     if not has_margin and direction == "≈ 0":
@@ -520,25 +524,21 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
     assert program is not None
     args = releases.relations_args(ws, program.model_dump(mode="json"))
     if reason := releases.release_missing(ctx, ws, [args]):
-        state.add_gap(
-            ws, "diagnosis_not_done", hid, f"{hid}: the twin could not be built: {reason}"
-        )
+        state.add_gap(ws, "diagnosis_not_done", hid, say("twin_not_built", hid=hid, reason=reason))
         return None
     release = releases.find_release(ws, args)
     assert release is not None
     try:
         answer = releases.twin_answer(ws, release["id"], outcome_sources(program))
     except ValueError as error:  # an outcome with no range and no labels cannot be drawn
-        state.add_gap(ws, "diagnosis_not_done", hid, f"{hid}: the twin could not be built: {error}")
+        state.add_gap(ws, "diagnosis_not_done", hid, say("twin_not_built", hid=hid, reason=error))
         return None
     if made := answer.get("synthetic"):
         state.add_gap(
             ws,
             SYNTHETIC_OUTCOME,
             hid,
-            f"{hid}: the twin uses a synthetic outcome ({', '.join(made)}), drawn from its range "
-            "or labels and from none of its values, so its golden output and power say little "
-            "about the data",
+            say("synthetic_outcome", hid=hid, made=", ".join(made)),
         )
     limits, seed = limits_of(ws), ctx.settings.golden_seed
     card = twin.twin_card(answer, ws.get("variables"), limits.min_cell)
@@ -557,8 +557,12 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
             ws,
             "diagnosis_not_done",
             hid,
-            f"{hid}: the program does not compute on the twin "
-            f"({found['estimate']['not_computed']}). {_without_one(program, card, frame, seed)}",
+            say(
+                "program_not_computed",
+                hid=hid,
+                reason=found["estimate"]["not_computed"],
+                rest=_without_one(program, card, frame, seed),
+            ),
         )
         return None
     rule = mapping(ws, "decision_rules").get(hid)
@@ -686,8 +690,7 @@ def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
         ws,
         "power_not_measured",
         hid,
-        f"{hid}: the power of the design at the stated effect was not measured ({reason}), so "
-        "the result is labelled exploratory",
+        say("power_not_measured", hid=hid, reason=reason),
     )
 
 
@@ -705,27 +708,18 @@ def sync_diagnosis_gap(ws: Workspace) -> None:
     later = [hid for hid in missing if hid in due]
     unstated = [hid for hid in missing if hid not in due]
     why = [
-        *(
-            [
-                f"for {', '.join(later)} the power at the stated effect is not measured yet: code "
-                "measures it for the design that is locked, before the lock question"
-            ]
-            if later
-            else []
-        ),
-        *(
-            [f"for {', '.join(unstated)} no power was measured: no smallest effect was stated"]
-            if unstated
-            else []
-        ),
+        *([say("power_later", hids=", ".join(later))] if later else []),
+        *([say("power_unstated", hids=", ".join(unstated))] if unstated else []),
     ]
     state.add_gap(
         ws,
         "diagnosis_not_done",
         "design_diagnosis",
-        f"the diagnosis of {', '.join(missing) or 'every hypothesis'} is light: the twin and the "
-        "golden output exist, and power, false positives, coverage and bias were not measured; "
-        + "; ".join(why or ["no smallest effect that matters was stated"]),
+        say(
+            "diagnosis_light" if missing else "diagnosis_light_all",
+            who=", ".join(missing),
+            why="; ".join(why or [say("power_none_stated")]),
+        ),
     )
 
 
@@ -737,28 +731,25 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
             ws,
             state.NO_EXPLORATION_ROWS,
             hid,
-            f"{hid}: the table has no split, so no row is set apart to explore and no first "
-            "answer was computed",
+            say("no_split", hid=hid),
         )
         return
     try:
         stored = _exploration_estimate(ctx, ws, split, card, program)
     except StepError as exc:
         state.add_gap(
-            ws, state.FIRST_ANSWER_NOT_COMPUTED, hid, f"{hid}: the first answer failed: {exc}"
+            ws, state.FIRST_ANSWER_NOT_COMPUTED, hid, say("first_answer_failed", hid=hid, error=exc)
         )
         return
     if "reason" in stored:
         empty = stored.pop("no_rows", False)
         kind = state.NO_EXPLORATION_ROWS if empty else state.FIRST_ANSWER_NOT_COMPUTED
-        text = f"{hid}: no first answer on the exploration rows ({stored['reason']})"
+        text = say("no_first_answer", hid=hid, reason=stored["reason"])
         if not empty:
             # the confirmation rows are read once: a design that fails on real rows now is likely
             # to fail on them too, and the test is then spent with no result
-            text += (
-                ". The design computes on the twin and not on real rows, so the confirmation "
-                "run is likely to fail the same way and the test would be spent with no result. "
-                + _computes_without_one(ctx, ws, split, card, program)
+            text += say(
+                "first_answer_tail", rest=_computes_without_one(ctx, ws, split, card, program)
             )
         state.add_gap(ws, kind, hid, text)
     ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
@@ -925,14 +916,17 @@ def build_hypothesis(
             ws,
             "design_not_built",
             hid,
-            f"{hid}: the hypothesis names more than one exposure or outcome",
+            say("design_multi_ends", hid=hid),
         )
         return
     exposure, outcome = ends
     contrast = _contrast(ctx, ws, hid, exposure, family)
     if contrast is None:
         state.add_gap(
-            ws, "design_not_built", hid, f"{hid}: the groups of {exposure} could not be listed"
+            ws,
+            "design_not_built",
+            hid,
+            say("design_groups_unlisted", hid=hid, exposure=exposure),
         )
         return
     # ``placed``: the columns the researcher placed before the exposure in the timing question
@@ -997,8 +991,7 @@ def build_hypothesis(
             ws,
             "family_ignores_covariates",
             hid,
-            f"{hid}: {family} does not adjust, so the estimate is not adjusted for "
-            f"{', '.join(covs)}",
+            say("family_ignores_covariates", hid=hid, family=family, columns=", ".join(covs)),
         )
     event = (ws.get(state.EVENTS) or {}).get(hid)
     # the rows the agent chose: every computation of the design (the first answer, the twin, the
@@ -1015,8 +1008,7 @@ def build_hypothesis(
                 ws,
                 state.CHOICE_NOT_APPLIED,
                 f"{hid}.population",
-                f"{hid}: the rows the agent chose do not hold on the design as it now stands "
-                f"({why}), so the design reads every row; set_population chooses again",
+                say("choice_population", hid=hid, why=why),
             )
             row = bare
     invalid, required = program_problems(ws, hid, row)
@@ -1025,8 +1017,7 @@ def build_hypothesis(
             ws,
             "population_not_filtered",
             hid,
-            f"{problem}; in this run set_population sets it. Left as it is, the plan locks and "
-            "says that the result speaks for every row",
+            say("population_not_filtered", problem=problem),
         )
     if invalid:
         state.add_gap(ws, "design_not_built", hid, invalid[0])
@@ -1128,9 +1119,13 @@ def build_all(ctx: RunContext, ws: Workspace, chosen: dict[str, str]) -> None:
             ws,
             state.FAMILY_REPLACED,
             hid,
-            f"{hid}: code built {chosen[hid]} instead of the pick {picked}: {picked} does not "
-            f"adjust, and the exposure is related to {related or 'columns'} that the timeline "
-            "does not place",
+            say(
+                "family_replaced",
+                hid=hid,
+                family=chosen[hid],
+                picked=picked,
+                related=related or "columns",
+            ),
         )
 
 

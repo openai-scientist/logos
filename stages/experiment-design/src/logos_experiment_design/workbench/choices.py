@@ -20,6 +20,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_experiment_design import ledger, programs, releases
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import (
     hypotheses_of,
     hypothesis_of,
@@ -152,9 +153,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 ws,
                 state.CHOICE_NOT_APPLIED,
                 f"{hid}.fork.{name}",
-                f"{hid}: the comparison design '{name}' the agent chose does not hold on the "
-                f"design as it now stands ({why}), so the plan leaves it out; it applies again "
-                "once it holds, and set_fork changes or removes it",
+                say("choice_fork", hid=hid, name=name, why=why),
             )
             continue
         forks.append({"name": name, "change": chosen["change"], "program": row})
@@ -166,8 +165,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 ws,
                 state.CHOICE_NOT_APPLIED,
                 f"{hid}.control",
-                f"{hid}: the negative control the agent chose does not hold on the design as it "
-                f"now stands ({why}), so the plan has none; set_negative_control chooses again",
+                say("choice_control", hid=hid, why=why),
             )
         else:
             entry["negative_control"] = made
