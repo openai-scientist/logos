@@ -108,6 +108,7 @@ DECISION_KIND_WORDS: dict[str, str] = {
     "unmeasured_cause": "a cause that no column measures ({subject})",
     "gap": "the gaps in earlier studies",
     "margin": "the smallest effect that matters for {subject}",
+    "student_forecast": "your forecast that {subject} is supported",
     "adjustment_set": "which other columns to hold steady for {subject}",
     "exposure_form": "how the exposure of {subject} enters the analysis",
     "rows_kept": "which rows {subject} keeps",

@@ -12,13 +12,24 @@ import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_decisions import STUDENT_FORECAST
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace, frame
+from logos_engine.decisions import researcher_answer
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessTool,
+    QuestionRefused,
+    Workspace,
+    current_workspace,
+    frame,
+)
 from pydantic import BaseModel
 
+from logos_experiment_design import ledger
 from logos_experiment_design.tools.common import decide_or_ask, refuse
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, put
 
 MIN_PROBABILITY = 0.01
 MAX_PROBABILITY = 0.99
@@ -83,6 +94,20 @@ def _ask(hid: str, statement: str) -> Ask:
     )
 
 
+def remember(ws: Workspace, hid: str, probability: float) -> None:
+    """Keep the student's forecast of ``hid`` as the researcher's record, so the Platform carries
+    it to a later run of the project (``ledger.CARRIED_KINDS``)."""
+    ledger.write(
+        ws,
+        kind=STUDENT_FORECAST,
+        subject=hid,
+        value=probability,
+        by="researcher",
+        reason=f"the student's forecast: {probability:g}",
+        evidence_refs=[f"said:{STUDENT_FORECAST}:{hid}", *ledger.pair_ref(hypothesis_of(ws, hid))],
+    )
+
+
 def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get(KEY) is not None:
@@ -90,6 +115,11 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
     given: dict[str, float] = {}
     unread: list[str] = []
     for h in hypotheses_of(ws):
+        # a forecast the student gave in an earlier run stands: the lock note changes it
+        earlier = researcher_answer(ledger.records(ws), STUDENT_FORECAST, h["id"])
+        if earlier is not None and isinstance(earlier.value, int | float):
+            given[h["id"]] = float(earlier.value)
+            continue
         try:
             answer = decide_or_ask(
                 ctx,
@@ -106,11 +136,13 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
             continue
         if answer.option_id == EVEN:
             given[h["id"]] = EVEN_PROBABILITY
+            remember(ws, h["id"], EVEN_PROBABILITY)
         elif answer.option_id != SKIP:
             if (value := probability_of(answer.text)) is None:
                 unread.append(h["id"])
             else:
                 given[h["id"]] = value
+                remember(ws, h["id"], value)
     put(ws, KEY, given, Actor.user)
     return {"ok": True, "recorded": sorted(given), "not_read": unread}
 

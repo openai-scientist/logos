@@ -29,6 +29,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
+    STUDENT_FORECAST,
     TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
@@ -49,7 +50,7 @@ from logos_engine.decisions import (
     researcher_answer,
     stands,
 )
-from logos_engine.harness import Actor, Workspace, load_views
+from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design.workspace import (
@@ -82,7 +83,17 @@ CODE_SET = (
 
 #: The kinds of the researcher's answer that a redo takes back from the records the Platform keeps:
 #: the answers of this stage that are about the question, not facts of the file.
-CARRIED_KINDS = (MARGIN, EXPOSURE_FORM, COVARIATE_ROLE, ASSIGNMENT, UNMEASURED_CAUSE)
+#: An order (``column_time``) is about one exposure, so it is taken only for the exposures of this
+#: run's hypotheses (``earlier_orders``).
+CARRIED_KINDS = (
+    MARGIN,
+    STUDENT_FORECAST,
+    EXPOSURE_FORM,
+    COVARIATE_ROLE,
+    ASSIGNMENT,
+    UNMEASURED_CAUSE,
+    COLUMN_TIME,
+)
 
 
 def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision] = ()) -> None:
@@ -94,7 +105,7 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
 #: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
 #: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
 #: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, EXPOSURE_FORM)
+HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM)
 _PAIR = "pair:"
 
 
@@ -120,7 +131,7 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
     found = []
     for p in views.premises:
         record = p.record
-        if record.kind not in CARRIED_KINDS:
+        if record.kind not in CARRIED_KINDS or record.kind == COLUMN_TIME:
             continue
         if record.kind in HYPOTHESIS_KINDS:
             pair = next((r for r in record.evidence_refs if r.startswith(_PAIR)), None)
@@ -129,7 +140,7 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
                 continue
             record = record.model_copy(update={"subject": hid})
         found.append(record)
-    return found
+    return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
 
 
 def objected(ws: Workspace, kind: str, subject: str) -> bool:

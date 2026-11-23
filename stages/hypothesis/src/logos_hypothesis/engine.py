@@ -31,7 +31,7 @@ from typing import Any
 from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 from logos_contract.handoff import DatasetSnapshot
-from logos_engine import EngineSpec, RunContext, Step, StepError, research_ledger
+from logos_engine import EngineSpec, RunContext, Step, StepError, decisions, research_ledger
 from logos_engine.harness import (
     Actor,
     Budgets,
@@ -41,6 +41,7 @@ from logos_engine.harness import (
     HarnessSpec,
     Workspace,
     agent_fix,
+    earlier_orders,
     to_engine_spec,
 )
 from pydantic import BaseModel
@@ -337,6 +338,26 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
     research_ledger.seed(ws, snapshot.ledger)
+    _seed_earlier_orders(ctx, ws, snapshot)
+
+
+def _seed_earlier_orders(ctx: RunContext, ws: Workspace, snapshot: DatasetSnapshot) -> None:
+    """Take back the orders of columns the researcher typed in an earlier run of the project, for
+    the exposure the dataset question names (the hypotheses do not exist yet): their own records,
+    which they change by typing another order."""
+    exposure = [
+        str(row["column"])
+        for row in snapshot.question_map
+        if row.get("kind") == "exposure" and row.get("column")
+    ]
+    columns = {str(row["column"]) for row in snapshot.dictionary if "column" in row}
+    earlier = [r for r in earlier_orders(ctx, [exposure]) if r.subject in columns]
+    if earlier:
+        ws.put(
+            decisions.OBJECT,
+            [*ledger.upstream(ws), *(r.model_dump(mode="json") for r in earlier)],
+            Actor.code,
+        )
 
 
 #: The end of the reason of a stopping rule that a stage limit left unmet.
