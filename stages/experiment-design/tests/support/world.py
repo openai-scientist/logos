@@ -519,7 +519,15 @@ def judge_unplaced(ws: Workspace, *names: str) -> None:
     """An agent judged each of ``names`` a common cause of every hypothesis's pair that it cannot
     place in time: its order is a premise of each claim, and its own word keeps it out of the
     main program."""
-    from logos_contract.handoff_decisions import RolePart, RoleParts, TimePart  # noqa: PLC0415
+    from logos_contract.handoff_decisions import (  # noqa: PLC0415
+        COVARIATE_ROLE,
+        RolePart,
+        RoleParts,
+        TimePart,
+        parts_words,
+        role_of,
+        role_subject,
+    )
 
     from logos_experiment_design import ledger  # noqa: PLC0415
     from logos_experiment_design.workspace import hypotheses_of  # noqa: PLC0415
@@ -534,7 +542,17 @@ def judge_unplaced(ws: Workspace, *names: str) -> None:
     )
     for hypothesis in hypotheses_of(ws):
         for name in names:
-            ledger.agent_role(ws, hypothesis, name, parts)
+            for e in hypothesis["exposure"]:
+                for o in hypothesis["outcome"]:
+                    ledger.write(
+                        ws,
+                        kind=COVARIATE_ROLE,
+                        subject=role_subject(e, o, name),
+                        value=role_of(parts),
+                        by="agent",
+                        reason=parts_words(parts),
+                        parts=parts,
+                    )
 
 
 def _prelude_covariates_of_the_world(ctx: StubCtx, ws: Workspace) -> None:
@@ -634,7 +652,6 @@ AFTER: list[tuple[str, str, list[dict[str, Any]]]] = [
     ("external_validation", "set_external_validation", VALIDATION),
     ("timing", "confirm_timing", [{}]),
     ("prior_knowledge", "record_prior_knowledge", [{}]),
-    ("premortem", "record_premortem", [{}]),
 ]
 #: What the researcher types as the smallest effect that matters, in the unit the question names.
 MARGINS = {"H1": "0.5", "H2": "10", "H3": "0.3"}
@@ -654,7 +671,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock", resume: str | None
         if not first <= ORDER.index(item) < ORDER.index(until):
             continue
         for args in calls:
-            if item in ("prior_knowledge", "premortem"):
+            if item == "prior_knowledge":
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             if item == "timing":
                 ctx.reply = timing_reply(ws)

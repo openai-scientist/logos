@@ -31,8 +31,18 @@ def _ask(ws: Workspace, hid: str, column: str) -> Ask:
     hypothesis = hypothesis_of(ws, hid) or {}
     exposure, outcome = ", ".join(hypothesis["exposure"]), ", ".join(hypothesis["outcome"])
     source = ledger.mediated_sources(ws, hid)[column]
+    role = ledger.bad_role(ws, hid, column)
+    called = {
+        "mediator": f"a step between {exposure} and {outcome}",
+        "collider": f"changed by both {exposure} and {outcome}",
+    }
+    held_fixed = (
+        "that path fixed and hide part of the effect"
+        if role != "collider"
+        else "a path between them open that is not a cause"
+    )
     said = (
-        f"You called {column} a step between {exposure} and {outcome}"
+        f"You called {column} {called[role or 'mediator']}"
         if source == "researcher"
         else f"The hypothesis stage proposed that {exposure} acts on {outcome} through {column}, "
         "and the table cannot tell that apart without a confirmed time order"
@@ -44,26 +54,32 @@ def _ask(ws: Workspace, hid: str, column: str) -> Ask:
         header="Adjustment",
         text="\n".join(
             [
-                f"{hid}: the plan adjusts for {column}. {said}; adjusting for it would hold that "
-                "path fixed and hide part of the effect.",
+                f"{hid}: the plan adjusts for {column}. {said}; adjusting for it would hold "
+                f"{held_fixed}.",
                 *detail,
                 f"Keep adjusting for {column}, or remove it from the set? Your own records of "
                 "the column are not changed by this answer.",
             ]
         ),
-        options=(
-            AskOption(
-                id=KEEP,
-                label=f"Keep adjusting for {column}: choose Other and type why",
-                description="your typed reason is recorded as yours; the mediator rival stays a "
-                "stated limit of the plan",
-            ),
-            AskOption(
-                id=REMOVE,
-                label=f"Remove {column} from the set",
-                description="the plan states it as left out at your choice; the rival stays a "
-                "stated limit",
-            ),
+        # the recommended option stands first
+        options=tuple(
+            sorted(
+                (
+                    AskOption(
+                        id=KEEP,
+                        label=f"Keep adjusting for {column}: choose Other and type why",
+                        description="your typed reason is recorded as yours; the mediator rival "
+                        "stays a stated limit of the plan",
+                    ),
+                    AskOption(
+                        id=REMOVE,
+                        label=f"Remove {column} from the set",
+                        description="the plan states it as left out at your choice; the rival "
+                        "stays a stated limit",
+                    ),
+                ),
+                key=lambda o: o.id != recommended,
+            )
         ),
         recommended=recommended,
         why="Only you can decide whether the column came before the exposure or after it.",

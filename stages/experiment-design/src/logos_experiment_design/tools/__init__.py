@@ -19,7 +19,6 @@ from logos_experiment_design.tools.family import (
     TRY_ADJUSTMENT,
     family_tools,
 )
-from logos_experiment_design.tools.implication import TEST_IMPLICATION, implication_tools
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import REOPEN, lock_tools
 from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
@@ -28,8 +27,8 @@ from logos_experiment_design.tools.own_question import (
     KEEP_DESIGN,
     own_question_tools,
 )
-from logos_experiment_design.tools.premortem import RECORD_PREMORTEM, premortem_tools
 from logos_experiment_design.tools.prior import RECORD_PRIOR_KNOWLEDGE, prior_tools
+from logos_experiment_design.tools.rival import ADD_RIVAL, rival_tools
 from logos_experiment_design.tools.split_choice import CHOOSE_SPLIT, split_choice_tools
 from logos_experiment_design.tools.student_forecast import (
     RECORD_STUDENT_FORECASTS,
@@ -52,7 +51,7 @@ ACTIONS = {
         RECORD_PRIOR_KNOWLEDGE,
         CHOOSE_SPLIT,
         RECORD_STUDENT_FORECASTS,
-        RECORD_PREMORTEM,
+        ADD_RIVAL,
         CONFIRM_TIMING,
         ASK_COMPARISON,
         CHANGE_FAMILY,
@@ -66,7 +65,6 @@ ACTIONS = {
         SET_FORK,
         ASK_RESEARCHER,
         KEEP_DESIGN,
-        TEST_IMPLICATION,
         REOPEN,
     )
 }
@@ -84,11 +82,10 @@ def design_tools() -> list[HarnessTool]:
         *prior_tools(),
         *split_choice_tools(),
         *student_forecast_tools(),
-        *premortem_tools(),
+        *rival_tools(),
         *family_tools(),
         *design_choice_tools(),
         *margin_tools(),
         *own_question_tools(),
         *lock_tools(),
-        *implication_tools(),
     ]

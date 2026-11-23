@@ -104,7 +104,7 @@ def interpretation_answer(task: str) -> dict[str, Any]:
                 "refs": [ref],
             }
         readings.append(reading)
-    return {"readings": readings, "premortem": []}
+    return {"readings": readings}
 
 
 class ScriptedModel:

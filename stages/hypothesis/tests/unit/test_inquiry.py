@@ -166,3 +166,32 @@ def test_a_rewritten_entry_refills_the_confounders_without_a_column_placed_after
     assert _record(ws) == ["H1"]
     # RemoteWork is kept: no record places it after; so is the confounder the hypothesis named
     assert columns() == ["Tenure", "RemoteWork"]
+
+
+def test_a_rival_added_for_a_request_is_the_researchers_and_closes_it():
+    from logos_contract.handoff_decisions import held_rivals
+    from logos_engine.harness import bound_workspace, requests
+
+    from logos_hypothesis import add_rival
+
+    ws = _ws()
+    said = "add a rival H1: weaker staff select into remote work"
+    requests.add(ws, [said], "hypothesis")
+    own = "Larger firms pick remote staff."
+
+    def add(statement: str, request_id: str = ""):
+        args = add_rival.RivalArgs(
+            hypothesis_id="H1", kind="selection", statement=statement, request_id=request_id
+        )
+        with bound_workspace(ws):
+            return add_rival._add(_Ctx(), args)
+
+    # control: the agent's own rival is the agent's and touches no request
+    assert add(own)["by"] == "agent"
+    assert [r["state"] for r in requests.held(ws)] == ["open"]
+    # words that are not the request's are refused; its own words are the researcher's
+    assert "error" in add("weaker staff pick remote work", "Q1")
+    done = add("weaker staff select into remote work", "Q1")
+    assert (done["by"], done["request_closed"]) == ("researcher", True)
+    assert [r["state"] for r in requests.held(ws)] == ["done"]
+    assert sorted(r.by for r in held_rivals(ledger.held(ws), "H1")) == ["agent", "researcher"]

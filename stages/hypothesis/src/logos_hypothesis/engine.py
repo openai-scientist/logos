@@ -56,8 +56,12 @@ from logos_hypothesis import (
     refutation,
     snapshot_view,
 )
+from logos_hypothesis.add_rival import ADD_RIVAL
+from logos_hypothesis.add_rival import tools as add_rival_tools
 from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
 from logos_hypothesis.checkpoints import CHECKPOINTS
+from logos_hypothesis.covariate_roles import CONFIRM_ROLES, roles_call
+from logos_hypothesis.covariate_roles import tools as covariate_role_tools
 from logos_hypothesis.evidence import brief
 from logos_hypothesis.evidence.appraisal import (
     APPRAISE,
@@ -282,6 +286,9 @@ protocol with a concept that lists the column, lock it, and let the search, scre
 appraisal and map run again, then propose; after approval, propose a hypothesis with basis
 question or theory on the column.
 
+A rival explanation the researcher asks for in a request goes in with add_rival: pass the
+request's id and their words exactly, and the request is closed with it.
+
 Finish when the item or the outcome you were given is met: an outcome is met when each of its
 items is green or not applicable. In a task for an outcome, finish also when code has a call
 ready for a red item of it: code makes that call next, not you. A red search_log or a failed
@@ -417,9 +424,11 @@ def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
 
 def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The call code makes once the agent has proposed and the literature review is settled: the
-    choice of the set. The researcher is asked about the set only on the evidence it will be
-    handed over with."""
-    return selection_call(ws) if _review_settled(ws) else None
+    researcher's question on the roles of the third columns, once, and then the choice of the set.
+    The researcher is asked about the set only on the evidence it will be handed over with."""
+    if not _review_settled(ws):
+        return None
+    return roles_call(ws) or selection_call(ws)
 
 
 #: The items of the literature review: one repair task owns them, so a red item whose repair needs
@@ -551,6 +560,8 @@ ACTIONS = {
         SELECT_GAPS,
         RECORD_GAPS,
         ASK_AGAIN,
+        CONFIRM_ROLES,
+        ADD_RIVAL,
         refutation.TEST_IMPLICATION,
     )
 }
@@ -611,6 +622,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *entry.tools(),
             *gap_tools(),
             *ask_again_tools(),
+            *covariate_role_tools(),
+            *add_rival_tools(),
             *hypothesis_tools(literature),
             *refutation.tools(),
         ],

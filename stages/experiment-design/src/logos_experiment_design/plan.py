@@ -14,12 +14,13 @@ from typing import Any
 
 from logos_analysis.finding import UNCONFIRMED_KINDS
 from logos_analysis.program import program_sha256
-from logos_analysis.rivals import closed_by
+from logos_analysis.rivals import REGRESSION_TO_MEAN, closed_by, rtm_closed, rtm_proposals
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_contract.handoff_decisions import (
     Decision,
+    held_rivals,
     unmeasured_causes,
 )
 from logos_engine.harness import Workspace
@@ -55,6 +56,7 @@ from logos_experiment_design.workbench.choices import (
 )
 from logos_experiment_design.workspace import (
     aside_of,
+    dated_before,
     diagnosis_alpha,
     emulation_held,
     findings_of,
@@ -62,11 +64,11 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
-    premortem_of,
     prior_knowledge_of,
     seen_limits,
     sensitivity_requests_of,
     split_choice_of,
+    timeline_of,
     validation_sources_of,
     variables_of,
 )
@@ -281,6 +283,7 @@ def rivals_of(
     program: dict[str, Any] | None,
     after: frozenset[str] = frozenset(),
     records: Sequence[Decision] = (),
+    proposed: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Each rival explanation the hypothesis stage named, with whether the design handles it, by
     the one rule of ``logos_analysis.rivals.closed_by``: a confounder is handled when every column
@@ -293,7 +296,9 @@ def rivals_of(
     error are never handled: they do not lower the claim and are stated as limits. A
     column in ``after`` (the researcher said the exposure could have changed it) is no common
     cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
-    since adjusting for such a column would bias the estimate."""
+    since adjusting for such a column would bias the estimate. ``proposed`` are the rivals code
+    proposes (``rtm_proposals``), listed last as code's own; a regression to the mean is handled
+    when the design adjusts for its earlier measure (``rtm_closed``)."""
     adjusted = set((program or {}).get("covariates") or [])
     # the rows record is written from this program (its chosen filter is one of the population's),
     # so the program's population is every row rule that record could hold
@@ -303,7 +308,14 @@ def rivals_of(
         dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
     )
     found = []
-    for rival in (h.get("inquiry") or {}).get("rivals") or []:
+    # the rivals the hypothesis stage named, then the ones a person or code added as records
+    # (``RIVAL``), each with who wrote it
+    listed = [(r, None) for r in (h.get("inquiry") or {}).get("rivals") or []]
+    listed += [
+        (r.value, r.by) for r in held_rivals(records, str(h.get("id"))) if isinstance(r.value, dict)
+    ]
+    listed += [(r, "code") for r in proposed]
+    for rival, by in listed:
         named = [str(c) for c in rival.get("columns") or []]
         kind = str(rival.get("kind") or "")
         confounder = kind == "confounder"
@@ -317,6 +329,9 @@ def rivals_of(
             adjusted=adjusted,
             pairs=pairs,
         )
+        if kind == REGRESSION_TO_MEAN:
+            handled = rtm_closed({"kind": kind, "columns": columns}, adjusted)
+            late = [str(c) for c in rival.get("after_exposure") or []]
         statement = str(rival.get("statement") or "")
         extra: dict[str, Any] = {"settled_by": why} if why else {}
         if confounder and not named and named_causes:
@@ -334,9 +349,37 @@ def rivals_of(
                 **({"after_exposure": late} if late else {}),
                 # absent unless the records settle a reverse order
                 **extra,
+                # absent for a rival the hypothesis stage named, so such a plan keeps its hash
+                **({"by": by} if by else {}),
             }
         )
     return found
+
+
+def _earlier_measures(ws: Workspace, h: dict[str, Any]) -> list[dict[str, Any]]:
+    """The regression-to-the-mean rivals of ``h``: a column in the outcome's measurement group,
+    on its measure and unit, with a grounded order with the exposure (``timeline_of``)."""
+    exposure = list(h.get("exposure") or [])
+    timeline = timeline_of(ws)
+    rows = list(variables_of(ws).values())
+    # the measurement series the researcher confirmed for the source (the dataset stage's
+    # ``measurement_groups``); a table with none gives no proposal
+    groups = [
+        g.get("columns") or []
+        for s in (ws.get("snapshot") or {}).get("sources") or []
+        if (s.get("attributes") or {}).get("confirmed")
+        for g in s["attributes"].get("measurement_groups") or []
+    ]
+    before = {r["column"] for r in rows if dated_before(timeline, r["column"], exposure)}
+    after = {r["column"] for r in rows if timeline.after_any(r["column"], exposure)}
+    return rtm_proposals(
+        rows,
+        exposure,
+        list(h.get("outcome") or []),
+        groups=groups,
+        before=before,
+        after=after - before,
+    )
 
 
 def _changed_by_exposure(ws: Workspace, h: dict[str, Any]) -> frozenset[str]:
@@ -439,6 +482,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
                     program.model_dump(mode="json") if program else None,
                     _changed_by_exposure(ws, h),
                     ledger.records(ws),
+                    _earlier_measures(ws, h),
                 )
             )
             else {}
@@ -549,7 +593,6 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         family_structure=family_structure(hypotheses, limits_of(ws).alpha),
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
         not_studied=list(ws.get("not_studied") or []),
-        premortem=premortem_of(ws),
         if_then=if_then.build(limits_of(ws)),
         open_gaps=workbench.gaps_of(ws),
         # the set's records with their present status, then the design's own
