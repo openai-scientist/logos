@@ -14,7 +14,9 @@ from logos_engine.i18n import add_words
 
 from logos_experiment_design import adjustment
 from logos_experiment_design.ledger import ROLE_BAR
+from logos_experiment_design.timing import AFTER, BEFORE
 from logos_experiment_design.tools.dag import NOT_PLACED
+from logos_experiment_design.tools.timing import UNKNOWN
 
 _ROLES_VI = {
     "confounder": "yếu tố gây nhiễu",
@@ -106,7 +108,28 @@ def _few(m: re.Match[str]) -> str:
     )
 
 
+def _order(m: re.Match[str]) -> str:
+    return (
+        f"- {m['key']}: {m['outcome']} xuất hiện khi nào so với {m['exposure']}, trong "
+        f"{m['hids']}. {BEFORE} (trước): {m['outcome']} được ghi trước, rồi mới đến "
+        f"{m['exposure']}; {AFTER} (sau): {m['outcome']} được ghi sau {m['exposure']} "
+        f"({m['exposure']} có thể đã làm thay đổi {m['outcome']}); {UNKNOWN} (chưa rõ): bạn không "
+        "thể nói. Nếu không ai xác nhận thứ tự này, kết luận nhiều nhất chỉ là một mối liên quan."
+    )
+
+
 _ANCHORED = [
+    (
+        re.compile(
+            rf"^- (?P<key>\S+): when (?P<outcome>\S+) came, relative to (?P<exposure>\S+), in "
+            rf"(?P<hids>[^.]+)\. {BEFORE}: (?P=outcome) was recorded first, then (?P=exposure); "
+            rf"{AFTER}: (?P=outcome) was recorded after (?P=exposure) \((?P=exposure) could have "
+            rf"changed it\); {UNKNOWN}: you cannot say\. If nobody confirms this order, the claim "
+            r"stands as an association at most\.",
+            re.M,
+        ),
+        _order,
+    ),
     (_COMPLETE, _complete),
     (
         _pattern(
