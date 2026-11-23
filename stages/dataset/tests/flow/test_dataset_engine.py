@@ -412,10 +412,10 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons and len(reasons) == 6
-    # the scripted model maps the question and no researcher confirms the columns it names
-    assert "coverage_unconfirmed" in snapshot.fitness_verdict["rules"]
-    assert reasons[:2] + reasons[3:] == [
+    assert snapshot.table_limits == reasons and len(reasons) == 5
+    # the scripted researcher approves the outcome gate, which confirms the outcome and the exposure
+    # together, so no "the assistant read this; you have not confirmed it" limit is left
+    assert reasons == [
         # the limits of this question come first
         # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
         "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
