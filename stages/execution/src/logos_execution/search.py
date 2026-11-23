@@ -24,9 +24,11 @@ from logos_contract import JobRequest, JobResult
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
 from logos_engine import EnvelopeRefused, RunContext
+from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace
 
 from logos_execution.data import tables
+from logos_execution.names import ENGINE_KEY
 from logos_execution.settings import ExecutionSettings
 from logos_execution.workspace import (
     hypothesis_of,
@@ -40,6 +42,8 @@ from logos_execution.workspace import (
 )
 
 KEY = "search"
+#: The activity event that says the search stopped and the run went on with the locked programs.
+DROPPED = f"{ENGINE_KEY}.search_dropped"
 CONFIRM_PREFIX = "confirm:"
 COMMIT_PREFIX = "commit:"
 DRAFT, DEBUG, IMPROVE = "draft", "debug", "improve"
@@ -60,7 +64,66 @@ class Refused(Exception):
 
 def state(ws: Workspace) -> dict[str, Any]:
     found = mapping(ws, KEY)
-    return {"nodes": list(found.get("nodes") or []), "commits": list(found.get("commits") or [])}
+    return {
+        "nodes": list(found.get("nodes") or []),
+        "commits": list(found.get("commits") or []),
+        "dropped": found.get("dropped"),
+    }
+
+
+def dropped(ws: Workspace) -> dict[str, Any] | None:
+    """Why the search stopped for the rest of the run, or None. A search that stopped is never
+    started again."""
+    return state(ws)["dropped"]
+
+
+class Unsettled(Exception):
+    """A commit or a confirm result of the search is not settled when the unseal is due."""
+
+
+def drop(ctx: RunContext, ws: Workspace, reason: str) -> None:
+    """Stop the search for good: the run goes on with the locked programs alone. The reason is a
+    limit of the package and an activity event; the rows tried stay, marked not completed."""
+    if dropped(ws) is not None:
+        return
+    found = state(ws)
+    found["dropped"] = {"reason": reason[:300], "at": now()}
+    _save(ws, found)
+    ctx.emit(
+        DROPPED,
+        {"reason": reason[:300]},
+        f"the approach search stopped: {reason[:300]}",
+        check=False,
+    )
+
+
+def guarded(ctx: RunContext, ws: Workspace, step: Any) -> Any:
+    """Run one step of the search. A refusal is the agent's to read; any other failure drops the
+    search and the step answers that it stopped. A pause or a cancel is not a failure."""
+    try:
+        return step()
+    except (Refused, RunInterrupted):
+        raise
+    except Exception as error:  # noqa: BLE001  # any failure of a search step ends the search only
+        drop(ctx, ws, f"a search step raised {type(error).__name__}")
+        raise Refused(
+            "the approach search stopped after an error; the run goes on with the locked "
+            "programs alone"
+        ) from None
+
+
+def entries_for_unseal(ctx: RunContext, ws: Workspace) -> list[str]:
+    """The confirm results the unseal names beside the programs'. A commit or a confirm that is not
+    settled drops the search and the unseal names the programs alone."""
+    if dropped(ws) is not None:
+        return []
+    try:
+        if any(c["confirm"]["status"] == "pending" for c in state(ws)["commits"]):
+            raise Unsettled("a confirm result was not settled when the unseal was due")
+        return confirm_entry_ids(ws)
+    except Exception as error:  # noqa: BLE001  # the search never holds the unseal back
+        drop(ctx, ws, str(error) if isinstance(error, Unsettled) else type(error).__name__)
+        return []
 
 
 def _save(ws: Workspace, found: dict[str, Any]) -> None:
@@ -495,6 +558,7 @@ def multiverse(ws: Workspace) -> list[dict[str, Any]]:
     holds text of the model but the note, which carries no number."""
     settings = limits_of(ws)
     commits = {c["node_id"]: c for c in state(ws)["commits"]}
+    stopped = dropped(ws) is not None
     rank: dict[str, int] = {}
     for hid in {n["hypothesis_id"] for n in nodes_of(ws)}:
         for place, node in enumerate(ranking(ws, hid), 1):
@@ -520,6 +584,7 @@ def multiverse(ws: Workspace) -> list[dict[str, Any]]:
             "eligible": eligible(node, settings),
             "rank": rank.get(node["node_id"]),
             "committed": commit is not None,
+            "completed": not stopped,
         }
         if commit is not None:
             row["confirm"] = commit["confirm"]
@@ -533,13 +598,18 @@ def gaps(ws: Workspace) -> list[str]:
     commit whose confirm gave no result."""
     found = state(ws)
     out = []
+    if found["dropped"]:
+        out.append(
+            "the approach search did not complete: " + found["dropped"]["reason"] + "; the "
+            "unseal named the locked programs alone and the approaches below are not completed"
+        )
     busy = [n["node_id"] for n in found["nodes"] if n["status"] == BUSY]
     if busy:
         out.append(
             "not run, sandbox busy after one more try: " + ", ".join(busy) + "; "
             "they were never scored or debugged"
         )
-    for commit in found["commits"]:
+    for commit in [] if found["dropped"] else found["commits"]:
         status = commit["confirm"]
         if status["status"] != "held":
             out.append(
@@ -615,7 +685,9 @@ def added_analyses(ws: Workspace, clock: datetime) -> list[dict[str, Any]]:
                 "failure_policy": "An approach that fails is kept with its reason, never judged.",
                 "decision": None,
                 "added_at": clock.isoformat(),
-                "reason": said,
+                "reason": said
+                if row["completed"]
+                else f"not completed, the search stopped: {said}",
             }
         )
     return out
@@ -627,6 +699,8 @@ def available(ws: Workspace) -> str | None:
         return "the run ended before the unseal, so there is nothing to search"
     if limits_of(ws).search_max_nodes == 0:
         return "the approach search is off in the settings"
+    if dropped(ws) is not None:
+        return "the approach search stopped; the run goes on with the locked programs alone"
     try:
         snapshot_of(ws)
     except (KeyError, ValueError):

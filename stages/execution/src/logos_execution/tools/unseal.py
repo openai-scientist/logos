@@ -45,12 +45,14 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             return refuse(reason)
         investigation.close(ws, "unseal")  # written before any result is opened
         lock = lock_of(ws)
+        named = search.entries_for_unseal(ctx, ws)
         request = UnsealRequest(
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
             # the confirm results of the committed approaches are held by the Platform too, and
-            # every result of the lock is named
-            entry_ids=sorted({*programs.receipts(ws), *search.confirm_entry_ids(ws)}),
+            # every result of the lock is named; a search that is not settled is dropped and the
+            # list is the programs' alone
+            entry_ids=sorted({*programs.receipts(ws), *named}),
             # no click: the Platform holds the order (every result posted and named), the lock was
             # the researcher's decision
             approved_by="auto",
@@ -59,7 +61,20 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         try:
             released = ctx.unseal_blocking(request)
         except EnvelopeRefused as refused:
-            return refuse(f"the Platform refused the unseal ({refused.code}): {refused.message}")
+            if not named:
+                return refuse(
+                    f"the Platform refused the unseal ({refused.code}): {refused.message}"
+                )
+            # an unseal that names search entries was refused: the search stops and the unseal
+            # is asked again with the locked programs alone
+            search.drop(
+                ctx, ws, f"the Platform refused an unseal naming search entries ({refused.code})"
+            )
+            request = request.model_copy(update={"entry_ids": sorted(programs.receipts(ws))})
+            try:
+                released = ctx.unseal_blocking(request)
+            except EnvelopeRefused as again:
+                return refuse(f"the Platform refused the unseal ({again.code}): {again.message}")
         judging.store_results(ws, released)
         posted = {e for e in request.entry_ids if not search.is_search_entry(e)}
         sealed_count = sum(

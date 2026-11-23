@@ -27,7 +27,16 @@ from importlib import metadata
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
-from logos_execution import handoff, investigation, judging, names, prelude, programs, story
+from logos_execution import (
+    handoff,
+    investigation,
+    judging,
+    names,
+    prelude,
+    programs,
+    search,
+    story,
+)
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -241,7 +250,7 @@ def build_spec() -> EngineSpec:
         review_records=decisions_of,
         # a locked result has no record the agent may change: it keeps each with its reason
         answer_with_tools=False,
-        activity_types=[programs.PROGRESS],
+        activity_types=[programs.PROGRESS, search.DROPPED],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
