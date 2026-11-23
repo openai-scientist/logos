@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from logos_contract import ProfileOptions
 from logos_contract.artifacts import (
+    DropRows,
     RowFilter,
     Summary,
     SurveyDesign,
@@ -610,6 +611,23 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
     # Positive control: without the table the copies are drawn alone and the digest differs.
     with pytest.raises(SplitMismatch, match="differs"):
         rebuild_split(len(table), recorded)
+
+
+def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_zero(frame, card):
+    frame.loc[:29, "age"] = "0"
+    frame.loc[:9, "y"] = "-99"  # a missing code: no earlier value above 0 on these rows
+    row = experiment(covariates=["age"])
+    kept = build_analysis(frame, card, row, keep_all(), 1).frame
+    rule = DropRows(variable="age", value=0, when_above=["y"], source="outcome_floor:age")
+    steps: list[dict] = []
+    left = build_analysis(
+        frame, card, row.model_copy(update={"drop_rows": [rule]}), keep_all(), 1, steps
+    ).frame
+    zeros = [i for i in kept.index if i < 30]
+    # rows 0-9 have no value in y (missing code), so they were never in the frame; of the rest, the
+    # zeros of age all have y above 0 and go
+    assert zeros and set(kept.index) - set(left.index) == set(zeros)
+    assert {s["step"]: s["rows"] for s in steps}["drop age read as missing"] > len(left)
 
 
 def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):

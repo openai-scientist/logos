@@ -19,6 +19,7 @@ import pandas as pd
 from logos_contract.artifacts import (
     AnalysisFamily,
     DataCard,
+    DropRows,
     IndexedExperiment,
     RowFilter,
     Transform,
@@ -503,6 +504,12 @@ def build_analysis(
         kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
         if steps is not None:
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
+    for rule in row.drop_rows:
+        gone = _unmeasured(rule, kept, variables)
+        if gone is not None:
+            kept = kept.loc[~gone.to_numpy()]
+            if steps is not None:
+                steps.append({"step": f"drop {rule.variable} read as missing", "rows": len(kept)})
     columns = _Columns({}, {})
     unplaced: dict[str, pd.Series] = {}
     counted = _counted_covariates(
@@ -572,6 +579,25 @@ def build_analysis(
         unit_column=None if units is None else unit_column,
         dropped_unseen_level=dropped,
     )
+
+
+def _unmeasured(
+    rule: DropRows, kept: pd.DataFrame, variables: dict[str, Variable]
+) -> pd.Series | None:
+    """Which rows hold the value the researcher read as unmeasured: ``rule.variable`` equal to
+    ``rule.value`` where any of the ``when_above`` columns is above 0. None when the card or the
+    table lacks one of the columns (the twin of a design carries the columns of that design
+    alone and the rule has no row to find there)."""
+    names = [rule.variable, *rule.when_above]
+    if any(n not in variables or n not in kept.columns for n in names):
+        return None
+    if any(variables[n].type == "date" for n in names):
+        raise NotComputedError("unsupported")
+    value = _numeric_column(kept[rule.variable], variables[rule.variable])
+    earlier = pd.DataFrame(
+        {n: _numeric_column(kept[n], variables[n]) > 0 for n in rule.when_above}
+    ).any(axis=1)
+    return (value == rule.value) & earlier
 
 
 def _dropped_unseen(
