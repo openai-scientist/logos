@@ -347,6 +347,17 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
     analysis.append(_end(spec.decision_rule))
     multiplicity = dict.fromkeys(a.multiplicity for a in pkg.analyses() if a.multiplicity)
     analysis += [f"On multiplicity: {_end(_lower(m))}" for m in multiplicity]
+    if "tree.tried" in ledger and "tree.tests" in ledger:
+        # the search that came before the confirmation is disclosed with its counts
+        method = (pkg.model_extra.get("research_tree") or {}).get("multiplicity") or {}
+        analysis.append(
+            "The search tried {{tree.tried}} and ran {{tree.tests}}"
+            + (
+                ", with p-values adjusted by the Benjamini-Hochberg procedure across all of them"
+                if method.get("method") == "BH"
+                else ""
+            )
+        )
     exploratory = [a for a in spec.analyses if a.analysis_class == "exploratory"]
     if exploratory:
         analysis.append(
