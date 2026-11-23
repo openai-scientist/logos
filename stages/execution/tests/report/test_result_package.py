@@ -183,6 +183,18 @@ def test_the_provenance_gate_follows_the_state_of_each_field_of_the_source(
     assert gate_of(package, "QG02").status == status
 
 
+def test_the_provenance_gate_reads_the_states_the_dataset_stage_records(done):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    fields = ("licence", "citation", "source_url")
+    states = {k: "confirmed" for k in fields} | {"citation": "proposed"}
+    sources = [
+        {**s, **{k: "a value" for k in fields}, "data_kind": "published", "states": states} for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    assert gate_of(package, "QG02").status == "pending"
+
+
 def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(done):
     _, ws = done
     plan, _, _, bundle, _ = parts(ws)
