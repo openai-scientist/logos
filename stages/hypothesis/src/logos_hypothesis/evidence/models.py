@@ -103,6 +103,15 @@ class Peco(_Record):
     outcome: str
 
 
+class StopRule(_Record):
+    """When a brief stops searching, written before the first round and frozen with the protocol:
+    another round runs while a testable cell of the evidence map holds fewer placed studies than
+    ``min_studies_per_cell``, up to ``max_rounds`` rounds."""
+
+    min_studies_per_cell: int = Field(ge=1)
+    max_rounds: int = Field(ge=1)
+
+
 class Protocol(_Record):
     """Each edit is a new version; screening starts only on a locked version."""
 
@@ -121,6 +130,8 @@ class Protocol(_Record):
     #: edit made after screening began.
     amendment_reason: str = ""
     locked: bool = False
+    #: Set by code for a brief; left out for a protocol without one.
+    stop_rule: StopRule | None = Field(None, exclude_if=lambda rule: rule is None)
 
 
 # -- search ---------------------------------------------------------------------------------------
@@ -393,6 +404,11 @@ class MapCell(_Record):
     exposure: str
     outcome: str
     card_ids: list[str] = Field(default_factory=list)
+    #: Cards with a result the concept check judged to measure another construct than this cell's
+    #: concepts. They are related studies the researcher can read: counted in no ``study_count``
+    #: and no direction vote. The judge's reason and the quote are in the stored concept check and
+    #: on the card. Left out when none.
+    related_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     study_count: int = Field(ge=0)
     #: The cards by direction on the good side of the outcome; a card with only descriptive results
     #: is not counted.

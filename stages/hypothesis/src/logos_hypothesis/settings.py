@@ -51,12 +51,20 @@ class HypothesisSettings(BaseModel):
     max_search_rounds: int = Field(2, ge=1)
 
     #: Most search rounds of a brief. The first round runs the strings of the protocol; a round
-    #: after it starts only while fewer than ``brief_enough_included`` papers are included, and
-    #: refines the terms from what the last round found. One makes a brief a single round.
+    #: after it starts only while a cell of the evidence map holds fewer than
+    #: ``min_studies_per_cell`` studies, and refines the terms from what the last round found. One
+    #: makes a brief a single round.
     brief_search_rounds: int = Field(3, ge=1)
-    #: A brief stops searching once this many papers are included: the cards and the premises
-    #: need a few studies to read, not every study of the field.
-    brief_enough_included: int = Field(5, ge=1)
+    #: The stop rule of a brief, written into its protocol before the first round: another round
+    #: runs while a testable cell of the map holds fewer placed studies than this. A study judged
+    #: to measure another construct is related, not placed, and does not count.
+    min_studies_per_cell: int = Field(3, ge=1)
+    #: How many times a query that a source refused by a rate limit (or that was not sent because
+    #: the source's breaker was open) is asked again, in a later round, before the failure stays a
+    #: stated gap of the review.
+    source_retries: int = Field(1, ge=0)
+    #: The wait before the first such repeat, in seconds; it doubles for each further one.
+    source_retry_wait_seconds: float = Field(60.0, ge=0)
 
     def search_rounds(self) -> int:
         """The rounds the review may run: ``brief_search_rounds`` for a brief."""

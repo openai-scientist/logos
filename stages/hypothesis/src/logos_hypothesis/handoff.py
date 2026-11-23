@@ -601,15 +601,19 @@ def review_method(ws: Workspace) -> ReviewMethod:
             "one screener decided each record: no second screener, so no agreement between "
             "screeners was measured"
         )
+    rounds_run = max((e["round"] for e in log), default=0)
     if depth == "brief":
         not_done.append(
-            f"{rounds} search round: the review did not search until a round found nothing new"
+            f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
+            "a round found nothing new"
         )
+    if unscreened := len(ws.get("not_screened") or []):
+        not_done.append(f"{unscreened} records the search found were never screened")
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,
         rounds_allowed=rounds,
-        rounds_run=max((e["round"] for e in log), default=0),
+        rounds_run=rounds_run,
         sources_asked=sorted({e["source"] for e in log}),
         sources_failed=failed,
         not_done=not_done,

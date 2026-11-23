@@ -114,6 +114,9 @@ class _Answer(BaseModel):
 
 class ScreenArgs(BaseModel):
     record_ids: list[str] = []
+    #: Screen the records the round cap left over, up to one more cap of them, in the order the
+    #: round would have picked them; the rest stay counted as not screened.
+    backlog: bool = False
 
 
 def cohen_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
@@ -379,6 +382,18 @@ async def _screen(
                 }
         wanted = set(args.record_ids)
         todo = [r for r in records if r.record_id in wanted]
+    elif args.backlog:
+        over = [i for i, why in left_out.items() if why is NotScreenedReason.round_cap]
+        if not over:
+            return {"error": "No record is left over by the round cap."}
+        now = round_robin(ws.get("search_ranks") or {}, over)[:cap]
+        ws.put(
+            "not_screened",
+            [n for n in ws.get("not_screened") or [] if n["record_id"] not in set(now)],
+            Actor.code,
+        )
+        by_record = {r.record_id: r for r in records}
+        todo = [by_record[i] for i in now]
     else:
         beyond = [i for _, (_, over) in sorted(rooms.items()) for i in over]
         _leave_out(ws, beyond, NotScreenedReason.round_cap)
@@ -670,7 +685,8 @@ def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[Harness
         "screen",
         "Screen records against the locked protocol's eligibility criteria. record_ids lists "
         "the records to screen; empty means every record not yet screened against the current "
-        "protocol's eligibility criteria (after an amendment of the criteria, all of them).",
+        "protocol's eligibility criteria (after an amendment of the criteria, all of them). "
+        "backlog true screens the records the round cap left over, up to one more cap of them.",
         ScreenArgs,
         run,
     )
