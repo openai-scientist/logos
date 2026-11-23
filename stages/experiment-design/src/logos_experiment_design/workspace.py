@@ -292,6 +292,14 @@ def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
 
 
+def intent_ceiling(ws: Workspace, hid: str) -> str | None:
+    """What the student said the analysis of ``hid`` is for, when that is less than a test
+    (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered."""
+    intent = (hypothesis_of(ws, hid) or {}).get("intent")
+    return str(intent) if intent in ("exploratory", "descriptive") else None
+
+
 def emulation_held(ws: Workspace, hid: str) -> bool:
     """False when the diagram of ``hid`` carries the limitation that the target trial emulation
     does not hold; the plan then reads the claim as an adjusted association."""
