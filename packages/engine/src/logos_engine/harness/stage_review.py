@@ -319,6 +319,29 @@ async def ask_stage_review(
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
     from_note: list[str] = []  # the ids of the requests the last note made
+    # set when a revision ran out of budget with requests open: the question comes again once,
+    # so the researcher reads what was done and what was not before the stage goes on
+    asked_again = reasked = False
+    revised_note = ""  # the note the last revision acted on
+
+    def settle_once() -> None:
+        """What a one-round review leaves once it ends: the gap with the agent's answer, and the
+        lines of what each request came to, which the next screen shows."""
+        nonlocal asked_again
+        asked_again = False
+        note = revised_note
+        review.gaps.append(f"the agent's answer to the note {note!r}: {review.reply}")
+        # the one round ends here, so the student reads what changed at the next screen
+        if split_note and len(from_note) > 1:
+            # each request shows where it stands; a declined one has its own line already
+            shown = requests.reply_lines(ws, from_note, CHANGED_FROM_NOTE, CHANGED_UNDO)
+        else:
+            shown = [f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}']
+        kept = list(ws.get(AGENT_CHANGES) or [])
+        for line in shown:
+            ws.note_decided(line)
+        ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
+
     while not review.closed:
         requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
@@ -327,7 +350,13 @@ async def ask_stage_review(
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
         # a line of what the agent decided is no reason to ask: it joins the next owed question
-        if not (did if once else lines) and not unmet and not decided and not requests.open_of(ws):
+        if (
+            not (did if once else lines)
+            and not unmet
+            and not decided
+            and not requests.open_of(ws)
+            and not asked_again
+        ):
             review.closed = True
             break
         # a stage with no revise step cannot act on a note: the question says so
@@ -359,12 +388,16 @@ async def ask_stage_review(
         )
         if answer.by != "researcher":
             review.closed = True
+            if asked_again:
+                settle_once()
             break
         note = _note_of(answer)
         for key in unmet:
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
         if note is None and not (requests.open_of(ws) and not last and not forced):
             review.closed = review.accepted = True
+            if asked_again:
+                settle_once()
             if on_accepted is not None:
                 on_accepted(ws)
             break
@@ -374,6 +407,8 @@ async def ask_stage_review(
             # still open is carried as a blocking known risk and the stage goes on.
             note, forced = _OPEN_REQUESTS, True
         else:
+            if asked_again:
+                settle_once()  # what the last revision did stays shown whatever comes next
             # a request the note names by its id is reopened by the researcher's own words
             requests.reopen(ws, note)
             # kept whole as a request even at the last round: with no revision left it is
@@ -407,24 +442,27 @@ async def ask_stage_review(
         done = pass_words(journal.state.entries[before:], checkpoints)
         done = done or NOTHING_DONE
         review.reply = f"{done}\n{AGENT_SAYS} {revision.reply}" if revision.reply else done
+        revised_note = note
+        if revision.out_of_budget and requests.open_of(ws):
+            # no request stays open for lack of a turn: code closes each as not done, says so, and
+            # the question comes again (once) so the researcher sees what was done and what not
+            closed = requests.close_unfinished(ws)
+            ctx.emit(
+                f"{getattr(ctx, 'engine_key', '')}.revise.budget",
+                {"requests": closed, "unfinished": len(closed)},
+                summary=f"revision out of budget: {len(closed)} request(s) not done",
+            )
+            if once and not reasked:
+                reasked = asked_again = True
         if once:
-            review.gaps.append(f"the agent's answer to the note {note!r}: {review.reply}")
+            if asked_again:
+                journal.save()
+                continue
             review.closed = True
-            # the one round ends here, so the student reads what changed at the next screen
-            if split_note and len(from_note) > 1:
-                # each request shows where it stands; a declined one has its own line already
-                shown = requests.reply_lines(ws, from_note, CHANGED_FROM_NOTE, CHANGED_UNDO)
-            else:
-                shown = [
-                    f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}'
-                ]
-            kept = list(ws.get(AGENT_CHANGES) or [])
-            for line in shown:
-                ws.note_decided(line)
-            ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
+            settle_once()
         journal.save()
     requests.settle(ws)
-    if requests.open_of(ws):
+    if requests.open_of(ws) or requests.unfinished(ws):
         # what the researcher asked and the stage did not close is a blocking finding of the
         # stage: the Platform carries it forward as an obligation
         state.review = requests.carry(state.review, ws, review_object)

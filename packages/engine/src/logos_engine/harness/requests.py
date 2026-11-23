@@ -13,7 +13,7 @@ request; the researcher sees the binding and can reopen the request by naming it
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,6 +41,8 @@ DONE_BY = "done by "
 DECLINED_WORDS = "declined: "
 PARTLY_DONE = "partly done ("
 CONFIRMED_BY_YOU = " confirmed by you)"
+#: Why a request the agent had no budget left for was closed by code, not by the agent.
+NOT_DONE_BUDGET = "not done: the revision ran out of budget"
 #: The line of what the agent decided when it declines a request: the request, the reason, and
 #: how to have it done after all.
 DECLINED_HEAD = 'Declined your request "'
@@ -102,17 +104,55 @@ def unanswered(ws: Workspace) -> list[str]:
     ]
 
 
-def reply_lines(ws: Workspace, ids: Sequence[str], head: str, tail: str) -> list[str]:
-    """One line for each of the requests ``ids`` that is done or still open, in the order of the
-    ids, as the researcher reads it on the next screen: ``head`` and the request's words, then
-    where it stands, then ``tail``. A declined request has its own line (``answer``)."""
+def plain(entry: str, words: Callable[[str], str] | None = None) -> str:
+    """What a request was done by, in words a researcher reads: the checkpoint words of the tool
+    when ``words`` gives them, else the tool's name without its prefix and underscores. An entry
+    that is no tool name (``your own answer``) stays as it is."""
+    if "." not in entry:
+        return entry
+    return (words(entry) if words is not None else "") or entry.partition(".")[2].replace("_", " ")
+
+
+def unfinished(ws: Workspace) -> list[dict[str, Any]]:
+    """The requests code closed because the revision ran out of budget."""
+    return [r for r in held(ws) if r["state"] == DECLINED and r["reason"] == NOT_DONE_BUDGET]
+
+
+def close_unfinished(ws: Workspace) -> list[str]:
+    """Close each open request as not done for lack of budget, once; the ids closed. It is code's
+    word, not the agent's, and the researcher can reopen the request by naming its id."""
+    found = held(ws)
+    closed = []
+    for r in found:
+        if r["state"] == OPEN:
+            r.update(state=DECLINED, reason=NOT_DONE_BUDGET)
+            closed.append(r["id"])
+    if closed:
+        ws.put(REQUESTS, {"requests": found}, Actor.code)
+    return closed
+
+
+def reply_lines(
+    ws: Workspace,
+    ids: Sequence[str],
+    head: str,
+    tail: str,
+    words: Callable[[str], str] | None = None,
+) -> list[str]:
+    """One line for each of the requests ``ids`` that is done, still open or not done for lack of
+    budget, in the order of the ids, as the researcher reads it on the next screen: ``head`` and
+    the request's words, then where it stands, then ``tail``. A request the agent declined has its
+    own line (``answer``)."""
     asked = {r["id"]: r for r in held(ws)}
     out = []
     for i in ids:
         r = asked.get(i)
-        if r is None or r["state"] == DECLINED:
+        if r is None or (r["state"] == DECLINED and r["reason"] != NOT_DONE_BUDGET):
             continue
-        said = f"{DONE_BY}{r['entry']}." if r["state"] == DONE else f"{STILL_OPEN}."
+        if r["state"] == DONE:
+            said = f"{DONE_BY}{plain(r['entry'], words)}."
+        else:
+            said = f"{NOT_DONE_BUDGET}." if r["state"] == DECLINED else f"{STILL_OPEN}."
         quote = " ".join(r["quote"].split())
         if len(quote) > SHOWN_CHARS:
             quote = quote[:SHOWN_CHARS].rsplit(" ", 1)[0] + "..."
@@ -232,7 +272,11 @@ def reopen(ws: Workspace, text: str) -> list[str]:
     return reopened
 
 
-def lines(ws: Workspace, records: Sequence[Any] | None = None) -> list[str]:
+def lines(
+    ws: Workspace,
+    records: Sequence[Any] | None = None,
+    words: Callable[[str], str] | None = None,
+) -> list[str]:
     """Every request with its state, as the researcher reads it: a closed one with the action
     that did it or the reason that declined it. A bound request shows the agent's reading of it,
     so the researcher can correct it, and, while open, how many of its items are answered."""
@@ -242,8 +286,10 @@ def lines(ws: Workspace, records: Sequence[Any] | None = None) -> list[str]:
     for r in held(ws):
         state = {
             OPEN: STILL_OPEN,
-            DONE: f"{DONE_BY}{r['entry']}",
-            DECLINED: f"{DECLINED_WORDS}{r['reason']}",
+            DONE: f"{DONE_BY}{plain(r['entry'], words)}",
+            DECLINED: r["reason"]
+            if r["reason"] == NOT_DONE_BUDGET
+            else f"{DECLINED_WORDS}{r['reason']}",
         }[r["state"]]
         binds = r.get("binds") or []
         if binds and r["state"] == OPEN and (n := sum(matched(r, records))):
@@ -256,8 +302,9 @@ def lines(ws: Workspace, records: Sequence[Any] | None = None) -> list[str]:
     return out
 
 
-def findings(ws: Workspace, anchor: str) -> list[HarnessFinding]:
-    """A blocking finding for each open request. The researcher's words are the evidence, once."""
+def findings(ws: Workspace, anchor: str, *, carried: bool = False) -> list[HarnessFinding]:
+    """A blocking finding for each open request, and with ``carried`` for each one not done for
+    lack of budget too. The researcher's words are the evidence, once."""
     return [
         HarnessFinding(
             category=CATEGORY,
@@ -268,7 +315,7 @@ def findings(ws: Workspace, anchor: str) -> list[HarnessFinding]:
             fix="Do what the request asks, or decline it with a reason the researcher reads.",
             verification=Verification.confirmed,
         )
-        for r in open_of(ws)
+        for r in [*open_of(ws), *(unfinished(ws) if carried else [])]
     ]
 
 
@@ -346,7 +393,7 @@ def carry(review: dict[str, Any] | None, ws: Workspace, anchor: str) -> dict[str
     review = review if review is not None else {"rounds": 0, "findings": [], "known_risks": []}
     risks = list(review.get("known_risks") or [])
     seen = {(r["anchor"], r["evidence"]) for r in risks}
-    for f in findings(ws, anchor):
+    for f in findings(ws, anchor, carried=True):
         if (f.anchor, f.evidence) not in seen:
             risks.append(f.model_dump(mode="json"))
     return {**review, "known_risks": risks}

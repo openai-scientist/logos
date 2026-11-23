@@ -181,6 +181,8 @@ class Revision:
 
     changed: frozenset[str]
     reply: str = ""
+    #: True when the agent stopped for lack of tokens or turns with a request still open.
+    out_of_budget: bool = False
 
 
 async def review_loop(

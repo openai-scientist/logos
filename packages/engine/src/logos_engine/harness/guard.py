@@ -416,7 +416,10 @@ def agent_fix(
             if before.get(path) != after.get(path)
         )
         said = result.output.note.strip() if result.output is not None else ""
-        return Revision(changed, said)
+        ran_out = (
+            close_requests and result.stopped in ("tokens", "turns") and bool(open_of(ws))
+        )
+        return Revision(changed, said, ran_out)
 
     return fix
 
