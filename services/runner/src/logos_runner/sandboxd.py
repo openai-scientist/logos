@@ -180,13 +180,38 @@ def _valid_control(value: Any) -> bool:
     return not isinstance(alpha, bool) and isinstance(alpha, int | float) and 0 < alpha < 1
 
 
+def _valid_search(value: Any) -> bool:
+    keys = {"folds", "seed", "outcome", "exposure", "overlap_bounds"}
+    if not isinstance(value, dict) or set(value) != keys:
+        return False
+    bounds = value["overlap_bounds"]
+    if not isinstance(bounds, list) or len(bounds) != 2:
+        return False
+    if not all(isinstance(b, int | float) and not isinstance(b, bool) for b in bounds):
+        return False
+    if not 0 <= bounds[0] < bounds[1] <= 1:
+        return False
+    for number in (value["folds"], value["seed"]):
+        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+            return False
+    if not 2 <= value["folds"] <= 10 or not isinstance(value["outcome"], str):
+        return False
+    return value["exposure"] is None or isinstance(value["exposure"], str)
+
+
 def run_seconds(raw: bytes, max_seconds: float) -> float | None:
     """The seconds of a valid ``params.json``; None for anything else."""
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:
         return None
-    if not isinstance(data, dict) or set(data) != {"seconds", "control"}:
+    if not isinstance(data, dict) or not {"seconds", "control"} <= set(data) <= {
+        "seconds",
+        "control",
+        "search",
+    }:
+        return None
+    if "search" in data and not _valid_search(data["search"]):
         return None
     seconds = data["seconds"]
     if isinstance(seconds, bool) or not isinstance(seconds, int | float):

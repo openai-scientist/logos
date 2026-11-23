@@ -375,6 +375,16 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "ci90_high": 0.65,
             "n_used": 36,
         },
+        "BundleDiagnostics": {
+            "outcome_cv_loss": 2.0,
+            "exposure_cv_loss": 0.6,
+            "overlap_outside_share": 0.0,
+            "smd_max": 0.05,
+            "converged": True,
+            "fold_failures": 0,
+            "folds": 5,
+        },
+        "CommitRecord": {"node_id": "node-1", "code_sha256": "0" * 64},
         "BundleError": {"type": "KeyError", "line": 2, "phase": "analyze"},
         "BundleResult": {
             "n_rows": 36,

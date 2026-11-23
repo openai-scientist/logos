@@ -16,7 +16,16 @@ from .artifacts.dataset import (
     Variable,
 )
 from .base import ContractModel
+from .envelope import EnvelopeReceipt
 
+#: What a bundle job is for. ``explore`` runs ``analyze`` on the exploration rows; ``search``
+#: scores the bundle's fit hooks by k-fold on the exploration rows and returns no estimate;
+#: ``confirm`` runs ``analyze`` once on the confirmation rows, for the code a commit names.
+BundlePurpose = Literal["explore", "search", "confirm"]
+#: Why a confirm bundle gave no result, the only account of it before the unseal.
+ConfirmFailure = Literal[
+    "code_error", "timeout", "not_converged", "mismatch", "firewall", "unavailable", "other"
+]
 JobKind = Literal["profile", "table", "bundle"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 NotComputed = Literal[
@@ -50,10 +59,13 @@ Diagnostic = Literal[
 __all__ = [
     "BundleAsk",
     "BundleControl",
+    "BundleDiagnostics",
     "BundleError",
     "BundleErrorType",
     "BundleEstimate",
+    "BundlePurpose",
     "BundleResult",
+    "ConfirmFailure",
     "BundleSplit",
     "Diagnostic",
     "DiagnosticResult",
@@ -212,6 +224,27 @@ class BundleAsk(ContractModel):
     # The digest of the part labels of the run's split, set by the Platform, never by the stage.
     # The runner computes nothing unless the split the ask states labels the rows this way.
     split_mask_sha256: str | None = None
+    purpose: BundlePurpose = "explore"
+    # ``search``: the folds the harness scores the bundle's fit hooks over, and the columns it
+    # scores them against. The outcome and the exposure are columns of ``columns``.
+    folds: int = Field(5, ge=2, le=10)
+    outcome: str | None = None
+    exposure: str | None = None
+    # ``confirm``: the SHA-256 of the code a commit entry of the envelope holds. Set by the
+    # Platform from that entry, never by the stage; the runner computes nothing on the
+    # confirmation rows unless the SHA-256 of ``code`` is this.
+    commit_sha256: str | None = None
+
+    @model_validator(mode="after")
+    def _purpose_has_its_inputs(self) -> "BundleAsk":
+        if self.purpose != "explore" and self.control is not None:
+            raise ValueError("only an explore bundle runs the negative control")
+        if self.purpose == "search":
+            if self.outcome is None or self.outcome not in self.columns:
+                raise ValueError("a search bundle names its outcome among its columns")
+            if self.exposure is not None and self.exposure not in self.columns:
+                raise ValueError("a search bundle names its exposure among its columns")
+        return self
 
 
 class JobRequest(ContractModel):
@@ -360,10 +393,34 @@ class BundleError(ContractModel):
     phase: Literal["load", "import", "analyze", "control"]
 
 
+class BundleDiagnostics(ContractModel):
+    """What the harness measured on the held-out folds of a search bundle. The harness computes
+    every field from the predictions the bundle's hooks gave; the bundle reports no score. A field
+    the bundle's hooks could not give is none."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    outcome_cv_loss: float | None = Field(default=None, ge=0)  # mean squared error
+    exposure_cv_loss: float | None = Field(default=None, ge=0)  # log loss, or squared error
+    overlap_outside_share: float | None = Field(default=None, ge=0, le=1)
+    smd_max: float | None = Field(default=None, ge=0)
+    # Why a measure above is none because it does not apply, never because it is zero: a
+    # continuous exposure has no overlap or balance, and a search with no exposure has no
+    # exposure loss.
+    not_applicable: dict[
+        Literal["exposure_cv_loss", "overlap_outside_share", "smd_max"],
+        Literal["no_exposure", "exposure_not_binary", "no_covariate"],
+    ] = {}
+    converged: bool
+    fold_failures: int = Field(ge=0)
+    folds: int = Field(ge=2)
+
+
 class BundleResult(ContractModel):
-    n_rows: int = Field(ge=0)  # the exploration rows the bundle was given
+    n_rows: int = Field(ge=0)  # the rows of the part the bundle was given
     estimate: BundleEstimate | None = None
     negative_control: NegativeControl | None = None
+    diagnostics: BundleDiagnostics | None = None  # a search bundle only; it has no estimate
     error: BundleError | None = None
 
 
@@ -379,6 +436,12 @@ class JobResult(ContractModel):
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None
+    # A confirm bundle's result goes into the envelope and never stays in the job: the job holds
+    # this receipt instead, set by the Platform.
+    receipt: EnvelopeReceipt | None = None
+    # With the receipt: why a confirm did not give a result, as a word of a closed list. It
+    # holds no text, row count or value; the full result waits in the envelope.
+    confirm_failure: ConfirmFailure | None = None
 
 
 class JobState(ContractModel):

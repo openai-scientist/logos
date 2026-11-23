@@ -16,7 +16,7 @@ from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
-from management.research.jobs import service
+from management.research.jobs import envelope, service
 from management.research.models import ResearchRun, StageRun
 from management.runners.models import Runner
 from management.runners.service import RunnerCaller, require_local_runner, require_runner_caller
@@ -57,10 +57,22 @@ async def claim(request: Request, caller: RunnerCaller = Depends(require_runner_
 async def result(
     job_id: UUID,
     body: JobResult,
+    request: Request,
     caller: RunnerCaller = Depends(require_runner_caller),
     db=Depends(get_db, scope="function"),
 ) -> dict[str, str]:
     job = await service.get_job_of_runner(db, job_id, caller.runner_id, lock=True)
+    if envelope.is_confirm(job.request):
+        # The result of a confirm bundle goes into the envelope; the job keeps a receipt only.
+        service.require_claimed(job)
+        receipt = await envelope.hold_confirm(db, request.app.state, job, body)
+        # The poll shows the execution status and a closed failure word: no text, count or value.
+        body = JobResult(
+            status=body.status,
+            runner_version=body.runner_version,
+            receipt=receipt,
+            confirm_failure=envelope.confirm_failure(body),
+        )
     service.finish(job, body)
     return {"job_id": str(job.id), "state": job.state}
 

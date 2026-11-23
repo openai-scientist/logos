@@ -1,0 +1,122 @@
+"""The bundle modes at the runner boundary: a confirm bundle reads the confirmation rows only for
+the code a commit names, and a search bundle returns diagnostics and no estimate. The sandbox is a
+stand-in that records the rows it was handed, so these rows need no container."""
+
+from __future__ import annotations
+
+import hashlib
+from io import BytesIO
+
+import pandas as pd
+import pytest
+from logos_analysis.sandbox import Limits
+from logos_contract import JobLimits, JobRequest
+from logos_contract.jobs import BundleAsk, BundleSplit
+from logos_tables.split import CONFIRMATION, EXPLORATION, split_labels
+
+from logos_runner.bundle import bundle
+from logos_runner.firewall import check
+from tests.test_bundle import FRACTIONS, read, run_digest
+from tests.test_worker import VERSION
+
+CODE = "def analyze(frame):\n    return {}\n"
+CODE_SHA256 = hashlib.sha256(CODE.encode()).hexdigest()
+ESTIMATE = {
+    "value": 1.0,
+    "ci_low": 0.0,
+    "ci_high": 2.0,
+    "ci90_low": 0.1,
+    "ci90_high": 1.9,
+    "p_value": 0.5,
+    "n_used": 10,
+}
+DIAGNOSTICS = {
+    "outcome_cv_loss": 2.0,
+    "exposure_cv_loss": 0.6,
+    "overlap_outside_share": 0.0,
+    "smd_max": 0.05,
+    "converged": True,
+    "fold_failures": 0,
+    "folds": 5,
+}
+
+
+class Recording:
+    """A sandbox that returns what it was given and records the rows and limits it was handed."""
+
+    def __init__(self, found: dict) -> None:
+        self.found = found
+        self.rows: int | None = None
+        self.limits: Limits | None = None
+
+    def run(self, code: str, parquet: bytes, limits: Limits) -> dict:
+        self.rows = len(pd.read_parquet(BytesIO(parquet)))
+        self.limits = limits
+        return self.found
+
+
+def ask_for(path, sha256, **more) -> JobRequest:
+    ask = BundleAsk(
+        filename="survey.csv",
+        code=CODE,
+        columns=["group", "age", "y"],
+        split=BundleSplit(fractions=FRACTIONS),
+        split_mask_sha256=run_digest(path, sha256),
+        **more,
+    )
+    return JobRequest(
+        kind="bundle",
+        dataset_version_id=VERSION,
+        snapshot_sha256=sha256,
+        bundle=ask,
+        limits=JobLimits(max_seconds=600),
+    )
+
+
+def parts(path, sha256) -> dict[int, int]:
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    return {part: int((labels == part).sum()) for part in (EXPLORATION, CONFIRMATION)}
+
+
+@pytest.mark.parametrize("commit", [None, "0" * 64], ids=["no_commit", "other_code"])
+def test_a_confirm_bundle_without_its_commit_reads_no_confirmation_row(dataset, commit):
+    path, sha256, _ = dataset
+    sandbox = Recording({"estimate": ESTIMATE})
+    found = bundle(ask_for(path, sha256, purpose="confirm", commit_sha256=commit), path, sandbox)
+    assert (found.status, found.not_computed) == ("not_computed", "bundle_mismatch")
+    assert found.bundle is None
+    assert sandbox.rows is None
+
+
+def test_a_confirm_bundle_with_its_commit_reads_the_confirmation_rows_and_no_others(dataset):
+    path, sha256, _ = dataset
+    counts = parts(path, sha256)
+    sandbox = Recording({"estimate": ESTIMATE})
+    found = bundle(
+        ask_for(path, sha256, purpose="confirm", commit_sha256=CODE_SHA256), path, sandbox
+    )
+    assert found.status == "done"
+    assert found.bundle.n_rows == sandbox.rows == counts[CONFIRMATION]
+    # positive control: the same ask as an explore bundle reads the other part
+    explored = Recording({"estimate": ESTIMATE})
+    bundle(ask_for(path, sha256), path, explored)
+    assert explored.rows == counts[EXPLORATION] != counts[CONFIRMATION]
+
+
+def test_a_search_bundle_returns_diagnostics_and_no_estimate(dataset):
+    path, sha256, _ = dataset
+    # the container wrote an estimate too: a search never lets it leave
+    written = {"estimate": ESTIMATE, "diagnostics": DIAGNOSTICS}
+    sandbox = Recording(written)
+    request = ask_for(path, sha256, purpose="search", outcome="y", exposure="age")
+    found = bundle(request, path, sandbox)
+    assert found.status == "done"
+    assert found.bundle.estimate is None
+    assert found.bundle.diagnostics.folds == 5
+    assert sandbox.rows == parts(path, sha256)[EXPLORATION]
+    assert sandbox.limits.search.outcome == "y"
+    check(found, request)  # the firewall lets a search result through
+    # positive control: an explore bundle given the same written result returns the estimate
+    explored = bundle(ask_for(path, sha256), path, Recording(written))
+    assert explored.bundle.estimate is not None and explored.bundle.diagnostics is None

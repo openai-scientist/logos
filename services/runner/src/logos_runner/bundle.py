@@ -1,27 +1,36 @@
-"""The ``bundle`` job: analysis code run in the sandbox over the exploration rows of a table.
+"""The ``bundle`` job: analysis code run in the sandbox over one part of a table.
 
 The runner draws the split from the file in hand, seeded by its digest, and computes nothing
-unless that split labels the rows as the run's split does (the digest the Platform set). The
-sandbox gets the asked columns of the exploration rows alone: no confirmation or reserve row
-reaches it. The run stops at the job's ``max_seconds``. What the container wrote is read as
-untrusted: only the fields of ``BundleResult`` leave, and an exception type outside
-``BundleErrorType`` leaves as ``Error``."""
+unless that split labels the rows as the run's split does (the digest the Platform set). An
+``explore`` or ``search`` bundle gets the asked columns of the exploration rows alone: no
+confirmation or reserve row reaches it, and a search returns diagnostics, never an estimate. A
+``confirm`` bundle gets the confirmation rows, and only when the SHA-256 of its code is the one
+the Platform set from a commit; any other code is ``bundle_mismatch``. The run stops at the
+job's ``max_seconds``. What the container wrote is read as untrusted: only the fields of
+``BundleResult`` leave, and an exception type outside ``BundleErrorType`` leaves as ``Error``."""
 
 from __future__ import annotations
 
+import hashlib
 import time
 import typing
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError
+from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
 from logos_contract.jobs import BundleErrorType, BundleResult, NotComputed
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import read_dataset
-from logos_tables.split import EXPLORATION, split_digests, split_labels
+from logos_tables.split import (
+    CONFIRMATION,
+    EXPLORATION,
+    split_digests,
+    split_labels,
+    split_seed,
+)
 from pydantic import ValidationError
 
 from logos_runner import __version__
@@ -51,6 +60,12 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         return JobResult(status="snapshot_changed", runner_version=__version__)
     if request.disclosure == "strict":  # free code cannot round what it returns
         return _not_computed("disclosure")
+    purpose = ask.purpose
+    if purpose == "confirm" and (
+        ask.commit_sha256 is None
+        or hashlib.sha256(ask.code.encode("utf-8")).hexdigest() != ask.commit_sha256
+    ):  # only the code a commit names reads the confirmation rows
+        return _not_computed("bundle_mismatch")
     frame = as_missing(stored(read_dataset(path, ask.filename, ask.max_unpacked_bytes).frame))
     unit = ask.split.unit_column
     control = ask.control
@@ -74,7 +89,8 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         return _not_computed("split_mismatch")
     if ask.split_mask_sha256 not in split_digests(labels):  # None too: no run split, no rows
         return _not_computed("split_mismatch")
-    part = frame.loc[labels == EXPLORATION, ask.columns].reset_index(drop=True)
+    wanted = CONFIRMATION if purpose == "confirm" else EXPLORATION
+    part = frame.loc[labels == wanted, ask.columns].reset_index(drop=True)
     n_rows = len(part)
     if n_rows == 0:
         return _not_computed("too_few_rows")
@@ -88,12 +104,16 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         None
         if control is None
         else Control(list(control.exposure), control.k, control.seed, control.alpha),
+        Search(ask.folds, split_seed(request.snapshot_sha256), ask.outcome, ask.exposure)
+        if purpose == "search"
+        else None,
     )
-    return _result(sandbox.run(ask.code, parquet.getvalue(), limits), n_rows)
+    return _result(sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose)
 
 
-def _result(found: dict | SandboxError, n_rows: int) -> JobResult:
-    """The job result of what the sandbox gave, read as untrusted."""
+def _result(found: dict | SandboxError, n_rows: int, purpose: str = "explore") -> JobResult:
+    """The job result of what the sandbox gave, read as untrusted. A search gives diagnostics and
+    never an estimate, whatever the container wrote; the other purposes give an estimate."""
     if isinstance(found, SandboxError):
         return _not_computed(_SANDBOX_CODES[found.kind])
     error = found.get("error")
@@ -103,14 +123,20 @@ def _result(found: dict | SandboxError, n_rows: int) -> JobResult:
             return _not_computed("error")
         code: NotComputed = "undeclared_column" if failure["type"] == _UNDECLARED else "error"
         return _not_computed(code, BundleResult(n_rows=n_rows, error=failure))
+    searching = purpose == "search"
     try:
         result = BundleResult(
             n_rows=n_rows,
-            estimate=found.get("estimate"),
-            negative_control=found.get("negative_control"),
+            estimate=None if searching else found.get("estimate"),
+            negative_control=None if searching else found.get("negative_control"),
+            diagnostics=found.get("diagnostics") if searching else None,
         )
     except ValidationError:
         return _not_computed("error")
+    if searching:
+        if result.diagnostics is None:
+            return _not_computed("error")
+        return JobResult(status="done", bundle=result, runner_version=__version__)
     if result.estimate is None or result.estimate.n_used > n_rows:
         return _not_computed("error")
     return JobResult(status="done", bundle=result, runner_version=__version__)

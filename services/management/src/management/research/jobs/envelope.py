@@ -1,29 +1,40 @@
 """The sealed envelope: program results the Platform holds for a lock until the engine unseals.
 
-The engine posts each confirmatory and robustness result here. Nothing reads an entry back before
-the unseal, which releases every entry of the lock at once.
+The engine posts each confirmatory and robustness result here, and the commit of the code a
+confirm bundle may run. A confirm bundle's own result is put here by the Platform when the
+runner finishes the job: the job keeps a receipt, never the result. Nothing reads an entry back
+before the unseal, which releases every entry of the lock at once. A ``commit`` entry holds no
+number and is no confirmatory result: it never counts toward the last confirmatory time.
 """
 
+import hashlib
 from datetime import UTC, datetime
 
 from logos_contract import (
     EXPERIMENT_DESIGN_EXP_PLAN,
+    CommitRecord,
+    ConfirmFailure,
     EnvelopeEntry,
     EnvelopeReceipt,
+    JobResult,
     UnsealRequest,
     UnsealResult,
+    result_sha256,
 )
 from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
+from management.research.jobs.models import RunnerJob
 from management.research.models import ResearchRun, StageRun
 from management.research.seal import latest_artifact
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
 DESIGN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
+#: The entry id of a confirm bundle's result is this plus the entry id of its commit.
+CONFIRM_PREFIX = "confirm:"
 
 
 def _utc(moment: datetime) -> datetime:
@@ -105,6 +116,15 @@ async def _rows(db, run: ResearchRun, lock_id: str) -> list[EnvelopeEntryRow]:
 
 async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> EnvelopeReceipt:
     await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
+    if body.kind == "commit":
+        try:
+            CommitRecord.model_validate(body.result)
+        except ValueError:
+            raise APIError(
+                422,
+                "COMMIT_INVALID",
+                "A commit entry's result holds the node_id and the code_sha256 and nothing else.",
+            ) from None
     existing = await db.scalar(
         select(EnvelopeEntryRow).where(
             EnvelopeEntryRow.research_run_id == run.id,
@@ -128,6 +148,15 @@ async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> En
             "The results of this lock were already unsealed. "
             "Post no new result; work from the released results.",
         )
+    if body.kind == "commit":
+        held = [row for row in await _rows(db, run, body.lock_id) if row.kind == "commit"]
+        if len(held) >= app_state.settings.envelope_max_commits:
+            raise APIError(
+                409,
+                "COMMIT_CAP",
+                "This lock already holds the most commits the Platform takes. Confirm one of "
+                "them, or accept that the search ends with the commits already made.",
+            )
     row = EnvelopeEntryRow(
         research_run_id=run.id,
         lock_id=body.lock_id,
@@ -143,6 +172,138 @@ async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> En
     db.add(row)
     await db.flush()
     return EnvelopeReceipt(entry_id=row.entry_id, received_at=_text(row.received_at))
+
+
+async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[EnvelopeEntryRow]:
+    """The commit entries of the run for this code, oldest first, whose lock is still the run's
+    current lock."""
+    rows = list(
+        await db.scalars(
+            select(EnvelopeEntryRow)
+            .where(EnvelopeEntryRow.research_run_id == run.id, EnvelopeEntryRow.kind == "commit")
+            .order_by(EnvelopeEntryRow.received_at, EnvelopeEntryRow.entry_id)
+        )
+    )
+    found = []
+    for row in rows:
+        if row.result.get("code_sha256") != code_sha256:
+            continue
+        try:
+            await _check_lock(db, app_state, run, row.lock_id, row.spec_hash)
+        except APIError:
+            continue
+        found.append(row)
+    return found
+
+
+async def _confirm_jobs(db, run: ResearchRun, commit_sha256: str) -> int:
+    """How many confirm bundles the run asked for under this commit, finished or not."""
+    jobs = await db.scalars(
+        select(RunnerJob.request)
+        .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
+        .where(StageRun.research_run_id == run.id, RunnerJob.kind == "bundle")
+    )
+    return sum(
+        1
+        for request in jobs
+        if (request.get("bundle") or {}).get("purpose") == "confirm"
+        and request["bundle"].get("commit_sha256") == commit_sha256
+    )
+
+
+async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
+    """The SHA-256 a confirm bundle of ``code`` may run under: a commit entry of the run's
+    current lock holds it, no confirm was asked for it yet, and the lock is not unsealed. A
+    confirm reads the confirmation rows once per commit and never unseals."""
+    code_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    commits = await _commits(db, app_state, run, code_sha256)
+    if not commits:
+        raise APIError(
+            409,
+            "COMMIT_REQUIRED",
+            "No commit of this run's current lock names this code. Post a commit entry for the "
+            "code's SHA-256, then send exactly that code.",
+        )
+    if await _unsealed(db, run, commits[0].lock_id) is not None:
+        raise APIError(
+            409,
+            "ENVELOPE_CLOSED",
+            "The results of this lock were already unsealed. A confirm bundle runs before it.",
+        )
+    if await _confirm_jobs(db, run, code_sha256) >= len(commits):
+        raise APIError(
+            409,
+            "CONFIRM_SPENT",
+            "A confirm bundle was already asked for this commit. A commit is confirmed once.",
+        )
+    return code_sha256
+
+
+def is_confirm(request: dict) -> bool:
+    """Whether a stored job request is a confirm bundle."""
+    return request.get("kind") == "bundle" and request["bundle"].get("purpose") == "confirm"
+
+
+#: The closed word a runner's reason for no result becomes in the poll of a confirm job.
+_FAILURE_OF = {
+    "error": "code_error",
+    "undeclared_column": "code_error",
+    "timeout": "timeout",
+    "not_converged": "not_converged",
+    "separation": "not_converged",
+    "bundle_mismatch": "mismatch",
+    "split_mismatch": "mismatch",
+    "snapshot_changed": "mismatch",
+    "sandbox_unavailable": "unavailable",
+}
+
+
+def confirm_failure(result: JobResult) -> ConfirmFailure | None:
+    """Why a confirm gave no result, as a word of a closed list; none when it did."""
+    if result.status == "done":
+        return None
+    if result.status == "snapshot_changed":
+        return "mismatch"
+    if result.status == "failed_technical":
+        return "firewall" if (result.error or "").endswith(" in firewall") else "other"
+    return _FAILURE_OF.get(result.not_computed or "", "other")
+
+
+async def hold_confirm(db, app_state, job: RunnerJob, result: JobResult) -> EnvelopeReceipt:
+    """Put a confirm bundle's result into the envelope, as the confirmatory entry of the oldest
+    commit that has none, and return the receipt the job keeps instead of the result."""
+    stage = await db.get(StageRun, job.stage_run_id)
+    run = await lock_run(db, stage)
+    code_sha256 = job.request["bundle"]["commit_sha256"]
+    commits = await _commits(db, app_state, run, code_sha256)
+    held = set(
+        await db.scalars(
+            select(EnvelopeEntryRow.entry_id).where(
+                EnvelopeEntryRow.research_run_id == run.id,
+                EnvelopeEntryRow.entry_id.like(f"{CONFIRM_PREFIX}%"),
+            )
+        )
+    )
+    free = [row for row in commits if CONFIRM_PREFIX + row.entry_id not in held]
+    if not free:
+        raise APIError(409, "CONFIRM_SPENT", "Every commit for this code already has its confirm.")
+    commit = free[0]
+    sealed = result.model_dump(mode="json", by_alias=True)
+    return await post_entry(
+        db,
+        app_state,
+        run,
+        EnvelopeEntry(
+            lock_id=commit.lock_id,
+            spec_hash=commit.spec_hash,
+            entry_id=CONFIRM_PREFIX + commit.entry_id,
+            kind="confirmatory",
+            job_id=str(job.id),
+            finished_at=datetime.now(UTC).strftime(TIME_FORMAT),
+            result=sealed,
+            result_sha256=result_sha256(sealed),
+        ),
+    )
 
 
 def _released(unseal: EnvelopeUnseal, rows: list[EnvelopeEntryRow]) -> UnsealResult:

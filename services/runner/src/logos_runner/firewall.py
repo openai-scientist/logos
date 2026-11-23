@@ -93,14 +93,22 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
     if result.profile is not None or result.recomputed is not None or result.table is not None:
         raise FirewallError("a bundle result holds the fields of another job")
     found = result.bundle
-    if result.status == "done" and (
-        found is None or found.estimate is None or found.error is not None
-    ):
-        raise FirewallError("a done bundle result holds no estimate")
+    if result.receipt is not None:
+        raise FirewallError("a runner sets no receipt; the Platform does")
+    searching = request.bundle.purpose == "search"
+    if result.status == "done":
+        if found is None or found.error is not None:
+            raise FirewallError("a done bundle result holds an error or nothing")
+        if searching and (found.estimate is not None or found.diagnostics is None):
+            raise FirewallError("a search result holds diagnostics and no estimate")
+        if not searching and (found.estimate is None or found.diagnostics is not None):
+            raise FirewallError("a done bundle result holds no estimate")
     if found is None:
         return
     if result.status != "done" and (
-        found.estimate is not None or found.negative_control is not None
+        found.estimate is not None
+        or found.negative_control is not None
+        or found.diagnostics is not None
     ):
         raise FirewallError("a bundle that did not finish returns a number")
     if found.estimate is not None and found.estimate.n_used > found.n_rows:

@@ -9,7 +9,14 @@ from pydantic import model_validator
 
 from .base import ContractModel
 
-__all__ = ["EnvelopeEntry", "EnvelopeReceipt", "UnsealRequest", "UnsealResult", "result_sha256"]
+__all__ = [
+    "CommitRecord",
+    "EnvelopeEntry",
+    "EnvelopeReceipt",
+    "UnsealRequest",
+    "UnsealResult",
+    "result_sha256",
+]
 
 
 def as_sent(value: Any) -> Any:
@@ -36,7 +43,7 @@ class EnvelopeEntry(ContractModel):
     lock_id: str
     spec_hash: str
     entry_id: str
-    kind: Literal["confirmatory", "robustness"]
+    kind: Literal["confirmatory", "robustness", "commit"]
     job_id: str
     #: UTC, ``%Y-%m-%dT%H:%M:%S.%fZ``.
     finished_at: str
@@ -48,6 +55,14 @@ class EnvelopeEntry(ContractModel):
         if self.result_sha256 != result_sha256(self.result):
             raise ValueError("result_sha256 does not match the result")
         return self
+
+
+class CommitRecord(ContractModel):
+    """The ``result`` of a ``commit`` entry: the node the researcher's run commits to and the
+    SHA-256 of its code. It holds no number. A confirm bundle runs only this code."""
+
+    node_id: str
+    code_sha256: str
 
 
 class EnvelopeReceipt(ContractModel):
