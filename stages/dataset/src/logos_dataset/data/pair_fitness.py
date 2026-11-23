@@ -41,7 +41,7 @@ from logos_contract.handoff_dataset import (
 )
 from logos_tables.profiling import is_merged
 
-from logos_dataset.data.split import detectable_effect
+from logos_dataset.data.split import detectable_correlation, detectable_effect
 from logos_dataset.settings import DatasetSettings
 
 #: The samplings that are not a draw by chance: the people who took part chose to, or were within
@@ -283,12 +283,11 @@ def weakest_arms(
     return min(arms, key=lambda a: min(a) / sum(a), default=None)
 
 
-def _weak_contrast(
-    exposure: str, complete: int, share: float, facts: PairFacts, limits: DatasetSettings
-) -> str | None:
-    """What the rows that confirm cannot show about ``exposure``, or None. A level under the
-    minimum cell is left out: no analysis can compare it, and the positivity of the pair says when
-    too few remain. This warns only: the power of the planned analysis is computed later."""
+def _confirming_arms(
+    exposure: str, complete: int, share: float, facts: PairFacts
+) -> tuple[float, float] | None:
+    """The expected sizes of the two groups of the weakest comparison of ``exposure`` in the rows
+    that confirm, or None when the exposure does not read its rows per level."""
     variable = facts.variables.get(exposure)
     if not reads_levels(variable) or variable is None:
         return None
@@ -298,9 +297,43 @@ def _weak_contrast(
         return None
     scale = complete / valid * share
     one, other = (n * scale for n in _weakest_contrast(variable, counts))
-    if one <= 0 or other <= 0:
+    return None if one <= 0 or other <= 0 else (one, other)
+
+
+def _pair_mde(
+    exposure: str,
+    complete: int | None,
+    share: float | None,
+    facts: PairFacts,
+    limits: DatasetSettings,
+) -> tuple[float | None, str | None]:
+    """The smallest effect the rows that confirm detect for one pair, and its unit. Two groups
+    give a standardised difference of means, a number a correlation; with no split every row
+    confirms."""
+    if complete is None:
+        return None, None
+    share = 1.0 if share is None else share
+    arms = _confirming_arms(exposure, complete, share, facts)
+    if arms is not None:
+        found = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+        return found, "standard deviations of the outcome"
+    variable = facts.variables.get(exposure)
+    rows = complete * share
+    if variable is not None and not reads_levels(variable) and rows > 3:
+        return detectable_correlation(rows, limits.split_alpha, limits.split_power), "correlation"
+    return None, None
+
+
+def _weak_contrast(
+    exposure: str, complete: int, share: float, facts: PairFacts, limits: DatasetSettings
+) -> str | None:
+    """What the rows that confirm cannot show about ``exposure``, or None. A level under the
+    minimum cell is left out: no analysis can compare it, and the positivity of the pair says when
+    too few remain. This warns only: the power of the planned analysis is computed later."""
+    arms = _confirming_arms(exposure, complete, share, facts)
+    if arms is None:
         return None
-    effect = detectable_effect(one, other, limits.split_alpha, limits.split_power)
+    effect = detectable_effect(*arms, limits.split_alpha, limits.split_power)
     if effect <= limits.split_effect_size:
         return None
     return (
@@ -711,8 +744,17 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
             f.check_id in _RELATION_CHECKS and _touches(f, exposure, outcome)
             for f in facts.findings
         )
+        mde, mde_unit = _pair_mde(
+            exposure,
+            facts.complete.get((exposure, outcome)),
+            facts.confirmation_share,
+            facts,
+            limits,
+        )
         found.append(
             PairFitness(
+                mde=mde,
+                mde_unit=mde_unit,
                 exposure=exposure,
                 outcome=outcome,
                 timing=_timing(exposure, outcome, facts),

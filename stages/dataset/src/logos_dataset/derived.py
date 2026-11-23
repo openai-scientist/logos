@@ -1074,7 +1074,18 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
-    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code", "method", "unit_column")
+    keys = (
+        "kind",
+        "fractions",
+        "sizes",
+        "required_n",
+        "mde",
+        "exploration_default",
+        "reason",
+        "code",
+        "method",
+        "unit_column",
+    )
     return SplitDecision.model_validate({k: split.get(k) for k in keys if k in split})
 
 

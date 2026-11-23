@@ -21,6 +21,12 @@ class SplitDecision(BaseModel):
     fractions: dict[str, float]
     sizes: dict[str, int]  # expected rows of each part among the complete rows
     required_n: int  # rows the confirmation part needs
+    # the smallest standardised difference the confirmation part detects, at the sizes of the
+    # groups of the weakest comparison (alpha and power of the split); None when it has no rows
+    mde: float | None = None
+    # the exploration share the settings give, set only when the split took a smaller one so the
+    # confirmation part keeps the rows the wanted effect needs
+    exploration_default: float | None = None
     reason: str
     code: SplitCode | None = None
     method: Literal["random_rows", "by_unit"] = "random_rows"
@@ -44,6 +50,20 @@ def detectable_effect(n_one: float, n_other: float, alpha: float, power: float) 
     approximation of ``pwr.t2n.test`` of the R package pwr, whose non-centrality is
     d / sqrt(1/n1 + 1/n2)."""
     return _z(alpha, power) * math.sqrt(1 / n_one + 1 / n_other)
+
+
+def detectable_correlation(n: float, alpha: float, power: float) -> float:
+    """The smallest correlation ``n`` complete rows detect: the Fisher z approximation of
+    ``pwr.r.test`` of the R package pwr."""
+    return math.tanh(_z(alpha, power) / math.sqrt(n - 3))
+
+
+def confirming_share_needed(
+    n: float, share: float, effect: float, alpha: float, power: float
+) -> float:
+    """The share of ``n`` rows two groups, ``share`` of them in the smaller one, need to detect
+    ``effect``: the inverse of ``detectable_effect`` in the rows."""
+    return (_z(alpha, power) / effect) ** 2 / (n * share * (1 - share))
 
 
 def _sizes(n: int, fractions: dict[str, float]) -> dict[str, int]:
@@ -91,6 +111,13 @@ def decide_split(
         unit: str | None = None,
     ) -> SplitDecision:
         by_unit = unit is not None and kind != SplitKind.none
+        sizes = _sizes(n_complete, fractions)
+        confirming = sizes.get("confirmation", 0)
+        found = (
+            detectable_effect(confirming * share, confirming * (1 - share), alpha, power)
+            if confirming > 0
+            else None
+        )
         if by_unit:
             reason += (
                 f"; the parts are drawn once per unit of {unit}, so no unit has rows in two "
@@ -99,8 +126,9 @@ def decide_split(
         return SplitDecision(
             kind=kind,
             fractions=fractions,
-            sizes=_sizes(n_complete, fractions),
+            sizes=sizes,
             required_n=need,
+            mde=found,
             reason=reason,
             code=code,
             method="by_unit" if by_unit else "random_rows",

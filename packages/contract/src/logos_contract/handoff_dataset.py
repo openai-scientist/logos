@@ -234,6 +234,10 @@ class PairFitness(_Fact):
     cluster: PairDimension
     generalisation: PairDimension
     claim_ceiling: ClaimCeiling
+    # the smallest effect the rows that confirm detect for this pair, at the alpha and power of the
+    # split, in the unit named by ``mde_unit``; None while no count of the pair's rows is recorded
+    mde: float | None = None
+    mde_unit: str | None = None
 
     @model_validator(mode="after")
     def _order_before_cause(self) -> Self:
