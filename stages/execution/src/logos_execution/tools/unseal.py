@@ -61,16 +61,19 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         try:
             released = ctx.unseal_blocking(request)
         except EnvelopeRefused as refused:
-            if not named:
+            left_out = (
+                search.left_out_ids(refused.message) if refused.code == "ENTRIES_LEFT_OUT" else []
+            )
+            if not (named or left_out or search.state(ws)["commits"]):
                 return refuse(
                     f"the Platform refused the unseal ({refused.code}): {refused.message}"
                 )
-            # an unseal that names search entries was refused: the search stops and the unseal
-            # is asked again with the locked programs alone
-            search.drop(
-                ctx, ws, f"the Platform refused an unseal naming search entries ({refused.code})"
+            # the search was refused: it stops, and the unseal is asked once more with the
+            # programs and exactly the held entries the refusal names as left out
+            search.drop(ctx, ws, f"the Platform refused the unseal ({refused.code})")
+            request = request.model_copy(
+                update={"entry_ids": sorted({*programs.receipts(ws), *left_out})}
             )
-            request = request.model_copy(update={"entry_ids": sorted(programs.receipts(ws))})
             try:
                 released = ctx.unseal_blocking(request)
             except EnvelopeRefused as again:

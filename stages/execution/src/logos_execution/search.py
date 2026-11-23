@@ -113,17 +113,33 @@ def guarded(ctx: RunContext, ws: Workspace, step: Any) -> Any:
 
 
 def entries_for_unseal(ctx: RunContext, ws: Workspace) -> list[str]:
-    """The confirm results the unseal names beside the programs'. A commit or a confirm that is not
-    settled drops the search and the unseal names the programs alone."""
-    if dropped(ws) is not None:
-        return []
+    """The confirm results the unseal names beside the programs': every one whose receipt says the
+    envelope holds it, settled or not, because the Platform releases every held result at once. A
+    commit or a confirm that is not settled drops the search; a confirm with no receipt is left
+    out."""
     try:
-        if any(c["confirm"]["status"] == "pending" for c in state(ws)["commits"]):
+        if dropped(ws) is None and any(
+            c["confirm"]["status"] == "pending" for c in state(ws)["commits"]
+        ):
             raise Unsettled("a confirm result was not settled when the unseal was due")
+    except Unsettled as error:
+        drop(ctx, ws, str(error))
+    try:
         return confirm_entry_ids(ws)
     except Exception as error:  # noqa: BLE001  # the search never holds the unseal back
-        drop(ctx, ws, str(error) if isinstance(error, Unsettled) else type(error).__name__)
+        drop(ctx, ws, type(error).__name__)
         return []
+
+
+_LEFT_OUT = "does not name: "
+
+
+def left_out_ids(message: str) -> list[str]:
+    """The entry ids an ``ENTRIES_LEFT_OUT`` refusal lists as held and not named."""
+    if _LEFT_OUT not in message:
+        return []
+    listed = message.split(_LEFT_OUT, 1)[1].split(". Every result", 1)[0]
+    return [i.strip() for i in listed.split(",") if i.strip()]
 
 
 def _save(ws: Workspace, found: dict[str, Any]) -> None:
