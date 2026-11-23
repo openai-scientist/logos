@@ -69,6 +69,7 @@ from .envelope import (
     result_sha256,
 )
 from .events import (
+    EXPLORATION_NODE_ADDED,
     LIFECYCLE_TYPES,
     ArtifactDelivered,
     EventBatch,
@@ -225,8 +226,14 @@ from .service import (
     OutputDecl,
     StepInfo,
 )
+from .tree import RESEARCH_TREE, ChosenFinding, ResearchTree, TreeNode
 
 __all__ = [
+    "RESEARCH_TREE",
+    "ChosenFinding",
+    "ResearchTree",
+    "TreeNode",
+    "EXPLORATION_NODE_ADDED",
     "ChecksumState",
     "LicenceClass",
     "CATALOGUE",

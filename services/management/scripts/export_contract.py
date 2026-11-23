@@ -595,6 +595,40 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "provider": "openai",
             "model": "gpt-5",
         },
+        "ChosenFinding": {
+            "node_id": "n3",
+            "hypothesis_id": "H1",
+            "line": "Study time is linked to a higher exam score on the exploration rows.",
+        },
+        "TreeNode": {
+            "node_id": "n3",
+            "parent_id": "n1",
+            "stage": "explore",
+            "kind": "direction",
+            "hypothesis_id": "H1",
+            "status": "chosen",
+            "estimate": {"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 36},
+            "p_raw": 0.01,
+            "p_bh": 0.03,
+            "diagnostics": {"converged": True},
+            "line": "Study time is linked to a higher exam score on the exploration rows.",
+        },
+        "ResearchTree": {
+            "rows": {"part": "exploration", "n": 36},
+            "nodes": [
+                {
+                    "node_id": "n1",
+                    "stage": "initial",
+                    "kind": "draft",
+                    "status": "buggy",
+                    "reason_code": "KeyError",
+                    "error": "KeyError in analyze",
+                    "line": "The first draft failed on a missing column.",
+                }
+            ],
+            "counts": {"tried": 1, "good": 0, "buggy": 1, "dropped": 0, "open": 0, "chosen": 0},
+            "multiplicity": {"method": "BH", "tests": 1},
+        },
         "ReviewPolicy": {"max_auto_revisions": 2},
         "ActionType": {"name": "experiment_design.lock_plan", "group": "pinned", "floor": None},
         "PermissionPolicy": {

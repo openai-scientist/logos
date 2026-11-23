@@ -1,0 +1,22 @@
+{
+  "diagnostics": {
+    "converged": true
+  },
+  "error": null,
+  "estimate": {
+    "ci_high": 0.7,
+    "ci_low": 0.1,
+    "n_used": 36,
+    "value": 0.4
+  },
+  "hypothesis_id": "H1",
+  "kind": "direction",
+  "line": "Study time is linked to a higher exam score on the exploration rows.",
+  "node_id": "n3",
+  "p_bh": 0.03,
+  "p_raw": 0.01,
+  "parent_id": "n1",
+  "reason_code": null,
+  "stage": "explore",
+  "status": "chosen"
+}

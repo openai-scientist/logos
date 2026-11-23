@@ -3,6 +3,7 @@
   "contract_version": "1.0.0",
   "inputs": {
     "artifacts": [],
+    "chosen_findings": [],
     "decisions": null,
     "earlier_results": [],
     "exploration_notes": [],
