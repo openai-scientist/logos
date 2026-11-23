@@ -44,6 +44,7 @@ from logos_dataset import (
 )
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
+from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
     cleaned_card,
     pair_fitness_of,
@@ -492,6 +493,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         }
         for r in (_covered(r, records) for r in question_rows(ws))
     ]
+    pairs = pair_fitness_of(ws)
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
@@ -508,11 +510,21 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": computed[1] if computed else [],
+        "limit_records": [
+            r.model_dump(mode="json")
+            for r in limit_records(
+                computed[2] if computed else [],
+                computed[1] if computed else [],
+                rows,
+                attributes or {},
+                pairs,
+            )
+        ],
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
         "findings": findings_of(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
-        "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
+        "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
         "origin": origin,

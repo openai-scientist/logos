@@ -9,6 +9,7 @@ from .base import ContractModel
 from .envelope import as_sent
 from .handoff_dataset import (
     Confirmation,
+    DataLimit,
     Finding,
     Lead,
     PairFitness,
@@ -162,6 +163,9 @@ class DatasetSnapshot(HandoffObject):
     # hash its lock pinned.
     #: What limits every claim on this table (self-report, one cross-section), one line each.
     table_limits: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The limits among ``table_limits`` and the pair reasons that a later record can settle, each
+    #: with its kind, subject and settling record; left out when empty, for the same reason.
+    limit_records: list[DataLimit] = Field(default_factory=list, exclude_if=lambda value: not value)
     timeline: Timeline | None = Field(default=None, exclude_if=lambda value: value is None)
     findings: list[Finding] = Field(default_factory=list, exclude_if=lambda value: not value)
     pair_fitness: list[PairFitness] = Field(

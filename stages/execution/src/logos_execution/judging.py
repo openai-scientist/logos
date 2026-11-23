@@ -345,7 +345,7 @@ def judge_results(
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
-    limits = data_limits(snapshot)
+    limits = data_limits(snapshot, plan)
     unmet = {
         v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
         for v in verdicts

@@ -510,12 +510,17 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if reason := _not_judged(("positivity",), (exposure,), facts, skips_fine):
         return PairDimension(status="unknown", reason=reason)
     if no_covariate:
-        reason = (
-            f"the question names no covariate, so nothing shows whether every kind of row could "
-            f"have received each level of {exposure}"
-        )
-        return PairDimension(status="unknown", reason=reason)
+        return PairDimension(status="unknown", reason=no_covariate_reason(exposure))
     return PairDimension(status="ok")
+
+
+def no_covariate_reason(exposure: str) -> str:
+    """The positivity reason of a pair whose question names no covariate; the plan may name them
+    later, so the snapshot also records it as a limit a later record settles."""
+    return (
+        f"the question names no covariate, so nothing shows whether every kind of row could "
+        f"have received each level of {exposure}"
+    )
 
 
 def _clusters_errors(exposure: str, outcome: str, facts: PairFacts) -> bool:

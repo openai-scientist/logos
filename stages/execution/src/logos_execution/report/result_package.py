@@ -53,7 +53,7 @@ from logos_execution.report.claims import (
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
-from logos_execution.report.judge import ADJUSTMENT_FLIPS, SCALES_DISAGREE
+from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
 from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
@@ -121,9 +121,29 @@ class _Missing:
 
     def __init__(self) -> None:
         self.items: list[dict[str, str]] = []
+        #: items a researcher can still confirm; a gate leaves them pending, never failed
+        self.pending: set[str] = set()
 
-    def add(self, item: str, required_by: str, action: str) -> None:
+    def add(self, item: str, required_by: str, action: str, pending: bool = False) -> None:
         self.items.append({"item": item, "required_by": required_by, "action": action})
+        if pending:
+            self.pending.add(item)
+
+
+_FIELD_STATES = ("confirmed", "proposed", "none_by_nature", "unknown")
+
+
+def _field_state(source: Mapping[str, Any], key: str) -> str:
+    """The state of one provenance field of a source: ``confirmed``, ``proposed``,
+    ``none_by_nature`` or ``unknown``. The one place that reads it: a source with no recorded
+    state counts a value as confirmed and no value as unknown."""
+    recorded = source.get("states")
+    state = recorded.get(key) if isinstance(recorded, Mapping) else None
+    if state not in _FIELD_STATES:
+        state = source.get(f"{key}_state")
+    if state in _FIELD_STATES:
+        return str(state)
+    return "confirmed" if source.get(key) else "unknown"
 
 
 def _generated_by() -> str:
@@ -1238,7 +1258,7 @@ def result_package(
                 "robustness",
                 str(fork.get("name") or eid),
                 fork.get("change"),
-                None,
+                entry.get("se_method"),
             )
         elif entry.get("kind") == "fork" and eid in run_ids and entry.get("not_computed"):
             failed[eid] = _failure(eid, entry["not_computed"], attempts, "data")
@@ -1449,19 +1469,21 @@ def result_package(
             ("citation", "citation"),
             ("source_url", "address"),
         ):
-            if states.get(key) == "none_by_nature":
+            state = _field_state(source, key)
+            if state == "none_by_nature":
                 continue  # the field cannot exist for this data; its words say so
-            if not source.get(key):
-                missing.add(
-                    f"{label} of source {source.get('id')}",
-                    "provenance.data",
-                    f"record the {label} of the source",
-                )
-            elif states.get(key) == "proposed":
+            if state == "proposed":
                 missing.add(
                     f"confirmation of the {label} of source {source.get('id')}",
                     "provenance.data",
                     f"the researcher confirms the proposed {label} of the source",
+                    pending=True,
+                )
+            elif state != "confirmed":
+                missing.add(
+                    f"{label} of source {source.get('id')}",
+                    "provenance.data",
+                    f"record the {label} of the source",
                 )
         if kind in ("own_unpublished", "third_party_unpublished"):
             for key, label in (("availability", "availability"), ("ethics", "ethics basis")):
@@ -1610,7 +1632,7 @@ def result_package(
     }
     missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
     package["quality"] = {
-        "gates": _gates(plan, snapshot, bundle, package, flags),
+        "gates": _gates(plan, snapshot, bundle, package, flags, missing),
         "assurance": {
             "target": target,
             "achieved": assurance_level(plan, bundle),
@@ -1658,7 +1680,7 @@ def _failure(
 
 
 def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
-    found = data_limits(snapshot)
+    found = data_limits(snapshot, plan)
     for h in plan.hypotheses:
         hid = h["id"]
         if (said := h.get("speaks_for")) is not None:
@@ -1693,6 +1715,7 @@ def _gates(
     bundle: EvidenceBundle,
     package: Mapping[str, Any],
     flags: Sequence[Mapping[str, Any]],
+    missing: _Missing,
 ) -> list[dict[str, Any]]:
     """Each gate from the record it names. A gate whose record is absent is pending."""
     results = package["results"]
@@ -1713,12 +1736,32 @@ def _gates(
     violated = [c for c in independence if c["status"] == "violated"]
     unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
-    weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in ROBUSTNESS_FLAGS)]
+    weak = [
+        f for f in flags if any(f["flag_id"].endswith(x) for x in (*ROBUSTNESS_FLAGS, *_FORK_FLAGS))
+    ]
+    crossing = _forks_crossing_zero(plan, results["comparisons"])
     deviations = package["protocol"]["deviations"]
     replicator = bundle.replicator_report
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
     data_ids = [d["data_id"] for d in package["provenance"]["data"]]
     env_ids = [e["environment_id"] for e in package["provenance"]["environments"]]
+    # the personal-data review is absent for every table with no sensitive column, so it is a note
+    # in the missing items and no ground to fail the gate
+    data_gaps = [
+        m
+        for m in missing.items
+        if m["required_by"] == "provenance.data" and not m["item"].startswith("personal-data")
+    ]
+    data_failed = [m["item"] for m in data_gaps if m["item"] not in missing.pending]
+    data_pending = [m["item"] for m in data_gaps if m["item"] in missing.pending]
+    seconds = [
+        (v["hypothesis_id"], v["second_path"]) for v in results["verdicts"] if v.get("second_path")
+    ]
+    not_agreed = [
+        f"{h}: second computation {s['status']}" + (f" ({s['reason']})" if s.get("reason") else "")
+        for h, s in seconds
+        if s["status"] != "equal"
+    ]
 
     def gate(number: int, ok: bool | None, refs: Sequence[str], passed: str, otherwise: str):
         """``ok`` True passes, False fails, None leaves the gate pending (the record is absent)."""
@@ -1739,10 +1782,16 @@ def _gates(
         ),
         gate(
             2,
-            True if data_ids and env_ids else None,
+            False if data_failed else (True if data_ids and env_ids and not data_pending else None),
             [*data_ids, *env_ids],
-            "the data digest and the environment are recorded",
-            "the data digest or the environment is not recorded",
+            "the data digest, the environment and the provenance of the data are recorded",
+            ("missing: " + "; ".join(data_failed))
+            if data_failed
+            else (
+                ("not yet confirmed: " + "; ".join(data_pending))
+                if data_pending
+                else "the data digest or the environment is not recorded"
+            ),
         ),
         gate(
             3,
@@ -1779,17 +1828,27 @@ def _gates(
         ),
         gate(
             7,
-            False if weak else (True if forks else None),
+            False if weak or crossing else (True if forks else None),
             forks,
-            "a robustness fork was computed and no robustness flag was raised",
-            "; ".join(f["rationale"] for f in weak) or "no robustness fork gave an estimate",
+            "a robustness fork was computed and no fork moved the answer",
+            "; ".join([*(f["rationale"] for f in weak), *crossing])
+            or "no robustness fork gave an estimate",
         ),
         gate(
             8,
-            replicator.get("all_equal") if rerun else None,
+            False if not_agreed else (replicator.get("all_equal") if rerun else None),
             ["locked-programs"],
-            "the rerun of every program matched the posted result",
-            "a rerun differs from the posted result",
+            "the rerun matched the posted result and the second independent computation agrees",
+            "; ".join(
+                [
+                    *(
+                        ["a rerun differs from the posted result"]
+                        if not rerun or not replicator.get("all_equal")
+                        else []
+                    ),
+                    *not_agreed,
+                ]
+            ),
         ),
         gate(
             9,
@@ -1800,6 +1859,41 @@ def _gates(
         ),
         _gate(*_GATES[9], "pending", [], "the package is being checked"),
     ]
+
+
+#: Flags a comparison fork raises when it moves the answer; the gate counts them as weak.
+_FORK_FLAGS = ("adjustment_dependent", ADJUSTMENT_FLIPS)
+
+
+def _forks_crossing_zero(plan: AnalysisPlan, comparisons: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The robustness forks whose interval holds zero while the interval of the main result of the
+    same hypothesis does not, as a sentence each. ``no_adjustment`` is left out: it shows the
+    confounding the planned set removes and never bears on the claim. A fork that moves the answer
+    against the margin is the flag ``adjustment_flips``."""
+    found: list[str] = []
+    main = {
+        c["analysis_id"]: c
+        for c in comparisons
+        if c["role"] == "primary" and c["ci_low"] is not None and c["ci_high"] is not None
+    }
+    for c in comparisons:
+        if c["role"] != "robustness" or c["ci_low"] is None or c["ci_high"] is None:
+            continue
+        hid = str(c["analysis_id"]).removesuffix("-analysis")
+        left_out = {
+            f["name"]
+            for f in (plan.robustness.get(hid) or {}).get("forks") or []
+            if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
+        }
+        base = main.get(c["analysis_id"])
+        if c["label"] in left_out or base is None:
+            continue
+        if not base["ci_low"] <= 0 <= base["ci_high"] and c["ci_low"] <= 0 <= c["ci_high"]:
+            found.append(
+                f"the fork {c['label']} has an interval [{c['ci_low']:.3g}, {c['ci_high']:.3g}] "
+                "that holds zero, which the main interval does not"
+            )
+    return found
 
 
 def _gate(
