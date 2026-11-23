@@ -10,6 +10,7 @@ is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from typing import Any
 
@@ -23,6 +24,9 @@ from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.settings import DatasetSettings
 
 PRIMARY = "primary"
+
+#: Held while a write and the decisions it makes are stored; a write never waits on a person.
+_PUT = threading.RLock()
 
 ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
 MARKS = ("file", "codebook", "code", "model", "researcher")
@@ -52,10 +56,13 @@ _FOUND_BY_SCREENING = "structured_missingness"
 
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
     """Write a new version of ``name``; the value goes through ``to_jsonable``. The decisions the
-    write makes are recorded with it (``ledger``)."""
-    old = ws.get(name)
-    ws.put(name, to_jsonable(value), actor)
-    ledger.after_put(ws, name, old, ws.get(name), actor)
+    write makes are recorded with it (``ledger``). The write and its records are one step: two
+    writers on separate threads (the description of the columns, the researcher's answer) would
+    otherwise interleave their records, and the published order would follow the timing."""
+    with _PUT:
+        old = ws.get(name)
+        ws.put(name, to_jsonable(value), actor)
+        ledger.after_put(ws, name, old, ws.get(name), actor)
 
 
 def limits_of(ws: Workspace) -> DatasetSettings:
