@@ -1,10 +1,11 @@
 """A question rewritten in the researcher's language, from the student's side, in one call.
 
 Code shows the rewrite only when it keeps the option ids and their order, every number of the
-question (S1), the recommended mark and each sentence the researcher is bound to (S4). Otherwise
-a second, short call translates only the sentences on the lines of the frame and the options, under
-the same rules, and leaves the data block as code wrote it. When that gives nothing either, the gate
-shows the catalog's frame and the stage's words as written. A rerun shows the words shown
+question (S1) and each sentence the researcher is bound to (S4); code puts the recommended mark
+on the option it recommends. Otherwise a second, short call translates only the sentences on the
+lines of the frame and the options, under the same rules, and leaves the data block as code wrote
+it. When that gives nothing either, the gate shows the catalog's frame and the stage's words as
+written (the catalog's templates translate the lines code wrote). A rerun shows the words shown
 the first time: the call replays by the digest of the question.
 """
 
@@ -125,12 +126,19 @@ def _binding(p: _Pair) -> str | None:
     return None
 
 
-def _marked(p: _Pair) -> str | None:
-    mark = p.catalog.recommended_mark
-    for source, said in p.options():
-        if source["label"].endswith(RECOMMENDED_MARK) != said.label.endswith(mark):
-            return f'only the option marked recommended ends with "{mark}"'
-    return None
+def _marked(options: list[AskOption], said: list[_Option], catalog: Catalog) -> list[AskOption]:
+    """The options with the labels the rewrite wrote, and the recommended mark on the one option
+    code knows is recommended (its source label ends with the mark), whatever the rewrite
+    marked: any mark the rewrite wrote is taken off first."""
+    given = {o.id: o for o in options}
+    shown = []
+    for o in said:
+        label = o.label.strip().removesuffix(catalog.recommended_mark.strip()).strip()
+        label = label.removesuffix(RECOMMENDED_MARK.strip()).strip()
+        if given[o.id].label.endswith(RECOMMENDED_MARK):
+            label += catalog.recommended_mark
+        shown.append(given[o.id].model_copy(update={**o.model_dump(), "label": label}))
+    return shown
 
 
 #: A line the researcher types (``margin H1: 0.3``), inside quotes or alone on a line: code reads
@@ -236,7 +244,6 @@ def _script(p: _Pair) -> str | None:
 
 
 def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
-    mark = catalog.recommended_mark
     return (
         ToolRule("Write only in the student's language, in Latin letters: no Cyrillic, Chinese, "
                  "Thai, Arabic or other script, unless the original holds it.", _script,
@@ -254,8 +261,6 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
         ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
                  "student types or a column of the data, so never translate, move or drop it.",
                  _markers, "copy each marker exactly, once"),
-        ToolRule(f'The label of the recommended option, and only that one, ends with "{mark}".',
-                 _marked, "mark only the recommended option"),
     )  # fmt: skip
 
 
@@ -279,6 +284,7 @@ place of the column's name.
 "exposure" is the factor the study looks at, an "outcome" what it explains.
 - Write "why" as one or two sentences on why the decision is the student's.
 - Give a topic label of a few words.
+- Mark no option as recommended: code adds that mark itself.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
 its {name}."""
 
@@ -293,7 +299,7 @@ translated on its own; never merge, split or add one.
 tool, a field, a status value or an internal id with what it means for their study. Keep as \
 written only the names of the data's columns, citations, licence names and dataset titles.
 - Translate "header" (a topic label of a few words), "why" and each option's label and description \
-too.
+too. Mark no option as recommended: code adds that mark itself.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
 its {name}."""
 
@@ -361,7 +367,8 @@ class Rewriting:
         words = [
             {
                 "id": o.id,
-                "label": _protect(o.label, columns, held)[0],
+                # the recommended mark is code's: the model never sees it or places it
+                "label": _protect(o.label.removesuffix(RECOMMENDED_MARK), columns, held)[0],
                 "description": _protect(o.description, columns, held)[0],
             }
             for o in options
@@ -400,10 +407,9 @@ class Rewriting:
                 return _restored(framed, held)
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
-        given = {o.id: o for o in options}
         shown = Shown(
             f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
-            [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
+            [*_marked(options, said.options, self.catalog), other],
             said.header.strip(),
         )
         return _restored(shown, held)
@@ -452,6 +458,5 @@ class Rewriting:
             return None
         for (i, label, _), line in zip(found, said.lines, strict=True):
             rows[i] = f"{label}: {line.strip()}"
-        given = {o.id: o for o in options}
-        shown = [given[o.id].model_copy(update=o.model_dump()) for o in said.options]
+        shown = _marked(options, said.options, self.catalog)
         return self.catalog.shown("\n".join(rows), shown, said.why.strip(), said.header.strip())
