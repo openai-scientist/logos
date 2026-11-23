@@ -254,6 +254,9 @@ class HarnessSpec:
     #: closes the stage, so what they and the researcher read already holds what it wrote. It must
     #: change nothing when nothing is due.
     before_handoff: Callable[[RunContext, Workspace], None] | None = None
+    #: The column names this stage holds in its workspace, for a stage that builds the data's
+    #: description itself: the rewrite of a question keeps them as written.
+    column_names: Callable[[Workspace], list[str]] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -803,6 +806,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             )
         )
         ws = Workspace(ctx, journal)
+        if h.column_names is not None:
+            ctx.bind_own_columns(lambda: h.column_names(ws))
 
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
@@ -882,6 +887,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         )
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.column_names is not None:
+            ctx.bind_own_columns(lambda: h.column_names(ws))
         if h.before_handoff is not None:
             await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:

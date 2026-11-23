@@ -19,7 +19,7 @@ from typing import Any
 
 from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
-from logos_contract.language import NAMES, difference, numbers
+from logos_contract.language import NAMES, numbers
 from pydantic import BaseModel
 
 from logos_engine.agent import Finish
@@ -91,7 +91,10 @@ def _ids(p: _Pair) -> str | None:
 
 def _numbers(p: _Pair) -> str | None:
     before, after = p.texts()
-    lost, added = difference(numbers(*before), numbers(*after))
+    # the set of numbers, not how often each stands: a count of "0" in a source that says it six
+    # times may be said in words or once in the rewrite, while a number that is lost or new fails
+    kept, said = set(numbers(*before)), set(numbers(*after))
+    lost, added = sorted(kept - said), sorted(said - kept)
     if not lost and not added:
         return None
     return f"the numbers must be the ones of the original (missing {lost}, not in it {added})"
@@ -147,8 +150,10 @@ _MARK = re.compile(r"\[\[key\d+\]\]")
 
 def _columns(ctx: Any) -> list[str]:
     """The column names of the run's data, from the data card and the snapshot the run holds as
-    inputs; empty when it holds neither (a stage before the data is described)."""
-    names: list[str] = []
+    inputs, and the ones the stage holds in its own workspace (the stage that describes the data
+    produces them); empty when it holds none."""
+    own = getattr(ctx, "own_columns", None)
+    names: list[str] = own() if callable(own) else []
     for schema, read in (
         (DATASET_DATA_CARD, lambda d: [v.get("name") for v in d.get("variables") or []]),
         (HANDOFF_SCHEMAS[DatasetSnapshot], lambda d: [r.get("column") for r in d["dictionary"]]),
@@ -319,16 +324,29 @@ def _timeout(ctx: Any, question: str) -> float:
     return min(base + more, max(base, _seconds(ctx, "localize_timeout_max_s")))
 
 
+def _terms(catalog: Catalog) -> str:
+    """The fixed terms of the language, as a block of the prompt; empty when it has none."""
+    if not catalog.glossary:
+        return ""
+    pairs = "\n".join(f'- "{term}": {said}' for term, said in catalog.glossary.items())
+    name = NAMES[catalog.language]
+    return (
+        f"\n\nWrite these terms in {name} always as given, never with another word, in every "
+        f"question:\n{pairs}"
+    )
+
+
 class Rewriting:
     """A ``Presenter`` that rewrites every question in the catalog's language."""
 
     def __init__(self, catalog: Catalog) -> None:
         self.catalog = catalog
         self.rules = _rules(catalog)
+        terms = _terms(catalog)
         prose = _PROSE.format(name=NAMES[catalog.language], address=catalog.address)
-        self.system = f"{describe(prose, self.rules)}\n\n{OUTSIDE}"
+        self.system = f"{describe(prose, self.rules)}{terms}\n\n{OUTSIDE}"
         frame = _FRAME_PROSE.format(name=NAMES[catalog.language], address=catalog.address)
-        self.frame_system = f"{describe(frame, self.rules)}\n\n{OUTSIDE}"
+        self.frame_system = f"{describe(frame, self.rules)}{terms}\n\n{OUTSIDE}"
 
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str

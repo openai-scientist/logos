@@ -17,6 +17,7 @@ one column at a time. An answer is theirs: the tier in force becomes their confi
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -28,8 +29,11 @@ from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace, owed
+from logos_engine.harness.checkpoint import FRAME_LABELS
+from logos_engine.harness.checkpoint import frame as frame_of
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
+from logos_engine.i18n import add_words
 
 from logos_dataset import derived, ledger, orders, outcome_floor, screen, time_reading, words
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
@@ -534,15 +538,96 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
 # -- the 0s of an outcome ----------------------------------------------------------------------
 
 
+#: The lines of the zeros question, each with the words the researcher reads in Vietnamese when no
+#: rewrite of the question passes. ``{column}``, ``{counted}`` and ``{earlier}`` are the item's.
+_FLOOR_LINES = (
+    (
+        "Is the 0 in {column} a real lowest score, or a value nobody measured?",
+        "số 0 ở cột {column} là điểm thấp nhất thật, hay là giá trị chưa ai đo?",
+    ),
+    (
+        "{column} is 0 on {counted} where {earlier}, measured earlier, is above 0. The table "
+        "keeps every value either way, because an outcome keeps its values.",
+        "{column} bằng 0 ở {counted}, trong khi {earlier}, đo trước đó, lớn hơn 0. Bảng giữ "
+        "nguyên mọi giá trị trong cả hai cách đọc, vì một kết quả đo luôn giữ giá trị của nó.",
+    ),
+    (
+        "Keep them as real scores unless you know a person with a 0 left before the last measure.",
+        "Hãy giữ chúng là điểm thật, trừ khi bạn biết người có số 0 đã rời đi trước lần đo cuối.",
+    ),
+    (
+        "If you read them as missing, the analysis is also run without those rows, and the claim "
+        "says so.",
+        "Nếu bạn đọc chúng là giá trị thiếu, phân tích cũng được chạy thêm không có các hàng đó, "
+        "và kết luận sẽ nói rõ điều này.",
+    ),
+    (
+        "A 0 may be a real lowest score, or a value nobody measured (a person who left before the "
+        "last measure). Code cannot tell which; you can.",
+        "Số 0 có thể là điểm thấp nhất thật, hoặc là giá trị chưa ai đo (người đã rời đi trước "
+        "lần đo cuối). Máy không phân biệt được; chỉ bạn biết.",
+    ),
+)
+_FLOOR_OPTIONS_VI = {
+    "Keep: they are real scores (recommended)": "Giữ: đó là điểm thật (khuyến nghị)",
+    "The 0s count as the lowest score and nothing more is asked.": (
+        "Các số 0 được tính là điểm thấp nhất và không hỏi thêm."
+    ),
+    "Exclude: they are missing values": "Loại: đó là giá trị thiếu",
+    "The 0s are read as no measure; a later stage also analyses without them.": (
+        "Các số 0 được đọc là chưa đo; một giai đoạn sau cũng phân tích khi không có chúng."
+    ),
+}
+_FLOOR_WHY = (
+    "only you know whether a person with a 0 sat the last measure; without an answer the 0s "
+    "stay as real scores, the limit stays and the analysis is also run without them"
+)
+_FLOOR_WHY_VI = (
+    "chỉ bạn biết người có số 0 có dự lần đo cuối hay không; nếu không có câu trả lời, các số 0 "
+    "vẫn là điểm thật, giới hạn được giữ và phân tích cũng được chạy thêm không có chúng"
+)
+
+
+def _floor_pattern(template: str, label: str) -> re.Pattern[str]:
+    """The line ``label: template`` as written, with each placeholder as a group to read."""
+    text = re.escape(f"{label}: {template}")
+    for name in ("column", "counted", "earlier"):
+        text = text.replace(re.escape("{" + name + "}"), f"(?P<{name}>.+?)")
+    return re.compile(f"^{text}$", re.M)
+
+
+def _floor_said(vi: str, label: str) -> Callable[[re.Match[str]], str]:
+    def said(m: re.Match[str]) -> str:
+        found = m.groupdict()
+        if "counted" in found:
+            rows = re.fullmatch(r"(\d+) of (\d+) rows", found["counted"])
+            found["counted"] = f"{rows[1]} trên {rows[2]} hàng" if rows else "một số hàng"
+        if "earlier" in found:
+            found["earlier"] = found["earlier"].replace(" and ", " và ")
+        return f"{label}: {vi.format(**found)}"
+
+    return said
+
+
 def _floor_question(item: dict[str, Any]) -> str:
-    return (
-        f"{item['column']} is 0 on {outcome_floor.counted(item)} where "
-        f"{' and '.join(item['earlier'])}, measured earlier, is above 0. A 0 may be a real lowest "
-        "score, or a value nobody measured (a person who left before the last measure). Code "
-        "cannot tell which; you can. The table keeps every value either way, because an outcome "
-        "keeps its values. If you read them as missing, the analysis is also run without those "
-        "rows, and the claim says so."
-    )
+    found = {
+        "column": item["column"],
+        "counted": outcome_floor.counted(item),
+        "earlier": " and ".join(item["earlier"]),
+    }
+    lines = (english.format(**found) for english, _ in _FLOOR_LINES)
+    return frame_of(*lines)
+
+
+add_words(
+    "vi",
+    phrases={**_FLOOR_OPTIONS_VI, _FLOOR_WHY: _FLOOR_WHY_VI},
+    anchored=[
+        (_floor_pattern(english, label), _floor_said(vi, label))
+        for (english, vi), label in zip(_FLOOR_LINES, FRAME_LABELS, strict=True)
+    ],
+    headers={FLOOR_HEADER: "Số 0"},
+)
 
 
 def _floor_options() -> list[AskOption]:
@@ -615,8 +700,7 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption]) -> Any:
         question,
         options,
         outcome_floor.KEEP,
-        "only you know whether a person with a 0 sat the last measure; without an answer the 0s "
-        "stay as real scores, the limit stays and the analysis is also run without them",
+        _FLOOR_WHY,
         header=FLOOR_HEADER,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )

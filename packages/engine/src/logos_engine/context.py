@@ -448,6 +448,7 @@ class RunContext:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._presenter: Presenter = AsWritten()
+        self._own_columns: Callable[[], list[str]] | None = None
         self._ask_close: Callable[[], None] | None = None
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
@@ -489,6 +490,15 @@ class RunContext:
     def bind_presenter(self, presenter: Presenter) -> None:
         """Runner only: how a question reads at the gate in the run's language."""
         self._presenter = presenter
+
+    def bind_own_columns(self, names: Callable[[], list[str]] | None) -> None:
+        """Harness steps: where a stage that builds the data's description reads the column names
+        it holds in its own workspace, which no input of the run carries."""
+        self._own_columns = names
+
+    def own_columns(self) -> list[str]:
+        """The column names the stage holds in its workspace; empty when it binds none."""
+        return [] if self._own_columns is None else list(self._own_columns())
 
     def bind_answer_log(self, log: AnswerLog | None) -> None:
         """Harness steps: a call that records each newly settled answer in the step's decision log.

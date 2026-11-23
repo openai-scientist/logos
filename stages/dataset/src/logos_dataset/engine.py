@@ -598,6 +598,12 @@ def _version() -> str:
         return "0+unknown"
 
 
+def _column_names(ws: Workspace) -> list[str]:
+    """The columns of the dictionary the stage is building: no input of the run holds them."""
+    rows = ws.get("dictionary") or []
+    return [r["column"] for r in rows if isinstance(r, dict) and isinstance(r.get("column"), str)]
+
+
 def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     """Date the columns from the documentation against the exposure and the outcome, then read
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
@@ -658,6 +664,7 @@ def harness_spec() -> HarnessSpec:
         settle=mapping.settle,
         before_item=mapping.before_item,
         before_handoff=_before_handoff,
+        column_names=_column_names,
         on_note=_on_note,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
