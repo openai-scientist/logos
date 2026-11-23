@@ -1185,7 +1185,8 @@ def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> li
         out += ["**Live explanations, strongest first**", ""]
         for i, e in enumerate(reading["explanations"], 1):
             kind = e["kind"].replace("_", " ")
-            out.append(f"{i}. {kind}: {say(e['statement'])}{refs(e)}")
+            tag = f" ({e['tag']})" if e.get("tag") else ""
+            out.append(f"{i}. {kind}{tag}: {say(e['statement'])}{refs(e)}")
             if e.get("support"):
                 out.append(f"   - For: {say(e['support'])}")
             if e.get("against"):
@@ -1204,7 +1205,8 @@ def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> li
             out += [f"**{title}**: {say(reading[part]['text'])}{refs(reading[part])}", ""]
     if change := reading.get("would_change"):
         out += [
-            f"**What would change the conclusion**: {say(change['text'])}{refs(change)}",
+            f"**What would change the conclusion** (speculation): "
+            f"{say(change['text'])}{refs(change)}",
             "",
             f"**Next study**: {say(change['next_study'])}",
             "",

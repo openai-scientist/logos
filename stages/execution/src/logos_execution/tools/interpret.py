@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.story import MARK
+from logos_contract.handoff_finding import CLAIM_WORDS
 from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
@@ -60,6 +62,44 @@ CAUSAL_WORDS = re.compile(
     r"responsible for|lead(?:s|ing)? to|led to|result(?:s|ed|ing)? in)\b",
     re.IGNORECASE,
 )
+#: The words that state more than a claim that is not supported: the claim word "supported" (not
+#: "not supported" or "unsupported") and "confirmed" (not "not confirmed"). Only a claim whose
+#: assessment is ``SUPPORTED`` may use them.
+SUPPORTED = "supported"
+STRONG_WORDS = re.compile(
+    rf"(?<!not )(?<!un)\b({re.escape(CLAIM_WORDS[SUPPORTED].lower())}|confirm(?:s|ed|ing)?)\b",
+    re.IGNORECASE,
+)
+#: The same two words in Vietnamese, which the agent writes on a ``vi`` run (the language rule of
+#: the agent loop): "ủng hộ" and "xác nhận". No catalog holds the claim words in Vietnamese, so
+#: this is the one list. A negated use ("không được ủng hộ", "chưa xác nhận") is not strong.
+STRONG_WORDS_VI = re.compile(r"\b(ủng hộ|xác nhận)\b", re.IGNORECASE)
+NEGATED_VI = re.compile(r"\b(không|chưa)\s+(được\s+)?(ủng hộ|xác nhận)\b", re.IGNORECASE)
+
+
+#: A claim of proof says more than any assessment, a supported one included: no reading uses it
+#: ("not proven", "no proof" and "chưa chứng minh" negate it).
+PROOF_WORDS = re.compile(
+    r"(?<!not )(?<!no )(?<!cannot )\b(prov(?:e|es|ed|en|ing)|proof)\b", re.IGNORECASE
+)
+PROOF_WORDS_VI = re.compile(r"\bchứng minh\b", re.IGNORECASE)
+NEGATED_PROOF_VI = re.compile(r"\b(không|chưa)\s+(được\s+)?chứng minh\b", re.IGNORECASE)
+
+
+def strong_word(text: str, allowed: bool = False) -> str | None:
+    """The word of ``text`` that states more than the claim allows, in English or Vietnamese:
+    proof, never allowed; supported or confirmed, unless ``allowed``. None when it has none or
+    only negates it."""
+    text = unicodedata.normalize("NFC", text)
+    found = PROOF_WORDS.search(text) or PROOF_WORDS_VI.search(NEGATED_PROOF_VI.sub(" ", text))
+    if not found and not allowed:
+        found = STRONG_WORDS.search(text) or STRONG_WORDS_VI.search(NEGATED_VI.sub(" ", text))
+    return found.group(0) if found else None
+
+
+#: What a statement of the reading rests on: ``evidence`` is read from the records it cites;
+#: ``speculation`` goes beyond them.
+Tag = Literal["evidence", "speculation"]
 TOOL = "interpret"
 KEY = "interpretation"
 Kind = Literal[
@@ -116,8 +156,10 @@ The parts of a reading:
   the researcher's answer that would decide it.
 - explanations: the explanations that are live for this result, strongest first, each with what in
   this run speaks for it (support) and against it (against), and the test that would tell it from
-  the others. The kinds mechanism, confounding, measurement_error, chance, reverse_causation and
-  selection are a vocabulary, not a quota. ruled_out names, in a line each, a kind the records of
+  the others. Each carries a tag: evidence when the records it cites show it, speculation when it
+  goes beyond them (a mechanism, an implication). The kinds mechanism, confounding,
+  measurement_error, chance, reverse_causation and selection are a vocabulary, not a quota.
+  ruled_out names, in a line each, a kind the records of
   the run rule out, with the record that does.
 - size: how big the effect is in practice, in the practical-scale fact when the task holds one,
   against the margin the researcher set (the fact v.<id>.margin).
@@ -129,18 +171,21 @@ The parts of a reading:
 
 The task gives, for each hypothesis, its statement, its claim type (the claim the locked plan lets
 the text state), the verdict that code decided, the facts you may quote, each with its mark ready to
-paste, and the records you may cite. Answer by calling finish with readings (one for each
-hypothesis of the task)."""
+paste, and the records you may cite. The claim_assessment is what code let the claim state: your
+text claims no more. Unless it is supported, never write that the result is supported or
+confirmed. Never write "prove", "proof" or "chứng minh": a statistical result is never a proof.
+Answer by calling finish with readings (one for each hypothesis of the task)."""
 
 #: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
 #: the rules the model reads and the check code runs are one list (``RULES``).
-READINGS, SHAPE, TEXT, NUMBER, WORDS, REFS = (
+READINGS, SHAPE, TEXT, NUMBER, WORDS, REFS, STRENGTH = (
     "readings",
     "shape",
     "text",
     "number",
     "words",
     "refs",
+    "strength",
 )
 
 
@@ -220,6 +265,12 @@ RULES = (
         _kind_check(WORDS),
         "rewrite the word if it states a cause; keep it if it states a limit",
     ),
+    HarnessRule(
+        "State no more than the claim assessment of the hypothesis: unless it is supported, write "
+        "neither supported nor confirmed (not supported and not confirmed are fine).",
+        _kind_check(STRENGTH),
+        "say exploratory, inconclusive or not confirmed, as the assessment does",
+    ),
 )
 #: The call that writes the interpretation. Parts that fail after the repairs are dropped alone;
 #: a call that gives no answer leaves the object with no reading and a finding that says why; a
@@ -235,6 +286,7 @@ SYSTEM_PROMPT = system_of(CALL, PROSE)
 
 class _Explanation(BaseModel):
     kind: Kind
+    tag: Tag
     statement: str
     support: str
     against: str
@@ -506,7 +558,22 @@ def held_mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """``mains`` with each hypothesis carrying the claim the locked plan lets its text state (its
     claim type, or the plan's ceiling when that is lower), so the task and the check agree."""
     plan = plan_of(ws)
-    return [({**h, "claim_type": held_claim_of(plan, h)}, v) for h, v in mains(ws)]
+    from logos_execution.handoff import layered_verdicts  # late: handoff reads the finished run
+
+    assessed = {
+        v["experiment_id"]: (v.get("assessment") or {}).get("value") for v in layered_verdicts(ws)
+    }
+    return [
+        (
+            {
+                **h,
+                "claim_type": held_claim_of(plan, h),
+                "assessment": assessed.get(h["program"]["experiment_id"]),
+            },
+            v,
+        )
+        for h, v in mains(ws)
+    ]
 
 
 @dataclass(frozen=True)
@@ -550,6 +617,7 @@ def task_of(task: Task, nonce: str) -> dict[str, Any]:
                 "hypothesis_id": hid,
                 "statement": frame(str(hypothesis["statement"]), nonce),
                 "claim_type": hypothesis["claim_type"],
+                "claim_assessment": hypothesis.get("assessment"),
                 "verdict": verdict["verdict"],
                 "facts": [
                     {"mark": f"{{{{{key}}}}}", "value": row["value"], "unit": row["unit"]}
@@ -641,6 +709,7 @@ def _text_found(
     facts: dict[str, Any],
     causal: bool,
     limit: int = MAX_CHARS,
+    strong: bool = False,
 ) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     if not text.strip():
@@ -666,6 +735,14 @@ def _text_found(
                     + " or drop the number",
                 )
             )
+    if word := strong_word(text, strong):
+        found.append(
+            (
+                STRENGTH,
+                f"{where} says '{word}', which claims more than the claim assessment "
+                "of the hypothesis allows",
+            )
+        )
     if not causal and (word := CAUSAL_WORDS.search(text)):
         found.append(
             (
@@ -695,6 +772,7 @@ def _reading_found(
 ) -> list[Found]:
     hid = reading.hypothesis_id
     causal = hypothesis["claim_type"] == CAUSAL
+    strong = hypothesis.get("assessment") == SUPPORTED
     found: list[Found] = []
     shape = f"{hid} left_out"
     for part in PARTS:
@@ -713,7 +791,7 @@ def _reading_found(
         for label, text in unit.texts:
             limit = MAX_REASON if unit.part == "left_out" else MAX_CHARS
             for rule, problem in _text_found(
-                f"{unit.name} {label}", text, tokens, facts, causal, limit
+                f"{unit.name} {label}", text, tokens, facts, causal, limit, strong
             ):
                 found.append(Found(rule, sink, problem))
         if unit.part != "left_out":

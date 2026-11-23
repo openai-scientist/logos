@@ -5,7 +5,10 @@ import pytest
 
 from logos_execution.tools.interpret import (
     KINDS,
+    STRENGTH,
+    Reading,
     _Answer,
+    _found,
     answer_problems,
     facts_of,
     mains,
@@ -36,6 +39,7 @@ def good_answer(ws) -> dict:
                 "explanations": [
                     {
                         "kind": KINDS[0],
+                        "tag": "speculation",
                         "statement": f"A {KINDS[0]} story could be behind {h['id']}.",
                         "support": "The main result fits it.",
                         "against": "Nothing in this run.",
@@ -55,8 +59,8 @@ def good_answer(ws) -> dict:
     }
 
 
-def problems_of(ws, raw: dict) -> list[str]:
-    hypotheses = [h for h, _ in mains(ws)]
+def problems_of(ws, raw: dict, assessment: str | None = None) -> list[str]:
+    hypotheses = [{**h, "assessment": assessment} for h, _ in mains(ws)]
     return answer_problems(_Answer.model_validate(raw), hypotheses, records_of(ws), facts_of(ws))
 
 
@@ -75,3 +79,30 @@ def test_a_digit_stands_only_inside_a_mark_of_a_fact_of_the_hypothesis(done):
 
     explanation["statement"] = "The gap of {{v.H9.value}} could be chance."
     assert any("not in the task" in p for p in problems_of(ws, raw))
+
+
+@pytest.mark.parametrize(
+    ("assessment", "word", "refused"),
+    [
+        ("exploratory", "confirmed", True),
+        ("inconclusive", "supported", True),
+        ("exploratory", "not confirmed", False),
+        ("exploratory", "unsupported", False),
+        ("supported", "supported", False),  # control: a claim that is supported may say so
+        ("exploratory", "được xác nhận", True),
+        ("exploratory", "chưa được xác nhận", False),
+        ("supported", "được ủng hộ", False),  # control in Vietnamese
+        ("exploratory", "chứng minh", True),
+        ("exploratory", "proves", True),
+        ("supported", "proves", True),  # proof is more than any assessment
+        ("supported", "chưa chứng minh", False),
+        ("exploratory", "not proven", False),
+    ],
+)
+def test_a_statement_claims_no_more_than_the_claim_assessment(done, assessment, word, refused):
+    _, ws = done
+    raw = good_answer(ws)
+    raw["readings"][0]["explanations"][0]["statement"] = f"The gap is {word} by this run."
+    hypotheses = [{**h, "assessment": assessment} for h, _ in mains(ws)]
+    subject = Reading(_Answer.model_validate(raw), hypotheses, records_of(ws), facts_of(ws))
+    assert any(f.rule == STRENGTH for f in _found(subject)) is refused
