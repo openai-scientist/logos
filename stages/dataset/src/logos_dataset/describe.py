@@ -1,5 +1,5 @@
 """``describe``: model calls that fill in what code could not settle in the data card. The model
-sees the card only, never a data row.
+sees the card and the lines of the documentation that name each column, never a data row.
 
 Code checks provenance and shape only (names, lengths, a permutation of the listed values). A
 field the researcher set is kept in ``researcher_fields`` of the variable; a model never changes it.
@@ -533,16 +533,34 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
+#: What the model reads of a column no line of the documentation names.
+NO_DOCUMENTATION = "none: no line of the documentation names this column"
+
+
 def batch_request(
-    ctx: Any, client: Any, data: dict[str, Any], names: list[str], notes: str
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    documentation: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of the call that describes ``names`` (all but the system prompt, which is
-    the same for every batch): what a model reads is only the columns of the batch."""
+    the same for every batch): what a model reads is only the columns of the batch, each with the
+    lines of the documentation that name it (``documentation``, by column, bounded by the
+    caller)."""
     template = load("describe")
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     min_cell = ctx.settings.min_cell
-    views = [variable_view(variable_shown(by_name[n], min_cell)) for n in names]
+    held = documentation or {}
+    views = [
+        {
+            **variable_view(variable_shown(by_name[n], min_cell)),
+            "documentation": held.get(n) or NO_DOCUMENTATION,
+        }
+        for n in names
+    ]
     nonce = nonce_for(ctx, label)
     user = render(
         template["user"],
@@ -579,12 +597,13 @@ def describe_batch(
     names: list[str],
     notes: str,
     log: Log,
+    documentation: dict[str, list[str]] | None = None,
 ) -> None:
     result = call_blocking(
         ctx,
         CALL,
         system=system_prompt(),
-        **batch_request(ctx, client, data, names, notes),
+        **batch_request(ctx, client, data, names, notes, documentation),
     )
     record_batch(result, data, names, log)
 
@@ -596,13 +615,14 @@ def describe_batches(
     batches: list[list[str]],
     notes: str,
     logs: list[Log],
+    documentation: dict[str, list[str]] | None = None,
 ) -> None:
     """Describe every batch: the calls wait for the model ``describe_parallel`` at a time, and the
     answers go into ``data`` and each batch's log in the order of the batches."""
 
     def request(names: list[str]) -> dict[str, Any]:
         ctx.checkpoint()
-        return batch_request(ctx, client, data, names, notes)
+        return batch_request(ctx, client, data, names, notes, documentation)
 
     answers = fan_out_blocking(
         ctx,

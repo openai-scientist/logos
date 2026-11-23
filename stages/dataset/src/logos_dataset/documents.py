@@ -443,7 +443,7 @@ _BLANK_LINE = re.compile(r"\n\s*\n")
 
 def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     """The start of a line that opens an entry of ``column``: its name or its own label, as whole
-    words, after nothing but marks (``- age``, ``### Age``)."""
+    words, after nothing but marks and a list number (``- age``, ``### Age``, ``33 G3 - grade``)."""
     names = [
         _flat(n)
         for n in (column, _own_label(ws, column))
@@ -451,7 +451,7 @@ def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     ]
     if not names:
         return None
-    return re.compile(rf"\W*(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
+    return re.compile(rf"\W*(?:\d+[.):]?\s+)?(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
 
 
 def _entries(lines: list[str], opened: list[str | None]) -> dict[str, list[str]]:
