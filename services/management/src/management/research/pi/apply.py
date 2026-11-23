@@ -942,8 +942,8 @@ def _questions_of(consultation, result) -> list[str]:
 async def _answer_and_ask_again(
     db, app_state, run, consultation, questions: list[str], answers: list[Clarification]
 ) -> None:
-    """The researcher answered the PI's open questions: store the answers in the case and ask for
-    the charter once more. That charter is final (`_close_open_questions`)."""
+    """The researcher answered the PI's open questions: store the answers in the case. No
+    charter is requested again."""
     unknown = [a.question for a in answers if a.question not in questions]
     if unknown:
         raise APIError(
@@ -980,7 +980,6 @@ async def _answer_and_ask_again(
         "user",
         consultation_id=consultation.id,
     )
-    await request_consultation(db, app_state, run, "charter")
 
 
 async def endorse(

@@ -74,7 +74,6 @@ from management.research.case import (
     public_provenance,
     restate_problem,
     set_dataset,
-    set_problem,
     settle,
     settled_from_start,
     snapshot_source,
@@ -263,15 +262,11 @@ async def start_research_run(
     documentation_files=(),
     sample_input=False,
 ):
-    """Start a run from its draft research case. Without a dataset and with no charter to wait
-    for, there is nothing left to wait for, so the case is settled here. A run from sample
-    results is settled here too, on the sample's charter: it was approved on the run that
-    produced the results.
+    """Start a run from its draft research case. Without a dataset there is nothing to wait
+    for, so the case is settled here. A run from sample results is settled here too, on the
+    sample's charter: it was approved on the run that produced the results.
 
-    Only auto mode asks for a charter, and the PI reads the chosen question: a case with a
-    problem gets its charter consultation first. A case without one (explore_dataset) starts the
-    dataset stage at once; the charter is asked for when that stage is accepted. A researcher's
-    run has no charter step: its first stage starts at once."""
+    No charter is requested and nothing waits for one: the first stage starts at once."""
     settings = app_state.settings
     pipeline_key = pipeline_key or (
         settings.dataset_pipeline if dataset_version is not None else settings.default_pipeline
@@ -292,10 +287,7 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
-    # Only auto mode asks the PI for a charter: no stage reads one, so a researcher's first stage
-    # never waits for it.
-    asks_charter = bool(settings.pi_service) and interaction_mode == "auto"
-    if dataset_version is None and not asks_charter and not sample_input:
+    if dataset_version is None and not sample_input:
         case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
@@ -313,9 +305,7 @@ async def start_research_run(
         token_budget=token_budget,
         started_at=datetime.now(UTC),
         review_mode="auto" if interaction_mode == "auto" else "light",
-        charter_status=(
-            "pending" if asks_charter else "skipped" if settings.pi_service else "none"
-        ),
+        charter_status="skipped" if settings.pi_service else "none",
     )
     db.add(run)
     await db.flush()
@@ -324,19 +314,13 @@ async def start_research_run(
         await attach_sample(db, app_state, run)
         # The results come with the charter of the run that produced them: none is asked for.
         settle(run, charter=sample_charter())
-        if run.charter_status == "pending":
-            run.charter_status = "settled"
-    if run.charter_status == "pending" and case.problem is not None:
-        # The first stage starts when the charter is settled.
-        await request_consultation(db, app_state, run, "charter")
-    else:
-        await start_stage(
-            db,
-            app_state,
-            run,
-            pipeline[0],
-            inputs=await first_stage_inputs(db, app_state, run),
-        )
+    await start_stage(
+        db,
+        app_state,
+        run,
+        pipeline[0],
+        inputs=await first_stage_inputs(db, app_state, run),
+    )
     await refresh_project_status(db, project)
     return run
 
@@ -1306,14 +1290,9 @@ async def accept_stage(
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
     card = await data_card(db, stage_run) if first_stage else None
-    # A run whose charter waits for the chosen question (explore_dataset): the case stays a draft
-    # until the charter settles; the next stage waits with its inputs.
-    holding = settling and from_brief and run.charter_status == "pending"
     transition(stage_run, "accept")
     await close_on_accept(db, run, stage_run, reason)
-    if holding:
-        set_problem(run, problem)
-    elif settling:
+    if settling:
         settle(run, problem=problem)
     elif redone and (amendment := restate_problem(run, problem)) is not None:
         append_run_event(
@@ -1382,7 +1361,7 @@ async def accept_stage(
         return None
     ref = artifact_ref(app_state, next_config.engine, artifact)
     wire, by = wire_actor(actor, user_id, decided_by)
-    row = await start_stage(
+    return await start_stage(
         db,
         app_state,
         run,
@@ -1391,11 +1370,7 @@ async def accept_stage(
             artifacts=[ref, *extra_refs],
             decisions=Decisions(selection=selection, note=note, actor=wire, decided_by=by),
         ),
-        await_charter=holding,
     )
-    if holding:
-        await request_consultation(db, app_state, run, "charter")
-    return row
 
 
 #: `artifact_metadata.origin` of a file a manuscript run copied from its source run's package.
@@ -2565,11 +2540,6 @@ async def rerun_stage(
     await db.flush()
     _decision_event(db, run, stage_run, decision, actor=actor)
     run.status, run.finished_at, run.failure_message = "running", None, None
-    # A stage held for the charter was stopped: the charter is what the run waits for, so ask the
-    # PI again and hold the stage again.
-    holding = bool((stage_run.config_snapshot or {}).get(AWAITS_CHARTER)) and (
-        run.charter_status == "pending"
-    )
     await start_stage(
         db,
         app_state,
@@ -2578,11 +2548,8 @@ async def rerun_stage(
         inputs=inputs,
         prior_stage_run_id=stage_run.id,
         origin_decision_id=decision.id,
-        start_after=None if holding else start_after,
-        await_charter=holding,
+        start_after=start_after,
     )
-    if holding:
-        await request_consultation(db, app_state, run, "charter")
     return decision
 
 

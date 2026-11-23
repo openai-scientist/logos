@@ -6,7 +6,7 @@ Authority = Literal["pi", "researcher"]
 
 PI_ESCALATIONS_THAT_STOP_AUTO = frozenset({"integrity", "charter_conflict", "cannot_decide"})
 #: The Platform no longer consults the PI at engine gates (`gate_*` stay on the wire only).
-KINDS = ("charter", "stage_outcome", "failure", "close")
+KINDS = ("stage_outcome", "failure", "close")
 
 
 def run_mode(run) -> str:
