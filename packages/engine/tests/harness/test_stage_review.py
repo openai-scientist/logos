@@ -23,7 +23,14 @@ from logos_engine.harness.stage_review import pass_words
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 from logos_engine.testing.backoff import Backoff
 
-from .toy_engine import GOOD_REPLIES, TOY, TOY_WITH_REVIEW, published, set_greeting_tool
+from .toy_engine import (
+    GOOD_REPLIES,
+    STUBBORN_REPLIES,
+    TOY,
+    TOY_WITH_REVIEW,
+    published,
+    set_greeting_tool,
+)
 
 DRAFT = ActionType(name="toy.draft_greeting", group=ActionGroup.object_drafting)
 WORDS = "Write the greeting of the report"
@@ -458,3 +465,31 @@ async def test_no_question_when_away_or_at_autopilot_and_nothing_is_accepted(tmp
         await _finish(h, run_id)
         assert h.platform.of_type("toy.ask_user") == []
     assert not list(tmp_path.rglob("stage_review.json"))
+
+
+@pytest.mark.parametrize(
+    ("policy", "asked"),
+    [
+        (MILESTONES, True),
+        ({"presets": {"toy": "autopilot"}, "presence": "present"}, False),
+        ({"presets": {"toy": "milestones"}, "presence": "away"}, False),
+    ],
+)
+async def test_an_item_handed_to_the_researcher_is_asked_in_the_review_gate_only_when_present(
+    tmp_path, policy, asked
+):
+    spec = to_engine_spec(
+        replace(TOY, stage_review=True, review_in_ask=True, review_object="greeting")
+    )
+    factory = FakeLLMFactory(tool_replies={"stage": STUBBORN_REPLIES})
+    async with EngineHarness(spec, tmp_path, client_factory=factory, token_cap=1000) as h:
+        run_id = await h.create(mode="light", permission_policy=policy)
+        if asked:
+            gate = await _next_gate(h, run_id)
+            assert "greeting" in gate["prompt"].lower()
+            reply = await h.answer(
+                run_id, gate["gate_id"], action="answer", option_id="approve", text=""
+            )
+            assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+        assert len(h.platform.of_type("toy.ask_user")) == int(asked)

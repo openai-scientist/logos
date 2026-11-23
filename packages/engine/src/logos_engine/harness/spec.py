@@ -1008,7 +1008,13 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             async with agent_tools(h, pipeline, ctx, ws):
                 await _answer(ctx, ws, state.review.get("findings") or [])
             journal.save()
-        in_ask = h.review_in_ask and owed_request(ctx.request)
+        # the gate that carries the review is the ask of a reviewed action; an item the agent
+        # handed to the researcher, or a request still open, means that ask never came, so the
+        # review question is the researcher's only gate for it
+        owes_researcher = bool(requests.open_of(ws)) or any(
+            s.state is ItemState.needs_you for s in state.status.values()
+        )
+        in_ask = h.review_in_ask and owed_request(ctx.request) and not owes_researcher
         if h.stage_review and not in_ask and asks_at_the_end(policy, h.engine_key):
             summary = h.stage_review_summary
 
