@@ -101,6 +101,7 @@ _RECORD_WORDS = {
     "fitness": "the verdict of the table",
     "origin_part": "where the data came from: {s}",
     "hypothesis_aim": "why {s} is tested",
+    "claim_part": "the {s} of your claim",
     "direction": "the predicted direction of {s}",
     "mechanism": "the mechanism of {s}",
     COVARIATE_ROLE: "what the third column is to the pair: {s}",

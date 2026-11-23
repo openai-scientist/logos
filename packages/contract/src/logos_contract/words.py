@@ -100,6 +100,7 @@ DECISION_KIND_WORDS: dict[str, str] = {
     "fitness": "whether the data can answer the question",
     "origin_part": "where the data came from ({subject})",
     "hypothesis_aim": "why {subject} is proposed",
+    "claim_part": "the {subject} of your claim",
     "question_kind": "what the question of {subject} asks",
     "assignment": "how the exposure of {subject} was assigned",
     "direction": "the expected direction of {subject}",

@@ -46,6 +46,7 @@ __all__ = [
     "COLUMN_TIME",
     "COLUMN_TYPE",
     "COLUMN_UNIT",
+    "CLAIM_PART",
     "COVARIATE_ROLE",
     "COVARIATE_ROLES",
     "DERIVED_ROLES",
@@ -119,6 +120,10 @@ COLUMN_ROLE = "column_role"
 COLUMN_TIME = "column_time"
 #: Which column covers one requirement of the question; the subject is ``<kind>:<requirement>``.
 QUESTION_COLUMN = "question_column"
+#: One part of the claim the researcher stated (``question``, ``exposure`` or ``outcome``, the
+#: subject); the value is their words or the column. A part taken from the data step cites that
+#: step's record in ``evidence_refs``; a part they typed cites nothing.
+CLAIM_PART = "claim_part"
 #: The kind of sensitive attribute a column holds, or None when it holds none.
 SENSITIVE = "sensitive"
 #: The verdict of the table for the question; the subject is ``table``.
