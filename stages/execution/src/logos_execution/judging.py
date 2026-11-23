@@ -102,7 +102,12 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
     results: dict[str, Any] = {}
     # a commit and the confirm result of a committed approach belong to the search, not to a
     # program: it keeps the confirm estimate, and no program is judged by either
-    search.keep_released(ws, released.entries)
+    try:
+        search.keep_released(ws, released.entries)
+    except Exception as error:  # noqa: BLE001  # the search never holds the judging back
+        search.drop(
+            ws.ctx, ws, f"the released search results could not be read ({type(error).__name__})"
+        )
     for entry in released.entries:
         if search.is_search_entry(entry.entry_id):
             continue

@@ -72,14 +72,18 @@ def _try(ctx: RunContext, args: TryArgs) -> dict[str, Any]:
     if args.note and (reason := number_refusal(ws, args.note)):
         return refuse(reason)
     try:
-        node = search.run_node(
+        node = search.guarded(
             ctx,
             ws,
-            args.hypothesis_id,
-            args.code,
-            args.note,
-            args.parent_id,
-            args.researcher_line,
+            lambda: search.run_node(
+                ctx,
+                ws,
+                args.hypothesis_id,
+                args.code,
+                args.note,
+                args.parent_id,
+                args.researcher_line,
+            ),
         )
     except search.Refused as refused:
         return refuse(str(refused))
@@ -123,7 +127,7 @@ def _commit(ctx: RunContext, args: CommitArgs) -> dict[str, Any]:
     if reason := _open():
         return refuse(reason)
     try:
-        commit = search.commit_best(ctx, ws, args.hypothesis_id)
+        commit = search.guarded(ctx, ws, lambda: search.commit_best(ctx, ws, args.hypothesis_id))
     except search.Refused as refused:
         return refuse(str(refused))
     return {
