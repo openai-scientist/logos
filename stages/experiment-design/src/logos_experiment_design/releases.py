@@ -40,6 +40,7 @@ from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
@@ -554,10 +555,7 @@ def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) ->
         return []
     column = shown_levels(ws, exposure)
     if column is None:
-        return [
-            f"{hid}: family {family} needs a known number of exposure levels; call show_levels "
-            f"with [{exposure!r}] first"
-        ]
+        return [say("exposure_levels_unknown", hid=hid, family=family, quoted=repr(exposure))]
     shown = [str(level["label"]).strip() for level in column["levels"]]
     kept = [f for f in program.get("population") or [] if f["variable"] == exposure and f["levels"]]
     for f in kept:
@@ -571,21 +569,27 @@ def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) ->
     dropped = sorted({str(x).strip() for x in needed} - set(shown)) if kept else []
     if dropped:
         return [
-            f"{hid}: the population filter on {exposure} drops {short_list(dropped, 8)}, which the "
-            f"contrast compares; keep the reference and comparison levels ({short_list(shown, 8)} "
-            "are kept now)"
+            say(
+                "exposure_levels_dropped",
+                hid=hid,
+                exposure=exposure,
+                dropped=short_list(dropped, 8),
+                kept=short_list(shown, 8),
+            )
         ]
     if two and count != 2:
         return [
-            f"{hid}: family {family} compares two exposure levels, but {exposure} keeps {count} "
-            f"({short_list(shown, 8)}); keep the estimand's two contrast levels with a "
-            f"population filter on {exposure}"
+            say(
+                "exposure_levels_two",
+                hid=hid,
+                family=family,
+                exposure=exposure,
+                count=count,
+                kept=short_list(shown, 8),
+            )
         ]
     if many and count < 3:
-        return [
-            f"{hid}: family {family} compares three or more exposure levels, but {exposure} keeps "
-            f"{count}; use a two-group family or keep more levels"
-        ]
+        return [say("exposure_levels_many", hid=hid, family=family, exposure=exposure, count=count)]
     return []
 
 
@@ -596,16 +600,21 @@ def label_problems(
     column = shown_levels(ws, variable)
     if column is None:
         return [
-            f"{hid}: the levels of {variable} are not known yet; call show_levels with "
-            f"[{variable!r}] first, then name a level of it in {field}"
+            say("levels_unknown", hid=hid, variable=variable, quoted=repr(variable), field=field)
         ]
     shown = [str(level["label"]).strip() for level in column["levels"]]
     absent = [label for label in labels if str(label).strip() not in shown]
     if not absent:
         return []
     return [
-        f"{hid}: {field} {', '.join(repr(a) for a in absent)} is not a level of "
-        f"{variable}; its levels are {short_list(shown, 30)}"
+        say(
+            "label_absent",
+            hid=hid,
+            field=field,
+            absent=", ".join(repr(a) for a in absent),
+            variable=variable,
+            levels=short_list(shown, 30),
+        )
     ]
 
 

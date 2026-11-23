@@ -241,9 +241,10 @@ def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     exposure, outcome = _order_pair(ws, item)
     return (
         f"- {item.column}: when {outcome} came, relative to {exposure}, in "
-        f"{', '.join(item.hypotheses)}. {BEFORE}: {outcome} {BEFORE} {exposure}; {AFTER}: "
-        f"{outcome} {AFTER} {exposure} ({exposure} could have changed it); {UNKNOWN}: you cannot "
-        f"say. If nobody confirms this order, the claim stands as an association at most."
+        f"{', '.join(item.hypotheses)}. {BEFORE}: {outcome} was recorded first, then {exposure}; "
+        f"{AFTER}: {outcome} was recorded after {exposure} ({exposure} could have changed it); "
+        f"{UNKNOWN}: you cannot say. If nobody confirms this order, the claim stands as an "
+        f"association at most."
         f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
     )
 

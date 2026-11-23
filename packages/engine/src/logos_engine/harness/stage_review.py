@@ -36,6 +36,9 @@ AGENT_SAYS = "The agent says:"
 AGENT_CHANGES = "agent_changes"
 #: The ids of the carried lines the first screen of this stage already showed.
 AGENT_CHANGES_SHOWN = "agent_changes_shown"
+#: The workspace object that keeps the decided lines of this stage a gate already showed, so a
+#: later gate or the review question does not show them again.
+DECIDED_SHOWN = "decided_shown"
 #: The ledger subject of such a line.
 NOTE_REPLY = "note_reply"
 CHANGED_FROM_NOTE = 'From your note "'
@@ -412,7 +415,9 @@ async def ask_stage_review(
     while not review.closed:
         requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
-        lines = [*did, *state.decided]
+        shown_before = set(ws.get(DECIDED_SHOWN) or [])
+        fresh = [x for x in state.decided if x not in shown_before]
+        lines = [*did, *fresh]
         # what the agent decided opens the question, apart from what it did
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
@@ -430,6 +435,8 @@ async def ask_stage_review(
         # a stage with no revise step cannot act on a note: the question says so
         last = review.rounds >= max_rounds or revise is None
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
+        if fresh:
+            ws.put(DECIDED_SHOWN, sorted(shown_before | set(fresh)), Actor.code)
         answer = await ctx.ask_async(
             question_words(
                 did,
@@ -441,7 +448,7 @@ async def ask_stage_review(
                 reads,
                 review.reply,
                 requests.lines(ws, words=requests.checkpoint_words(checkpoints)),
-                state.decided,
+                fresh,
             ),
             _options(last, framed=bool(header)),
             APPROVE,

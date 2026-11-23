@@ -13,32 +13,16 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import ledger
 from logos_experiment_design.workbench import build, families, state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
 
 #: The parts code does not make before the lock: each gap names the tool that makes it, and the
 #: agent judges whether it is worth it. A part the agent can make leaves the list while it holds
 #: (``choices.DONE_WHEN``).
 NOT_DONE = (
-    (
-        "robustness_not_done",
-        "robustness",
-        "code added its comparison designs to each plan (the same design with no adjustment, "
-        "with every column that may adjust, and with a column of unconfirmed timing moved); no "
-        "negative control and no comparison of the agent's own was made before the lock "
-        "(set_negative_control and set_fork make them)",
-    ),
-    (
-        "diagnosis_not_done",
-        "design_diagnosis",
-        "the diagnosis is light: the twin and the golden output exist, and power, false positives, "
-        "coverage and bias were not measured",
-    ),
-    (
-        "forecasts_not_done",
-        "forecasts",
-        "no forecast of the verdicts was recorded before the lock (record_student_forecasts "
-        "asks the researcher)",
-    ),
+    ("robustness_not_done", "robustness", "robustness_not_done"),
+    ("diagnosis_not_done", "design_diagnosis", "diagnosis_default"),
+    ("forecasts_not_done", "forecasts", "forecasts_not_done"),
 )
 
 
@@ -47,15 +31,9 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
         return
     chosen = families.choose(ctx, ws, WORKBENCH_PROMPT)
     build.build_all(ctx, ws, chosen)
-    for kind, field, text in NOT_DONE:
-        state.add_gap(ws, kind, field, f"{field}: {text}")
-    state.add_gap(
-        ws,
-        state.TIMING_NOT_ASKED,
-        "timing",
-        "timing: the researcher was not asked which columns came before the exposure, so the "
-        "design adjusts only for the columns the timeline already places before it",
-    )
+    for kind, field, key in NOT_DONE:
+        state.add_gap(ws, kind, field, say(key))
+    state.add_gap(ws, state.TIMING_NOT_ASKED, "timing", say("timing_not_asked"))
     # who chose each family: the agent's pick, or code where nobody chose or the pick did not adjust
     by_code = {
         g["field"]: g["text"]

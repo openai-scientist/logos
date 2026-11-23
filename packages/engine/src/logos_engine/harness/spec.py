@@ -65,6 +65,7 @@ from .schedule import Unit, chain
 from .signals import SIGNALS, add_signal, drop_signal
 from .stage_review import (
     AGENT_CHANGES_SHOWN,
+    DECIDED_SHOWN,
     NOTE_REPLY,
     ask_stage_review,
     asks_at_the_end,
@@ -76,6 +77,30 @@ logger = logging.getLogger("logos_engine.harness")
 
 #: The workspace object an upstream hand-off's ledger lines are kept in (``research_ledger``).
 RESEARCH_LEDGER = "research_ledger"
+
+
+def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
+    """The lines an earlier stage carried (``NOTE_REPLY`` of the ledger) and the lines this stage
+    decided that no gate showed yet; they count as shown from now on. What an earlier stage left
+    of the requests is one line for that stage."""
+    shown_ids = list(ws.get(AGENT_CHANGES_SHOWN) or [])
+    carried = [
+        e
+        for e in ws.get(RESEARCH_LEDGER) or []
+        if e.get("subject") == NOTE_REPLY and e.get("id") not in shown_ids
+    ]
+    seen = set(ws.get(DECIDED_SHOWN) or [])
+    own = [x for x in journal.state.decided if x not in seen]
+    earlier = collapse_earlier(
+        [(e["value"], str(e.get("stage") or "")) for e in carried], engine_key
+    )
+    lines = [*earlier, *(x for x in own if x not in {e["value"] for e in carried})]
+    if carried:
+        ws.put(AGENT_CHANGES_SHOWN, [*shown_ids, *(e["id"] for e in carried)], Actor.code)
+    if own:
+        ws.put(DECIDED_SHOWN, sorted(seen | set(own)), Actor.code)
+    return lines
+
 
 WORK = "work"
 REVIEW = "review"
@@ -742,7 +767,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if not (h.review_in_ask and owed_request(ctx.request)) or action.name not in (
             h.reviewed_actions
         ):
-            return words
+            # any other gate shows the decided lines no gate showed yet, once
+            fresh = _unshown_decided(ws, journal, h.engine_key)
+            if not fresh:
+                return words
+            from .questions import DECIDED_LABEL
+
+            block = "\n".join([DECIDED_LABEL, *(f"- {x}" for x in fresh)])
+            return "\n".join(x for x in (block, words) if x)
         summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
         from .questions import DECIDED_LABEL
 
@@ -755,12 +787,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ]
         if carried:
             ws.put(AGENT_CHANGES_SHOWN, [*shown, *(e["id"] for e in carried)], Actor.code)
-        kept = [x for x in journal.state.decided if x not in {e["value"] for e in carried}]
+        seen = set(ws.get(DECIDED_SHOWN) or [])
+        kept = [
+            x
+            for x in journal.state.decided
+            if x not in {e["value"] for e in carried} and x not in seen
+        ]
         # what an earlier stage left of the requests is one line for that stage
         earlier = collapse_earlier(
             [(e["value"], str(e.get("stage") or "")) for e in carried], h.engine_key
         )
         decided_lines = [*earlier, *kept]
+        ws.put(DECIDED_SHOWN, sorted({*(ws.get(DECIDED_SHOWN) or []), *kept}), Actor.code)
         decided = [DECIDED_LABEL, *(f"- {x}" for x in decided_lines)]
         lines = [*(decided if decided_lines else []), *summary]
         return "\n".join(x for x in ("\n".join(lines), words) if x)

@@ -11,6 +11,7 @@ from logos_engine.harness import Workspace
 from logos_engine.harness.review import reviewed_record
 
 from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 
 #: The workspace object the review of the plan is stored under.
 PLAN_OBJECT = "plan"
@@ -70,22 +71,20 @@ def record_missing(ws: Workspace) -> None:
                 ws,
                 PROTOCOL_MISSING,
                 hid,
-                f"{hid}: no protocol is written, so the plan names no time zero or eligibility "
-                "for the claim",
+                say("protocol_missing", hid=hid),
             )
         if student is not None and hid not in student:
             state.add_gap(
                 ws,
                 STUDENT_FORECAST_MISSING,
                 hid,
-                f"{hid}: no forecast from the student before the lock",
+                say("student_forecast_missing", hid=hid),
             )
     asked = (
         (
             "comparison",
             bool(comparison.unanswered(ws)),
-            "nobody asked the researcher whom to compare with whom, so the comparison is the "
-            "agent's proposal",
+            say("comparison_not_asked"),
         ),
         (
             prior.KEY,

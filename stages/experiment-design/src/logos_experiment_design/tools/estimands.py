@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import answer_findings, ledger
 from logos_experiment_design.families import EFFECT_MEASURES
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.releases import label_problems
 from logos_experiment_design.tools.common import first
@@ -139,13 +140,14 @@ def _unreachable(ws: Workspace, hypothesis: dict[str, Any], measure: str) -> str
     usable = {m: found for m, found in usable.items() if found}
     if measure in usable:
         return None
-    adjusting = " that adjusts for the covariates" if adjusted else ""
     choices = "; ".join(
         f"{m} ({', '.join(_family_text(o) for o in found)})" for m, found in usable.items()
     )
-    return (
-        f"no family{adjusting} that fits the outcome and exposure estimates {measure}; the "
-        f"measures a program can estimate are: {choices or 'none'}"
+    return say(
+        "unreachable",
+        adjusting=say("unreachable_adjusting") if adjusted else "",
+        measure=measure,
+        choices=choices or "none",
     )
 
 
@@ -158,26 +160,36 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
     """What is missing or wrong in the estimand of ``hid``."""
     hypothesis = hypothesis_of(ws, hid)
     if estimand is None:
-        return [f"{hid}: it has no estimand"]
+        return [say("estimand_none", hid=hid)]
     if hypothesis is None:
-        return [f"{hid}: it is not a hypothesis of the set"]
+        return [say("not_a_hypothesis", hid=hid)]
     known = variables_of(ws)
     found: list[str] = []
     for field in ("population", "summary_measure"):
         if not str(estimand.get(field) or "").strip():
-            found.append(f"{hid}: estimand.{field} is empty")
+            found.append(say("estimand_empty", hid=hid, field=field))
     intercurrent = estimand.get("intercurrent") or {}
     if not str(intercurrent.get("note") or "").strip():
-        found.append(f"{hid}: estimand.intercurrent.note is empty")
+        found.append(say("estimand_note_empty", hid=hid))
     if intercurrent.get("strategy") not in (*STRATEGIES, NO_EVENT):
         found.append(
-            f"{hid}: estimand.intercurrent.strategy {intercurrent.get('strategy')!r} is not one "
-            f"of {', '.join(STRATEGIES)}, or {NO_EVENT} with the reason in the note"
+            say(
+                "estimand_strategy",
+                hid=hid,
+                got=repr(intercurrent.get("strategy")),
+                strategies=", ".join(STRATEGIES),
+                no_event=NO_EVENT,
+            )
         )
     measure = estimand.get("effect_measure")
     if measure not in EFFECT_MEASURES:
         found.append(
-            f"{hid}: estimand.effect_measure {measure!r} is not one of {', '.join(EFFECT_MEASURES)}"
+            say(
+                "estimand_measure",
+                hid=hid,
+                got=repr(measure),
+                measures=", ".join(EFFECT_MEASURES),
+            )
         )
     elif problem := _unreachable(ws, hypothesis, measure):
         found.append(f"{hid}: {problem}")
@@ -195,36 +207,30 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
     # an ordered scale of numbers is read either per one step over every level or as two levels
     ordered = variable in known and not scale and ordered_numbers(ws, variable)
     if variable in known and scale and contrast != PER_UNIT:
-        found.append(
-            f"{hid}: {variable} is a numeric scale, so estimand.exposure.contrast is 'per unit'"
-        )
+        found.append(say("estimand_numeric_scale", hid=hid, variable=variable))
     elif ordered and contrast != PER_UNIT and not pair:
-        found.append(
-            f"{hid}: {variable} is an ordered scale of numbers, so estimand.exposure.contrast is "
-            "'per unit' (one step over every level) or a pair of two different levels "
-            "[reference, comparison]"
-        )
+        found.append(say("estimand_ordered_scale", hid=hid, variable=variable))
     elif variable in known and not scale and not ordered and not pair:
-        found.append(
-            f"{hid}: {variable} is categorical, so estimand.exposure.contrast is a pair of two "
-            "different levels [reference, comparison], not 'per unit'"
-        )
+        found.append(say("estimand_categorical", hid=hid, variable=variable))
     elif variable not in known and contrast != PER_UNIT and not pair:
-        found.append(
-            f"{hid}: estimand.exposure.contrast is a pair of two different levels or 'per unit'"
-        )
+        found.append(say("estimand_contrast", hid=hid))
     if pair and not scale and variable in known:
         found += label_problems(ws, hid, variable, "estimand.exposure.contrast", contrast)
     for role, part in (("exposure", exposure), ("outcome", outcome)):
         variable = part.get("variable")
         if not variable:
-            found.append(f"{hid}: estimand.{role}.variable is empty")
+            found.append(say("estimand_variable_empty", hid=hid, role=role))
         elif variable not in known:
-            found.append(f"{hid}: estimand.{role}.variable {variable} is not in the dictionary")
+            found.append(say("estimand_variable_unknown", hid=hid, role=role, variable=variable))
         elif variable not in hypothesis[role]:
             found.append(
-                f"{hid}: estimand.{role}.variable {variable} is not the {role} of the hypothesis "
-                f"({', '.join(hypothesis[role])})"
+                say(
+                    "estimand_variable_other",
+                    hid=hid,
+                    role=role,
+                    variable=variable,
+                    names=", ".join(hypothesis[role]),
+                )
             )
     return found
 

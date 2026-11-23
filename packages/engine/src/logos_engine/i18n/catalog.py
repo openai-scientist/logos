@@ -14,7 +14,7 @@ that translation word for word.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from logos_contract.handoff_decisions import CLAIM_PART
@@ -470,6 +470,48 @@ def add_words(
     catalog.phrases.update(phrases or {})
     catalog.anchored.extend(anchored or [])
     catalog.headers.update(headers or {})
+
+
+_SLOT = re.compile(r"\{(\w+)\}")
+
+
+def _template_rule(
+    english: str, shown: str
+) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
+    """The rule that finds ``english`` (its ``{name}`` slots filled with anything) and writes
+    ``shown`` with the same slots. A slot called ``hid`` is one word; a slot that ends the text
+    runs to the end of the line; a name used twice must repeat the same words."""
+    # a text that opens with the ``hid`` id may be shown without it where its line names the id
+    lead = english.startswith("{hid}: ") and shown.startswith("{hid}: ")
+    if lead:
+        english, bare = english.removeprefix("{hid}: "), shown.removeprefix("{hid}: ")
+    parts = _SLOT.split(english)
+    seen: set[str] = {"hid"} if lead else set()
+    # the id counts only where the text opens a line (or a bullet), not as the field of ``kind at``
+    out = [r"(?:(?:(?<![^\n])|(?<=- ))(?P<hid>\w+): )?"] if lead else []
+    for index, part in enumerate(parts):
+        if index % 2 == 0:
+            out.append(re.escape(part.replace("{{", "{").replace("}}", "}")))
+        elif part in seen:
+            out.append(f"(?P={part})")
+        else:
+            seen.add(part)
+            ends = index == len(parts) - 2 and not parts[-1]
+            body = r"[^\n]+" if ends else r"\w+" if part == "hid" else ".+?"
+            out.append(f"(?P<{part}>{body})")
+    if lead:
+        return re.compile("".join(out)), lambda m: (shown if m["hid"] else bare).format_map(
+            m.groupdict()
+        )
+    return re.compile("".join(out)), lambda m: shown.format_map(m.groupdict())
+
+
+def add_templates(language: str, pairs: Iterable[tuple[str, str]]) -> None:
+    """Register ``(english, shown)`` templates: a text a stage built from its English template is
+    shown in ``language`` through its ``shown`` form, whatever it was filled with. The longer
+    template is tried first, so a general one does not take a specific one's text."""
+    rules = sorted(pairs, key=lambda p: -len(p[0]))
+    CATALOGS[language].anchored.extend(_template_rule(english, shown) for english, shown in rules)
 
 
 def bind_sentence(language: str, source: str, translation: str) -> None:
