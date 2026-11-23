@@ -11,6 +11,11 @@ records already there for the same kind and subject:
   with a stronger status unless it revises its own reading in its own stage (a one-shot model
   reading never does), and an agent overrules a standing record of an earlier stage's agent only
   with a reason and evidence. Such a write is refused (``DecisionRefused``) and changes nothing.
+- a ``column_time`` that names no tier (unknown, cannot tell) places nothing: it is kept and
+  overrules no record, except the researcher's own earlier tier, which they withdraw; ``in_force``
+  reads only tiers, so the order an agent argued stays in force, and ``researcher_answer`` finds
+  the researcher's "cannot tell" as their answer. A later order overrules it only when it is the
+  researcher's.
 
 ``in_force`` is the record a later reader acts on: of the records not overruled, the one with the
 strongest status, then the most authority, then the latest. It lives beside the record in the
@@ -62,6 +67,7 @@ from logos_contract.handoff_decisions import (
     FITNESS,
     ROLE_PARTS,
     STATUS_RANK,
+    TIME_TIERS,
     Challenge,
     Decision,
     DecisionBy,
@@ -409,11 +415,39 @@ def record(
         ):
             return found, current  # it adds nothing to the record in force
         return [*found, new], new
+    if kind == COLUMN_TIME and value not in TIME_TIERS:
+        return _not_knowing(found, new)
     if current is not None and (why := _refusal(current, new, guess)):
         raise DecisionRefused(why)
     for earlier in of_kind(found, kind, subject):
-        if earlier.status != "overruled" and earlier.value != value:
-            found = overrule(found, earlier.id, new.id)
+        if earlier.status == "overruled" or earlier.value == value:
+            continue
+        if _answered_cannot_tell(earlier) and by != "researcher":
+            continue  # the researcher's "cannot tell" stays their answer beside the new order
+        found = overrule(found, earlier.id, new.id)
+    return [*found, new], new
+
+
+def _answered_cannot_tell(record: Decision) -> bool:
+    return (
+        record.kind == COLUMN_TIME
+        and record.value not in TIME_TIERS
+        and (record.by, record.status) == ("researcher", "confirmed")
+    )
+
+
+def _not_knowing(found: list[Decision], new: Decision) -> tuple[list[Decision], Decision]:
+    """Keep a ``column_time`` that names no tier. It places nothing (``in_force`` reads only
+    tiers), so it overrules no record, but the researcher's own earlier tier: they withdrew it. The
+    same answer of the same decider is not written again."""
+    held = [r for r in of_kind(found, new.kind, new.subject) if r.status != "overruled"]
+    for earlier in held:
+        if (earlier.by, earlier.value, earlier.status) == (new.by, new.value, new.status):
+            return found, earlier  # said already
+    if new.by == "researcher":
+        for earlier in held:
+            if earlier.by == "researcher" and earlier.value in TIME_TIERS:
+                found = overrule(found, earlier.id, new.id)
     return [*found, new], new
 
 
@@ -596,11 +630,13 @@ def researcher_answer(records: Sequence[Decision], kind: str, subject: str) -> D
     """The researcher's confirmed record in force of ``kind`` on ``subject``, or None. A tool that
     would ask the researcher about ``kind`` of ``subject`` calls it first and, with an answer,
     returns it (its ``evidence_refs`` say where it was given) instead of asking again. An answer
-    of "I do not know" is one: it is a confirmed record with no value."""
+    of "I do not know" is one: it is a confirmed record with no value, or, on when a column was
+    recorded, the researcher's "cannot tell" kept beside the order in force (``_not_knowing``)."""
     current = in_force(records, kind, subject)
-    if current is None or (current.by, current.status) != ("researcher", "confirmed"):
-        return None
-    return current
+    if current is not None and (current.by, current.status) == ("researcher", "confirmed"):
+        return current
+    said = [r for r in of_kind(records, kind, subject) if r.status != "overruled"]
+    return next((r for r in reversed(said) if _answered_cannot_tell(r)), None)
 
 
 def open_challenges(records: Sequence[Decision]) -> list[tuple[Decision, Challenge]]:

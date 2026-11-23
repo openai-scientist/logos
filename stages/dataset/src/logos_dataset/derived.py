@@ -1103,8 +1103,10 @@ def time_claim(records: list[Decision], column: str) -> Claim:
     """When one column was fixed, from the record in force of its tier. Code cannot tell whether a
     passage speaks of time or fits the tier a model chose, so a passage is evidence for the
     researcher. A tier stays a proposal until the researcher confirms it; who stands behind it is
-    in the record."""
-    return ledger.time_claim(ledger.in_force(records, COLUMN_TIME, column))
+    in the record. A column no tier places is unknown, named after whoever said so
+    (``ledger.unplaced``)."""
+    found = ledger.in_force(records, COLUMN_TIME, column) or ledger.unplaced(records, column)
+    return ledger.time_claim(found)
 
 
 def timeline_of(ws: Workspace) -> Timeline | None:

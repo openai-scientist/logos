@@ -328,9 +328,24 @@ def open_columns(ws: Workspace, hid: str) -> list[str]:
     whatever a projection foresees, since a projection from the exploration rows is no test."""
     from logos_experiment_design import timing  # noqa: PLC0415
 
-    # a column whose order stands on a ground code checked is a stated premise, not an open one
-    done = timing.settled(ws, hid) | set(ledger.standing_orders(ws, hid))
+    # a column whose order stands on a ground code checked is a stated premise, not an open one,
+    # and one the researcher placed before the exposure is ruled, whatever the plan does with it
+    done = timing.settled(ws, hid) | set(ledger.standing_orders(ws, hid)) | set(left_out(ws, hid))
     return [c for c in timing.impact_of(ws, hid) if c not in done]
+
+
+def left_out(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns the researcher placed before the exposure of ``hid`` that the plan does not
+    adjust for, each with the reason the researcher gave to leave it out, or "" when they gave
+    none (``ledger.left_out_by_researcher``)."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
+    theirs = ledger.left_out_by_researcher(ws, hid)
+    return {
+        c: theirs[c].reason if c in theirs else ""
+        for c, word in timing.words_of(ws, hid).items()
+        if word == timing.BEFORE and not timing.held_in_plan(ws, hid, c)
+    }
 
 
 def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
@@ -354,6 +369,7 @@ def premise_words(ws: Workspace) -> str:
     from logos_experiment_design import timing  # noqa: PLC0415
 
     lines = []
+    askable = False  # an order the timing question can still place
     for h in hypotheses_of(ws):
         hid = h["id"]
         claim = outlook.foresee(ws, hid) or {}
@@ -363,10 +379,24 @@ def premise_words(ws: Workspace) -> str:
             f"confirmed ({reasons.get(c, 'no reason recorded')})"
             for c in claim.get("assumes") or []
         ]
+        unsure = timing.cannot_tell(ws, hid)
+        opened = [c for c in open_columns(ws, hid) if c not in unsure]
+        askable = askable or bool(opened) or bool(claim.get("assumes"))
         lines += [
             f"- {hid}: when {c} was recorded: open, no record rules it; the answer under each "
             "order is locked, and the claim says whether they agree"
-            for c in open_columns(ws, hid)
+            for c in opened
+        ]
+        lines += [
+            f"- {hid}: {c} left out by you: {why}"
+            if why
+            else f"- {hid}: you placed {c} before the exposure; the plan does not adjust for it"
+            for c, why in left_out(ws, hid).items()
+        ]
+        lines += [
+            f"- {hid}: the researcher could not tell when {c} was recorded; its order stays "
+            "unconfirmed, a stated limit of the plan"
+            for c in unsure
         ]
     lines += [
         f"- {column}: {why}; the order is a stated limit of the plan"
@@ -384,7 +414,8 @@ def premise_words(ws: Workspace) -> str:
             "The claim rests on these premises:",
             *lines,
             "The orders above stay as stated: approve to lock the plan with them as limits, or "
-            "reject it. To place a column, answer the timing question again.",
+            "reject it."
+            + (" To place a column, answer the timing question again." if askable else ""),
         ]
     )
 

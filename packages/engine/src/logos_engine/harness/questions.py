@@ -37,13 +37,21 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from ..context import OTHER_OPTION, Answer, AskOption
+from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
 from .rules import HarnessRule, violations
@@ -142,6 +150,15 @@ def _recommended_first(ask: Ask) -> str | None:
     return None
 
 
+def _sourced(ask: Ask) -> str | None:
+    bare = [
+        o.label
+        for o in ask.options
+        if o.facts and not o.source_refs and not all(f.ref for f in o.facts)
+    ]
+    return f"these options give facts with no source: {', '.join(bare)}" if bare else None
+
+
 #: The frame every question passes before it is asked.
 FRAME: tuple[HarnessRule, ...] = (
     HarnessRule("A question has words.", _no_words, "Write the question."),
@@ -163,7 +180,41 @@ FRAME: tuple[HarnessRule, ...] = (
     HarnessRule(
         "The recommended option comes first.", _recommended_first, "Put the suggestion first."
     ),
+    HarnessRule(
+        "An option that gives facts names its sources, or a source for every fact.",
+        _sourced,
+        "Give the card, column or record each option's facts come from.",
+    ),
 )
+
+
+def option(
+    id: str,
+    label: str,
+    does: str,
+    facts: Mapping[str, Any],
+    refs: Sequence[str],
+    *,
+    strategy: str = "",
+) -> AskOption:
+    """An option whose trade-off is shown as code-computed facts (name to value) with the
+    sources they come from; ``does`` says what picking it does."""
+    return AskOption(
+        id=id,
+        label=label,
+        description=does,
+        facts=[OptionFact(name=name, value=value) for name, value in facts.items()],
+        source_refs=list(refs),
+        strategy=strategy,
+    )
+
+
+def ranked(options: Iterable[AskOption], recommended: str) -> tuple[AskOption, ...]:
+    """The options with the recommended one first, at most ``OPTIONS_MAX`` of them."""
+    given = list(options)
+    first = [o for o in given if o.id == recommended]
+    rest = [o for o in given if o.id != recommended]
+    return tuple([*first, *rest][:OPTIONS_MAX])
 
 
 class QuestionRefused(Exception):
@@ -514,5 +565,7 @@ __all__ = [
     "ask_question",
     "bound_questions",
     "current_questions",
+    "option",
     "problems",
+    "ranked",
 ]

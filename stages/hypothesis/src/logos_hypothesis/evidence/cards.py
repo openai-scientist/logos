@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
+import httpx
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, Tool, run_call
 from logos_engine.harness import (
@@ -366,18 +367,34 @@ def _build(card_id: str, record_id: str, draft: CardDraft, sections: str | None)
     return Card(card_id=card_id, record_id=record_id, scope=scope, **dict(draft))
 
 
-async def _read_full_text(ctx: Any, record: Record) -> str | None:
-    """The methods and results of the record's open-access copy, or None (read the abstract)."""
+#: The reasons a card was read from the abstract although full text reading is on.
+NO_OA_URL = "no_open_access_address"
+HOST_NOT_ALLOWED = "host_not_allowed"
+NOT_READ = "not_readable_or_failed"
+
+
+async def _read_full_text(ctx: Any, record: Record) -> tuple[str | None, str]:
+    """The methods and results of the record's open-access copy and an empty reason, or None and
+    the reason the card is read from the abstract (empty when reading full text is off)."""
     cfg = ctx.settings
-    if not (cfg.read_full_text and record.oa_url):
-        return None
-    return await fulltext.fetch_sections(
+    if not cfg.read_full_text:
+        return None, ""
+    if not record.oa_url:
+        return None, NO_OA_URL
+    try:
+        fulltext.check_request(httpx.URL(record.oa_url), cfg.full_text_hosts)
+    except fulltext.Refused:
+        return None, HOST_NOT_ALLOWED
+    except httpx.InvalidURL:
+        return None, NOT_READ
+    found = await fulltext.fetch_sections(
         record.oa_url,
         allowed_hosts=cfg.full_text_hosts,
         max_bytes=cfg.full_text_max_bytes,
         timeout_sec=cfg.full_text_timeout_sec,
         max_chars=cfg.full_text_max_chars,
     )
+    return (found, "") if found else (None, NOT_READ)
 
 
 async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
@@ -401,6 +418,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
     read: dict[str, str] = {}  # the full-text sections of the records whose card used them
+    unread: dict[str, str] = {}  # why the card of a record was read from its abstract
 
     async def fill(record_id: str) -> Card | str:
         """The card of the record, or the reason it has none."""
@@ -408,7 +426,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         if record is None:
             return "the record is not stored"
         card_id = f"card-{record_id}"
-        sections = await _read_full_text(ctx, record)
+        sections, why_not = await _read_full_text(ctx, record)
         source = f"{record.abstract}\n\n{sections}" if sections else record.abstract
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
@@ -433,6 +451,8 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             return result.reason
         if sections:
             read[record_id] = sections
+        elif why_not:
+            unread[record_id] = why_not
         return _build(card_id, record_id, result.output, sections)
 
     filled, stop = await _each(ctx, "extract", wanted, fill)
@@ -452,6 +472,13 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         texts.update({r: t for r, t in read.items() if r in new})
         if texts or ws.get("fulltext") is not None:
             ws.put("fulltext", texts, Actor.code)
+        # why each card of an abstract was not read from its full text, stored beside the cards
+        kept_reasons = {
+            r: why
+            for r, why in (ws.get("fulltext_unread") or {}).items()
+            if r in included_set and r not in new
+        }
+        ws.put("fulltext_unread", {**kept_reasons, **unread}, Actor.code)
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
     if stop is not None:  # the cards filled before a stop are kept
         raise stop

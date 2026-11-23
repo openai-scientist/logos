@@ -233,10 +233,15 @@ def _rated_levels(variable: Variable, text: pd.Series) -> list[str]:
 
 
 def _categorical_column(
-    series: pd.Series, variable: Variable, *, place_unlisted: bool = True
+    series: pd.Series,
+    variable: Variable,
+    *,
+    place_unlisted: bool = True,
+    unplaced: list[pd.Series] | None = None,
 ) -> pd.Series:
     """The cells as text, with missing codes removed and number aliases of a level resolved.
-    ``place_unlisted`` then gives each level the card does not list its place in the analysis."""
+    ``place_unlisted`` then gives each level the card does not list its place in the analysis; a
+    list given as ``unplaced`` receives the mask of the rows whose level it could not place."""
     text = _texts(series)
     blank = text.isna() | (text == "")
     text = text.mask(blank)
@@ -274,6 +279,8 @@ def _categorical_column(
             scored = unlisted & scores.notna()
             text = text.mask(scored, scores.map(lambda n: str(int(n)), na_action="ignore"))
             unlisted &= ~scored
+        if unplaced is not None and merged_label(variable) is None and unlisted.any():
+            unplaced.append(unlisted)
         text = text.mask(unlisted, merged_label(variable))
     return text
 
@@ -451,6 +458,7 @@ def build_analysis(
         if steps is not None:
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
     columns = _Columns({}, {})
+    unplaced: dict[str, pd.Series] = {}
     counted = _counted_covariates(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
@@ -461,7 +469,10 @@ def build_analysis(
         if variable.measure in NUMERIC_MEASURES or name in counted:
             columns.series[name] = _numeric_column(kept[name], variable)
         else:
-            columns.series[name] = _categorical_column(kept[name], variable)
+            lost: list[pd.Series] = []
+            columns.series[name] = _categorical_column(kept[name], variable, unplaced=lost)
+            if lost:
+                unplaced[name] = lost[0]
             columns.levels[name] = (
                 _rated_levels(variable, columns.series[name])
                 if _rated(variable)
@@ -481,6 +492,7 @@ def build_analysis(
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
         prepared.append(frame.copy())
+    dropped = _dropped_unseen(frame, row, unplaced)
     frame = frame.dropna(how="any")
     design = None
     if card.design is not None and any(
@@ -507,7 +519,30 @@ def build_analysis(
         design=design,
         units=units,
         unit_column=None if units is None else unit_column,
+        dropped_unseen_level=dropped,
     )
+
+
+def _dropped_unseen(
+    frame: pd.DataFrame, row: IndexedExperiment, unplaced: dict[str, pd.Series]
+) -> int:
+    """The rows dropped only because a categorical level was unseen in the card's release (the
+    card lists no merged entry to place it in): rows with no other missing cell. A column a
+    transform writes carries the mask of the columns it reads."""
+    if not unplaced:
+        return 0
+    reads: dict[str, list[str]] = {n: [n] for n in frame.columns}
+    for transform in row.transforms:
+        for target, sources in writes(transform):
+            reads[target] = sources
+    lost = pd.DataFrame(False, index=frame.index, columns=list(frame.columns))
+    for name in frame.columns:
+        for source in reads.get(name, [name]):
+            if source in unplaced:
+                lost[name] |= unplaced[source].reindex(frame.index, fill_value=False)
+    gone = frame.isna()
+    only_unseen = gone.any(axis=1) & lost.any(axis=1) & ~(gone & ~lost).any(axis=1)
+    return int(only_unseen.sum())
 
 
 def repeated_unit_codes(values: pd.Series) -> np.ndarray | None:

@@ -200,7 +200,11 @@ def with_layers(
                 flags=verdict.get("flags") or [],
                 # the fork verdicts are found among ``verdicts`` by their program
                 claim=claim_inputs(plan, verdict, verdicts, results),
-                not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
+                # a second look at the same rows, whatever the question (S2)
+                not_fresh=bool(
+                    (verdict.get("not_fresh") or {}).get("seen_runs")
+                    or (verdict.get("not_fresh") or {}).get("earlier_runs")
+                ),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
                 records=plan.decisions,

@@ -46,7 +46,9 @@ class Analysis:
     to the units - 1) and ``unit_column`` names its column; both are None when the analysis names
     no unit or no unit has two rows among the rows used. ``merge_rare_below`` is the rows under
     which a level of a categorical covariate is merged when the fit separates; None when the
-    plan registers no such branch. ``fits`` keeps the model fits made on this analysis, so its
+    plan registers no such branch. ``dropped_unseen_level`` counts the rows left out only because
+    a categorical level they hold was unseen in the card's release and the card lists no merged
+    entry to place it in. ``fits`` keeps the model fits made on this analysis, so its
     estimate and its diagnostics fit the model once; a changed copy starts with none."""
 
     row: IndexedExperiment
@@ -57,6 +59,7 @@ class Analysis:
     units: np.ndarray | None = None
     unit_column: str | None = None
     merge_rare_below: int | None = None
+    dropped_unseen_level: int = 0
     fits: dict[str, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
 

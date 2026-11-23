@@ -25,6 +25,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
 from logos_engine.testing import EngineHarness, RepairScript
 
+from logos_dataset.confirmations import TIME_ACCEPT
 from logos_dataset.engine import build_spec
 from logos_dataset.screen import finding_id
 from tests.fakes import case_params
@@ -57,6 +58,8 @@ MAP = {
 }
 MODEL = "model"
 WORKEXP_REASON = "Years of work accumulate before the present work setting is chosen."
+#: The researcher's typed exception on the timing card: every other time shown is accepted.
+CARD_EXCEPTION = "WorkExp: unknown"
 
 
 def row(column: str, **fields: Any) -> dict[str, Any]:
@@ -306,7 +309,9 @@ async def drive(
     h: EngineHarness, inputs: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], int]:
     """Answer every question the run asks with approve, or with the recommended option when code
-    made the options, until the run ends; its last state and the number of questions."""
+    made the options, until the run ends; its last state and the number of questions. On the card
+    of when each column was recorded the researcher accepts every time but WorkExp's, which they
+    say they cannot tell (``CARD_EXCEPTION``)."""
     run = await h.create("light", inputs=inputs or create_inputs(h), permission_policy=POLICY)
     asked = 0
     for _ in range(600):
@@ -317,7 +322,10 @@ async def drive(
             gate = state["open_gate"]
             ids = [o["option_id"] for o in gate["options"]]
             chosen = "approve" if "approve" in ids else gate["default_option_id"]
-            answered = await h.answer(run, gate["gate_id"], action="answer", option_id=chosen)
+            typed = {"option_id": "other", "text": CARD_EXCEPTION} if TIME_ACCEPT in ids else {}
+            answered = await h.answer(
+                run, gate["gate_id"], action="answer", **({"option_id": chosen} | typed)
+            )
             assert answered.status_code == 200, answered.text
             asked += 1
         await _tick()
@@ -431,8 +439,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert [a["column"] for a in validation["harmonisation"]["absent"]] == ["Employment"]
     assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
-    # the key meaning, the outcome and who the question is about; the refused join asked nothing
-    assert asked == 3
+    # the key meaning, the outcome, who the question is about and the card of when each column
+    # was recorded; the refused join asked nothing
+    assert asked == 4
 
 
 async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them(tmp_path):
@@ -454,17 +463,20 @@ async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them
     assert all(r.overruled_by == answered.id for r in earlier if r.status == "overruled")
     meaning = next(r for r in snapshot.dictionary if r["column"] == "ResponseId")
     assert meaning["meaning"] == answered.value and meaning["origin"]["meaning"] == "researcher"
-    # a tier the agent argues with no passage or researcher answer behind it stays a proposal,
-    # with its reason kept
-    stated = chain("column_time", "WorkExp")[-1]
+    # a tier the agent argues with no passage behind it, which the researcher could not date on
+    # the card, stays a proposal in force, with its reason kept
+    stated = in_force(records, "column_time", "WorkExp")
     assert (stated.value, stated.by, stated.status, stated.reason) == (
         "before",
         "agent",
         "proposed",
         WORKEXP_REASON,
     )
-    guessed = chain("column_time", "JobSat")[-1]
-    assert (guessed.value, guessed.by, guessed.status) == ("after", "agent", "proposed")
+    # control: a tier the researcher accepted on the card is theirs, the agent's guess kept
+    accepted = in_force(records, "column_time", "JobSat")
+    assert (accepted.value, accepted.by, accepted.status) == ("after", "researcher", "confirmed")
+    guessed = {(r.value, r.by, r.status) for r in chain("column_time", "JobSat")}
+    assert ("after", "agent", "proposed") in guessed
     # the timeline is the record in force of each tier
     assert snapshot.timeline is not None
     for column, claim in snapshot.timeline.columns.items():

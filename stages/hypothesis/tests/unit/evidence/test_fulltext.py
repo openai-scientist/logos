@@ -2,13 +2,16 @@
 an allowed host gives the methods and results a card is then read from and its quotes checked
 against."""
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
-from logos_hypothesis.evidence.cards import CardDraft, _build, card_problems
+from logos_hypothesis.evidence.cards import CardDraft, _build, _read_full_text, card_problems
 from logos_hypothesis.evidence.findings import source_of
 from logos_hypothesis.evidence.fulltext import fetch_sections
 from logos_hypothesis.evidence.models import Card, Effect, Quoted, Record
+from logos_hypothesis.settings import HypothesisSettings
 
 ALLOWED = ["europepmc.org", "arxiv.org"]
 PAGE = """<html><head><title>A study</title><script>var secret = 1;</script></head><body>
@@ -40,6 +43,21 @@ async def fetch(handler, url="https://europepmc.org/article/1", **kw):
 
 def page(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, text=PAGE, headers=HTML)
+
+
+@pytest.mark.parametrize(
+    ("oa_url", "reason"),
+    [
+        ("", "no_open_access_address"),
+        ("https://example.org/paper.pdf", "host_not_allowed"),
+    ],
+)
+async def test_a_card_read_from_its_abstract_says_why_no_full_text_was_read(oa_url, reason):
+    ctx = SimpleNamespace(settings=HypothesisSettings())
+    record = Record(record_id="r1", title="A study", found_in_round=1, oa_url=oa_url)
+    assert await _read_full_text(ctx, record) == (None, reason)
+    off = SimpleNamespace(settings=HypothesisSettings(read_full_text=False))
+    assert await _read_full_text(off, record) == (None, "")  # control: reading is off, no reason
 
 
 async def test_an_allowed_host_gives_the_methods_and_results_only():

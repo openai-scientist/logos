@@ -1,0 +1,10 @@
+{
+  "error": {
+    "line": 2,
+    "phase": "analyze",
+    "type": "KeyError"
+  },
+  "estimate": null,
+  "n_rows": 36,
+  "negative_control": null
+}

@@ -26,6 +26,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
+    TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
     RoleParts,
@@ -62,6 +63,9 @@ OBJECTIONS = "objections"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
 #: another word for ``after``.
 TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
+#: The word, and the value of the record, of a researcher who cannot tell when a column was
+#: recorded: no tier, so it places nothing.
+CANNOT_TELL = "unknown"
 CODE_SET = (
     "code's default set: the columns placed before the exposure, the columns of the confounder "
     "rivals and the confounders the hypothesis stage named that may adjust"
@@ -433,6 +437,58 @@ def role_problem(ws: Workspace, hid: str, column: str) -> str | None:
     return None
 
 
+def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
+    """Whether the researcher's own role for ``column`` on every pair of ``hid`` admits it to the
+    main program (``role_problem``); an agent's role never does."""
+    roles = _roles(ws, hid, column)
+    return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
+
+
+def owed_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns the researcher named a common cause of a pair of ``hid`` and placed before the
+    exposure: the plan of ``hid`` adjusts for each unless the researcher left it out
+    (``left_out_by_researcher``). An agent's role or order owes nothing."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    columns = dict.fromkeys(r.subject for r in records(ws) if r.kind == COLUMN_TIME)
+    return [
+        c
+        for c in columns
+        if c not in ends
+        and researcher_tier(ws, c) == "before"
+        and any((r.by, r.value) == ("researcher", "common_cause") for r in _roles(ws, hid, c))
+    ]
+
+
+#: The value of the researcher's record that leaves one column out of the set of a hypothesis.
+LEFT_OUT = "left_out"
+
+
+def left_out_subject(hid: str, column: str) -> str:
+    """The subject of a decision on one column of the set of ``hid``; the set's own is ``hid``."""
+    return f"{hid}:{column}"
+
+
+def leave_out(ws: Workspace, hid: str, column: str, reason: str) -> None:
+    """The researcher leaves ``column`` out of the set of ``hid``, for their ``reason``: a record
+    of its own, so the set stays whoever chose it."""
+    subject = left_out_subject(hid, column)
+    write(ws, kind=ADJUSTMENT_SET, subject=subject, value=LEFT_OUT, by="researcher", reason=reason)
+
+
+def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
+    """Each column of ``owed_columns`` that the researcher left out of the set of ``hid``, with
+    their record, whose reason is theirs. A later record of theirs on the column with another
+    value takes the leaving out back."""
+    held = records(ws)
+    found = {}
+    for column in owed_columns(ws, hid):
+        r = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        if r is not None and (r.by, r.value) == ("researcher", LEFT_OUT) and r.reason.strip():
+            found[column] = r
+    return found
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
@@ -455,9 +511,9 @@ def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
 
 def researcher_tier(ws: Workspace, column: str) -> str | None:
     """The researcher's word on ``column`` from the order in force (``before`` or ``after``),
-    when the researcher stated it; else None."""
+    when the researcher stated it; else None. A tier they said is unknown places nothing."""
     tier = in_force(records(ws), COLUMN_TIME, column)
-    if tier is None or tier.by != "researcher":
+    if tier is None or tier.by != "researcher" or tier.value not in TIME_TIERS:
         return None
     return "before" if tier.value == "before" else "after"
 
@@ -480,16 +536,17 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 def researcher_order(
     ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
 ) -> None:
-    """The researcher's word on the order of ``column`` with the exposure, as its tier. A word
-    that places no tier (they cannot tell) writes nothing: a record of theirs would outrank the
-    order an agent argues for the column, which stays a proposal."""
-    if word not in TIER_OF_WORD:
+    """The researcher's word on the order of ``column`` with the exposure, as its tier. Their
+    ``unknown`` is kept as their "cannot tell" (``CANNOT_TELL``): it places nothing, so the order
+    an agent argues for the column stays in force as a proposal, and the column is not asked
+    again. Any other word writes nothing; the caller passes ``unknown`` only when they said it."""
+    if word not in TIER_OF_WORD and word != CANNOT_TELL:
         return
     write(
         ws,
         kind=COLUMN_TIME,
         subject=column,
-        value=TIER_OF_WORD[word],
+        value=TIER_OF_WORD.get(word, CANNOT_TELL),
         by="researcher",
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,

@@ -38,18 +38,33 @@ def requirement(problem: str) -> bool:
     return any(sign in problem for sign in REQUIREMENT_SIGNS)
 
 
+#: The unit of work of a repair pass of an item: ``repair-<item>-<attempt>``.
+REPAIR_UNIT = "repair-"
+
+
+def repaired_by(ws: Workspace, hid: str) -> str | None:
+    """The item whose repair pass chose the adjustment of ``hid`` (``lock`` for the repair of
+    the lock), or None when no repair pass chose it."""
+    unit = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("unit") or ""
+    if not unit.startswith(REPAIR_UNIT):
+        return None
+    return unit.removeprefix(REPAIR_UNIT).rsplit("-", 1)[0]
+
+
 def adjustment_lines(ws: Workspace, hid: str) -> list[str]:
     """The adjustment of ``hid`` when the agent or the researcher set it in this stage, from its
     record in force, with each column of the set that rests on an agent's reason for its order;
-    empty when the set is code's."""
+    empty when the set is code's. A set a repair pass chose says so."""
     found = ledger.records(ws)
     chosen = in_force(found, ADJUSTMENT_SET, hid)
     if chosen is None or chosen.by == "code" or chosen.stage != ledger.STAGE:
         return []
     columns = list(chosen.value or [])
     resting = {c: why for c, why in ledger.standing_orders(ws, hid).items() if c in columns}
+    repair = repaired_by(ws, hid)
+    who = f"changed by the {repair} repair, the {chosen.by}" if repair else f"the {chosen.by}"
     return [
-        f"{hid}: the {chosen.by} set the adjustment to {', '.join(columns) or 'no column'}: "
+        f"{hid}: {who} set the adjustment to {', '.join(columns) or 'no column'}: "
         f"{chosen.reason}"
         + "".join(
             f" {c} is in the set on the agent's own reason for its order, which the researcher "

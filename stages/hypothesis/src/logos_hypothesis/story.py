@@ -4,6 +4,8 @@ stored records; no model is called and no count comes from model text."""
 
 from __future__ import annotations
 
+from collections import Counter
+
 from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
@@ -27,6 +29,18 @@ _GAP_LIMITS = {
     GapType.not_in_this_population: (
         Validity.external,
         "map cells hold studies of another population than the one this review asks about",
+    ),
+}
+
+
+#: Why a card was read from its abstract although reading full text was on, in the words of the
+#: limit (the reasons of ``evidence.cards``).
+_UNREAD_WORDS = {
+    "no_open_access_address": "had no open-access address in its source record",
+    "host_not_allowed": "had an open-access copy on a host the settings do not allow",
+    "not_readable_or_failed": (
+        "had an open-access copy that could not be read (a PDF, an error, or no methods or "
+        "results section)"
     ),
 }
 
@@ -114,9 +128,17 @@ def build_story(ws: Workspace) -> StageStory:
             tail = f"{full} also from the methods and results of an open-access full text."
         else:
             tail = "no full text was read."
+        unread = Counter((ws.get("fulltext_unread") or {}).values())
+        why = [
+            f"{b.fact(f'cards.unread.{reason}', n, 'cards', unit='cards')} {words}"
+            for reason, words in _UNREAD_WORDS.items()
+            if (n := unread.get(reason))
+        ]
+        reasons = f" Why: {'; '.join(why)}." if why else ""
         b.limitation(
             Validity.internal,
-            f"{read} of {total} evidence cards were read from the title and abstract; {tail}",
+            f"{read} of {total} evidence cards were read from the title and abstract; "
+            f"{tail}{reasons}",
             "cards",
         )
 

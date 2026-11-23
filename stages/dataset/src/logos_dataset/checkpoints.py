@@ -170,6 +170,22 @@ _WORDS: dict[str, Checkpoint] = {
         if_approved="The links are saved and the columns take their roles from them.",
         risk="A stand-in column that measures something else can change what the question means.",
     ),
+    "dataset.confirm_roles": Checkpoint(
+        decides="Confirm which column is the exposure of your question.",
+        why="Every later number is about this column and the outcome. A column that only looks "
+        "like the right one makes the whole study answer another question. The outcome is "
+        "confirmed when you approve it in the next question.",
+        if_approved="The exposure is marked as confirmed by you, and the data card stops saying "
+        "that nobody confirmed it.",
+        risk="A wrong exposure is carried into the hypothesis and the design with your name on it.",
+        otherwise="Type which column is wrong; the agent maps the question again.",
+    ),
+    "dataset.record_typed_roles": Checkpoint(
+        decides="Record that your own words confirmed the exposure and the outcome.",
+        why="You already wrote that these columns are right; only your words can say so.",
+        if_approved="The sentence you wrote is kept as your confirmation.",
+        risk="None beyond the words themselves: code checks they are yours.",
+    ),
     "dataset.explain_finding": Checkpoint(
         decides="Put the reason a finding of the screening holds into words.",
         why="Empty cells that follow the structure of the questionnaire mean something other than "
@@ -322,6 +338,8 @@ HEADERS: dict[str, str] = {
     "dataset.confirm_rule": "Rule",
     "dataset.propose_questions": "Questions",
     "dataset.map_question": "Question",
+    "dataset.confirm_roles": "Roles",
+    "dataset.record_typed_roles": "Roles",
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
     "dataset.group_labels": "Groups",

@@ -38,6 +38,8 @@ def check(result: JobResult, request: JobRequest, names: TableNames | None = Non
     _check_strings(result)
     if request.kind == "profile":
         _check_profile(result, request)
+    elif request.kind == "bundle":
+        _check_bundle(result, request)
     else:
         _check_table(result, request, names or TableNames())
     return result
@@ -82,6 +84,30 @@ def _check_values(v: Variable, min_cell: int) -> None:
         raise FirewallError(f"{v.name} lists values but holds free text, an id or personal data")
     if any(x.count is not None and x.count < min_cell for x in v.values):
         raise FirewallError(f"{v.name} lists a level with fewer rows than min_cell")
+
+
+def _check_bundle(result: JobResult, request: JobRequest) -> None:
+    """A bundle result holds the typed fields of ``BundleResult`` and nothing else: an estimate
+    only when the job is done, no more rows used than it was given, and a failure line that is a
+    line of the bundle. The contract already holds the exception type to a fixed list."""
+    if result.profile is not None or result.recomputed is not None or result.table is not None:
+        raise FirewallError("a bundle result holds the fields of another job")
+    found = result.bundle
+    if result.status == "done" and (
+        found is None or found.estimate is None or found.error is not None
+    ):
+        raise FirewallError("a done bundle result holds no estimate")
+    if found is None:
+        return
+    if result.status != "done" and (
+        found.estimate is not None or found.negative_control is not None
+    ):
+        raise FirewallError("a bundle that did not finish returns a number")
+    if found.estimate is not None and found.estimate.n_used > found.n_rows:
+        raise FirewallError("a bundle used more rows than it was given")
+    lines = request.bundle.code.count("\n") + 1
+    if found.error is not None and found.error.line is not None and found.error.line > lines:
+        raise FirewallError("a bundle failure names a line the bundle does not have")
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:

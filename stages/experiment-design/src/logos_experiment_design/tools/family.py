@@ -12,15 +12,16 @@ from logos_contract.handoff_decisions import (
     RoleParts,
     parts_words,
 )
-from logos_engine import Tool
-from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine import AskOption, Tool
+from logos_engine.context import OTHER_OPTION, RunContext
+from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace
+from logos_engine.harness.contract import current_unit
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
 from logos_experiment_design.tools import implication
-from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import barred_reason, order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
 from logos_experiment_design.tools.workbench_rules import (
@@ -146,9 +147,13 @@ class SetArgs(BaseModel):
 
 def placed_before_left_out(ws: Any, hid: str, columns: list[str]) -> list[str]:
     """The columns the researcher placed before the exposure of ``hid`` in the timing question
-    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set."""
-    words = ((ws.get(timing.KEY) or {}).get("words") or {}).get(hid) or {}
-    return sorted(c for c, word in words.items() if word == timing.BEFORE and c not in columns)
+    that ``columns`` leaves out: a fact code checks beside the agent's reason for the set. The word
+    is the researcher's order in force (``timing.words_of``), for the columns the question asked."""
+    asked = set((ws.get(timing.KEY) or {}).get("asked") or [])
+    words = timing.words_of(ws, hid)
+    return sorted(
+        c for c, word in words.items() if c in asked and word == timing.BEFORE and c not in columns
+    )
 
 
 def _against_timing(left: list[str]) -> str:
@@ -180,11 +185,75 @@ def _open_reasons(ws: Any, hid: str, columns: list[str], given: dict[str, str]) 
     return {c: given[c].strip() for c in columns if c in given and order_is_open(ws, hid, c)}
 
 
+#: The options of the question on a common cause of the researcher that a set leaves out.
+ADJUST, LEAVE_OUT = "adjust", "leave_out"
+
+
+def _owed_ask(columns: list[str]) -> Ask:
+    names = ", ".join(columns)
+    why = (
+        f"You named {names} a common cause of the exposure and the outcome and placed it before "
+        "the exposure: leaving it out is your decision, with your reason."
+    )
+    return Ask(
+        header="Adjustment",
+        text=f"The agent's set leaves out {names}. Should the plan adjust for it?",
+        options=(
+            AskOption(
+                id=ADJUST,
+                label=f"Adjust for {names}",
+                description="recommended: you named it a common cause recorded before",
+            ),
+            AskOption(
+                id=LEAVE_OUT,
+                label="Leave it out: choose Other and type why",
+                description="your typed reason is what leaves it out; the plan states it as yours",
+            ),
+        ),
+        recommended=ADJUST,
+        why=why,
+    )
+
+
+def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
+    """The researcher's decision on the common causes of theirs placed before the exposure that
+    the set of ``hid`` leaves out: ``ADJUST``, their reason to leave them out, or None when they
+    gave neither (nobody answered, or no reason). The reason is the text they typed, as typed:
+    only "other" carries text."""
+    try:
+        said = ask_researcher(ctx, f"owed:{hid}:{','.join(owed)}", lambda _: _owed_ask(owed))
+    except QuestionRefused:
+        return None
+    if said.by != "researcher":
+        return None
+    if said.option_id == ADJUST:
+        return ADJUST
+    return (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
+
+
 def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     ws = current_workspace()
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
     if found := violations(ADJUSTMENT_RULES, call_of(ws, args)):
         return observation(found)
+    who = ledger.decider(ws, ADJUSTMENT_SET, hid)
+    dropped = ledger.left_out_by_researcher(ws, hid)
+    if owed := [c for c in ledger.owed_columns(ws, hid) if c not in columns and c not in dropped]:
+        # S4: a common cause the researcher placed before the exposure leaves the set only by
+        # their decision, with their reason
+        decided = _owed(ctx, hid, owed)
+        if decided is None:
+            return refuse(
+                f"the set leaves out {', '.join(owed)}, which the researcher named a common cause "
+                "recorded before the exposure, and they did not leave it out with a reason: "
+                "include it"
+            )
+        if decided == ADJUST:
+            columns += owed
+        else:
+            # their leaving out is a record of its own on each column: the set stays the agent's
+            for column in owed:
+                ledger.leave_out(ws, hid, column, decided)
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
@@ -212,11 +281,12 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     # what each stated role implies, tested on the exploration rows; a role they do not fit is
     # contested
     implication.check(ctx, ws, hypothesis, list(stated))
-    who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     choices = dict(ws.get(state.ADJUSTMENT) or {})
+    # the unit of work that chose it: a repair pass is shown at the lock
+    unit = {"unit": u} if (u := current_unit.get()) else {}
     ws.put(
         state.ADJUSTMENT,
-        {**choices, hid: {"covariates": columns, "reason": args.reason.strip(), **who}},
+        {**choices, hid: {"covariates": columns, "reason": args.reason.strip(), **who, **unit}},
         Actor.code,
     )
     ledger.settle_objection(ws, ADJUSTMENT_SET, hid)

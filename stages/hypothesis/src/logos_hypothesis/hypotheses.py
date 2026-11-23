@@ -888,9 +888,7 @@ def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | No
         stored["risks"] = []
         return None
     variables, claim_type = stored["variables"], stored["claim_type"]
-    of_columns = column_logic.risks(
-        variables, snapshot_view.dictionary(snapshot), snapshot_view.leaking(snapshot)
-    )
+    of_columns = column_logic.risks(variables, snapshot_view.leaking(snapshot))
     found = of_columns + time_order.table_risks(variables, claim_type, snapshot)
     stored["risks"] = [text for _, text in found]
     told = of_columns + time_order.table_risks(variables, claim_type, snapshot, for_model=True)

@@ -66,6 +66,7 @@ from logos_experiment_design.timing import (
     TIMING_FORK,
     Ranked,
     adjusting_ids,
+    answered_cannot_tell,
     candidates_of,
     held_in_plan,
     impact_of,
@@ -101,6 +102,9 @@ ALTERNATIVE = "alternative"
 #: The option that answers column by column, with one word per column in the params; the other
 #: option is ``DECLINE``, "I don't know any of them".
 ANSWER = "answer"
+#: The option, listed first when an agent proposed an order for a listed column, that takes each
+#: proposal as the researcher's word; a column they send in the params keeps their own word.
+ACCEPT_PROPOSED = "accept_proposed"
 UNKNOWN = "unknown"
 WORDS = (BEFORE, AFTER, UNKNOWN)
 
@@ -191,6 +195,35 @@ def _tier(value: Any) -> str:
     return TIER_WORDS.get(str(value), str(value))
 
 
+def proposals(ws: Workspace, listed: list[Ranked]) -> dict[str, tuple[str, str]]:
+    """The order an agent proposed for each listed column, as the word of an answer, with the
+    sentence it rests on (the passage, or the parts of the design agent): the order in force of
+    the column is an agent's ``before`` or ``after``. A proposal confirms nothing; only the
+    researcher's choice of it does."""
+    held = ledger.records(ws)
+    orders = {item.column for item in open_orders(ws)}
+    found = {}
+    for item in listed:
+        record = in_force(held, COLUMN_TIME, item.column)
+        if item.column in orders or record is None or record.by != "agent":
+            continue
+        if record.value in (BEFORE, AFTER):
+            found[item.column] = (str(record.value), record.reason)
+    return found
+
+
+def _proposal_line(ws: Workspace, name: str, proposed: dict[str, tuple[str, str]]) -> str:
+    """The design agent's proposal for ``name`` with its sentence; a proposal of the dataset stage
+    shows with its passage (``_evidence``)."""
+    if name not in proposed:
+        return ""
+    record = in_force(ledger.records(ws), COLUMN_TIME, name)
+    if record is None or record.stage != ledger.STAGE:
+        return ""
+    word, why = proposed[name]
+    return f' The design agent proposes {word}: "{why}"; only your answer confirms it.'
+
+
 def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
     """The exposure and the outcome that the line ``item`` asks about."""
     hypothesis = hypothesis_of(ws, item.hypotheses[0]) or {}
@@ -234,7 +267,8 @@ def question_words(
     """The one question over the listed columns, built by code from names only: it holds no
     estimate, p value or relation with an outcome. It is sealed: it states neither the
     dictionary's reading of a column nor the code default, so each answer is the researcher's
-    own; the only hint is a proposed tier shown with its passage. ``refusal`` says why the last
+    own; the only hints are a proposed tier shown with its passage and an order the design agent
+    proposed, shown with its sentence (``proposals``). ``refusal`` says why the last
     answer was refused. ``earlier`` holds, by column, the words that show the researcher's own
     earlier answer on the same file (``earlier.offered``). ``used`` lists the earlier answers
     used for columns this question does not ask. The decision kind fixes that it is a domain
@@ -244,6 +278,7 @@ def question_words(
     rows = variables_of(ws)
     orders = {item.column for item in open_orders(ws)}
     plain = [item for item in listed if item.column not in orders]
+    proposed = proposals(ws, listed)
     columns = []
     for item in listed:
         again = (earlier or {}).get(item.column, "")
@@ -253,7 +288,8 @@ def question_words(
         meaning = (rows.get(item.column) or {}).get("meaning")
         columns.append(
             f"- {item.column}{f' ({meaning})' if meaning else ''}: a candidate for adjustment in "
-            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}{again}"
+            f"{', '.join(item.hypotheses)}.{_evidence(ws, item.column)}"
+            f"{_proposal_line(ws, item.column, proposed)}{again}"
         )
     refused = f"Your last answer was refused: {refusal}.\n" if refusal else ""
     kept = (
@@ -322,6 +358,21 @@ OPTIONS = [
 ]
 
 
+def options_for(proposed: dict[str, tuple[str, str]]) -> list[AskOption]:
+    """The options of the question: when an agent proposed an order for a listed column, taking
+    the proposals comes first, then ``OPTIONS``; at most three."""
+    if not proposed:
+        return list(OPTIONS)
+    shown = ", ".join(f"{c} {w}" for c, (w, _) in proposed.items())
+    accept = AskOption(
+        id=ACCEPT_PROPOSED,
+        label="I take the proposed orders, and answer the other columns column by column",
+        description=f"Each proposed order becomes your answer ({shown}); a column you send with "
+        "its own word keeps your word, and any other column left out reads unknown.",
+    )
+    return [accept, *OPTIONS]
+
+
 def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str]:
     """The word of every listed column in ``params`` and, when code cannot read them, the plain
     reason. A listed column left out reads ``unknown``."""
@@ -376,12 +427,15 @@ def _ask(
     ws: Workspace,
     listed: list[Ranked],
     carried: dict[str, EarlierAnswer] | None = None,
-) -> tuple[str, dict[str, str], str, str]:
-    """Who answered, the word of every listed column, what the researcher typed, and the reason
-    of a refusal that still stands. An answer that code cannot read is refused once with its
-    reason and the question put again; then every column reads ``unknown``. ``carried`` holds the
-    earlier answers used for columns not asked: the question shows them, and a word sent for one
-    of them replaces it (the result then holds that column too)."""
+) -> tuple[str, dict[str, str], str, str, set[str]]:
+    """Who answered, the word of every listed column, what the researcher typed, the reason of a
+    refusal that still stands, and the columns the researcher themselves said they cannot tell
+    (``unknown`` sent for the column, or "I don't know any of them"): a column left out, one their
+    typed words do not speak of, or one after a refused answer reads ``unknown`` too but is no
+    answer of theirs. An answer that code cannot read is refused once with its reason and the
+    question put again; then every column reads ``unknown``. ``carried`` holds the earlier answers
+    used for columns not asked: the question shows them, and a word sent for one of them replaces
+    it (the result then holds that column too)."""
     names = [item.column for item in listed]
     kept = carried or {}
     refusal = ""
@@ -394,6 +448,7 @@ def _ask(
     used = [
         f"- {c}: {a.word}, your answer {where_answered(ctx, a)}" for c, a in sorted(kept.items())
     ]
+    proposed = proposals(ws, listed)
     for _ in range(REASKS + 1):
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
@@ -401,14 +456,23 @@ def _ask(
         ask = Ask(
             header="Timing",
             text=question_words(ws, listed, refusal, earlier, used),
-            options=tuple(OPTIONS),
+            options=tuple(options_for(proposed)),
             recommended=DECLINE,
             why=WHY,
             sealed=True,
         )
         answer = ask_researcher(ctx, "timing", lambda _, ask=ask: ask, ("timing",))
         if answer.by != "researcher":
-            return answer.by, {}, "", ""
+            return answer.by, {}, "", "", set()
+        if answer.option_id == ACCEPT_PROPOSED and proposed:
+            words, refusal = _read(answer.params, [*names, *kept])
+            if refusal:
+                continue
+            # the researcher's own word for a column wins over the proposal they took
+            own = {c: w for c, w in words.items() if c in answer.params}
+            taken = {c: w for c, (w, _) in proposed.items() if c not in own}
+            said = {c for c, w in own.items() if w == UNKNOWN}
+            return "researcher", {c: words[c] for c in names} | taken | own, "", "", said
         if answer.option_id != ANSWER:
             # typed words about the orders are read column by column, never collapsed to unknown
             text = answer.text.strip()
@@ -416,13 +480,16 @@ def _ask(
             if read:
                 ws.put(TYPED, {**(ws.get(TYPED) or {}), **read}, Actor.code)
             words = {c: read[c][0] if c in read else UNKNOWN for c in names}
-            return "researcher", words, text, ""
+            declined = answer.option_id == DECLINE
+            said = {c for c in names if words[c] == UNKNOWN} if declined else set()
+            return "researcher", words, text, "", said
         words, refusal = _read(answer.params, [*names, *kept])
         if not refusal:
             # a carried column the researcher did not name keeps their earlier answer
             words = {c: w for c, w in words.items() if c in names or c in answer.params}
-            return "researcher", words, "", ""
-    return "researcher", dict.fromkeys(names, UNKNOWN), "", refusal
+            said = {c for c in answer.params if words.get(c) == UNKNOWN}
+            return "researcher", words, "", "", said
+    return "researcher", dict.fromkeys(names, UNKNOWN), "", refusal, set()
 
 
 def _drop(ws: Workspace, hid: str, names: list[str]) -> None:
@@ -555,8 +622,9 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
 
 def _carried(ctx: RunContext, ws: Workspace, listed: list[Ranked]) -> dict[str, EarlierAnswer]:
     """The researcher's earlier answers on this file that this run can use, column by column,
-    keyed by the line of the question. An order the researcher stated in this run (a
-    Dataset-stage answer) wins over one of an earlier stage run or run, which is then not used.
+    keyed by the line of the question. An order the researcher stated in this run wins over one
+    of an earlier run, which is then not used: an earlier stage's tier is given and never listed,
+    so what reaches here is this stage's own answer kept across a redo.
     Else the order they settled against the same exposures as this column's hypotheses, whatever
     question it answered; the order of an exposure and its outcome is the outcome's order against
     that exposure. Nothing is matched on the words of a question. A column with none is asked: a
@@ -624,11 +692,14 @@ def _record(
         return {"ok": True, "status": NOT_CONFIRMED}
     order_names = {item.column for item in orders}
     ranked = ranked_columns(ws)
-    # a column a rival explanation names is asked too: only the researcher can place it
+    # a column a rival explanation names is asked too: only the researcher can place it, unless
+    # they said they cannot
+    held_records = ledger.records(ws)
     named = {
         column: hids
         for column, hids in _rival_columns(ws).items()
         if column not in {item.column for item in ranked}
+        and not answered_cannot_tell(held_records, column)
     }
     ranked += [Ranked(column, 0.0, hids) for column, hids in named.items()]
     budget = limits_of(ws).max_questions
@@ -661,9 +732,10 @@ def _record(
         return {"ok": True, "carried": False}
     try:
         if rest:
-            by, words, text, refusal = _ask(ctx, ws, rest, carried)
+            by, words, text, refusal, unsure = _ask(ctx, ws, rest, carried)
         else:
             by, words, text, refusal = ("researcher" if carried else "agent"), {}, "", ""
+            unsure = set()
     except QuestionRefused as exc:
         return refuse(str(exc))
     # a carried column the researcher answered again in this question takes the new word
@@ -671,6 +743,8 @@ def _record(
     answered_now = by == "researcher" and bool(rest)
     whose = {item.column: by for item in listed} | dict.fromkeys(carried, "researcher")
     words = {c: _word(a.word) for c, a in carried.items()} | words
+    # an earlier answer of "unknown" was the researcher's own: they could not tell then either
+    unsure |= {c for c, a in carried.items() if _word(a.word) == UNKNOWN}
     unread = f"the answer could not be read ({refusal})" if refusal else ""
     not_known = text or unread or "the researcher did not know"
     for item in orders:
@@ -769,9 +843,10 @@ def _record(
     for item in ranked:
         if item.column not in order_names and whose.get(item.column) == "researcher":
             current = researcher_answer(ledger.records(ws), COLUMN_TIME, item.column)
-            if current is not None and current.value == ledger.TIER_OF_WORD.get(
-                words.get(item.column, "")
-            ):
+            word = words.get(item.column, "")
+            if word == UNKNOWN and item.column not in unsure:
+                continue  # a column they did not answer stays unanswered
+            if current is not None and current.value == ledger.TIER_OF_WORD.get(word, word):
                 continue  # the researcher's record says it already
             answer = carried.get(item.column)
             # an order settled in an earlier run cites it, so it is never settled anew here

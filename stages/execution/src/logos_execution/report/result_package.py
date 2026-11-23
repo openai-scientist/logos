@@ -454,6 +454,21 @@ def _reference_of(plan: AnalysisPlan, result: Mapping[str, Any] | None) -> str |
     return cited or None
 
 
+def _documented_end(snapshot: DatasetSnapshot, column: str, name: str) -> float | None:
+    """The floor or the ceiling of a column from the scale range the researcher confirmed in the
+    data checks, never from the rows (an observed extreme is an individual's value); None when no
+    confirmed range names it."""
+    for check in snapshot.data_checks:
+        if (
+            check.get("kind") == "range"
+            and check.get("columns") == [column]
+            and check.get("source_mark") == "researcher"
+        ):
+            end = (check.get("params") or {}).get("min" if name == "floor_share" else "max")
+            return None if end is None else float(end)
+    return None
+
+
 def _outcome_end_descriptives(
     plan: AnalysisPlan, snapshot: DatasetSnapshot, run_of: Mapping[str, str]
 ) -> list[dict[str, Any]]:
@@ -461,26 +476,47 @@ def _outcome_end_descriptives(
     screening findings of the snapshot (read on the whole table, the outcome alone)."""
     kinds = {
         "zero_share": "0",
-        "floor_share": "the lowest value",
-        "ceiling_share": "the highest value",
+        "floor_share": "lowest observed value",
+        "ceiling_share": "highest observed value",
     }
+    ends = {"zero_share": "", "floor_share": "floor", "ceiling_share": "ceiling"}
     found: list[dict[str, Any]] = []
     for h in plan.hypotheses:
         outcome = h["program"]["outcome"]
         outcomes = outcome if isinstance(outcome, list) else [outcome]
+        # an outcome a transform makes of table columns is read on the columns it comes from
+        transforms = h["program"].get("transforms") or []
+        outcomes = [
+            *outcomes,
+            *(v for t in transforms if t.get("into") in outcomes for v in t.get("variables") or []),
+        ]
         for f in snapshot.findings:
             name = f.statistic.name if f.statistic else None
             if f.check_id != "floor_ceiling" or name not in kinds or not f.columns:
                 continue
             if f.columns[0] not in outcomes:
                 continue
+            at = f.counts.get("n_zero" if name == "zero_share" else "n_at_end")
+            rows = f.counts.get("n_rows")
+            shown = f.statistic.value
+            if at is not None and rows and shown is not None:
+                documented = _documented_end(snapshot, f.columns[0], name)
+                where = (
+                    f"scored {kinds[name]}"
+                    if name == "zero_share"
+                    else f"at the scale's {ends[name]}, {documented:g}"
+                    if documented is not None
+                    else f"at the {kinds[name]}"
+                )
+                said = f"{at} of {rows} ({shown:.1%}) of {f.columns[0]} {where}"
+            else:
+                said = f"Share of rows where {f.columns[0]} is {kinds[name]} (all table rows)"
             found.append(
                 {
                     "descriptive_id": f"{h['id']}-outcome-{name}",
                     "analysis_id": f"{h['id']}-analysis",
                     "metric_id": None,
-                    "label": f"Share of rows where {f.columns[0]} is {kinds[name]} "
-                    "(all rows of the table)",
+                    "label": said,
                     "value": f.statistic.value,
                     "n": f.counts.get("n_rows"),
                     "unit": "share",

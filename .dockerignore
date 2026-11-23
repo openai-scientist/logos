@@ -8,6 +8,7 @@
 **/runs
 **/var
 plans
+.claude
 **/.env
 **/.env.*
 **/*.env.local

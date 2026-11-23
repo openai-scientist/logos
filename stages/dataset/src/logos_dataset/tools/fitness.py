@@ -114,13 +114,24 @@ def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
     return accepted(verdict=kind.value, reasons=reasons, rules=rules)
 
 
+#: The rows of the question map that name the exposure and the outcome the question shows.
+ROLE_KINDS = ("exposure", "outcome")
+
+
+def role_row(row: dict[str, Any]) -> bool:
+    """An exposure or outcome row that a column covers exactly or by derivation: the rows whose
+    unconfirmed state the verdict names."""
+    return row["kind"] in ROLE_KINDS and row.get("coverage") in ("exact", "derived")
+
+
 def accepted_at_the_end(ws: Workspace) -> None:
     """The researcher accepted the stage at its last question: that confirms each population the
-    question showed with its counts, and accepts the verdict computed now, and only that one, since
-    a later change of it no longer matches what is stored."""
+    question showed with its counts and the exposure and outcome it named, and accepts the verdict
+    computed now, and only that one, since a later change of it no longer matches what is stored."""
     rows = question_rows(ws)
     confirmed = [
-        {**r, "coverage_by": "researcher"} if population_counts(ws, r) else r for r in rows
+        {**r, "coverage_by": "researcher"} if population_counts(ws, r) or role_row(r) else r
+        for r in rows
     ]
     if confirmed != rows:
         put(ws, "question_map", confirmed, Actor.user)

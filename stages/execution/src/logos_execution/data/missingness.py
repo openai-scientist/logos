@@ -353,6 +353,13 @@ def limitation_of(result: dict[str, Any] | None) -> str | None:
     return ((result or {}).get("sensitivity") or {}).get("limitation")
 
 
+def unseen_level_reasons(result: dict[str, Any] | None) -> list[str]:
+    """The limit a result states when the pipeline dropped rows only because a categorical level
+    was unseen in the exploration release (``Analysis.dropped_unseen_level``); none otherwise."""
+    k = (result or {}).get("dropped_unseen_level") or 0
+    return [f"{k} rows dropped: level unseen in exploration"] if k else []
+
+
 def incomplete_rows_notes(dry_run: dict[str, Any] | None) -> list[str]:
     """A note on the grade of a main program when the rows its dry run left out for a missing
     value differ from the complete rows on a variable (``complete_vs_incomplete``): the estimate

@@ -81,7 +81,7 @@ from logos_analysis.verdict import (
 )
 
 #: The verdicts of a leading answer whose interval says what the data rule out.
-_BOUNDED = ("inconclusive", "size_ruled_out")
+_BOUNDED = ("inconclusive", "size_ruled_out", "contradicted")
 #: The key that marks a fork of the plan as a comparison design.
 COMPARISON = "comparison"
 #: The chart keys of ``tables_and_figures`` a finding reads.
@@ -664,9 +664,12 @@ def _place(verdict: str) -> str:
     return MARGIN_PLACE.get(verdict, verdict)
 
 
-def bound_of(hypothesis: Mapping[str, Any], answer: FindingAnswer | None) -> FindingBound | None:
-    """What the interval of ``answer``, the inconclusive or size-ruled-out answer a finding leads
-    with, rules out (``rules_out``)."""
+def bound_of(
+    hypothesis: Mapping[str, Any], answer: FindingAnswer | None, computations: str = "agreed"
+) -> FindingBound | None:
+    """What the interval of ``answer``, the inconclusive, size-ruled-out or contradicted answer a
+    finding leads with, rules out (``rules_out``). ``computations`` is ``computation_state`` of the
+    result: with fewer than two agreeing computations the bound says so (S5)."""
     if answer is None or answer.verdict not in _BOUNDED:
         return None
     rule = _dict(hypothesis.get("decision_rule"))
@@ -675,17 +678,19 @@ def bound_of(hypothesis: Mapping[str, Any], answer: FindingAnswer | None) -> Fin
         _number(rule.get("sesoi")),
         (answer.ci90_low, answer.ci90_high),
     )
-    return None if found is None else bound_from(found)
+    return None if found is None else bound_from(found, computations)
 
 
-def bound_from(found: RuledOut) -> FindingBound:
+def bound_from(found: RuledOut, computations: str = "agreed") -> FindingBound:
     """What ``rules_out`` found, as the contract's bound."""
+    weaker = computations if computations in ("computed once", "differs") else None
     return FindingBound(
         below=found.below,
         above=found.above,
         margin=found.margin,
         ruled_out=list(found.sides),
         predicted=found.predicted,
+        computations=weaker,  # type: ignore[arg-type]
     )
 
 
@@ -1094,7 +1099,9 @@ def exposure_of(
     ``EXPLORATION_SEEN`` record of it (the exploration reads served to the agent before it formed
     the hypothesis). A hypothesis the researcher stated has a ``DIRECTION`` record by them."""
     label = _dict(verdict.get("not_fresh"))
-    earlier = int(label.get("earlier_runs") or 0)
+    # the rows were seen when any earlier run on this file unsealed, whatever its claim key
+    earlier = int(label.get("seen_runs") or label.get("earlier_runs") or 0)
+    same_question = bool(label.get("earlier_runs")) if earlier else None
     seen = in_force(records, EXPLORATION_SEEN, hid) if records else None
     reads = [str(r) for r in _list(seen.value)] if seen is not None else []
     if seen is not None:
@@ -1116,9 +1123,10 @@ def exposure_of(
         state=state,  # type: ignore[arg-type]
         rows="second_look" if earlier else "fresh",
         earlier_runs=earlier,
-        run_ids=[str(r) for r in _list(label.get("run_ids"))],
+        run_ids=[str(r) for r in _list(label.get("seen_run_ids") or label.get("run_ids"))],
         formation=formation,  # type: ignore[arg-type]
         reads=reads,
+        same_question=same_question,
     )
 
 
@@ -1574,7 +1582,7 @@ def build_findings(
         if across is not None:
             lead = across.lead
         led = next((a for a in answers if a.experiment_id == lead), None)
-        rules_out = bound_of(hypothesis, led)
+        rules_out = bound_of(hypothesis, led, state)
         settles = settling_step(state, decisive, verdict, claim)
         kind, identification = claim_kind_of(
             records, hypothesis, codes, held_open, bool(conditional)

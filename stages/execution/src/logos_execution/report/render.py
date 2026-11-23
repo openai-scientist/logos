@@ -284,6 +284,11 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
             f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
             "saw the result of this claim, so this run is not an independent test of it."
         )
+    elif label.get("seen_runs"):
+        lines.append(
+            f"Second look: {fmt(label['seen_runs'])} earlier run(s) on this dataset file already "
+            "saw these rows for another question, so this run is not a fresh test of them."
+        )
     if label.get("unreadable_run_ids"):
         lines.append(
             "Earlier run(s) on this dataset file unsealed results whose claims could not be read "
@@ -357,14 +362,16 @@ def _hypothesis_lines(
     if not flags:
         lines.append("- none")
     allowed = [
-        d["check"]
+        d
         for d in result.get("diagnostics") or []
         if d.get("bad") and d.get("check") in REPORTED_ONLY
     ]
-    if allowed:
+    for d in allowed:
+        p = "" if d.get("value") is None else f" (p={fmt(d['value'])})"
+        used = _method_words(result) or "as the result states"
         lines.append(
-            f"- reported, bears on no claim: {fmt(allowed)} (the interval uses robust standard "
-            "errors, which allow for unequal variance)"
+            f"- reported, bears on no claim: unequal variance found{p}; the estimate's interval "
+            f"uses standard errors {used}. The sensitivity block uses classical standard errors"
         )
     lines += ["", "Limits that bear on the claim:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]

@@ -153,15 +153,20 @@ def identification_reason(found: Mapping[str, Any] | None, claim_type: str) -> s
     )
 
 
-def imprecision_reason(estimate: Mapping[str, Any], sesoi: float) -> str | None:
-    """The reason that the interval of the main estimate crosses the margin (``-sesoi`` or
-    ``sesoi`` lies inside it); None when it does not."""
+def imprecision_reason(
+    estimate: Mapping[str, Any], sesoi: float, direction: str = ""
+) -> str | None:
+    """The reason that the interval of the main estimate crosses the margin on the side the
+    hypothesis predicts (``sesoi`` for ``>0``, ``-sesoi`` for ``<0``, either for any other
+    direction); None when it does not. The margin is printed with its sign."""
     low, high = estimate["ci_low"], estimate["ci_high"]
-    if not (low < sesoi < high or low < -sesoi < high):
+    margins = {">0": (sesoi,), "<0": (-sesoi,)}.get(direction, (sesoi, -sesoi))
+    crossed = next((m for m in margins if low < m < high), None)
+    if crossed is None:
         return None
     return (
         f"imprecise: the {CI_LEVEL:.0%} interval [{low:.3g}, {high:.3g}] crosses the margin "
-        f"{sesoi:.3g}, so the data do not settle whether the difference reaches it"
+        f"{crossed:+.3g}, so the data do not settle whether the difference reaches it"
     )
 
 

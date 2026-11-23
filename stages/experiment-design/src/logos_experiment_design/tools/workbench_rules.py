@@ -115,13 +115,16 @@ def _not_barred(call: Call) -> str | None:
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
             if name in reasons:
+                # the parts are recorded as the agent's proposal; they place nothing, so the
+                # main program leaves the column out until the researcher confirms its order
                 continue
             return (
-                f"{name} has no order with the exposure that anyone confirmed: to adjust for it, "
+                f"{name} has no order with the exposure that anyone confirmed: to propose it, "
                 f"send order_parts with the key {name!r} and its role in parts (can the exposure "
                 "change it, can the outcome change it, can it change the exposure, can it change "
-                "the outcome, when it is fixed), each with one sentence. The plan then shows your "
-                "parts as a proposal the researcher did not confirm"
+                "the outcome, when it is fixed), each with one sentence. The timing question puts "
+                "your parts to the researcher as a proposal, and the main program adjusts for the "
+                "column only once they confirm its order"
             )
         if why:
             return f"{name} cannot adjust: {why}"
@@ -267,7 +270,8 @@ NOT_ENDS = ToolRule(
 NOT_BARRED = ToolRule(
     "No adjustment column is a key, a near copy of the outcome, a copy of the exposure or a "
     "column the exposure could have changed. A column whose order with the exposure nobody "
-    "confirmed needs its role in parts in order_parts.",
+    "confirmed needs its role in parts in order_parts: a proposal the researcher confirms before "
+    "the main program adjusts for it.",
     _not_barred,
     "leave that column out, or give a column whose order is open its parts in order_parts",
 )

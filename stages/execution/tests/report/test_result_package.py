@@ -213,6 +213,52 @@ def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_reco
     assert all((d.value, d.n, d.unit) == (0.023, 649, "share") for d in zeros)
     assert {d.analysis_id for d in zeros} <= {f"{h['id']}-analysis" for h in plan.hypotheses}
     assert check_result_package(package) == []
+    # an outcome a transform made of a column is matched through the column it reads
+    source = Finding(
+        id="screen:floor_ceiling:source",
+        check_id="floor_ceiling",
+        category="plausibility",
+        columns=["source_col"],
+        counts={"n_rows": 649, "n_at_end": 15},
+        statistic={"name": "floor_share", "value": 0.023},
+    )
+    renamed = [
+        {
+            **h,
+            "program": {
+                **h["program"],
+                "outcome": ["source_col_score"],
+                "transforms": [
+                    {"into": "source_col_score", "kind": "scale_mean", "variables": ["source_col"]}
+                ],
+            },
+        }
+        for h in plan.hypotheses
+    ]
+    range_check = {
+        "id": "range:source_col",
+        "kind": "range",
+        "columns": ["source_col"],
+        "params": {"min": 7, "max": 20},
+        "source_mark": "researcher",
+    }
+
+    def floors_of(checks):
+        snap = snapshot.model_copy(
+            update={"findings": [*snapshot.findings, source], "data_checks": checks}
+        )
+        package = built(ws, plan=plan.model_copy(update={"hypotheses": renamed}), snapshot=snap)
+        return [d for d in package.results.descriptives if d.descriptive_id.endswith("floor_share")]
+
+    documented, observed = floors_of([range_check]), floors_of([])
+    assert documented and observed
+    assert all((d.value, d.n) == (0.023, 649) for d in [*documented, *observed])
+    # the number is the documented end of the scale, never a value of the rows (S3)
+    assert all("7" in d.label for d in documented)
+    assert not any("7" in d.label for d in observed)
+    # a range the model proposed and the researcher did not confirm names no end
+    proposed = floors_of([{**range_check, "source_mark": "model"}])
+    assert not any("7" in d.label for d in proposed)
 
 
 def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
