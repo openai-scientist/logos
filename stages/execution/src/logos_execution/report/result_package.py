@@ -30,14 +30,14 @@ from logos_contract.artifacts import (
     ExperimentResultPackage,
     check_result_package,
 )
-from logos_contract.artifacts.experiment_result import Interpretation
+from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff
+from logos_execution import handoff, search
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.artifact_records import artifact_records
@@ -1945,12 +1945,14 @@ def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
 
 
 _PACKAGE_GAP = "result_package_gap"
+_SEARCH_GAP = "search_package_gap"
 
 
 def package_gaps(ws: Workspace) -> list[str]:
-    """The reason the run published no result package, when building it failed."""
-    gap = ws.get(_PACKAGE_GAP)
-    return [gap] if gap else []
+    """The reason the run published no result package, when building it failed, and the limits of
+    the approach search."""
+    found = [ws.get(_PACKAGE_GAP), ws.get(_SEARCH_GAP), *search.gaps(ws)]
+    return [gap for gap in found if gap]
 
 
 def _cards(ws: Workspace) -> dict[str, DataCard] | None:
@@ -1959,6 +1961,31 @@ def _cards(ws: Workspace) -> dict[str, DataCard] | None:
         return cards_of(ws.ctx, ws)
     except DataUnavailable:
         return None
+
+
+def _with_search(ws: Workspace, built: ExperimentResultPackage) -> ExperimentResultPackage:
+    """The package with one exploratory analysis for each approach the search tried: the
+    multiverse of what the Engineer ran, every row from a run result. When the package fails its
+    own check with them the package goes without them and the limit is kept as a gap."""
+    rows = search.added_analyses(ws, datetime.now(UTC))
+    if not rows:
+        return built
+    try:
+        added = [*built.results.added_analyses, *(AddedAnalysis.model_validate(r) for r in rows)]
+        results = built.results.model_copy(update={"added_analyses": added})
+        with_search = built.model_copy(update={"results": results})
+        problems = check_result_package(with_search)
+    except ValueError as exc:
+        problems = [f"{type(exc).__name__}: {str(exc)[:200]}"]
+    if problems:
+        ws.put(
+            _SEARCH_GAP,
+            "the approaches the search tried are in the workspace but not in the package: "
+            + "; ".join(problems[:3]),
+            Actor.code,
+        )
+        return built
+    return with_search
 
 
 def build_package(ws: Workspace) -> dict[str, Any] | None:
@@ -1983,6 +2010,8 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             reading = Interpretation.model_validate(written)
             results = built.results.model_copy(update={"interpretation": reading})
             built = built.model_copy(update={"results": results})
+        if built is not None:
+            built = _with_search(ws, built)
     except (KeyError, TypeError, ValueError) as exc:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)

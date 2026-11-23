@@ -37,3 +37,17 @@ class ExecutionSettings(BaseModel):
     investigation_max_checks: int = Field(12, ge=0)
     # how long a blind check of a table held on the researcher's machine may wait for its runner
     table_job_timeout_seconds: int = Field(1800, ge=1)
+    # The approach search: the most approaches the Engineer may try on the exploration rows (a
+    # busy sandbox does not count), the debug tries one lineage gets after its code failed, the
+    # folds that score an approach, the exploration rows below which none is scored, the longest
+    # one approach may run, and the bounds an approach must meet to be committed. At 0 nodes the
+    # search is off and only the locked programs run.
+    search_max_nodes: int = Field(6, ge=0)
+    search_max_debug: int = Field(2, ge=0)
+    search_folds: int = Field(5, ge=2, le=10)
+    search_min_rows: int = Field(60, ge=10)
+    search_job_seconds: int = Field(300, ge=1)
+    search_max_overlap_outside: float = Field(0.10, ge=0, le=1)  # held-out exposure odds outside
+    search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance
+    # a loss within this share of the best counts as a tie, which the earliest approach wins
+    search_loss_tolerance: float = Field(0.01, ge=0, le=1)

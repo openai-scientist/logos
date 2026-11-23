@@ -82,6 +82,22 @@ def _run_record_shown(ws: Workspace, record: Any) -> Any:
     return shown
 
 
+def _search_shown(ws: Workspace, record: Any) -> Any:
+    """The approaches tried as the table code computed, each row from a run result, without the
+    code itself, and the limits of the search."""
+    from logos_execution import search  # the search reads this module
+
+    return {
+        "approaches": search.multiverse(ws),
+        "commits": [
+            {k: v for k, v in c.items() if k != "code_sha256"}
+            for c in (record or {}).get("commits", [])
+        ],
+        "limits": search.gaps(ws),
+        "researcher_approaches": search.researcher_approaches(ws),
+    }
+
+
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
 #: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
 #: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
@@ -132,6 +148,7 @@ AGENT_VIEWS = {
         _as_stored,
     ),
     "run_record": _run_record_shown,
+    "search": _search_shown,
 }
 
 

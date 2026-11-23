@@ -80,6 +80,7 @@ DECLARED = (
     "break_limitations",
     "floor_ceiling_limitations",
     "sensitivity_requests",
+    "outcome_data_issues",
 )
 _SHOWN = 160  # characters of a declared condition shown as its text
 #: The changes of a main program an amendment may make, each one code can apply and compute.
