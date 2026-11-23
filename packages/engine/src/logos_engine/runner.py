@@ -653,7 +653,9 @@ class Runner:
                 set_phase(store, Phase.awaiting_researcher)
             else:
                 self._open_ask_gate(prompt, options, default, header, data, action)
-        return await self._await_answer(ASK_GATE_KEY)
+        answer = await self._await_answer(ASK_GATE_KEY)
+        self.ctx.last_gate_id = f"{ASK_GATE_KEY}-{store.record.gate_seq}"
+        return answer
 
     def _open_ask_gate(
         self,

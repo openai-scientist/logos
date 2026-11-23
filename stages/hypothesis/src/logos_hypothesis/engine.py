@@ -137,8 +137,10 @@ from logos_hypothesis.hypotheses import (
     GUARDS,
     PROPOSE,
     SELECT_SET,
+    approve_handed_set,
     check_hypotheses,
     check_selected_set,
+    handed_set_lines,
     hypotheses_view,
     hypothesis_tools,
     selected_gaps_view,
@@ -660,6 +662,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         checkpoints=CHECKPOINTS,
         stage_review=True,
         stage_review_summary=review_lines,
+        stage_review_gate_lines=handed_set_lines,
+        on_stage_approved=approve_handed_set,
         # only owed gates are asked: the counts and the agent-decided lines join the set question
         review_in_ask=True,
         # the counts of the search and the evidence map the researcher accepts open first

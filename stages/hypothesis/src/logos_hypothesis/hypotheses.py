@@ -26,6 +26,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import MAX_REFUSALS
+from logos_engine.i18n import add_templates
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
@@ -1754,6 +1755,48 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws.put(EXPOSURE_LISTING, listing_of(ws, ids), Actor.code)
     known_gaps(ws)
     return {"ok": True, "ids": ids, "primary": args.primary}
+
+
+SET_HANDED_LINE = (
+    "Hypothesis set the stage hands over, awaiting your approval: {ids}. Primary: {primary}."
+)
+add_templates(
+    "vi",
+    [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chờ bạn duyệt: {ids}. Chính: {primary}.")],
+)
+
+
+def handed_set_lines(ws: Workspace) -> list[str]:
+    """The line that names the set the stage hands over while no selection of the researcher's
+    approval is held: each id, the primary marked. Nothing when the set is approved or none
+    exists."""
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return []
+    chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    if chosen is None:
+        return []
+    return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
+
+
+def approve_handed_set(ws: Workspace, gate_id: str) -> None:
+    """The researcher accepted the stage at its review question: the set it hands over (the
+    selection held when that holds, else ``handover_selection``) is stored as a selection the
+    researcher approved, with the gate as its source. Nothing is stored when the set would still
+    fail the checks of a selection, or when a selection the researcher approved is held."""
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return
+    chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    if chosen is None or _set_problems(
+        ws,
+        chosen["ids"],
+        chosen["primary"],
+        chosen.get("dropped") or [],
+        chosen.get("not_studied") or [],
+    ):
+        return
+    ws.put("selected_set", {**chosen, "approved_by": "researcher", "gate_id": gate_id}, Actor.user)
+    ws.put(EXPOSURE_LISTING, listing_of(ws, chosen["ids"]), Actor.code)
+    known_gaps(ws)
 
 
 def check_selected_set(ws: Workspace) -> CheckResult:
