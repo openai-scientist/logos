@@ -10,6 +10,7 @@ none blocks the lock. A check never reads a table or a setting; a reason names t
 from __future__ import annotations
 
 from logos_engine.harness import CheckResult, ContractItem, ContractOutcome, Workspace
+from logos_engine.harness.actions import Outcome
 
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.report.render import render_hash, render_sap
@@ -122,8 +123,19 @@ def lock_give_up_refusal(ws: Workspace) -> str:
     researcher decides on it at the lock; it is no reason to end without asking them. Empty once
     the researcher was asked: lock_plan was called, or they answered a question the agent put in
     its own words (they may have said the design should not be locked), or while the plan is not
-    ready."""
-    if check_lock(ws).reason != READY:
+    ready.
+
+    A lock that no longer matches the plan is not given up either: the stage would end with no
+    lock to hand on. The refusal names why it is stale and the two ways on, lock_plan (asks the
+    researcher to lock the plan as it stands) or reopen_lock. It lifts once the researcher was
+    asked to lock the plan as it stands and declined, because the lock is theirs."""
+    found = check_lock(ws)
+    if ws.get("lock") is not None and not found.ok:
+        asked = [e for e in ws.decision_entries() if e.action == LOCK_ACTION]
+        if asked and asked[-1].outcome == Outcome.refused and asked[-1].answered_by == "researcher":
+            return ""
+        return found.reason
+    if found.reason != READY:
         return ""
     if any(entry.action == LOCK_ACTION for entry in ws.decision_entries()):
         return ""
