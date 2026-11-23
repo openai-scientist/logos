@@ -24,6 +24,8 @@ ENCODED = {
     (3, 5): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
     # the variance inflation of predictors that share nothing is one, not the cap; same encoding
     (4, 6): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
+    # an ordinal outcome of whole numbers is read as one number; this card has none: same encoding
+    (5, 6): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
 }
 
 
