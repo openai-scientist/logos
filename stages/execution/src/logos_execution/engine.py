@@ -18,6 +18,11 @@ to compare hashes (``judging.py``). After the unseal the Engineer explores subgr
 bars, proposes candidates, and code confirms them on the reserve rows. ``handoff.py`` builds the
 published files: the evidence bundle with one finding per hypothesis, ``records.json`` and
 ``results.md``.
+
+A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
+Code grows an experiment tree on the exploration rows (``explore.py``, ``tree.py``) in the prelude,
+and the stage publishes the bundle with ``research_tree``, ``research_tree.json`` and
+``research_tree.md``; ``tree.tree_summary`` gives the kept nodes to the gate that follows.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
 
 from logos_execution import (
+    explore,
     handoff,
     investigation,
     judging,
@@ -231,6 +237,16 @@ def _gaps(ws: Workspace) -> list[str]:
     ]
 
 
+#: The prelude of a round. A confirm round runs every step as ever. An explore round reads the
+#: inputs, then grows the experiment tree on the exploration rows (``explore.py``): it checks no
+#: lock, posts nothing to the envelope and never unseals.
+ROUND_PRELUDE = [
+    PRELUDE[0],
+    *[explore.confirm_only(step) for step in PRELUDE[1:]],
+    explore.prelude_tree,
+]
+
+
 #: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
 #: 420 to 590 s of active time for a whole stage; the limits hold while the run's
 #: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
@@ -244,12 +260,12 @@ def build_spec() -> EngineSpec:
         repair_turns=12,
         version=_version(),
         contract=CONTRACT,
-        prelude=PRELUDE,
+        prelude=ROUND_PRELUDE,
         recover=judging.finish_derivation,
         tools=engineer_tools(),
-        calls=(INTERPRET_CALL,),
+        calls=(INTERPRET_CALL, explore.CODE_CALL, explore.DIRECTIONS_CALL),
         budgets=BUDGETS,
-        agent_views=AGENT_VIEWS,
+        agent_views={**AGENT_VIEWS, "tree": explore.shown},
         views_only=True,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -265,11 +281,11 @@ def build_spec() -> EngineSpec:
         review_records=decisions_of,
         # a locked result has no record the agent may change: it keeps each with its reason
         answer_with_tools=False,
-        activity_types=[programs.PROGRESS, search.DROPPED],
+        activity_types=[programs.PROGRESS, search.DROPPED, explore.NODE_ADDED],
         system_prompt=SYSTEM_PROMPT,
         system_prompt_for=system_prompt_for,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
-        build_handoff=handoff.build_bundle,
+        build_handoff=explore.build_bundle,
         input_schemas=[
             names.SNAPSHOT,
             names.PLAN,
@@ -278,21 +294,24 @@ def build_spec() -> EngineSpec:
             names.DATASET_FILE,
             names.LITERATURE,
         ],
-        required_input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK],
+        # the lock is read in a confirm round only; an explore round locks nothing
+        required_input_schemas=[names.SNAPSHOT, names.PLAN],
         settings_model=ExecutionSettings,
         review_object=BEFORE_CLAIM,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
-        gaps=_gaps,
+        gaps=explore.gaps_for(_gaps),
         outputs=[
-            (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
-            (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
-            (names.FINDING_FILE, names.FINDING, handoff.build_finding_md),
-            (names.STORY_FILE, names.STORY, story.build_story),
+            (names.RECORDS_FILE, names.RECORDS, explore.output_for(handoff.build_records)),
+            (names.RESULTS_FILE, names.RESULTS, explore.output_for(handoff.build_results_md)),
+            (names.FINDING_FILE, names.FINDING, explore.output_for(handoff.build_finding_md)),
+            (names.STORY_FILE, names.STORY, explore.output_for(story.build_story)),
             (
                 result_package.PACKAGE_FILE,
                 result_package.PACKAGE_SCHEMA,
-                result_package.build_package,
+                explore.output_for(result_package.build_package),
             ),
+            (explore.TREE_FILE, explore.TREE_SCHEMA, explore.tree_json),
+            (explore.TREE_MD_FILE, explore.TREE_MD_SCHEMA, explore.tree_markdown),
         ],
     )
     return to_engine_spec(harness)

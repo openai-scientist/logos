@@ -258,7 +258,12 @@ def columns_of(program: dict[str, Any]) -> list[str]:
 
 
 def _request(
-    ctx: RunContext, ws: Workspace, program: dict[str, Any], code: str, purpose: str
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    code: str,
+    purpose: str,
+    extra_columns: tuple[str, ...] = (),
 ) -> JobRequest:
     snapshot = snapshot_of(ws)
     settings = limits_of(ws)
@@ -279,7 +284,7 @@ def _request(
     ask = BundleAsk(
         filename=str(source.get("filename") or "dataset"),
         code=code,
-        columns=columns_of(program),
+        columns=[*columns_of(program), *(c for c in extra_columns if c not in columns_of(program))],
         split=BundleSplit(
             fractions=fractions,
             unit_column=tables.split_unit(snapshot),
@@ -317,6 +322,23 @@ def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
             "status": SCORED,
             "n_rows": found.n_rows,
             "diagnostics": found.diagnostics.model_dump(mode="json"),
+        }
+    return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
+
+
+def classify_estimate(result: JobResult) -> dict[str, Any]:
+    """The status of an explore run and its estimate on the exploration rows, from the job result
+    alone: the estimate is the runner's, never the code's own report."""
+    found = result.bundle
+    if result.status == "not_computed" and result.not_computed == _BUSY_CODE:
+        return {"status": BUSY}
+    if found is not None and found.error is not None:
+        return {"status": ERROR, "error": found.error.model_dump(mode="json")}
+    if result.status == "done" and found is not None and found.estimate is not None:
+        return {
+            "status": SCORED,
+            "n_rows": found.n_rows,
+            "estimate": found.estimate.model_dump(mode="json"),
         }
     return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
 
