@@ -171,6 +171,20 @@ reference: a change that removes a limit removes its entry here too.
   the paper cites none", and the stage goes on.
 - **Owner.** The writing team.
 
+### A plan kept with a hard rule failing is approved on the researcher's word
+
+- **What you notice.** At the paragraph or sentence checkpoint (P4, P5) the way built can fail a
+  hard rule. The gate says so and says what each answer does. Keeping it approves it, so the
+  draft is written from a plan that a hard rule still finds fault with.
+- **Why it holds.** A draft is written only from an approved plan (`unapproved_plan`), and a
+  failing hard rule used to leave the checkpoint unapproved even when the researcher kept it, so
+  the run failed with `CHECKPOINT_UNAPPROVED`. A written section (`S:*`) still stays unapproved
+  while a hard rule of it fails.
+- **What code does.** `GateState.json` keeps `h_failed` and `accepted_hard` for the checkpoint,
+  and the approval ledger keeps `accepted_hard` on the approve entry. The paper's open-checkpoint
+  list does not name it, since it is approved.
+- **Owner.** The writing team.
+
 ## Questions to the researcher
 
 ### An agent note hidden for its code words
