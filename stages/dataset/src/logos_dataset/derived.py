@@ -49,7 +49,7 @@ from logos_dataset.data.recipe import (
     UNCONFIRMED_RULE,
     UNPLACED_PREFIX,
 )
-from logos_dataset.data.split import SplitDecision, decide_split
+from logos_dataset.data.split import SplitDecision, decide_split, detectable_effect
 from logos_dataset.workspace import (
     CROSS_PREFIX,
     PRIMARY,
@@ -904,6 +904,37 @@ def decide(
         limits.min_cell,
         limits.split_keeps_exploration,
         arms,
+        limits.split_target_effect,
+        limits.split_min_exploration,
+    )
+
+
+def lowered_share_line(
+    decision: SplitDecision, arms: tuple[int, int], n_complete: int, limits: Any
+) -> str:
+    """The decided line that says the exploration share was lowered: the share, why (the smaller
+    group, and the difference the confirming rows detect at the default share) and how to undo
+    it. It reads group sizes only."""
+    default = float(decision.exploration_default or 0)
+    share = min(arms) / sum(arms)
+    rows = n_complete * (1 - default)
+    at_default = detectable_effect(
+        rows * share, rows * (1 - share), limits.split_alpha, limits.split_power
+    )
+    kept = decision.fractions.get("exploration", 0.0)
+    still = decision.mde is not None and decision.mde > limits.split_target_effect
+    return (
+        f"Exploration share: the agent took {kept:.0%} of the rows for exploration, not the "
+        f"default {default:.0%}. The smaller group has {min(arms)} rows; at the default the rows "
+        f"that confirm would detect a difference of {at_default:.2f} standard deviations or "
+        f"more, and {limits.split_target_effect:.2f} is wanted, so the share was lowered to keep "
+        f"rows for confirming (the lowest it goes is {limits.split_min_exploration:.0%})"
+        + (
+            f"; even so they detect {decision.mde:.2f} or more, a limit the plan states"
+            if still
+            else ""
+        )
+        + ". To use every row instead, write `split: every row` at the lock."
     )
 
 
@@ -1036,6 +1067,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
+    if arms and decision.exploration_default is not None:
+        ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws)))
     if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     table_profile.refresh(
@@ -1074,7 +1107,18 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
-    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code", "method", "unit_column")
+    keys = (
+        "kind",
+        "fractions",
+        "sizes",
+        "required_n",
+        "mde",
+        "exploration_default",
+        "reason",
+        "code",
+        "method",
+        "unit_column",
+    )
     return SplitDecision.model_validate({k: split.get(k) for k in keys if k in split})
 
 
@@ -1158,6 +1202,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
         analysis_unit=analysis_unit(ws),
         skipped_checks=screen.skipped_for_pairs(ws),
         ordered=confirmations.confirmed_orders(ws),
+        times=timeline.columns if (timeline := timeline_of(ws)) else {},
     )
 
 
