@@ -22,6 +22,7 @@ from logos_dataset.tools.provenance import (
     proposals,
 )
 from logos_dataset.workspace import put
+from tests.fakes import ScriptedLLM, give_model
 from tests.support import as_researcher, asks, call, mapped, prepared
 
 ANSWER = {
@@ -195,7 +196,9 @@ PAPER = "P. Cortez and A. Silva, Using data mining to predict student performanc
 
 def _typed(monkeypatch, ws, text):
     """The researcher typed ``text`` at an earlier question of the stage."""
-    monkeypatch.setattr(type(ws), "researcher_words", lambda self, action=None: [text])
+    monkeypatch.setattr(
+        type(ws), "researcher_words", lambda self, action=None, with_approved=False: [text]
+    )
 
 
 def _datacite(monkeypatch, record):
@@ -328,6 +331,111 @@ def test_source_attributes_restated_after_an_answer_are_asked_again_on_the_same_
     assert len(asked) == cards
     assert ws.get("source_attributes")["confirmed"] is restate
     assert ws.get("provenance")["collected_when"] == ANSWER["collected_when"]
+
+
+GATE_WORDS = (
+    "Tạo bởi: P. Cortez và A. Silva (Đại học Minho, Bồ Đào Nha). Thu thập: năm học 2005-2006 ở "
+    "hai trường công (Gabriel Pereira và Mousinho da Silveira), bằng học bạ nhà trường (G1, G2, "
+    "G3) và bảng hỏi học sinh tự trả lời (các cột còn lại). Lấy mẫu: thuận tiện, không ngẫu "
+    "nhiên, không đại diện cho học sinh cả nước. Một dòng là một học sinh học môn tiếng Bồ Đào "
+    "Nha, tổng 649 dòng. Giấy phép: CC BY 4.0. Cách trích dẫn: Cortez, P. và Silva, A. (2008). "
+    "Using data mining to predict secondary school student performance. Dữ liệu: Cortez, P. và "
+    "Silva, A. (2008). Student Performance [bộ dữ liệu]. UCI Machine Learning Repository, DOI "
+    "10.24432/C5TG7T. Nơi tìm: https://archive.ics.uci.edu/dataset/320/student+performance. Bản "
+    "dữ liệu dùng: bản đăng trên UCI, tệp student-por (tiếng Bồ Đào Nha), em tải về, không phải "
+    "dữ liệu riêng của em. Loại dữ liệu: bảng khảo sát cộng học bạ, đã công bố công khai. Đồng ý "
+    "của người tham gia và duyệt đạo đức: em không biết, xin ghi là không rõ."
+)
+GATE_CITATION = (
+    "Cortez, P. và Silva, A. (2008). Using data mining to predict secondary school student "
+    "performance."
+)
+GATE_CREATOR = "P. Cortez và A. Silva (Đại học Minho, Bồ Đào Nha)"
+GATE_READ = [
+    {"part": "doi", "value": "10.24432/c5tg7t", "quote": "DOI 10.24432/C5TG7T"},
+    {"part": "licence", "value": "CC-BY-4.0", "quote": "Giấy phép: CC BY 4.0"},
+    {"part": "citation", "value": GATE_CITATION, "quote": GATE_CITATION},
+    {"part": "created_by", "value": GATE_CREATOR, "quote": f"Tạo bởi: {GATE_CREATOR}"},
+]
+INVENTED = {"part": "release", "value": "Silva 2009", "quote": "Silva 2009"}
+
+
+@pytest.mark.parametrize(
+    ("option", "reads", "kept"),
+    [
+        ("other", GATE_READ, 4),
+        ("other", [*GATE_READ, INVENTED], 4),  # control: a quote not in the words is dropped
+        (PROVENANCE_ACCEPT, GATE_READ, 4),  # control: approving as shown and typing reads too
+        ("other", [{**GATE_READ[0], "quote": "DOI 10.24432/XXXXXX"}], 0),  # control: no quote
+    ],
+)
+def test_words_typed_at_the_provenance_question_come_back_as_parts_with_their_quotes(
+    tmp_path, monkeypatch, option, reads, kept
+):
+    ctx, ws = _run(tmp_path)
+    give_model(ctx, ScriptedLLM(provenance_words=lambda c: {"parts": reads}))
+    _datacite(
+        monkeypatch,
+        Record(
+            doi="10.24432/C5TG7T",
+            title="Student Performance",
+            creators=("Cortez, Paulo", "Silva, Alice"),
+            year=2008,
+            publisher="UCI Machine Learning Repository",
+            version=None,
+            license=None,
+            url="https://archive.ics.uci.edu/dataset/320",
+            kind="Dataset",
+        ),
+    )
+    asked = []
+    answers = iter(
+        [
+            Answer(option_id=option, label="", text=GATE_WORDS, by="researcher"),
+            Answer(option_id=PROVENANCE_ACCEPT, label="", text="", by="researcher"),
+        ]
+    )
+
+    def ask(question, options, recommended, why, **_):
+        asked.append(question)
+        return next(answers)
+
+    ctx.ask = ask
+    ask_provenance(ctx, ws)
+    stored = ws.get("provenance")
+    if not kept:  # nothing the words state is a part: no second screen and nothing recorded
+        assert len(asked) == 1 and stored is None
+        return
+    assert len(asked) == 2
+    assert all(x in asked[1] for x in ("10.24432/C5TG7T", "CC BY 4.0", "Cortez"))
+    assert (stored["doi"], stored["licence"], stored["citation"]) == (
+        "10.24432/C5TG7T",
+        "CC-BY-4.0",
+        GATE_CITATION,
+    )
+    assert stored["created_by"] == GATE_CREATOR
+    assert {stored[f"state:{p}"] for p in ("doi", "licence", "citation", "created_by")} == {
+        "confirmed"
+    }
+    assert (stored["release"], stored["state:release"]) == (NOT_STATED, "unknown")
+    source = _primary(ws)
+    assert source["citation"] == GATE_CITATION and source["doi"] == "10.24432/C5TG7T"
+
+
+@pytest.mark.parametrize("width", [3, 120])
+def test_the_provenance_question_is_asked_for_a_table_of_any_width(tmp_path, width):
+    ctx, ws = _run(tmp_path)
+    groups = [{"columns": [f"column_{i}" for i in range(width)], "measurement": "self_report"}]
+    put(ws, "source_attributes", {**ws.get("source_attributes"), "measurement_groups": groups})
+    asked = []
+
+    def ask(question, options, recommended, why, **_):
+        asked.append(question)
+        return Answer(option_id=PROVENANCE_LEAVE, label="", text="", by="researcher")
+
+    ctx.ask = ask
+    ask_provenance(ctx, ws)
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize(
