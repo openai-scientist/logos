@@ -455,6 +455,7 @@ def render_markdown(
     confirm_lines: Sequence[str] = (),
     provided_by_author: bool = False,
     origin: Mapping[str, Any] | None = None,
+    asked_lines: Sequence[str] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -469,6 +470,8 @@ def render_markdown(
     if key_points:
         lines += ["", "## What to know first", "", *impact.lines(key_points)]
     lines += _first_page(card, fitness, accepted_by, attributes, snapshot)
+    if asked_lines:
+        lines += ["", "## What you asked the card to state", "", *asked_lines]
     if fix_lines:
         lines += ["", "## Values code changed by itself", "", *fix_lines]
     if attributes is not None:

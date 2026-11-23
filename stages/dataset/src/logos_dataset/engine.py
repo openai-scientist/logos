@@ -350,6 +350,11 @@ withheld too.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
+- Requests of a send-back note: a request that asks the card to state a limit or a note no tool
+  computes (a causal question, data taken once, how the zeros are read) is done with
+  add_card_line, quoting the researcher's words. A request about a fact a record already holds
+  (look in the ledger first with read_object) is declined with a reason that says it is already
+  recorded and gives the record's value, in the researcher's language, never with "no tool".
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
 - Sources and joins: a validation source is never joined. Code already paired each column of the

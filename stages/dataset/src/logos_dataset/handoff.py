@@ -30,6 +30,7 @@ from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
 from logos_dataset import (
+    card_lines,
     confirmations,
     consequences,
     ida_summary,
@@ -304,6 +305,7 @@ def build_data_card_markdown(ws: Workspace) -> str:
         snapshot=snapshot,
         provenance=snapshot.origin.get("parts"),
         origin=snapshot.origin,
+        asked_lines=card_lines.lines(ws.get(card_lines.LINES)),
         provided_by_author=snapshot.origin.get("provided_by") == "author",
         key_points=impact.key_points(
             snapshot.findings,
@@ -611,7 +613,10 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "table_limits": computed[1] if computed else [],
+        "table_limits": [
+            *(computed[1] if computed else []),
+            *card_lines.limits(ws.get(card_lines.LINES)),
+        ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)
             for r in limit_records(

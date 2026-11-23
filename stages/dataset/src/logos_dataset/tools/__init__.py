@@ -3,6 +3,7 @@
 from logos_engine.harness import HarnessTool
 
 from logos_dataset.tools.blank_meaning import STATE_BLANK_MEANING, blank_meaning_tools
+from logos_dataset.tools.card_lines import ADD_CARD_LINE, card_line_tools
 from logos_dataset.tools.cleaning import (
     ANSWER_WORD,
     CONFIRM_RULE,
@@ -62,6 +63,7 @@ ACTIONS = {
         CONFIRM_ROLES,
         EXPLAIN_FINDING,
         QUOTE_METHOD,
+        ADD_CARD_LINE,
         GROUP_LABELS,
         PROPOSE_VARIANT,
         ASK_POPULATION,
@@ -95,6 +97,7 @@ def dataset_tools() -> list[HarnessTool]:
         *public_tools(),
         *gap_tools(),
         *method_tools(),
+        *card_line_tools(),
         *label_group_tools(),
         *variant_tools(),
         *reading_tools(),
