@@ -865,20 +865,27 @@ def _observations(
     comparisons: Sequence[Mapping[str, Any]],
     metric_ids: set[str],
     hypothesis_of: Mapping[str, str],
+    others: Mapping[str, tuple[str, float | None]],
 ) -> list[dict[str, Any]]:
-    """One observation per attempt of each completed run, of the estimate metric of its
-    hypothesis: the estimate the run computed on an attempt that succeeded, and no value on an
-    attempt that did not."""
-    estimates = {c["comparison_id"]: c["estimate"] for c in comparisons}
+    """One observation per attempt of each completed run: the estimate the run computed on an
+    attempt that succeeded, and no value on an attempt that did not. A run that computed a number
+    outside the comparisons (``others``: the Freedman-Lane p, the missing-data sensitivity
+    estimate) is recorded on the metric of that number; one of them that computed none, because
+    the analysis was not needed or left a gap, has nothing to record and gets no observation."""
+    estimates = {c["comparison_id"]: (c["metric_id"], c["estimate"]) for c in comparisons}
     completed = {r["run_id"] for r in runs if r["status"] == "completed"}
     found: list[dict[str, Any]] = []
     for attempt in attempts:
         run_id = attempt["run_id"]
-        metric_id = f"{hypothesis_of.get(run_id)}-estimate"
+        metric_id, value = estimates.get(
+            run_id, others.get(run_id, (f"{hypothesis_of.get(run_id)}-estimate", None))
+        )
         if run_id not in completed or metric_id not in metric_ids:
             continue
+        if run_id in others and value is None and run_id not in estimates:
+            continue
         succeeded = attempt["exit_reason"] == "succeeded"
-        value = estimates.get(run_id) if succeeded else None
+        value = value if succeeded else None
         found.append(
             {
                 "observation_id": f"OBS-{attempt['attempt_id']}",
@@ -894,6 +901,79 @@ def _observations(
             }
         )
     return found
+
+
+def _permutation_metric(hid: str) -> str:
+    return f"{hid}-permutation-p"
+
+
+def _other_estimates(
+    bundle: EvidenceBundle, run_ids: set[str]
+) -> dict[str, tuple[str, float | None]]:
+    """The number each run outside the comparisons computed, as (metric id, value): the
+    Freedman-Lane p of its program, and the estimate of the missing-data sensitivity run at the
+    imputation shift nearest zero. None when the run computed no such number."""
+    found: dict[str, tuple[str, float | None]] = {}
+    for entry in bundle.robustness:
+        hid = entry.get("hypothesis_id")
+        if entry.get("kind") == "freedman_lane" and entry.get("experiment_id") in run_ids:
+            computed = entry.get("status") == "computed"
+            found[entry["experiment_id"]] = (
+                _permutation_metric(hid),
+                entry["p_value"] if computed else None,
+            )
+        elif entry.get("kind") == "missing_data_sensitivity" and f"{hid}-sensitivity" in run_ids:
+            grid = entry.get("grid") or []
+            row = min(grid, key=lambda r: abs(r["delta_sd"])) if grid else None
+            found[f"{hid}-sensitivity"] = (
+                f"{hid}-estimate",
+                None if row is None else row["estimate"],
+            )
+    return found
+
+
+_MARK = re.compile(r"\{\{([A-Za-z0-9_.:-]+)\}\}")
+
+
+def _shown(value: Any) -> str:
+    return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+
+def resolve_marks(package: dict[str, Any]) -> dict[str, Any]:
+    """The package with each ``{{key}}`` mark of its published texts (the findings and the
+    interpretation) printed from the fact of ``results.interpretation.facts`` that has that key.
+    A mark with no fact stays as written and is named in ``quality.validation.warnings``."""
+    results = package["results"]
+    facts = {
+        f["key"]: f["value"]
+        for f in (results.get("interpretation") or {}).get("facts") or []
+        if f.get("value") is not None
+    }
+    left: list[str] = []
+
+    def fill(match: re.Match[str]) -> str:
+        if match.group(1) in facts:
+            return _shown(facts[match.group(1)])
+        left.append(match.group(1))
+        return match.group(0)
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return _MARK.sub(fill, node)
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        if isinstance(node, dict):
+            return {k: (v if k == "facts" else walk(v)) for k, v in node.items()}
+        return node
+
+    for key in ("findings", "interpretation"):
+        if key in results:
+            results[key] = walk(results[key])
+    if left:
+        warnings = package["quality"]["validation"]["warnings"]
+        named = ", ".join(sorted(set(left)))
+        warnings.append(f"a text quotes a fact that is not recorded: {named}")
+    return package
 
 
 def _added_analyses(
@@ -1259,16 +1339,27 @@ def result_package(
             failed[slot.entry_id] = _failure(slot.entry_id, run["status_reason"], attempts)
 
     checks: list[dict[str, Any]] = []
+    se_of = {
+        r["experiment_id"]: r.get("se_method")
+        for r in (*bundle.confirmatory_results, *bundle.robustness)
+        if r.get("experiment_id") and r.get("se_method")
+    }
     for d in bundle.diagnostics:
         eid = d.get("experiment_id")
         if eid in hypothesis_of and d.get("check"):
+            evidence = f"value {d.get('value')}"
+            if d["check"] == "heteroscedasticity" and d.get("bad") and se_of.get(eid) == "hc3":
+                evidence += (
+                    f". Heteroscedasticity check, p {d.get('value')}: HC3 standard errors were "
+                    "used, so the interval does not assume equal variance"
+                )
             checks.append(
                 {
                     "check_id": f"{eid}-{d['check']}",
                     "analysis_id": f"{hypothesis_of[eid]}-analysis",
                     "assumption": str(d["check"]).replace("_", " "),
                     "status": "violated" if d.get("bad") else "met",
-                    "evidence": f"value {d.get('value')}",
+                    "evidence": evidence,
                 }
             )
     for entry in bundle.robustness:
@@ -1556,6 +1647,29 @@ def result_package(
         for treatment in spec["treatments"]:
             if treatment["treatment_id"].startswith(f"{hid}-"):
                 treatment["reference"] = cited
+    others = _other_estimates(bundle, run_ids)
+    for hid in sorted(
+        {
+            metric.partition("-permutation-p")[0]
+            for metric, _ in others.values()
+            if metric.endswith("-permutation-p")
+        }
+    ):
+        spec["metrics"].append(
+            {
+                "metric_id": _permutation_metric(hid),
+                "name": f"Freedman-Lane permutation p of the exposure of {hid}",
+                "definition": "the p value of the exposure from permuting the residuals of the "
+                "reduced model",
+                "unit": "probability",
+                "direction": "lower",
+                "aggregation": "one permutation p on the confirmation rows",
+                "granularity": "the rows analysed",
+                "primary": False,
+                "valid_min": 0.0,
+                "valid_max": 1.0,
+            }
+        )
     target = assurance_target(plan)
     spec["assurance_target"] = target
 
@@ -1600,6 +1714,7 @@ def result_package(
                 comparisons,
                 {m["metric_id"] for m in spec["metrics"]},
                 hypothesis_of,
+                others,
             ),
             "descriptives": descriptives,
             "comparisons": comparisons,
@@ -2021,4 +2136,6 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
         return None
-    return None if built is None else built.model_dump(mode="json", by_alias=True)
+    if built is None:
+        return None
+    return resolve_marks(built.model_dump(mode="json", by_alias=True))
