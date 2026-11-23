@@ -21,7 +21,6 @@ from management.research.pi import apply
 from management.research.pi.service import flush_consultations, request_consultation
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
-    CHARTER,
     blocked_outcome,
     blocking,
     decided,
@@ -194,12 +193,20 @@ async def test_result_idempotent(tmp_path):
         assert (await env.consultation(outcome)).tokens_used == 1_000
 
 
+ACCEPT = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
+
+
+async def _outcome_request(env):
+    """A light run's stage completes at the researcher's approval; the PI is asked about it."""
+    stage = await env.current()
+    assert (await env.gate(stage, action="approve")).status_code == 200
+    return next_outcome(env)
+
+
 async def test_result_needs_pi_service_key(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        request = env.pi.of_kind("charter")[0]
-        response = await env.pi.respond(
-            request, decided(request, {"action": "charter", "charter": CHARTER}), key="wrong"
-        )
+    async with pi_env(tmp_path, "light") as env:
+        request = await _outcome_request(env)
+        response = await env.pi.respond(request, decided(request, ACCEPT), key="wrong")
         assert response.status_code == 401
         assert response.json()["code"] == "SERVICE_KEY_INVALID"
 
@@ -210,8 +217,8 @@ async def test_the_pi_calls_its_model_through_the_gateway_and_never_holds_the_ke
 
     from management.research.models import ModelLease, ModelProfile
 
-    async with pi_env(tmp_path, "auto") as env:
-        request = env.pi.of_kind("charter")[0]
+    async with pi_env(tmp_path, "light") as env:
+        request = await _outcome_request(env)
         lead = request.models.lead
         lease = lead.api_key.get_secret_value()
         assert lease != "model-test-secret"
@@ -249,26 +256,26 @@ async def test_the_pi_calls_its_model_through_the_gateway_and_never_holds_the_ke
             ("review", 1, 5, 2)
         ]
         # A decided consultation ends its lease.
-        await env.pi.respond(request, decided(request, {"action": "charter", "charter": CHARTER}))
+        await env.pi.respond(request, decided(request, ACCEPT))
         refused = await call()
         assert refused.status_code == 403, refused.text
         assert seen == ["Bearer model-test-secret"]
 
 
 async def test_consultation_tokens_count_against_the_run(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        request = env.pi.of_kind("charter")[0]
+    async with pi_env(tmp_path, "light") as env:
+        request = await _outcome_request(env)
         assert request.token_budget == RUN_BUDGET  # nothing was spent yet
         assert request.situation.budget.limit_tokens == RUN_BUDGET
         await env.pi.respond(
             request,
             decided(
                 request,
-                {"action": "charter", "charter": CHARTER},
+                ACCEPT,
                 usage={"lead": TokenUsage(input_tokens=1_000, output_tokens=500)},
             ),
         )
-        (row,) = [c for c in await env.consultations() if c.kind == "charter"]
+        (row,) = [c for c in await env.consultations() if c.kind == "stage_outcome"]
         assert row.tokens_used == 1_500
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
