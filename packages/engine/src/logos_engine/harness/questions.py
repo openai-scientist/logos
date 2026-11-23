@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
+from .permissions import owed_request
 from .rules import HarnessRule, violations
 from .timing import emit_span
 
@@ -555,6 +556,63 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     return answer
 
 
+def owed(ctx: Any) -> bool:
+    """True when the run is light with the ``milestones`` preset: only a gate the researcher is
+    owed is asked (an S4 decision, a fact only they know, a disagreement between the agent's two
+    readings); every other ask is decided by the agent and listed."""
+    request = getattr(ctx, "request", None)
+    return request is not None and owed_request(request)
+
+
+def decided_line(ask: Ask, why: str) -> str:
+    """One line for a stage review: what the agent took, why, and how to undo it."""
+    taken = next((o for o in ask.options if o.id == ask.recommended), ask.options[0])
+    return (
+        f"{ask.header or 'Decided'}: the agent took \"{taken.label}\" ({taken.description}). "
+        f"Why: {why} To reverse it, say so in your note at the stage review or at the next "
+        "question."
+    )
+
+
+async def ask_or_decide(
+    ctx: Any, question: Question, *, why: str, fact: tuple[str, str] | None = None
+) -> Answer:
+    """``ask_question`` for a question that is not always owed. When the run is ``owed`` (only
+    owed gates are asked), the question is not asked: the recommended option is taken with ``by``
+    ``agent``, the run records it as an assumption, ``question.on_answer`` writes it, and a line
+    saying what, why and how to reverse it goes to the stage review. Otherwise the question is
+    asked as today. ``fact`` (a decision kind and subject) is accepted for callers but not used
+    yet: a fact the ledger holds is still asked, since its value is not mapped to an option."""
+    if not owed(ctx):
+        if (queue := current_questions()) is not None:
+            return await queue.ask_for(question)
+        return await asyncio.to_thread(ask_question, ctx, question)
+    from .loop import current_workspace
+
+    ws = current_workspace()
+    ask = question.build(ws)
+    if ask is None:
+        raise QuestionRefused(question.key, ["what the question needs is not known yet"])
+    if found := problems(ask, question.rules):
+        raise QuestionRefused(question.key, found)
+    taken = next(o for o in ask.options if o.id == ask.recommended)
+    reason = ask.why or why or WHY
+    ctx.assume(ask.text, [o.label for o in ask.options], taken.label, reason)
+    answer = Answer(option_id=taken.id, label=taken.label, text="", by="agent")
+    queue = current_questions()
+    token = current_unit.set(f"question:{question.key}")
+    try:
+        async with queue.writing(question.feeds) if queue is not None else AsyncExitStack():
+            if inspect.iscoroutinefunction(question.on_answer):
+                await question.on_answer(ws, answer)
+            else:
+                await asyncio.to_thread(question.on_answer, ws, answer)
+    finally:
+        current_unit.reset(token)
+    ws.note_decided(decided_line(ask, why))
+    return answer
+
+
 __all__ = [
     "FRAME",
     "HEADER_MAX",
@@ -562,10 +620,13 @@ __all__ = [
     "Question",
     "QuestionRefused",
     "Questions",
+    "ask_or_decide",
     "ask_question",
     "bound_questions",
     "current_questions",
+    "decided_line",
     "option",
+    "owed",
     "problems",
     "ranked",
 ]
