@@ -88,6 +88,39 @@ def _estimate_args() -> dict:
     }
 
 
+def _diagnose_args() -> dict:
+    """A linear regression of ``sat`` on ``years`` and ``setting`` for the diagnostic operations."""
+    base = _estimate_args()
+    years = {
+        "name": "years",
+        "position": 2,
+        "type": "numeric",
+        "measure": "scale",
+        "measure_source": "code",
+        "summary": {"n_valid": 40, "n_missing": 0},
+    }
+    program = {
+        **base["program"],
+        "family": "linear_regression",
+        "exposure": ["years"],
+        "covariates": ["setting"],
+    }
+    card = {**base["card"], "n_columns": 3, "variables": [*base["card"]["variables"], years]}
+    rows = {
+        "seed_sha256": "ab" * 32,
+        "fractions": {"exploration": 0.5, "confirmation": 0.5},
+        "parts": ["exploration"],
+    }
+    return {
+        "program": program,
+        "card": card,
+        "rows": rows,
+        "seed": 1,
+        "outcomes": ["sat"],
+        "min_cell": 3,
+    }
+
+
 def _calls() -> list[TableCall]:
     args = {
         "quality": {"min_cell": 5},
@@ -242,6 +275,7 @@ def _calls() -> list[TableCall]:
             },
             "min_rows": 5,
         },
+        **dict.fromkeys(("leverage", "residuals", "influence", "spread", "form"), _diagnose_args()),
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

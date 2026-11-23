@@ -56,8 +56,52 @@ def table(rows: int = 400, seed: int = 3) -> pd.DataFrame:
     return frame
 
 
+def leverage_args(covariates: list[str]) -> dict[str, Any]:
+    """A linear regression of ``y`` on ``x`` and ``covariates`` whose hat values ``leverage``
+    gives."""
+
+    def variable(name: str, position: int, scale: bool) -> dict[str, Any]:
+        found: dict[str, Any] = {
+            "name": name,
+            "position": position,
+            "type": "numeric" if scale else "string",
+            "measure": "scale" if scale else "nominal",
+            "measure_source": "code",
+            "summary": {"n_valid": 400, "n_missing": 0},
+        }
+        if not scale:
+            found["values"] = [{"value": v} for v in ("north", "south", "east")]
+        return found
+
+    variables = [variable("x", 0, True), variable("y", 1, True), variable("age", 2, True)]
+    variables.append(variable("site", 3, False))
+    program = {
+        "experiment_id": "E1",
+        "type": "analysis",
+        "hypothesis_ids": ["H1"],
+        "datasets": ["D1"],
+        "baselines": [],
+        "metrics": [],
+        "controls": [],
+        "plan_section": "## E1",
+        "family": "linear_regression",
+        "outcome": ["y"],
+        "exposure": ["x"],
+        "covariates": covariates,
+    }
+    card = {
+        "title": "t",
+        "n_rows": 400,
+        "n_columns": 4,
+        "source": {"filename": "t.csv", "format": "csv", "sha256": "ab" * 32},
+        "variables": variables,
+    }
+    return {"program": program, "card": card, "seed": 1}
+
+
 #: Arguments for each outcome-blind operation that read the outcome wherever the check allows it.
 EXAMPLES: dict[str, dict[str, Any]] = {
+    "leverage": leverage_args(["age", "site"]),
     "marginals": {"columns": ["y", "x", "site", "age"]},
     "balance": {"exposure": "x", "covariates": ["age", "site"]},
     "positivity": {"exposure": "x", "covariates": ["age", "site"]},
@@ -151,6 +195,7 @@ def test_the_matchers_find_a_joint_statistic_where_one_is_read():
         ("missing_by", {"exposure": "y"}),
         ("reliability", {"items": ["q1", "y"]}),
         ("collinearity", {"covariates": [{"name": "y", "kind": "numeric"}]}),
+        ("leverage", leverage_args(["age", "y"])),
     ],
 )
 def test_an_outcome_where_it_would_be_read_jointly_is_refused(op, change):
