@@ -75,10 +75,13 @@ _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
     "(true or false), score (0 to 1, your confidence in your own decision) and reason. Apply "
     "every criterion as written, the study design included: a design that the inclusion criteria "
-    "do not name does not meet them, and is excluded as wrong_design. The population criterion "
-    "names the field's population, never the table the researcher holds: a paper about the same "
-    "kind of people in another school, city or country meets it, and a paper about another kind "
-    "of people is wrong_population only when its findings cannot bear on the question. When "
+    "do not name does not meet them, and is excluded as wrong_design. For wrong_population read "
+    "only peco.kind_of_person: a paper about the same kind of people in any school, city, "
+    "country or course meets it, and a paper about another kind of people is wrong_population "
+    "only when its findings cannot bear on the question. stratum_comment, when shown, says where "
+    "the researcher's own table sits; it is a comment and never a reason to exclude, and where an "
+    "inclusion criterion also names that place or course, apply the criterion to the kind of "
+    "person alone. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
     "record whose abstract is empty is judged from its title alone: answer include true only when "
@@ -182,14 +185,18 @@ def _task(
         if earlier is not None:
             item["earlier_decisions"] = earlier[record.record_id]
         items.append(item)
-    return {
+    peco = protocol.peco.model_dump(mode="json", exclude={"stratum"})
+    task: dict[str, Any] = {
         "question": protocol.question,
-        "peco": protocol.peco.model_dump(mode="json"),
+        "peco": peco,
         "inclusion": protocol.inclusion,
         "exclusion": protocol.exclusion,
         "exclusion_reasons": REASONS,
         "records": items,
     }
+    if protocol.peco.stratum:
+        task["stratum_comment"] = protocol.peco.stratum
+    return task
 
 
 async def _decide(

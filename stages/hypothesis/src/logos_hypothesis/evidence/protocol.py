@@ -204,13 +204,18 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
             + " are missing; an amendment may leave them out to keep them"
         )
     assert args.peco is not None
-    empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
+    empty = [
+        name
+        for name, text in args.peco.model_dump().items()
+        if name != "stratum" and not text.strip()
+    ]
     if empty:
         return (
             "these PECO elements are empty: "
             + ", ".join(empty)
-            + "; write a phrase for each (who is studied, what exposes them, what they are "
-            "compared with, what is measured)"
+            + "; write a phrase for each (kind_of_person is the kind of person studied, with no "
+            "place or course; exposure is what exposes them; comparator is what they are "
+            "compared with; outcome is what is measured)"
         )
     if ws.get("screening") and not args.amendment_reason.strip():
         return (
@@ -283,8 +288,10 @@ def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
         "instruction": "Write the first version of the review protocol. Call finish with the "
         "arguments of write_protocol, and leave amendment_reason empty. The terms of each concept "
         "are English words with synonyms that papers use, whatever language the run speaks. The "
-        "population is the field's (the kind of people the question is about), not the rows of "
-        "the table.",
+        "kind_of_person of the PECO is the field's (the kind of people the question is about, "
+        "with no country, school or course); the table's own stratum goes in stratum, which is "
+        "a comment and never excludes a paper. Word the inclusion and exclusion criteria with "
+        "the kind of person alone.",
         "question": ws.get("question"),
         "student_claim": ws.get("student_claim"),
         "snapshot": snapshot_view.agent_view(ws, snapshot) if snapshot is not None else None,
@@ -395,9 +402,13 @@ def protocol_tools() -> list[HarnessTool]:
         "it, and dataset columns when a dataset is given) and the inclusion and exclusion "
         "criteria. The literature is searched in English whatever language the run speaks, so "
         "give the terms a paper would use, with synonyms (tutoring, private lessons, extra "
-        "classes). The population of the PECO is the field's population (for example "
-        "secondary-school students), not the rows of the table at hand: a study of the same "
-        "kind of people elsewhere meets it. The screeners apply the criteria as "
+        "classes). The PECO names the people twice: kind_of_person is the kind of person the "
+        "field studies (for example secondary school students), with no country, school or "
+        "course, and it is the only part of the population that excludes a paper; stratum "
+        "(optional) is where the table at hand sits (for example learning Portuguese in "
+        "Portugal) and is only a comment, never a reason to exclude. Word the inclusion and "
+        "exclusion criteria with the kind of person alone, never the stratum. The screeners "
+        "apply the criteria as "
         "written: a study design the inclusion criteria do not name is excluded, so name every "
         "design whose result bears on the relation (a trial of the exposure is evidence about "
         "it even when the table at hand is observational). "
