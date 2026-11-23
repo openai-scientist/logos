@@ -299,7 +299,16 @@ def checkpoint(
         )
         return skipped.model_copy(update=seen)
     decision = _checkpoint_answer(
-        ctx, feedback, key, question, shown, recommended, earlier, artifacts, stop_on_hard
+        ctx,
+        feedback,
+        key,
+        question,
+        shown,
+        recommended,
+        earlier,
+        artifacts,
+        stop_on_hard,
+        bool(built.scorecard.h_failed),
     )
     return decision.model_copy(
         update={**seen, "scorecard": decision.scorecard or built.scorecard.as_json()}
@@ -322,6 +331,7 @@ def _checkpoint_answer(
     earlier: list[str],
     artifacts: dict[str, tuple[str, Any]],
     stop_on_hard: bool,
+    built_failed: bool,
 ) -> Decision:
     if ctx.mode == InteractionMode.auto:
         if recommended.scorecard.h_failed and stop_on_hard:
@@ -347,7 +357,7 @@ def _checkpoint_answer(
             recommended.option_id,
             f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
             "have it rebuilt with your note.",
-            action="hard_rule_failed" if recommended.scorecard.h_failed else "",
+            action="hard_rule_failed" if built_failed else "",
         )
     except AskLimitReached:
         # No question left in the step: the recommended way is taken, but no one approved it.
