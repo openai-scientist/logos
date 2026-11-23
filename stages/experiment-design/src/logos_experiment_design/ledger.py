@@ -245,7 +245,16 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
             if len(h["exposure"]) == len(h["outcome"]) == 1
         },
         facts=lambda column: order_facts(ws, list(dict.fromkeys(e for e, _ in pairs)), column),
+        recorded=_margins_recorded,
     )
+
+
+def _margins_recorded(ctx: Any, ws: Workspace, written: Sequence[Any]) -> None:
+    """A margin recorded from the researcher's words is the margin of the decision rule too."""
+    from logos_experiment_design.tools import margin  # noqa: PLC0415
+
+    for hid in dict.fromkeys(s.subject for s in written if s.kind == MARGIN):
+        margin.sync(ctx, ws, hid)
 
 
 def order_facts(ws: Workspace, exposures: Sequence[str], column: str) -> list[str]:

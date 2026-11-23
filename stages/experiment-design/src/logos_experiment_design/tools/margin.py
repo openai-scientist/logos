@@ -236,6 +236,15 @@ def _rebuild(ctx: RunContext, ws: Any, hid: str) -> None:
     build.rebuild(ctx, ws, hypothesis)
 
 
+def sync(ctx: RunContext, ws: Any, hid: str) -> None:
+    """Build the decision rule of ``hid`` again when it does not hold the margin the researcher's
+    record gives: a margin typed anywhere is the one margin of the plan."""
+    found = (read(ws, hid) or {}).get("sesoi")
+    held = (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi")
+    if found != held and hypothesis_of(ws, hid) is not None:
+        _rebuild(ctx, ws, hid)
+
+
 def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(MARGIN_RULES, call_of(ws, args)):
@@ -245,6 +254,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     # the researcher's answer stands wherever it was given; it is asked again only when they
     # objected to its record at the lock question
     if held is not None and not ledger.objected(ws, MARGIN, hid):
+        sync(ctx, ws, hid)
         return accepted(
             hypothesis_id=hid,
             stated=held.value is not None,
