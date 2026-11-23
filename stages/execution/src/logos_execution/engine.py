@@ -245,7 +245,8 @@ def build_spec() -> EngineSpec:
         # challenge first; a locked result has no repair, so the findings join the question and
         # are never sent back to the agent. The end of the stage reviews the same version only
         # when no claim question was reached.
-        reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},        keep_findings_as_risks=lambda ws: True,
+        reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},
+        keep_findings_as_risks=lambda ws: True,
         review_records=decisions_of,
         # a locked result has no record the agent may change: it keeps each with its reason
         answer_with_tools=False,
