@@ -77,6 +77,7 @@ from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools, provenance_words, roles
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
+from logos_dataset.tools.provenance import _decide as decide_provenance
 from logos_dataset.tools.provenance import ask_provenance
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
@@ -620,7 +621,10 @@ def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
     """A note the researcher wrote at a send-back, read by code before the agent revises: whether
     it confirms the exposure and the outcome, and which parts of the source it states."""
     roles.read_note(ctx, ws, note)
-    provenance_words.read(ctx, ws, note)
+    if provenance_words.read(ctx, ws, note):
+        # the parts the note states are the researcher's own words, with their quotes: they stand
+        # as theirs and replace what was read from the documentation
+        decide_provenance(ws)
 
 
 #: The calls of the stage that are one model call: each declares the rules of its answer and the

@@ -464,6 +464,8 @@ def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
         **origin,
         "provided_by": "author",
         "quotes": {p: q for p, q in quotes.items() if p in proposed},
+        # what the documentation said of a part the researcher then stated in their own words
+        "superseded": {p: q for p, q in quotes.items() if p in given},
         "limits": [*origin["limits"], *extra],
     }
 
