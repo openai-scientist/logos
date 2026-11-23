@@ -404,13 +404,19 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
         statements.setdefault(key, found)
     placed = {s.quote for s in statements.values()}
     requests = [" ".join(text[spans[n][0] : spans[n][1]].split()) for n in sorted(asked_units)]
+    kept: list[str] = []
+    for quote in unplaced:
+        if quote in placed:
+            continue
+        hit = _touched(text, quote, spans)
+        kept += [" ".join(text[spans[n][0] : spans[n][1]].split()) for n in sorted(hit)] or [quote]
     for n, (lo, hi) in enumerate(spans):
         whole = " ".join(text[lo:hi].split())
         if n not in touched and any(c.isalnum() for c in whole):
-            unplaced.append(whole)
+            kept.append(whole)
     return Reading(
         statements=tuple(statements.values()),
-        unplaced=tuple(dict.fromkeys(q for q in unplaced if q not in placed)),
+        unplaced=tuple(dict.fromkeys(kept)),
         requests=tuple(dict.fromkeys(requests + loose)),
         dropped=dropped,
         open=tuple((c, q) for c, q in open_.items() if (COLUMN_TIME, c) not in statements),
