@@ -128,7 +128,7 @@ class ScriptedModel:
             answer = interpretation_answer(messages[1]["content"])
             call = ToolCall("call-interpretation", "finish", json.dumps(answer))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
-        item = re.match(r"Task of contract item (\w+)\.", messages[1]["content"]).group(1)
+        item = re.search(r"^Task of contract item (\w+)\.", messages[1]["content"], re.MULTILINE).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
             self.tasks[item] += 1
@@ -214,7 +214,18 @@ def last_states(h: EngineHarness) -> dict[str, str]:
 
 
 async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
-    h, model, made = await start(tmp_path)
+    looked = {
+        **SCRIPT,
+        "investigation": [
+            [
+                turn(
+                    ("investigate", {"hypothesis_id": "H1", "check": "marginals"}),
+                    ("investigate", {"hypothesis_id": "H2", "check": "marginals"}),
+                )
+            ]
+        ],
+    }
+    h, model, made = await start(tmp_path, ScriptedModel(looked))
     asked: list[str] = []
     async with h:
         state = await drive(h, made, asked=asked)
@@ -237,7 +248,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert len(h.platform.unseal_log) == 1
         assert h.platform.unseal_log[0].approved_by == "auto"
         states = last_states(h)
-        assert len(states) == 13 and set(states.values()) == {"green"}, states
+        assert len(states) == 14 and set(states.values()) == {"green"}, states
         files = uploaded(h)
         # the skeptic's review reaches the Platform too
         assert set(files) == {
