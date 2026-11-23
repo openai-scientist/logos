@@ -619,34 +619,50 @@ def _time_options() -> list[AskOption]:
     ]
 
 
-def _typed_times(text: str, columns: set[str]) -> dict[str, str] | None:
-    """The exceptions the researcher typed (``column: word`` split at ``;`` or a new line), or
-    None when a part names no listed column or no time word."""
-    found = {}
+def _typed_times(text: str, columns: set[str]) -> tuple[dict[str, str], list[str]]:
+    """The exceptions the researcher typed (``column: word`` split at ``;`` or a new line), read
+    one line at a time against ``columns``: the times of the lines that are valid and, for every
+    line, the decided line that says it was applied or why it was not read. A line that is not
+    valid never voids the others."""
+    found: dict[str, str] = {}
+    echoes: list[str] = []
     for part in (p.strip() for p in re.split(r"[;\n]", text)):
         if not part:
             continue
         name, sep, word = part.partition(":")
         if not sep:
             name, sep, word = part.partition("=")
-        name, said = name.strip(), typed_words.canonical(typed_words.TIMES, word)
-        if not sep or name not in columns or said is None:
-            return None
-        found[name] = said
-    return found or None
+        name = name.strip()
+        said = typed_words.canonical(typed_words.TIMES, word) if sep else None
+        head = f'{typed_words.ECHO_HEAD}{part}"'
+        if not sep:
+            reason = typed_words.NOT_A_TIME_LINE
+        elif name not in columns:
+            reason = typed_words.NOT_A_TIME_COLUMN
+        elif said is None:
+            reason = typed_words.NOT_A_TIME_WORD
+        else:
+            found[name] = said
+            echoes.append(f"{head}{typed_words.ECHO_TIME_APPLIED}{name} {said}.")
+            continue
+        echoes.append(f"{head}{typed_words.ECHO_TIME_NOT_READ}{reason}.")
+    return found, echoes
 
 
-def _time_answer(answer: Any, items: list[dict[str, Any]]) -> dict[str, str] | None:
+def _time_answer(
+    answer: Any, items: list[dict[str, Any]], known: list[dict[str, Any]]
+) -> dict[str, str] | None:
     """The grouped answer: the time of every column of the card, the researcher's exceptions
-    included; None when nothing is confirmed. Only the researcher confirms: an agent's answer in
-    an auto run never does."""
+    included (a typed line may name any column the timeline holds, ``known``, not only the
+    ``items`` the card listed); None when nothing is confirmed. Only the researcher confirms: an
+    agent's answer in an auto run never does."""
     if answer is None or answer.by != "researcher" or answer.option_id == TIME_LEAVE:
         return None
     tiers = {i["column"]: i["tier"] for i in items}
     if answer.option_id == TIME_ACCEPT:
         return tiers
-    typed = _typed_times(answer.text or "", set(tiers))
-    return None if typed is None else {**tiers, **typed}
+    typed, _ = _typed_times(answer.text or "", {i["column"] for i in known})
+    return {**tiers, **typed} if typed else None
 
 
 def _apply_times(ws: Workspace, items: list[dict[str, Any]], given: dict[str, str]) -> None:
@@ -695,7 +711,7 @@ def ask_timing(ctx: Any, ws: Workspace) -> None:
     if left and owed(ctx):
         decided, left = _decide_times(ws, left)
     if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_times(ctx, ws, left, now)
+        _ask_times(ctx, ws, left, now, items)
     else:
         left = []
     # written after the answer: a run that stops before puts the same card again and gets the
@@ -738,8 +754,15 @@ def _time_key(item: dict[str, Any]) -> str:
     return f"{TIME_KIND}:{item['column']}"
 
 
-def _ask_times(ctx: Any, ws: Workspace, items: list[dict[str, Any]], now: str) -> None:
-    """Put the grouped card for ``items`` and write what the researcher confirmed."""
+def _ask_times(
+    ctx: Any,
+    ws: Workspace,
+    items: list[dict[str, Any]],
+    now: str,
+    known: list[dict[str, Any]],
+) -> None:
+    """Put the grouped card for ``items`` and write what the researcher confirmed. A typed line
+    may name any column of ``known``; each line is echoed as applied or not read."""
     question, options = _time_question(items), _time_options()
     answer = ctx.ask(
         question,
@@ -750,10 +773,14 @@ def _ask_times(ctx: Any, ws: Workspace, items: list[dict[str, Any]], now: str) -
         header=TIME_HEADER,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
-    given = _time_answer(answer, items)
+    given = _time_answer(answer, items, known)
+    typed = answer.by == "researcher" and answer.option_id not in (TIME_ACCEPT, TIME_LEAVE)
+    if typed:
+        for line in _typed_times(answer.text or "", {i["column"] for i in known})[1]:
+            ws.note_decided(line)
     if given is not None:
-        _apply_times(ws, items, given)
+        _apply_times(ws, known, given)
         _record(ws, _time_records(given), now, earlier=False)
-    elif answer.by == "researcher" and answer.option_id not in (TIME_ACCEPT, TIME_LEAVE):
-        why = "the typed exceptions did not name a listed column and a time word"
+    elif typed:
+        why = "no typed line named a column of the timeline and a time word"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
