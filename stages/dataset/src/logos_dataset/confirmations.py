@@ -552,7 +552,7 @@ _FLOOR_LINES = (
         "{column} is 0 on {counted} where {earlier}, measured earlier, is above 0; the other rows "
         "stay sealed and are not read until the lock. The table keeps every value either way, "
         "because an outcome keeps its values.",
-        "{column} bằng 0 ở {counted}, trong khi {earlier}, đo trước đó, lớn hơn 0; các hàng còn "
+        "{column} bằng 0 ở {counted}, trong khi {earlier}, đo trước đó, lớn hơn 0; các dòng còn "
         "lại được niêm phong và không được đọc cho tới khi khóa. Bảng giữ nguyên mọi giá trị "
         "trong cả hai cách đọc, vì một kết quả đo luôn giữ giá trị của nó.",
     ),
@@ -563,7 +563,7 @@ _FLOOR_LINES = (
     (
         "If you read them as missing, the analysis is also run without those rows, and the claim "
         "says so.",
-        "Nếu bạn đọc chúng là giá trị thiếu, phân tích cũng được chạy thêm không có các hàng đó, "
+        "Nếu bạn đọc chúng là giá trị thiếu, phân tích cũng được chạy thêm không có các dòng đó, "
         "và kết luận sẽ nói rõ điều này.",
     ),
     (
@@ -607,9 +607,9 @@ def _floor_said(vi: str, label: str) -> Callable[[re.Match[str]], str]:
         if "counted" in found:
             rows = re.fullmatch(r"(\d+) of (\d+) rows of the exploration part", found["counted"])
             found["counted"] = (
-                f"{rows[1]} trên {rows[2]} hàng của phần khám phá"
+                f"{rows[1]} trên {rows[2]} dòng của phần khám phá"
                 if rows
-                else "một số hàng của phần khám phá"
+                else "một số dòng của phần khám phá"
             )
         if "earlier" in found:
             found["earlier"] = found["earlier"].replace(" and ", " và ")

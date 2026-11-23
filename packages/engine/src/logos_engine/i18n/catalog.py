@@ -330,7 +330,7 @@ def _vietnamese() -> Catalog:
         "split": "chia dữ liệu",
         "covariate": "biến điều chỉnh",
         "hypothesis": "giả thuyết",
-        "row": "hàng",
+        "row": "dòng",
         "column": "cột",
         "missing value": "giá trị thiếu",
         "lock": "khóa",
