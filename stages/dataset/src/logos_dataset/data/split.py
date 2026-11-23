@@ -85,6 +85,8 @@ def decide_split(
     min_cell: int = 1,
     keep_exploration: bool = False,
     arms: tuple[float, float] | None = None,
+    target_effect: float | None = None,
+    min_exploration: float = 0.2,
 ) -> SplitDecision:
     """The split of the rows. ``exploring`` is a run whose question comes from the data: it always
     has an exploration part. With ``keep_exploration`` any other run has one too, from
@@ -102,6 +104,14 @@ def decide_split(
     share = 0.5 if arms is None else min(arms) / sum(arms)
     need = required_n(effect_size, alpha, power, share)
     e, r = exploration_fraction, reserve_fraction
+    default_e: float | None = None
+    if target_effect is not None and keep_exploration and not exploring and n_complete > 0:
+        # the exploration share keeps the confirmation part at the rows whose weakest comparison
+        # detects ``target_effect``; it reads the group sizes only, never an outcome value
+        wanted = confirming_share_needed(n_complete, share, target_effect, alpha, power)
+        lowered = max(min_exploration, 1 - wanted)
+        if 1 - e < wanted and lowered < e:
+            default_e, e = e, lowered
 
     def decision(
         kind: SplitKind,
@@ -129,6 +139,7 @@ def decide_split(
             sizes=sizes,
             required_n=need,
             mde=found,
+            exploration_default=default_e if "exploration" in fractions else None,
             reason=reason,
             code=code,
             method="by_unit" if by_unit else "random_rows",
