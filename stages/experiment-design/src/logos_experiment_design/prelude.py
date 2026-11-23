@@ -206,6 +206,19 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "findings", body.get("findings") or [], Actor.code)
     put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
+    # the outcomes whose 0s the researcher read as missing, with the columns measured earlier
+    put(
+        ws,
+        "outcome_floors",
+        [
+            {"column": c["column"], "earlier": list(c["answer"]["earlier"])}
+            for c in body.get("confirmations") or []
+            if c["kind"] == "outcome_floor"
+            and c["answer"].get("status") == "exclude"
+            and c["answer"].get("earlier")
+        ],
+        Actor.code,
+    )
     # A scale_shift finding lists the column first, then the column whose levels mark the rows.
     put(
         ws,

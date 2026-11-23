@@ -386,6 +386,7 @@ READABLE = (
     "snapshot", "split", "split_choice", "student_forecasts", "tail_choices", "timing",
     "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
     "variables", "waivers",
+    "outcome_floors",
     "family_menu", "first_answers", "lock_reminded", "teach_back",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",

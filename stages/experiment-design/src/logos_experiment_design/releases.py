@@ -168,9 +168,13 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     known = variables_of(ws)
     limits = limits_of(ws)
     columns = programs.read_columns(program, known)
-    # the columns a row must also have a value in: released so the estimate can leave out the rows
-    # that lack one, and read by nothing else
-    columns += [n for n in program.get("complete_on") or [] if n in known and n not in columns]
+    # the columns a row rule reads (a value every design must have, an earlier measure): released
+    # so the estimate can leave out the rows they name, and read by nothing else
+    extra = [
+        *(program.get("complete_on") or []),
+        *(n for r in program.get("drop_rows") or [] for n in (r["variable"], *r["when_above"])),
+    ]
+    columns += [n for n in dict.fromkeys(extra) if n in known and n not in columns]
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
     filters = [

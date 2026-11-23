@@ -17,6 +17,7 @@ from logos_analysis.finding import DIAGRAM_GAPS
 from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff_decisions import ROWS_KEPT
 from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
@@ -836,18 +837,10 @@ def _exploration_estimate(
 MOST_TRIED_BY_CODE = 4
 
 
-def try_adjustment(
-    ctx: RunContext, ws: Workspace, hid: str, columns: list[str], by: str
+def explore_row(
+    ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any], split: dict[str, Any]
 ) -> dict[str, Any]:
-    """The answer the design of ``hid`` gives on the exploration rows when it adjusts for
-    ``columns`` and nothing else, kept in the ledger of tried designs. The plan does not change:
-    the entry shows what the adjustment of the plan changes. ``by`` is who asked, code or agent.
-    A design that cannot be tried gives ``{"error": reason}`` and leaves no entry."""
-    held = mapping(ws, "programs").get(hid)
-    split = releases.rows_arg(ws)
-    if held is None or split is None:
-        return {"error": f"{hid} has no design or the table has no exploration rows"}
-    row = programs.versioned(on_common_rows(ws, hid, {**held, "covariates": list(columns)}))
+    """The estimate of the program ``row`` on the exploration rows, or ``{"error": reason}``."""
     invalid, _ = program_problems(ws, hid, row)
     if invalid:
         return {"error": invalid[0]}
@@ -866,6 +859,24 @@ def try_adjustment(
     except StepError as exc:
         return {"error": f"the estimate failed: {exc}"}
     found.pop("no_rows", None)
+    return found
+
+
+def try_adjustment(
+    ctx: RunContext, ws: Workspace, hid: str, columns: list[str], by: str
+) -> dict[str, Any]:
+    """The answer the design of ``hid`` gives on the exploration rows when it adjusts for
+    ``columns`` and nothing else, kept in the ledger of tried designs. The plan does not change:
+    the entry shows what the adjustment of the plan changes. ``by`` is who asked, code or agent.
+    A design that cannot be tried gives ``{"error": reason}`` and leaves no entry."""
+    held = mapping(ws, "programs").get(hid)
+    split = releases.rows_arg(ws)
+    if held is None or split is None:
+        return {"error": f"{hid} has no design or the table has no exploration rows"}
+    row = programs.versioned(on_common_rows(ws, hid, {**held, "covariates": list(columns)}))
+    found = explore_row(ctx, ws, hid, row, split)
+    if "error" in found:
+        return found
     entry = {"covariates": list(columns), "by": by, **found}
     tried = dict(ws.get(state.TRIED) or {})
     kept = [e for e in tried.get(hid, []) if e["covariates"] != entry["covariates"]]
@@ -924,6 +935,61 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
             "set is kept, the estimate is imprecise, and the plan adds the comparison "
             f"{adjustment.MINIMAL_SET}",
         )
+
+
+def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """The program with the rule that leaves out the 0s of its outcome that the researcher read as
+    missing at the Dataset stage (the 0s where a column measured earlier is above 0). The rule is
+    theirs, set before the lock from their own answer, so it is fixed before any confirmation row is
+    read; the main program reads without those rows and the Execution stage's doubt fork reads
+    with them."""
+    known = variables_of(ws)
+    rules = [
+        {
+            "variable": f["column"],
+            "value": 0.0,
+            "when_above": [c for c in f["earlier"] if c in known],
+            "source": f"outcome_floor:{f['column']}",
+        }
+        for f in ws.get("outcome_floors") or []
+        if f["column"] in row["outcome"] and f["column"] in known
+    ]
+    rules = [r for r in rules if r["when_above"]]
+    for rule in rules:
+        ledger.write(
+            ws,
+            kind=ROWS_KEPT,
+            subject=ledger.left_out_subject(h["id"], f"floor:{rule['variable']}"),
+            value={"drop_rows": [rule]},
+            by="researcher",
+            reason=(
+                f"the researcher read the 0s of {rule['variable']} where "
+                f"{' or '.join(rule['when_above'])} is above 0 as missing, so the main program "
+                "leaves those rows out"
+            ),
+            evidence_refs=[rule["source"], *ledger.pair_ref(h)],
+        )
+    return {**row, "drop_rows": rules} if rules else row
+
+
+def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """A decided line with the rows the floor rule leaves out of the main program. It is counted
+    on the exploration rows: the confirmation rows are not read before the unseal."""
+    split = releases.rows_arg(ws)
+    first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
+    if not row.get("drop_rows") or split is None or "n_used" not in first:
+        return
+    without = explore_row(ctx, ws, hid, {**row, "drop_rows": []}, split)
+    if "n_used" not in without or without["n_used"] <= first["n_used"]:
+        return
+    left = without["n_used"] - first["n_used"]
+    names = ", ".join(r["variable"] for r in row["drop_rows"])
+    ws.note_decided(
+        f"{hid}: the main program leaves out {left} exploration rows where {names} is 0 and an "
+        "earlier column is above 0, as the researcher read them (missing); it reads "
+        f"{first['n_used']} of {without['n_used']} complete rows, and the doubt fork reads them "
+        "all. The count of the confirmation rows is shown after the unseal."
+    )
 
 
 def build_hypothesis(
@@ -1039,6 +1105,7 @@ def build_hypothesis(
                 f"({why}), so the design reads every row; set_population chooses again",
             )
             row = bare
+    row = _floor_rule(ws, h, row)
     invalid, required = program_problems(ws, hid, row)
     for problem in required:
         state.add_gap(
@@ -1063,6 +1130,7 @@ def build_hypothesis(
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
         _first_answer(ctx, ws, hid, *made)
+        _floor_line(ctx, ws, hid, row)
         if row["covariates"] and releases.rows_arg(ws) is not None:
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")
