@@ -5,6 +5,7 @@ Every function here replaces the stored dict instead of editing it in place, so 
 the change.
 """
 
+import re
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from logos_contract import (
 )
 from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
 from logos_contract.case import MAX_REFERENCES, TEXT_MIN
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -183,12 +185,84 @@ def with_data_reference(case: ResearchCase, source_type: str, details: dict | No
     """The case with the DOI of a public dataset as a data reference, which Writing cites and the
     literature stages skip. Unchanged when the dataset has no DOI or the list is full."""
     doi = public_provenance(source_type, details).get("doi")
-    if not doi or len(case.references) >= MAX_REFERENCES:
+    if not doi:
         return case
-    reference = Reference(citation=doi, note="the dataset the run analyses", role="data")
-    if any(r.doi == reference.doi for r in case.references):
+    return _with_reference(case, Reference(citation=doi, note=_DATA_NOTE, role="data"))
+
+
+_DATA_NOTE = "the dataset the run analyses"
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_AUTHOR = re.compile(r"^\W*[^\W\d_]{2,}")
+
+
+def _with_reference(case: ResearchCase, reference: Reference) -> ResearchCase:
+    """The case with ``reference`` added; unchanged when its DOI is already there or the list is
+    full."""
+    if len(case.references) >= MAX_REFERENCES or any(
+        r.doi is not None and r.doi == reference.doi for r in case.references
+    ):
         return case
     return case.model_copy(update={"references": [*case.references, reference]})
+
+
+def snapshot_reference(source: dict | None) -> Reference | None:
+    """The data reference the accepted snapshot's primary source supports, or None.
+
+    Only a DOI the researcher confirmed, with a confirmed citation that names a first author and a
+    year (Writing matches the data paper on both). Nothing is made up: a proposed or missing part
+    gives no reference."""
+    states = (source or {}).get("states") or {}
+    doi, citation = (source or {}).get("doi"), (source or {}).get("citation")
+    if states.get("doi") != "confirmed" or states.get("citation") != "confirmed":
+        return None
+    if not isinstance(doi, str) or not isinstance(citation, str):
+        return None
+    if not (_AUTHOR.match(citation) and _YEAR.search(citation)):
+        return None
+    wanted = doi.strip().lower()
+    # the DOI follows a citation that does not carry it
+    for text in (citation, f"{citation} doi:{doi.strip()}"):
+        try:
+            reference = Reference(citation=text, note=_DATA_NOTE, role="data")
+        except ValidationError:  # longer than a reference may be
+            return None
+        if reference.doi == wanted:
+            return reference
+    return None
+
+
+def add_snapshot_reference(run, source: dict | None) -> None:
+    """The data reference of the accepted dataset snapshot, added to the run's case when
+    ``snapshot_reference`` finds one. The Platform's own record: the version stays."""
+    reference = snapshot_reference(source)
+    if reference is None:
+        return
+    case = load(run)
+    updated = _with_reference(case, reference)
+    if updated != case:
+        _save(run, updated)
+
+
+async def snapshot_source(db, app_state, stage_run) -> dict | None:
+    """The primary source of the dataset snapshot a stage run published; None when there is none
+    or it cannot be read."""
+    artifact = await db.scalar(
+        select(RunArtifact)
+        .where(
+            RunArtifact.stage_run_id == stage_run.id,
+            RunArtifact.schema_id == HANDOFF_SCHEMAS[DatasetSnapshot],
+        )
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+    if artifact is None:
+        return None
+    try:
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        sources = DatasetSnapshot.model_validate_json(body).sources
+    except (OSError, ValueError):
+        return None
+    return next((s for s in sources if s.get("id") == "primary"), None)
 
 
 def set_dataset(run, dataset: CaseDataset) -> None:
