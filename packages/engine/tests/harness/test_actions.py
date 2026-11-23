@@ -63,6 +63,33 @@ async def test_a_pinned_approval_runs_only_when_the_researcher_gave_it(
     assert out is outcome and done == ran
 
 
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        # approve with words typed beside it: the words are the researcher's, and are kept
+        ("keep H2 as well", ["keep H2 as well"]),
+        # control: approve with no words adds none
+        ("", []),
+    ],
+)
+async def test_words_typed_with_an_approval_are_kept_as_the_researchers(ctx, text, words):
+    from logos_contract.actions import PermissionPolicy, Presence, Preset
+
+    from logos_engine.harness import ActionPipeline, Workspace
+    from logos_engine.harness.journal import HarnessState, Journal
+
+    journal = Journal(ctx, HarnessState(), persist=False)
+    ws = Workspace(ctx, journal)
+    policy = PermissionPolicy(presets={"toy": Preset.co_work}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None, journal)
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies, ctx.texts = ["approve"], [text]
+    assert await pipeline.submit(action, {}, Actor.agent, _noop) is Outcome.done
+    assert ws.researcher_words(with_approved=True) == words
+    assert ws.researcher_words(action.name, with_approved=True) == words
+    assert ws.researcher_words() == []  # control: the default is the words of a refusal only
+
+
 async def test_user_actor_still_meets_guards(pipeline):
     out = await pipeline.submit(_action("read_compute"), {"rows": 1}, Actor.user, _noop)
     assert out is Outcome.refused
