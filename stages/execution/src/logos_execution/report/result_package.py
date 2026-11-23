@@ -54,7 +54,7 @@ from logos_execution.report.claims import (
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
 from logos_execution.report.figure_rows import estimate_figures, outcome_figures
-from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
 from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.replication_code import replication_code
@@ -932,6 +932,57 @@ def _other_estimates(
     return found
 
 
+def _next_step_of(verdict: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> tuple[str, str]:
+    """The next step of a main verdict and why, by code: the step the finding settled; else the
+    step of the first flag of the verdict that names one; else more data, when the confirmation
+    part of the plan has less power at the smallest effect of interest than the plan wants. An
+    empty step when none of them applies."""
+    if verdict.get("next_step"):
+        return str(verdict["next_step"]), str(verdict.get("next_step_note") or "")
+    flags = verdict.get("flags") or []
+    for name, step, why in NEXT_STEP_FLAGS:
+        if name in flags:
+            return step, why
+    power = (hypothesis.get("split_choice") or {}).get("power")
+    wanted = (hypothesis.get("decision_rule") or {}).get("mde_power")
+    if power is not None and wanted is not None and power < wanted:
+        return (
+            "collect_more_data",
+            f"the confirmation part has a power of {power:g} at the smallest effect of interest, "
+            f"below the {wanted:g} the plan wants, so only more rows can settle it",
+        )
+    return "", ""
+
+
+def _next_steps(package: dict[str, Any]) -> list[dict[str, str]]:
+    """What to do next, each as ``{what, why, test}``: the test of each explanation of a reading,
+    what would change a reading with its next study, and the draft of the next study."""
+    found: list[dict[str, str]] = []
+    reading = (package["results"].get("interpretation") or {}).get("readings") or []
+    for item in reading:
+        for e in item.get("explanations") or []:
+            if e.get("test"):
+                found.append({"what": e["kind"], "why": e["statement"], "test": e["test"]})
+        if change := item.get("would_change"):
+            found.append(
+                {
+                    "what": "what would change the reading",
+                    "why": change["text"],
+                    "test": change["next_study"],
+                }
+            )
+    if study := package["results"].get("next_study"):
+        found.append(
+            {
+                "what": "next study drafted from the exploration",
+                "why": f"candidate {study['candidate_id']} reached tier "
+                f"{study['confirmation_tier']}",
+                "test": study["statement"],
+            }
+        )
+    return found
+
+
 _MARK = re.compile(r"\{\{([A-Za-z0-9_.:-]+)\}\}")
 
 
@@ -966,7 +1017,7 @@ def resolve_marks(package: dict[str, Any]) -> dict[str, Any]:
             return {k: (v if k == "facts" else walk(v)) for k, v in node.items()}
         return node
 
-    for key in ("findings", "interpretation"):
+    for key in ("findings", "interpretation", "next_steps"):
         if key in results:
             results[key] = walk(results[key])
     if left:
@@ -1453,6 +1504,10 @@ def result_package(
             "analysis_ids": [f"{hid}-analysis"],
             "comparison_ids": [v["experiment_id"]] if v["experiment_id"] in compared else [],
         }
+        step, step_why = _next_step_of(v, by_id.get(hid) or {})
+        if step:
+            entry["next_step"] = step
+            entry["next_step_note"] = step_why
         if v.get("identification"):  # absent on a bundle judged before identification existed
             entry["identification"] = v["identification"]
         # What the writing stage needs to see beside the verdict: the layers code reached and the
@@ -2138,4 +2193,6 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
         return None
     if built is None:
         return None
-    return resolve_marks(built.model_dump(mode="json", by_alias=True))
+    package = built.model_dump(mode="json", by_alias=True)
+    package["results"]["next_steps"] = _next_steps(package)
+    return resolve_marks(package)
