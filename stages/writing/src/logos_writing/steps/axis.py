@@ -595,6 +595,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             "finding",
             f"It answers {s.hypothesis_id} directly; a result that shows no clear difference is "
             "still a result.",
+            action="axis_outcome",
         )
         decisions.append(
             {

@@ -446,6 +446,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 modes=LIGHT,
                 payload=lock_payload,
                 apply=lock_apply,
+                action="lock_claims",
             ),
             GateSpec(
                 key=SIGN,
@@ -454,6 +455,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 modes=LIGHT,
                 payload=sign_payload,
                 apply=sign_apply,
+                action="signoff",
             ),
         ],
         primary_artifact=c.PAPER,

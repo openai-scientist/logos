@@ -379,6 +379,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             "allowed",
             "The Discussion is written with this wording, and the read-back holds the text to it; "
             "the claim ceiling and the debate set the strongest wording each claim may take.",
+            action="claim_wording",
         )
         if answer.option_id == "weaker":
             frame.strength = {k: weaker(v) for k, v in frame.strength.items()}

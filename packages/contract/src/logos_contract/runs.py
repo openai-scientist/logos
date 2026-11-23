@@ -341,6 +341,10 @@ class Gate(ContractModel):
     #: the prompt: at the lock of a plan, ``{"records": [...]}``, one decision record per entry
     #: (id, kind, subject, value, by, status, reason), so a reply can name a record by its id.
     data: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: A stable name for what the question decides (for example ``lock_claims``), set by an engine
+    #: for a decision that belongs to the researcher; a client or the Platform may read it instead
+    #: of matching words. Absent when the engine names none.
+    action: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_gate(self) -> Self:
