@@ -32,7 +32,8 @@ _SUMMARY = (
     "the DOI up at DataCite (the DOI alone is sent, and nothing for local or strict-disclosure "
     "data) and proposes the creators, the release, the licence, the address and a citation it "
     "composes itself. The researcher confirms or corrects the proposal at the provenance question. "
-    "When the documents name no DOI, do not call this tool."
+    "A DOI the researcher typed needs no passage (leave quote out). When neither the documents "
+    "nor the researcher name a DOI, do not call this tool."
 )
 _EXAMPLE = (
     'propose_data_source(doi="10.24432/C5TG6P", quote="Please cite: P. Cortez and A. Silva, '
@@ -44,7 +45,7 @@ _PREFIX = re.compile(r"^(https?://(dx\.)?doi\.org/|doi:)\s*", re.IGNORECASE)
 
 class ProposeArgs(BaseModel):
     doi: str
-    quote: str
+    quote: str = ""
 
 
 def _normal(doi: str) -> str:
@@ -60,7 +61,24 @@ def _shape(call: _Call) -> str | None:
     return None if _DOI.match(call.doi) else f"'{call.doi}' is not a DOI (10.xxxx/...)"
 
 
+def typed_words(ws: Any) -> list[str]:
+    """What the researcher typed: their words at the questions of the stage, the problem they
+    gave and what they said they will do with the result."""
+    intent = ws.get("intent") or {}
+    brief = [intent.get("objective"), intent.get("problem"), intent.get("intent_text")]
+    return [*ws.researcher_words(), *(t for t in brief if isinstance(t, str) and t)]
+
+
+def _typed(call: _Call) -> bool:
+    """True when the researcher typed this DOI themselves: it is their fact, so no document has to
+    name it. It still goes through the DataCite lookup."""
+    doi = call.doi.lower()
+    return any(doi in documents._flat(words).lower() for words in typed_words(call.ws))
+
+
 def _named(call: _Call) -> str | None:
+    if _typed(call):
+        return None
     if call.doi.lower() not in documents._flat(call.quote).lower():
         return "the passage does not hold the DOI"
     return documents.quote_refusal(call.ws, call.quote, call.min_chars)
@@ -69,7 +87,8 @@ def _named(call: _Call) -> str | None:
 RULES = (
     ToolRule("The doi is a DOI.", _shape, "send the DOI as the documentation writes it"),
     ToolRule(
-        "The passage is copied exactly from a document read_document gives, and it holds the DOI.",
+        "The DOI is one the researcher typed, or the passage is copied exactly from a document "
+        "read_document gives, and it holds the DOI.",
         _named,
         "copy the passage that holds the DOI again from read_document",
     ),
@@ -116,12 +135,17 @@ def _propose(ctx: RunContext, args: Any) -> dict[str, Any]:
     given = args if isinstance(args, ProposeArgs) else ProposeArgs.model_validate(args)
     ws = current_workspace()
     doi = _normal(given.doi)
-    if found := violations(RULES, _Call(ws, doi, given.quote, ctx.settings.quote_min_chars)):
+    call = _Call(ws, doi, given.quote, ctx.settings.quote_min_chars)
+    if found := violations(RULES, call):
         return observation(found)
-    evidence = documents.evidence_of(ws, given.quote)
-    named = f'the documentation names it: "{evidence["quote"]}" ({evidence["locator"]})'
+    if _typed(call):
+        named = "the DOI you gave in your own words"
+    else:
+        evidence = documents.evidence_of(ws, given.quote)
+        named = f'the documentation names it: "{evidence["quote"]}" ({evidence["locator"]})'
     fields = {"doi": doi, "source_url": f"https://doi.org/{doi}"}
     sources = dict.fromkeys(fields, named)
+    structured: dict[str, Any] = {}
     note = _may_look_up(ctx)
     if note is None:
         try:
@@ -129,13 +153,17 @@ def _propose(ctx: RunContext, args: Any) -> dict[str, Any]:
                 record = lookup(client, doi)
         except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
             note = f"DataCite could not be read ({type(error).__name__}); the DOI is as named"
+            structured = {"lookup_failed": True}
         else:
             if record is None or record.kind != "Dataset":
                 note = "DataCite holds no dataset record of this DOI; it is as named"
+                structured = {"lookup_failed": True}
             else:
                 fields = fields_of(record)
                 sources = dict.fromkeys(fields, f"the DataCite record of {doi} ({record.url})")
-    put(ws, DATA_SOURCE, {"fields": fields, "sources": sources, "note": note}, Actor.agent)
+                structured = {"creators": list(record.creators), "year": record.year}
+    held = {"doi": doi, "fields": fields, "sources": sources, "note": note, **structured}
+    put(ws, DATA_SOURCE, held, Actor.agent)
     return accepted(proposed=sorted(fields), **({"note": note} if note else {}))
 
 

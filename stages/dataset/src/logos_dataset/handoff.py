@@ -56,6 +56,7 @@ from logos_dataset.derived import (
 from logos_dataset.figure import flow_svg
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
+from logos_dataset.tools.data_source import DATA_SOURCE
 from logos_dataset.tools.fitness import signal_not_fit
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
@@ -455,6 +456,20 @@ def _documented(source: dict[str, Any], origin: dict[str, Any]) -> dict[str, Any
     return {**found, "states": states}
 
 
+def _datacite(ws: Workspace, origin: dict[str, Any]) -> dict[str, Any]:
+    """The creators and the year DataCite states, as fields a citation is matched on, for the DOI
+    the researcher confirmed; nothing for any other DOI, so the fields never belong to a paper."""
+    held = ws.get(DATA_SOURCE) or {}
+    confirmed = origin["parts"]["doi"]
+    if str(held.get("doi")).lower() != confirmed.lower():
+        return {}
+    if held.get("lookup_failed"):
+        return {"datacite": "failed"}
+    if not (held.get("creators") and held.get("year")):
+        return {}
+    return {"creators": held["creators"], "year": held["year"]}
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -475,6 +490,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         {
             **s,
             **(_documented(s, origin) if s["id"] == PRIMARY else {}),
+            **(_datacite(ws, origin) if s["id"] == PRIMARY else {}),
             **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),

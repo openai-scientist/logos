@@ -77,6 +77,7 @@ from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
+from logos_dataset.tools.provenance import ask_provenance
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import AGENT_VIEWS
@@ -300,8 +301,11 @@ withheld too.
   set_source_attributes (give measurement_groups when columns were made in different ways, for
   example grades from school records and the other columns from a questionnaire; sampling is
   convenience when the people were those within reach). When the documents name a DOI of the
-  data, propose_data_source with the passage: code looks it up and puts the proposal, with its
-  source, in the question. Then ask once with set_provenance: state data_kind (published,
+  data, or the researcher typed one, propose_data_source (the passage, or none for a DOI they
+  typed): code looks it up and puts the proposal, with its source, in the question; what DataCite
+  states beats what you type, and a paper that describes the data is not its citation. Do not
+  record an unconfirmed source as settled; if you have not asked by the end, code asks once. Ask
+  once with set_provenance: state data_kind (published,
   own_unpublished, third_party_unpublished, or unknown when the researcher cannot say where the
   data came from); for unpublished data the researcher gives the availability and the ethics or
   consent basis. Never type "not stated" or "unknown" into a part: leave it out. Ask once with
@@ -592,11 +596,12 @@ def _version() -> str:
 def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     """Date the columns from the documentation against the exposure and the outcome, then read
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
-    allows it; then put the tiers to the researcher on one grouped card, and phrase the
-    consequences."""
+    allows it; then put the tiers to the researcher on one grouped card, ask where the data came
+    from when the agent did not, and phrase the consequences."""
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     confirmations.ask_timing(ctx, ws)
+    ask_provenance(ctx, ws)
     consequences.phrase(ctx, ws)
 
 
