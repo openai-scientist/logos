@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from logos_contract.handoff_decisions import CLAIM_PART
-from logos_contract.words import DECISION_KIND_WORDS
+from logos_contract.words import DECISION_KIND_WORDS, DIRECTION_WORDS
 
 from logos_engine import rival_records, typed_words
 from logos_engine.challenges import FULL_IN_CARD
@@ -70,6 +70,9 @@ class Catalog:
     #: what a request was done by, in ``language``, keyed by the English words the harness gives
     #: (``requests.checkpoint_words``); a label with no entry here shows no English
     labels: dict[str, str] = field(default_factory=dict)
+    #: whole phrases that code writes and a rewrite must not word again (a direction as "higher
+    #: exposure, higher outcome"): the rewrite is given a marker, and the words here are put back
+    fixed: dict[str, str] = field(default_factory=dict)
 
     def done_by(self, label: str) -> str:
         """``đã xong`` with the label of what did the request, when ``language`` has one."""
@@ -460,6 +463,16 @@ def _vietnamese() -> Catalog:
         glossary=glossary, anchored=anchored,
         labels={"your own answer": "chính câu trả lời của bạn"},
     )  # fmt: skip
+    # the whole phrase, never its words one by one: "higher" has no place of its own in Vietnamese
+    directions = {
+        "> 0": "yếu tố nghiên cứu cao hơn thì kết quả cao hơn",
+        "< 0": "yếu tố nghiên cứu cao hơn thì kết quả thấp hơn",
+        "!= 0": "có khác biệt theo một trong hai chiều",
+        "≈ 0": "không có khác biệt đáng kể",
+    }
+    for key, said in directions.items():
+        catalog.fixed[DIRECTION_WORDS[key]] = said
+    catalog.phrases.update(catalog.fixed)
     return catalog
 
 
@@ -474,12 +487,16 @@ def add_words(
     anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] | None = None,
     headers: dict[str, str] | None = None,
     labels: dict[str, str] | None = None,
+    fixed: dict[str, str] | None = None,
 ) -> None:
     """Register the words a stage writes itself (its question, its options, its topic label) in
     ``language``, so the gate shows them translated when no rewrite of the question passes.
-    ``labels`` give what a request was done by, keyed by the English words of the checkpoint."""
+    ``labels`` give what a request was done by, keyed by the English words of the checkpoint.
+    ``fixed`` are whole phrases, also kept out of the rewrite: the gate shows these words."""
     catalog = CATALOGS[language]
     catalog.labels.update(labels or {})
+    catalog.fixed.update(fixed or {})
+    catalog.phrases.update(fixed or {})
     catalog.phrases.update(phrases or {})
     catalog.anchored.extend(anchored or [])
     catalog.headers.update(headers or {})

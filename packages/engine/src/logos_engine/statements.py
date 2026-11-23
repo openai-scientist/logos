@@ -42,6 +42,7 @@ from logos_contract.handoff_decisions import (
     in_force,
     role_subject,
 )
+from logos_contract.words import TIER_WORDS
 from pydantic import BaseModel
 
 from logos_engine import researcher_additions as additions
@@ -51,6 +52,7 @@ from logos_engine.decisions import DecisionRefused, note, of_workspace, value_wo
 from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question, owed
 from logos_engine.harness import frame as framed
 from logos_engine.harness import requests as asked
+from logos_engine.i18n import add_templates, add_words
 from logos_engine.quotes import quoted_once
 
 logger = logging.getLogger("logos_engine.statements")
@@ -73,6 +75,42 @@ __all__ = [
 KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT)
 #: The orders a statement gives a column, relative to the exposure.
 ORDERS = ("before", "after")
+#: How a line says the order of a column (``{column} {when} {exposure}``).
+FIXED_BEFORE = "was fixed before"
+CAME_AFTER = "came after"
+
+#: The sentences of the question that confirms what the researcher said, in the order it shows them.
+UNDERSTOOD = "I understood:"
+CHECK_FIRST = (
+    "Check these first: recording them replaces what the run holds now, or rests on your word "
+    "alone."
+)
+UNPLACED = (
+    "I could not place these words on a column or a decision; type them again with the column "
+    "they are about, or leave them:"
+)
+AS_REQUEST = "Passed to the agent as your request, as you typed it:"
+WROTE = "(you wrote: "
+DIFFERS = "this differs from what the run has now"
+STAYS_OPEN = "stays open"
+RECORD_THESE = "Record these lines as your decisions?"
+UNPLACED_ASK = "Some of your words could not be placed. Say them again?"
+NOTHING_RECORDED = "Nothing from your words is recorded. Leave it so?"
+CHOOSE_RECORD = 'Choose "Record these as mine" if every line says what you meant.'
+TYPE_AGAIN = "Type the words again with the column they are about."
+NOT_MEANT_NOTE = (
+    'Choose "Not what I meant" and nothing is recorded; your words still reach the agent as '
+    "you typed them. Or type the lines again in other words."
+)
+YOURS = "A decision you state is yours: later steps act on it and do not ask it again."
+ONLY_YOU = "Only you can say whether these lines are what you meant."
+NOT_MEANT_OPTION = ("Not what I meant", "Leave them")
+NOT_MEANT_WHAT = "Nothing is recorded; the agent reads your words as you typed them."
+RECORD_OPTION = (
+    "Record these as mine",
+    "Each line is recorded as your decision, with your words beside it.",
+)
+AGAIN_OPTION = ("I will type them again", "Type the words with the column they are about.")
 #: The roles a statement gives a third column; ``cannot_tell`` is no statement.
 ROLES = ("common_cause", "mediator", "collider", "not_a_cause")
 #: The options of the question that confirms; the one that records nothing comes first.
@@ -237,7 +275,7 @@ def _placed(frame: Frame, item: _Item) -> Statement | None:
             return None
         if item.column == exposure:
             return None
-        when = "was fixed before" if value == "before" else "came after"
+        when = FIXED_BEFORE if value == "before" else CAME_AFTER
         return Statement(kind, item.column, value, quote, f"{item.column} {when} {exposure}")
     if kind == COVARIATE_ROLE:
         pair = _pair(frame, item)
@@ -466,7 +504,7 @@ def against(reading: Reading, records: Sequence[Decision], frame: Frame | None =
         if held is None or held.value == s.value or held.by == "researcher":
             continue
         differs.append(
-            f"{s.line}: this differs from what the run has now "
+            f"{s.line}: {DIFFERS} "
             f"({value_words(held.value, held.kind)}); {ground_words(held)}"
         )
     return replace(reading, differs=tuple(differs))
@@ -477,39 +515,30 @@ def question_words(reading: Reading) -> str:
     could not place and what goes to the agent as it was typed."""
     lines = []
     if reading.statements:
-        lines.append("I understood:")
-        lines += [f'- {s.line} (you wrote: "{s.quote}")' for s in reading.statements]
+        lines.append(UNDERSTOOD)
+        lines += [f'- {s.line} {WROTE}"{s.quote}")' for s in reading.statements]
     if reading.differs:
-        lines.append(
-            "Check these first: recording them replaces what the run holds now, or rests on "
-            "your word alone."
-        )
+        lines.append(CHECK_FIRST)
         lines += [f"- {d}" for d in reading.differs]
-    lines += [f'- {c} stays open (you wrote: "{q}")' for c, q in reading.open]
+    lines += [f'- {c} {STAYS_OPEN} {WROTE}"{q}")' for c, q in reading.open]
     if reading.unplaced:
-        lines.append(
-            "I could not place these words on a column or a decision; type them again with the "
-            "column they are about, or leave them:"
-        )
+        lines.append(UNPLACED)
         lines += [f'- "{q}"' for q in reading.unplaced]
     if reading.requests:
-        lines.append("Passed to the agent as your request, as you typed it:")
+        lines.append(AS_REQUEST)
         lines += [f'- "{q}"' for q in reading.requests]
     if reading.statements:
-        decision = "Record these lines as your decisions?"
+        decision = RECORD_THESE
     elif reading.unplaced:
-        decision = "Some of your words could not be placed. Say them again?"
+        decision = UNPLACED_ASK
     else:
-        decision = "Nothing from your words is recorded. Leave it so?"
+        decision = NOTHING_RECORDED
     return framed(
         decision,
         quoted_once("\n".join(lines)),
-        'Choose "Record these as mine" if every line says what you meant.'
-        if reading.statements
-        else "Type the words again with the column they are about.",
-        'Choose "Not what I meant" and nothing is recorded; your words still reach the agent as '
-        "you typed them. Or type the lines again in other words.",
-        "A decision you state is yours: later steps act on it and do not ask it again.",
+        CHOOSE_RECORD if reading.statements else TYPE_AGAIN,
+        NOT_MEANT_NOTE,
+        YOURS,
     )
 
 
@@ -517,26 +546,12 @@ def _options(reading: Reading) -> tuple[AskOption, ...]:
     found = [
         AskOption(
             id=NOT_MEANT,
-            label="Not what I meant" if reading.statements else "Leave them",
-            description="Nothing is recorded; the agent reads your words as you typed them.",
+            label=NOT_MEANT_OPTION[0] if reading.statements else NOT_MEANT_OPTION[1],
+            description=NOT_MEANT_WHAT,
         )
     ]
-    if reading.statements:
-        found.append(
-            AskOption(
-                id=RECORD,
-                label="Record these as mine",
-                description="Each line is recorded as your decision, with your words beside it.",
-            )
-        )
-    else:
-        found.append(
-            AskOption(
-                id=RECORD,
-                label="I will type them again",
-                description="Type the words with the column they are about.",
-            )
-        )
+    label, description = RECORD_OPTION if reading.statements else AGAIN_OPTION
+    found.append(AskOption(id=RECORD, label=label, description=description))
     return tuple(found)
 
 
@@ -546,7 +561,7 @@ def _ask(ctx: Any, key: str, reading: Reading) -> Answer:
         text=question_words(reading),
         options=_options(reading),
         recommended=NOT_MEANT,
-        why="Only you can say whether these lines are what you meant.",
+        why=ONLY_YOU,
         # an auto run applies the recommendation, which records nothing
         sealed=True,
     )
@@ -679,6 +694,78 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
             "each with answer_request: done, or declined with why"
         )
     return told
+
+
+_ORDER_VI = {FIXED_BEFORE: "có trước", CAME_AFTER: "đến sau"}
+add_templates(
+    "vi",
+    [
+        *(
+            (f"{{c}} {when} {{e}} {WROTE}", f"{{c}} {said} {{e}} (bạn đã viết: ")
+            for when, said in _ORDER_VI.items()
+        ),
+        *(
+            (
+                f"{{c}} {when} {{e}}: {DIFFERS} ({{held}}); {{ground}}",
+                f"{{c}} {said} {{e}}: khác với điều lượt chạy đang giữ ({{held}}); {{ground}}",
+            )
+            for when, said in _ORDER_VI.items()
+        ),
+        (f"{{c}} {STAYS_OPEN} {WROTE}", "{c} vẫn để mở (bạn đã viết: "),
+        # ``ground_words`` of the contract package writes these; it cannot reach the catalog
+        ('you said so: "{reason}"', 'bạn đã nói vậy: "{reason}"'),
+        ('a document of this run says "{sentence}"; an independent reading agrees',
+         'một tài liệu của lượt chạy này nói "{sentence}"; một lần đọc độc lập đồng ý'),
+        ("the assistant said so, based on: {reason}", "trợ lý nói vậy, dựa trên: {reason}"),
+        ("an automatic check said so, based on: {reason}",
+         "một phép kiểm tự động nói vậy, dựa trên: {reason}"),
+        ("you said so", "bạn đã nói vậy"),
+        ("the assistant said so", "trợ lý nói vậy"),
+        ("an automatic check said so", "một phép kiểm tự động nói vậy"),
+    ],
+)  # fmt: skip
+add_words(
+    "vi",
+    phrases={
+        UNDERSTOOD: "Tôi hiểu như sau:",
+        CHECK_FIRST: (
+            "Hãy xem những dòng này trước: ghi lại chúng sẽ thay điều lượt chạy đang giữ, hoặc "
+            "chỉ dựa trên lời bạn."
+        ),
+        UNPLACED: (
+            "Tôi không gán được những lời này vào một cột hay một quyết định; hãy gõ lại kèm "
+            "cột mà chúng nói tới, hoặc để nguyên:"
+        ),
+        AS_REQUEST: "Chuyển cho agent làm yêu cầu của bạn, đúng như bạn đã gõ:",
+        WROTE: "(bạn đã viết: ",
+        RECORD_THESE: "Ghi lại những dòng này thành các quyết định của bạn nhé?",
+        UNPLACED_ASK: "Một số lời của bạn chưa gán được. Bạn nói lại nhé?",
+        NOTHING_RECORDED: "Không có lời nào của bạn được ghi lại. Để như vậy nhé?",
+        CHOOSE_RECORD: 'Chọn "Ghi nhận là lời của bạn" nếu mọi dòng đều đúng với ý bạn.',
+        TYPE_AGAIN: "Hãy gõ lại những lời đó kèm cột mà chúng nói tới.",
+        NOT_MEANT_NOTE: (
+            'Chọn "Không đúng ý bạn" thì sẽ không ghi lại gì; tác nhân vẫn nhận được nguyên văn '
+            "những gì bạn đã nhập. Hoặc nhập lại các dòng bằng cách diễn đạt khác."
+        ),
+        YOURS: (
+            "Quyết định bạn nêu ra sẽ được xem là của bạn: các bước sau sẽ dựa vào đó và không "
+            "hỏi lại."
+        ),
+        ONLY_YOU: "Chỉ bạn mới có thể xác nhận những dòng này có đúng với ý bạn không.",
+        NOT_MEANT_OPTION[0]: "Không đúng ý bạn",
+        NOT_MEANT_OPTION[1]: "Để nguyên",
+        NOT_MEANT_WHAT: "Không ghi lại gì; tác nhân đọc nguyên văn những gì bạn đã nhập.",
+        RECORD_OPTION[0]: "Ghi nhận là lời của bạn",
+        RECORD_OPTION[1]: (
+            "Mỗi dòng được ghi lại thành quyết định của bạn, kèm theo nguyên văn lời bạn đã viết."
+        ),
+        AGAIN_OPTION[0]: "Tôi sẽ gõ lại",
+        AGAIN_OPTION[1]: "Gõ những lời đó kèm cột mà chúng nói tới.",
+        TIER_WORDS["before"]: "có trước yếu tố nghiên cứu",
+        TIER_WORDS["concurrent"]: "cùng lúc với yếu tố nghiên cứu",
+        TIER_WORDS["after"]: "có sau yếu tố nghiên cứu",
+    },
+)
 
 
 def named(records: Sequence[Decision], text: str) -> dict[str, Decision]:
