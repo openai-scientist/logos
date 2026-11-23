@@ -304,6 +304,9 @@ class Screening(_Record):
     screener."""
 
     record_id: str
+    #: The record's title, kept so the screened base can be audited without the record list; left
+    #: out on a screening stored before the field existed.
+    title: str = Field("", exclude_if=lambda text: not text)
     #: The protocol version the record was screened against; an amendment of the eligibility
     #: criteria screens it again.
     protocol_version: int = Field(1, ge=1)

@@ -10,8 +10,10 @@ import re
 from typing import Any
 
 from logos_engine.harness import Workspace
-from logos_engine.i18n import add_words
+from logos_engine.i18n import add_templates, add_words
 
+from logos_hypothesis.evidence.models import NotScreenedReason
+from logos_hypothesis.evidence.screening import unscreened_lines
 from logos_hypothesis.evidence.search import (
     CAUSE_NOT_CONFIGURED,
     CAUSE_QUOTA,
@@ -110,25 +112,42 @@ def _coverage_vi(found: re.Match[str]) -> str:
 add_words("vi", anchored=[(_COVERAGE, _coverage_vi)])
 
 
+#: The counts line of the search, as ``(English source, Vietnamese)``: the different records
+#: first, then what the sources returned and how many of those were repeats.
+_SEARCHED = (
+    "Searched {unique} different records ({identified} search results, {duplicates} duplicates) "
+    "(sources: {sources}; rounds: {rounds}); included {included}.",
+    "Đã tìm {unique} tài liệu khác nhau ({identified} kết quả tìm, {duplicates} trùng) "
+    "(số nguồn: {sources}; số vòng: {rounds}); đã đưa vào {included}.",
+)
+add_templates("vi", [_SEARCHED])
+
+
 def review_lines(ws: Workspace) -> list[str]:
     """The counts line, each failed source, and one table row for each included paper
     (``Author (year) | n | country | finding | status``); nothing before a search has run."""
     log = ws.get("search_log") or []
     if not log:
         return []
-    prisma = build_prisma(
-        log, ws.get("records") or [], ws.get("screening") or [], ws.get("not_screened") or []
-    )
+    found = ws.get("records") or []
+    prisma = build_prisma(log, found, ws.get("screening") or [], ws.get("not_screened") or [])
     sources = len(prisma.identified_by_source)
     rounds = max(e["round"] for e in log)
     lines = [
-        f"Searched {prisma.identified} records in {sources} source{'s' if sources != 1 else ''} "
-        f"over {rounds} round{'s' if rounds != 1 else ''}; included {prisma.included}."
+        _SEARCHED[0].format(
+            unique=len(found),
+            identified=prisma.identified,
+            duplicates=prisma.duplicates_removed,
+            sources=sources,
+            rounds=rounds,
+            included=prisma.included,
+        )
     ]
     lines.append(coverage_line(log))
     lines += _source_lines(log)
-    if prisma.not_screened:
-        lines.append(f"{prisma.not_screened} records the search found were never screened.")
+    lines += unscreened_lines(
+        [NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []]
+    )
     records = {r["record_id"]: r for r in ws.get("records") or []}
     cards = ws.get("cards") or []
     cells = (ws.get("evidence_map") or {}).get("cells") or []
