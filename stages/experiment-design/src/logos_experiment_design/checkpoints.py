@@ -1,6 +1,10 @@
 """The words of each question the researcher meets in the experiment design stage."""
 
-from logos_engine.harness import Checkpoint
+from typing import Any
+
+from logos_engine.harness import Checkpoint, current_workspace
+
+from logos_experiment_design.workspace import exploring
 
 CHECKPOINTS: dict[str, Checkpoint] = {
     "experiment_design.ask_comparison": Checkpoint(
@@ -84,20 +88,6 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="You are asked once, in your own words. Your reply is written in the plan.",
         risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
         "cannot rule out that the analysis followed what you had seen.",
-    ),
-    "experiment_design.choose_split": Checkpoint(
-        idea=(
-            "Rows used to pick a claim cannot also test it. When you looked at the data, or the "
-            "part set aside is too small, a test on it says little."
-        ),
-        decides="Say what the split does: use every row without a confirmation part, keep the "
-        "split, or collect more data first.",
-        why="Only you know what you looked at, and only you decide how much the data can be asked "
-        "to prove.",
-        if_approved="The plan records your choice. With every row, every result is exploratory "
-        "and no claim reads supported. With more data first, the stage waits for a new file.",
-        risk="Keeping a split that is too small can miss a real effect; using every row gives up "
-        "the test.",
     ),
     "experiment_design.record_student_forecasts": Checkpoint(
         decides="Say how likely you think it is that the data will support each hypothesis.",
@@ -279,17 +269,46 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         header="Family",
     ),
     "experiment_design.lock_plan": Checkpoint(
-        idea=(
-            "Preregistration means fixing the plan and the analysis before the results are "
-            "known. It separates what you planned from what you found (Nosek et al., 2018)."
-        ),
-        decides="Lock the whole analysis plan.",
-        why="Once locked, the plan is fixed before any result is seen. This is what makes the "
-        "later verdicts honest.",
-        if_approved="The plan, the programs and the expected outputs are pinned. A later change "
-        "is a recorded departure from the plan.",
-        risk="A flaw in the plan stays in every result. Read the plan before you lock it.",
-        otherwise="Nothing is locked. Answer no and type what to change; the agent revises the "
-        "plan and asks again.",
+        decides="Lock the test of the chosen finding on the confirmation rows.",
+        why="Once locked, the plan is fixed before any confirmation result is seen.",
+        if_approved="The plan and its programs are pinned; a later change is a recorded departure.",
+        risk="A flaw in the plan stays in every result.",
+        otherwise="Nothing is locked. Answer no and type what to change.",
     ),
 }
+
+#: The first round asks one short question: the direction to try on the exploration rows. It
+#: locks no test, so it has no idea and no long frame.
+DIRECTION = Checkpoint(
+    decides="Approve the direction to try on the exploration rows.",
+    why="The agent tries these approaches on the exploration rows only; nothing is confirmed.",
+    if_approved="The agent runs the tries and shows what it found. You choose later which "
+    "findings, if any, to confirm on the sealed rows.",
+    risk="A direction you did not want costs a round of tries, not a result.",
+    otherwise="Nothing starts. Answer no and type what to change.",
+)
+
+
+class _ByRound(dict[str, Checkpoint]):
+    """The checkpoints, with the one of ``lock_plan`` read by the round of the run: the first
+    round shows the short direction question, the confirmation round the lock of the test."""
+
+    _KEY = "experiment_design.lock_plan"
+
+    def _pick(self, key: str, found: Any) -> Any:
+        if key != self._KEY:
+            return found
+        try:
+            return DIRECTION if exploring(current_workspace()) else found
+        except RuntimeError:  # read outside a run: the confirmation words
+            return found
+
+    def __getitem__(self, key: str) -> Checkpoint:
+        return self._pick(key, super().__getitem__(key))
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        found = super().get(key, default)
+        return found if found is default else self._pick(key, found)
+
+
+CHECKPOINTS = _ByRound(CHECKPOINTS)

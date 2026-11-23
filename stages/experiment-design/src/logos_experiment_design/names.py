@@ -13,6 +13,7 @@ from logos_contract.handoff import (
     HypothesisSet,
     Lock,
 )
+from logos_contract.tree import RESEARCH_TREE  # noqa: F401
 
 ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 
@@ -22,6 +23,8 @@ HYPOTHESIS_SET = HANDOFF_SCHEMAS[HypothesisSet]
 #: The previous stage's primary artifact. The Platform sends a stage's primary to the next engine
 #: and refuses the hand-over unless that engine accepts it; this stage reads only the two above.
 HYPOTHESES = HYPOTHESIS_HYPOTHESES
+#: ``RESEARCH_TREE`` (imported above) is the execution stage's experiment tree, which the Platform
+#: may send back with the chosen findings; only the count of directions tried is read from it.
 
 EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 EXPERIMENT_INDEX = EXPERIMENT_DESIGN_EXPERIMENT_INDEX

@@ -97,7 +97,13 @@ def harness_spec() -> HarnessSpec:
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
-        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, names.HYPOTHESES, PLATFORM_DATASET],
+        input_schemas=[
+            names.SNAPSHOT,
+            names.HYPOTHESIS_SET,
+            names.HYPOTHESES,
+            PLATFORM_DATASET,
+            names.RESEARCH_TREE,
+        ],
         required_input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,

@@ -271,6 +271,9 @@ KIND_LABELS = {
     "forecasts_not_done": "chưa ghi dự đoán",
     "timing_not_asked": "chưa hỏi thời điểm",
     "review_finding_open": "phát hiện của bước xem xét còn mở",
+    "adjusts_after_exposure": "điều chỉnh theo cột có thể do yếu tố nghiên cứu gây ra",
+    "mediator_not_decided": "chưa quyết định về biến trung gian",
+    "adjustment_described_differs": "bộ điều chỉnh mô tả khác với chương trình",
 }
 
 

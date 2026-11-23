@@ -35,7 +35,7 @@ def differences(ws: Workspace, hid: str) -> tuple[list[str], list[str]]:
     return missing, extra
 
 
-def _words(hid: str, missing: list[str], extra: list[str]) -> str:
+def words(hid: str, missing: list[str], extra: list[str]) -> str:
     parts = []
     if missing:
         parts.append(
@@ -52,7 +52,7 @@ def _ask(hid: str, missing: list[str], extra: list[str]) -> Ask:
     return Ask(
         header="Adjustment",
         text=(
-            f"{_words(hid, missing, extra)}. The plan describes one design and runs another. "
+            f"{words(hid, missing, extra)}. The plan describes one design and runs another. "
             "Run the program as it stands, with the difference stated as a limit, or have the "
             "agent set the adjustment to what the review describes?"
         ),
@@ -91,12 +91,12 @@ def refusal(ctx: RunContext, ws: Workspace) -> str | None:
         except QuestionRefused:
             said = None
         if said is None or said.by != "researcher":
-            return f"{_words(hid, missing, extra)}, and the researcher did not decide"
+            return f"{words(hid, missing, extra)}, and the researcher did not decide"
         if said.option_id == RUN:
             put(ws, ANSWERED, {**answered, hid: [*missing, *extra]}, Actor.code)
             continue
         return (
-            f"{_words(hid, missing, extra)}; the researcher asks for the described set: call "
+            f"{words(hid, missing, extra)}; the researcher asks for the described set: call "
             f"set_adjustment for {hid} again"
         )
     return None
@@ -141,7 +141,7 @@ def lines(ws: Workspace) -> list[str]:
         missing, extra = differences(ws, hid)
         if missing or extra:
             kept = " (you let it stand)" if mapping(ws, ANSWERED).get(hid) else ""
-            out.append(f"{_words(hid, missing, extra)}{kept}")
+            out.append(f"{words(hid, missing, extra)}{kept}")
         choice = (mapping(ws, state.ADJUSTMENT).get(hid)) or {}
         if choice.get("by") != "researcher" and (why := str(choice.get("reason") or "").strip()):
             out += [

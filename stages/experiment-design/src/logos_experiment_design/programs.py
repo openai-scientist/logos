@@ -25,6 +25,7 @@ from logos_experiment_design.families import (
 )
 from logos_experiment_design.problem_words import say
 from logos_experiment_design.workspace import (
+    exploring,
     hypotheses_of,
     hypothesis_of,
     limits_of,
@@ -96,6 +97,15 @@ def reads_per_step(program: dict[str, Any]) -> bool:
     )
 
 
+def _rows(ws: Workspace) -> str:
+    """The rows a program reads: the exploration rows in the first round, where nothing is
+    confirmed; in the confirmation round the confirmation rows, or every row when the table has no
+    split."""
+    if reads_all_rows(ws):
+        return "all"
+    return "exploration" if exploring(ws) else "confirmation"
+
+
 def build(ws: Workspace, hid: str, choice: dict[str, Any]) -> dict[str, Any]:
     """The registry row for ``hid`` from the agent's ``choice`` (family, covariates, levels,
     filters, transforms, fallbacks) and the estimand; code sets the rest."""
@@ -112,7 +122,7 @@ def build(ws: Workspace, hid: str, choice: dict[str, Any]) -> dict[str, Any]:
         controls=[],
         outcome=[outcome],
         exposure=[estimand["exposure"]["variable"]],
-        rows="all" if reads_all_rows(ws) else "confirmation",
+        rows=_rows(ws),
         plan_section=f"Hypothesis {hid}",
         role="primary" if hypothesis and hypothesis["primary"] else "secondary",
         alpha=limits_of(ws).alpha,

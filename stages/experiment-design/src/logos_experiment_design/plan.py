@@ -68,6 +68,7 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     prior_knowledge_of,
+    row_mode_of,
     seen_limits,
     sensitivity_requests_of,
     split_choice_of,
@@ -688,6 +689,9 @@ def assemble(ws: Workspace) -> AnalysisPlan:
     return AnalysisPlan(
         id=PLAN_ID,
         version=1,
+        # the first round reads the exploration rows only; the plan of the chosen findings
+        # confirms them (the contract's own default)
+        row_mode=row_mode_of(ws),
         pinned={inputs[k]["id"]: inputs[k]["hash"] for k in ("snapshot", "set") if k in inputs},
         hypotheses=hypotheses,
         robustness=_robustness(ws),
