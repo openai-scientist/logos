@@ -386,6 +386,17 @@ def _in_population(frame: pd.DataFrame, population: list[dict[str, Any]]) -> pd.
     return keep
 
 
+def _unmeasured(frame: pd.DataFrame, rule: dict[str, Any]) -> pd.Series:
+    """The rows where the column holds the value the researcher read as unmeasured and any of the
+    earlier columns is above 0."""
+    names = [rule["variable"], *rule["when_above"]]
+    if absent := [n for n in names if n not in frame.columns]:
+        raise Unproven(f"a row rule names the column {absent[0]}, which the file lacks")
+    numbers = {n: pd.to_numeric(_cells(frame[n]), errors="coerce") for n in names}
+    earlier = pd.DataFrame({n: numbers[n] > 0 for n in rule["when_above"]}).any(axis=1)
+    return (numbers[rule["variable"]] == rule["value"]) & earlier
+
+
 def shown_levels(counts: pd.Series, given: list[str], min_cell: int, max_levels: int) -> list[str]:
     """The levels a release names: the given levels that no row holds or at least ``min_cell``
     rows hold, then the other levels of at least ``min_cell`` rows by falling count (ties by
@@ -576,6 +587,8 @@ def analysed_frame(
     kept = table.loc[keep]
     for rule in program.get("population") or []:
         kept = kept.loc[_in_population(kept, [rule]).to_numpy()]
+    for rule in program.get("drop_rows") or []:
+        kept = kept.loc[~_unmeasured(kept, rule).to_numpy()]
     names = list(dict.fromkeys([*program["outcome"], *program["exposure"], *program["covariates"]]))
     transforms = program.get("transforms") or []
     # columns the program does not use but every design of its hypothesis must have a value in, so
