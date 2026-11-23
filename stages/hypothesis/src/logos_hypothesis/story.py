@@ -10,26 +10,17 @@ from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_hypothesis import gaps
-from logos_hypothesis.evidence.models import EvidenceMap, GapType
+from logos_hypothesis.evidence.models import GAP_WORDS, EvidenceMap, GapType
 from logos_hypothesis.evidence.search import build_prisma, failed_sources
 from logos_hypothesis.names import ENGINE_KEY
 
 PRISMA = "prisma"
 MAP = "evidence_map"
-#: The kind of validity each cell gap limits, and the words that say how.
+#: The kind of validity each cell gap limits; ``GAP_WORDS`` says how.
 _GAP_LIMITS = {
-    GapType.only_cross_sectional: (
-        Validity.internal,
-        "map cells rest on cross-sectional studies only, which cannot show the order of events",
-    ),
-    GapType.high_risk_of_bias: (
-        Validity.internal,
-        "map cells rest on studies a quick appraisal of the abstract judged at high risk of bias",
-    ),
-    GapType.not_in_this_population: (
-        Validity.external,
-        "map cells hold studies of another population than the one this review asks about",
-    ),
+    GapType.only_cross_sectional: Validity.internal,
+    GapType.high_risk_of_bias: Validity.internal,
+    GapType.not_in_this_population: Validity.external,
 }
 
 
@@ -102,9 +93,10 @@ def build_story(ws: Workspace) -> StageStory:
         {"cells": cells, "unplaced_card_ids": evidence.unplaced_card_ids},
         "Studies in each exposure and outcome cell of the evidence map",
     )
-    for gap, (kind, words) in _GAP_LIMITS.items():
+    for gap, kind in _GAP_LIMITS.items():
         if n := gap_cells.get(gap):
-            b.limitation(kind, f"{b.fact(f'gaps.{gap.value}', n, MAP, unit='cells')} {words}.", MAP)
+            count = b.fact(f"gaps.{gap.value}", n, MAP, unit="cells")
+            b.limitation(kind, f"{count} {GAP_WORDS[gap]}.", MAP)
 
     # -- search limits
     log = ws.get("search_log") or []

@@ -113,13 +113,6 @@ def _draft(run) -> ResearchCase:
     return case
 
 
-def set_problem(run, problem: Problem) -> None:
-    """Store the problem the dataset stage settled on; the case stays a draft until its charter
-    is settled or skipped."""
-    case = _draft(run)
-    _save(run, case.model_copy(update={"problem": problem, "version": case.version + 1}))
-
-
 def add_clarifications(run, clarifications: list[Clarification]) -> None:
     """Store the researcher's answers to the PI's open questions (a new case version)."""
     case = _draft(run)
@@ -206,7 +199,7 @@ def _with_reference(case: ResearchCase, reference: Reference) -> ResearchCase:
 
 
 def _structured_head(source: dict) -> str | None:
-    """"Surname, year" (or "Surname et al., year") from the creators and the year the source
+    """ "Surname, year" (or "Surname et al., year") from the creators and the year the source
     holds as fields, or None when either is missing or no creator has a surname."""
     creators, year = source.get("creators"), source.get("year")
     if not (isinstance(creators, list) and creators and isinstance(year, int)):

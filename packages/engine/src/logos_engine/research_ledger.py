@@ -146,6 +146,32 @@ def _words(ws: Workspace) -> list[LedgerEntry]:
     return list(found.values())
 
 
+def _answers(ws: Workspace) -> list[LedgerEntry]:
+    """Each question the researcher answered, read from the decision log where answers are kept.
+    The question's text is left out of the value: it may name a result the stage has not opened."""
+    stage = str(getattr(ws.ctx, "engine_key", "") or "")
+    found: list[LedgerEntry] = []
+    for i, e in enumerate(ws.decision_entries()):
+        if e.answered_by != "researcher" or not (e.chosen or e.typed):
+            continue
+        text = " ".join(e.typed.split())
+        found.append(
+            LedgerEntry(
+                id=f"answer:{i}:{_digest(f'{e.action} {e.chosen} {text}')}",
+                kind="decision",
+                subject=f"answer:{e.action}",
+                value={"chosen": e.chosen, "typed": text},
+                source="student",
+                state="confirmed",
+                by="researcher",
+                at=e.at.isoformat(),
+                quote=text or None,
+                stage=stage,
+            )
+        )
+    return found
+
+
 def _open_questions(ws: Workspace) -> list[LedgerEntry]:
     return [
         LedgerEntry(
@@ -291,6 +317,7 @@ def entries(
         *_from_decisions(decisions.of_workspace(ws)),
         *_words(ws),
         *researcher_additions.entries(ws),
+        *_answers(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
         *case,
