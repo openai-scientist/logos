@@ -165,7 +165,7 @@ def read(ctx: RunContext, ws: Workspace, words: str) -> dict[str, dict[str, str]
     """Read ``words`` into parts, each with its value and quote, keep the proposal in the
     workspace and look up a DOI the words hold. The parts kept, by part; empty when the words state
     none or the model fails. Runs in a worker thread (it makes a blocking model call)."""
-    found = _extract(ctx, words, "read-provenance-words")
+    found = _extract(ctx, words, "read-provenance-words", "the researcher's words")
     kept = _news(ws, found)
     if not kept:
         return {}
@@ -189,7 +189,11 @@ def read_documents(ctx: RunContext, ws: Workspace) -> dict[str, dict[str, str]]:
     if ws.get(DOCS_READ) is not None or not data_source.uploaded(ws):
         return {}
     words = "\n\n".join(d["text"] for d in documents.documents_of(ws))[:_DOC_CHARS].strip()
-    found = _extract(ctx, words, "read-provenance-documents") if words else {}
+    found = (
+        _extract(ctx, words, "read-provenance-documents", "the uploaded documentation")
+        if words
+        else {}
+    )
     put(ws, DOCS_READ, {"parts": found}, Actor.code)
     if "doi" in found:
         given = data_source.ProposeArgs(doi=found["doi"]["value"], quote=found["doi"]["quote"])
@@ -210,8 +214,11 @@ def review_lines(ws: Workspace) -> list[str]:
     ]
 
 
-def _extract(ctx: RunContext, words: str, nonce_name: str) -> dict[str, dict[str, str]]:
-    """The parts ``words`` state, each with its value and the quote it was taken from."""
+def _extract(
+    ctx: RunContext, words: str, nonce_name: str, source: str
+) -> dict[str, dict[str, str]]:
+    """The parts ``words`` state, each with its value and the quote it was taken from. ``source``
+    says what the text is, and the quote must come from that text."""
     words = words.strip()
     if not words:
         return {}
@@ -220,6 +227,7 @@ def _extract(ctx: RunContext, words: str, nonce_name: str) -> dict[str, dict[str
     task = render(
         template["user"],
         parts=prompt_json(meaning),
+        source=source,
         words=frame(words, nonce_for(ctx, nonce_name)),
     )
     result = call_blocking(
