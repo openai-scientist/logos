@@ -15,8 +15,9 @@ published as a gap. ``handoff.py`` builds the published artifacts.
 
 The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
 English strings aimed at the confounding, mechanism and size of each pair, one screener, and then
-the brief of ``evidence/brief.py``; it goes on to another round, refining the terms, until
-``brief_enough_included`` papers are included or ``brief_search_rounds`` rounds ran. A
+the brief of ``evidence/brief.py``; once the map exists it goes on to another round, refining the
+terms, while a cell holds fewer than ``min_studies_per_cell`` studies (the stop rule its protocol
+states) and fewer than ``brief_search_rounds`` rounds ran. A
 ``systematic`` review runs two screeners and the stopping rule over more rounds, and writes no
 brief.
 """
@@ -77,6 +78,7 @@ from logos_hypothesis.evidence.cards import (
 from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     build_map_call,
+    check_cell_support,
     check_map,
     map_tools,
 )
@@ -204,7 +206,9 @@ not a reason to search again. When you call
 build_map, give outcome_sides: for each outcome concept,
 whether up, down or neither is good for those studied, read from what its column means.
 In a brief (review_depth in the object "limits"), one screener reads each record, and the search
-goes on for up to max_search_rounds rounds until enough papers are included.
+goes on, once the map exists, for up to max_search_rounds rounds while a cell of the map holds
+fewer studies than the protocol's stop_rule asks for. A study that measures a neighbouring
+construct is listed as related in its cell and is never counted.
 After the map, call write_brief for every testable cell: from the cards, the common
 causes, mediators and colliders the field names for the relation, each with the dataset column
 that measures it, or no column when the table does not; the direction the field expects and how
@@ -302,7 +306,7 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "saturation_k": ctx.settings.saturation_k,
             "min_screened": ctx.settings.min_screened,
             "max_search_rounds": ctx.settings.search_rounds(),
-            "brief_enough_included": ctx.settings.brief_enough_included,
+            "source_retries": ctx.settings.source_retries,
             "review_depth": ctx.settings.review_depth,
             "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
@@ -331,6 +335,13 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
 STOPPING_GAP = "no round can run, so the rule stays a gap of the review"
 
 
+def _brief_stopping(ws: Workspace) -> CheckResult:
+    """A brief stops when its round is screened and every cell of the map holds the studies the
+    protocol's stop rule asks for, or a limit keeps another round from running."""
+    result = check_one_round(ws)
+    return result if not result.ok else check_cell_support(ws)
+
+
 def _stopping(ws: Workspace) -> CheckResult:
     """The stopping rule. Once a limit keeps every further round from running, an unmet rule is
     not applicable: no repair can meet it, so it opens no repair task (one would only rewrite the
@@ -338,11 +349,7 @@ def _stopping(ws: Workspace) -> CheckResult:
     limits: dict[str, Any] = ws.get("limits") or {}
     defaults = HypothesisSettings()
     result = (
-        check_one_round(
-            ws,
-            limits.get("brief_enough_included", defaults.brief_enough_included),
-            limits.get("max_search_rounds", defaults.brief_search_rounds),
-        )
+        _brief_stopping(ws)
         if brief.depth(ws) == "brief"
         else check_stopping(
             ws,

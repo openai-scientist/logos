@@ -90,9 +90,9 @@ def build_prisma(
     )
 
 
-#: The status a source answers when it limits the rate of requests. Asking again does not help:
-#: the failure is outside the review, so code records it as a gap of the search and no agent
-#: repairs it.
+#: The status a source answers when it limits the rate of requests. The failure is outside the
+#: review, so a query that failed this way is asked again only ``source_retries`` times, after a
+#: wait; a failure that remains is a gap of the search shown to the researcher.
 RATE_LIMIT = "429"
 #: What a source's error holds when the client stopped asking it.
 _BREAKER = "circuit breaker"
@@ -139,13 +139,29 @@ def unsent_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
     return unsent
 
 
+def retryable(search_log: list[dict[str, Any]], retries: int) -> dict[str, list[str]]:
+    """The sources with the queries asking again can still mend: those whose latest answer failed
+    for another reason than a rate limit, and those that failed by a rate limit or an open breaker
+    and have been asked at most ``retries`` times since."""
+    found = failed_sources(search_log, rate_limited=False)
+    for source, queries in failed_sources(search_log, rate_limited=True).items():
+        for query in queries:
+            asked = sum(1 for e in search_log if (e["source"], e["query"]) == (source, query))
+            if asked <= retries:
+                found.setdefault(source, []).append(query)
+    return found
+
+
 def _to_ask(
-    queries: list[str], search_log: list[dict[str, Any]], sources: list[str]
+    queries: list[str],
+    search_log: list[dict[str, Any]],
+    sources: list[str],
+    retries: int = 0,
 ) -> dict[str, list[str]]:
     """Each query with the sources of the protocol still to ask, which may be none: each query and
     source pair is asked once, and again only when its answer failed for a reason that asking again
-    can mend. A rate limit is outside the review, so it is not one."""
-    mendable = failed_sources(search_log, rate_limited=False)
+    can mend (``retryable``)."""
+    mendable = retryable(search_log, retries)
     repeat = {(source, query) for source, found in mendable.items() for query in found}
     settled = {(entry["source"], entry["query"]) for entry in search_log} - repeat
     return {q: [s for s in sources if (s, q) not in settled] for q in dict.fromkeys(queries)}
@@ -208,7 +224,8 @@ def check_search_log(ws: Workspace) -> CheckResult:
     problems = check_prisma(_prisma_from(ws), len(ws.get("records") or []))
     if problems:
         return CheckResult(False, "the PRISMA counts do not add up: " + "; ".join(problems))
-    failed = failed_sources(ws.get("search_log") or [], rate_limited=False)
+    retries = (ws.get("limits") or {}).get("source_retries", 0)
+    failed = retryable(ws.get("search_log") or [], retries)
     if failed:
         named = "; ".join(
             f"{source} failed for {len(queries)} quer{'y' if len(queries) == 1 else 'ies'}"
@@ -333,12 +350,11 @@ def check_stopping(
     )
 
 
-def check_one_round(ws: Workspace, enough: int = 1, max_rounds: int = 1) -> CheckResult:
+def check_one_round(ws: Workspace) -> CheckResult:
     """The search of a brief: a round that a source answered, with its records screened or counted
-    as not screened. With more than one round allowed, the search goes on, each round refining the
-    terms from what the last found, until ``enough`` papers are included; at the round limit with
-    fewer, the rule is unmet and the stage records it as a gap. A brief does not search for
-    saturation; the published method says so."""
+    as not screened. Whether another round runs is the protocol's stop rule, read from the map
+    (``check_cell_support``). A brief does not search for saturation; the published method says
+    so."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
@@ -348,19 +364,7 @@ def check_one_round(ws: Workspace, enough: int = 1, max_rounds: int = 1) -> Chec
     done |= {n["record_id"] for n in ws.get("not_screened") or []}
     if any(r["record_id"] not in done for r in ws.get("records") or []):
         return CheckResult(False, "screen the records of the round first")
-    if max_rounds <= 1:
-        return CheckResult(True)
-    verdicts = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
-    included = sum(1 for include in verdicts.values() if include)
-    if included >= enough:
-        return CheckResult(True)
-    return CheckResult(
-        False,
-        f"{included} papers are included and a brief wants {enough}; read why the screening "
-        "excluded the records (the exclusion reasons name the cause), then amend the protocol "
-        "with other English terms the field uses for a concept, or a population or design the "
-        "criteria left out, lock it, search with the new strings and screen the new records",
-    )
+    return CheckResult(True)
 
 
 def refuse_early_give_up(
@@ -584,7 +588,10 @@ def _run_search(
         log = ws.get("search_log") or []
         records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
-        asked = {q: s for q, s in _to_ask(args.queries, log, protocol["sources"]).items() if s}
+        retries = ctx.settings.source_retries
+        asked = {
+            q: s for q, s in _to_ask(args.queries, log, protocol["sources"], retries).items() if s
+        }
         if not asked:
             return {
                 "error": "every one of these queries already ran in an earlier round; a round "
@@ -595,8 +602,8 @@ def _run_search(
         cap = limits.get("max_search_rounds", ctx.settings.search_rounds())
         # A brief asks a source again once for the queries it failed for a reason asking again
         # can mend: that round finds no new string, it fills the hole of the first.
-        mendable = failed_sources(log, rate_limited=False)
-        retry = limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
+        mendable = retryable(log, retries)
+        retry =limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
             q in mendable.get(s, []) for q, named in asked.items() for s in named
         )
         if round_number > cap + (1 if retry else 0):
@@ -622,6 +629,20 @@ def _run_search(
             )
 
         searching()
+        limited = failed_sources(log, rate_limited=True)
+        again = max(
+            (
+                sum(1 for e in log if (e["source"], e["query"]) == (s, q))
+                for q, named in asked.items()
+                for s in named
+                if q in limited.get(s, [])
+            ),
+            default=0,
+        )
+        if again:
+            # a source that limited the rate is asked again after a wait that doubles each time
+            wait = ctx.settings.source_retry_wait_seconds * 2 ** (again - 1)
+            await beating(ctx, asyncio.sleep(wait), searching)
         search = literature(ctx).search(
             list(asked),
             limit=ctx.settings.literature_max_results_per_query,
@@ -660,9 +681,9 @@ def search_tools(literature: Callable[[RunContext], LiteraturePort]) -> list[Har
     tool = Tool(
         "run_search",
         "Run one search round with search strings of the locked protocol. Code asks only the "
-        "sources the protocol names, and asks a source again only when its answer failed for a "
-        "reason other than a rate limit. New papers become records; the search log and the PRISMA "
-        "counts are updated.",
+        "sources the protocol names, and asks a source again only when its answer failed: a rate "
+        "limit is asked again a bounded number of times, after a wait. New papers become "
+        "records; the search log and the PRISMA counts are updated.",
         RunSearchArgs,
         _run_search(literature),
         mutates=True,

@@ -9,7 +9,9 @@ from logos_hypothesis.evidence.evidence_map import (
     build_map,
     contribution_type,
     literature_summary,
+    placed_effects,
     prior_effect_range,
+    related_cards,
 )
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -98,6 +100,39 @@ def test_build_map_counts_one_direction_per_card_and_picks_strongest_design():
     mixed = cell_of(m, "remote", "hours")
     assert mixed.directions == {"mixed": 1}
     assert mixed.strongest_design == Design.cross_sectional
+
+
+def _judged(card_id: str, verdict: str) -> dict[str, Any]:
+    return {
+        "card_id": card_id,
+        "checked": True,
+        "effects": [{"effect": 1, "verdict": verdict, "reason": "a dose of the exposure"}],
+    }
+
+
+def test_a_card_judged_another_construct_stays_related_and_counts_in_no_vote():
+    own = card("c5", [effect("remote", "satisfaction", "positive")])
+    # a close construct, not the concept
+    other = card("c6", [effect("remote", "satisfaction", "null")])
+    unsupported = card("c7", [effect("remote", "satisfaction", "negative")])
+    cards = [own, other, unsupported]
+    concepts = [_judged("c5", "same"), _judged("c6", "different"), _judged("c7", "different")]
+    support = [{"card_id": "c7", "effects": [{"effect": 1, "verdict": "no", "reason": "x"}]}]
+    cell = cell_of(
+        build_map(
+            PROTOCOL,
+            placed_effects(cards, support, concepts),
+            [],
+            None,
+            related=related_cards(cards, support, concepts),
+        ),
+        "remote",
+        "satisfaction",
+    )
+    # a same-concept card is placed as before; the other-construct card is kept, not counted
+    assert cell.card_ids == ["c5"] and cell.study_count == 1
+    assert cell.directions == {"positive": 1}
+    assert cell.related_card_ids == ["c6"]  # c7's quote does not support its claim: not related
 
 
 def _log(*entries: tuple[str, str, str], hits: int = 5, limit: int = 20) -> list[dict[str, Any]]:

@@ -180,11 +180,14 @@ def with_layers(
     blind_end: Sequence[str],
     evalues: Mapping[str, Mapping[str, Any] | None] | None = None,
     dry_runs: Mapping[str, Mapping[str, Any]] | None = None,
+    meanings: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Copies of ``verdicts`` with layer 1 on each (main program, fork, validation) and layer 3 on
     each main verdict, read from its flags, its timing condition, its freshness label, the rivals
     the plan names and the E-value of its hypothesis (``evalues``, by hypothesis id); the headline
-    reads the row counts of the main program's dry run (``dry_runs``, by program). The
+    reads the row counts of the main program's dry run (``dry_runs``, by program), names the
+    columns by the dictionary meanings given (``column_meanings``) and says what the forks of the
+    hypothesis show together. The
     workspace keeps no layer: the records and the bundle compute them from what it holds when
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
@@ -237,6 +240,12 @@ def with_layers(
                 evalue,
                 entry.get("timing_agent_order"),
                 ((dry_runs or {}).get(experiment_id) or {}).get("steps"),
+                meanings,
+                [
+                    (results.get(s.entry_id) or {}).get("estimate")
+                    for s in slots(plan)
+                    if s.kind == FORK and s.hypothesis_id == verdict["hypothesis_id"]
+                ],
             )
             if word:
                 layered["headline"]["text"] = (
