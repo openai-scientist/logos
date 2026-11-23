@@ -24,8 +24,7 @@ _NO_NOTE = "The researcher sent the stage back and did not say what to change."
 _OPEN_REQUESTS = "The researcher accepted while a request of theirs was still open."
 #: What opens the agent's answer to the researcher's last note, when the question comes again.
 REPLY_LABEL = "The agent's answer to your note:"
-#: What opens the list of the researcher's requests with the state of each.
-REQUESTS_LABEL = "Your requests and where each stands:"
+REQUESTS_LABEL = requests.LABEL
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -287,6 +286,7 @@ async def ask_stage_review(
     state = journal.state
     review = state.stage_review or StageReview()
     state.stage_review = review
+    forced = False  # the one extra round after an accept over an open request
     while not review.closed:
         lines = done_lines(state.inbox, checkpoints)
         unmet = _unmet(journal, review)
@@ -326,24 +326,25 @@ async def ask_stage_review(
         note = _note_of(answer)
         for key in unmet:
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
-        if note is None and not (requests.open_of(ws) and not last):
+        if note is None and not (requests.open_of(ws) and not last and not forced):
             review.closed = review.accepted = True
             if on_accepted is not None:
                 on_accepted(ws)
             break
         if note is None:
             # accepting over an open request: the agent answers each one first, then the
-            # question comes again with the state of each
-            note = _OPEN_REQUESTS
-        elif not last:
-            # at the last round no revision is left: the note stays a gap of the stage
+            # question comes again with the state of each. This happens once; after it, what is
+            # still open is carried as a blocking known risk and the stage goes on.
+            note, forced = _OPEN_REQUESTS, True
+        else:
+            # kept whole as a request even at the last round: with no revision left it is
+            # carried as a blocking known risk instead of a plain gap
             requests.add(ws, [note], getattr(ctx, "engine_key", ""))
         review.rounds += 1
         review.notes.append(note)
         ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
         journal.save()
         if last:
-            review.gaps.append(f"researcher's note not acted on, no revision is left: {note}")
             review.closed = True
             break
         before = len(journal.state.entries)

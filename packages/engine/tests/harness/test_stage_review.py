@@ -200,7 +200,8 @@ async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
     )
     assert seen == ["Hello first"] and body == {"greeting": "Hello first"}
     assert "A note you write now is kept as an open gap" in prompts[1]
-    assert gaps == ["researcher's note not acted on, no revision is left: Hello second"]
+    # the note is a request, carried as the stage's known risk: one gap, not a second plain one
+    assert len(gaps) == 1 and "Hello second" in gaps[0] and gaps[0].startswith("known risk")
 
 
 async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_decides(tmp_path):
@@ -212,23 +213,26 @@ async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_dec
 
 
 @pytest.mark.parametrize(
-    ("closes", "changes", "carried"),
+    ("closes", "changes", "carried", "rounds"),
     [
         # an agent that ignores the request: accepting asks it again, and what stays open is a
         # blocking finding the Platform carries as an obligation
-        (False, True, True),
+        (False, True, True, 2),
+        # the extra round is made once: with rounds to spare, a second accept still goes through
+        (False, True, True, 5),
         # controls: done with an entry, or declined with a reason, leaves nothing open
-        (True, True, False),
-        (True, False, False),
+        (True, True, False, 2),
+        (True, False, False, 2),
     ],
 )
 async def test_a_request_in_a_note_stays_open_until_it_is_done_or_declined(
-    tmp_path, closes, changes, carried
+    tmp_path, closes, changes, carried, rounds
 ):
     seen: list[str] = []
     answers = [(SEND_BACK, NOTE), ("approve", None)] + ([("approve", None)] if carried else [])
     spec = _spec(seen, changes=changes, closes=closes)
-    async with EngineHarness(spec, tmp_path, client_factory=_factory()) as h:
+    settings = {"stage_review_max_rounds": rounds}
+    async with EngineHarness(spec, tmp_path, client_factory=_factory(), settings=settings) as h:
         run_id = await h.create(mode="light", permission_policy=MILESTONES)
         gate = None
         for option, text in answers:
@@ -244,6 +248,8 @@ async def test_a_request_in_a_note_stays_open_until_it_is_done_or_declined(
             if meta.schema_id == "review.findings/v1"
         ]
     found = [f for r in reports for f in r["findings"]]
+    # one note and, over an open request, exactly one more round
+    assert seen == [NOTE] * (2 if carried else 1)
     assert bool(found) is carried
     assert all(f["severity"] == "blocking" and NOTE in f["issue"] for f in found)
 

@@ -24,6 +24,8 @@ OPEN, DONE, DECLINED = "open", "done", "declined"
 CATEGORY = "researcher_request"
 #: The shortest reason that declines a request, in characters.
 MIN_REASON = 12
+#: What opens the list of the researcher's requests with the state of each.
+LABEL = "Your requests and where each stands:"
 
 
 def _plain(text: str) -> str:
