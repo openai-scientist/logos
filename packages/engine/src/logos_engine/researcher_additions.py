@@ -38,6 +38,7 @@ __all__ = [
     "entries",
     "keep_unplaced",
     "read",
+    "words",
 ]
 
 HYPOTHESIS, RIVAL, APPROACH, OBJECTION = "hypothesis", "rival", "approach", "objection"
@@ -100,6 +101,13 @@ def _typed(ws: Workspace) -> Iterable[tuple[str, str]]:
             yield e.typed, e.at.date().isoformat()
     for note in (ws.get(RESEARCHER_NOTES) or {}).get("notes") or []:
         yield str(note), ""
+
+
+def words(ws: Workspace) -> list[str]:
+    """Every word the researcher typed in this stage, whole: the answers to its questions, the
+    review notes and the units code could not place."""
+    kept = [str(u["text"]) for u in (ws.get(UNPLACED) or {}).get("units") or []]
+    return [*(text for text, _ in _typed(ws)), *kept]
 
 
 def _entry(ws: Workspace, a: Addition, at: str) -> LedgerEntry:

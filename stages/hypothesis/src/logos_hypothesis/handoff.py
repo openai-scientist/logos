@@ -35,7 +35,7 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ledger
+from logos_hypothesis import exposure_listing, gaps, ledger, study_intent
 from logos_hypothesis.evidence import brief, findings
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
@@ -729,6 +729,7 @@ def _entry(
         basis=h.get("basis"),
         map_label=map_label(ws, h),
         mechanism=ledger.value_of(records, MECHANISM, h["id"]),
+        intent=(ws.get(study_intent.KEY) or {}).get("intent"),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
         inquiry=inquiry_of(ws, h),
         population=population_of(ws),

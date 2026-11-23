@@ -405,6 +405,11 @@ class HypothesisEntry(ContractModel):
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The mechanism a theory hypothesis states, in one sentence.
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the researcher said the analysis is for, read from their words by code. Left out when
+    #: they said nothing, so a hypothesis saved before the field existed keeps its hash.
+    intent: Literal["confirmatory", "exploratory", "descriptive"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: Left out when unset, so a hypothesis that no exploration informed keeps its hash.
     exploration: ExplorationTrace | None = Field(
         default=None, exclude_if=lambda value: value is None
