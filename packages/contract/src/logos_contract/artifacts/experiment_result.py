@@ -558,6 +558,11 @@ class Explanation(_Open):
     refs: list[str] = Field(min_length=1)
     support: str | None = Field(default=None, exclude_if=lambda value: value is None)
     against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: ``evidence`` when the cited records show the explanation, ``speculation`` when it goes
+    #: beyond them. Left out when the producer did not tag it.
+    tag: Literal["evidence", "speculation"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Alternative(_Open):

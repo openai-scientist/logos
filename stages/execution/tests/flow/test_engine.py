@@ -84,6 +84,7 @@ def interpretation_answer(task: str) -> dict[str, Any]:
             "explanations": [
                 {
                     "kind": KINDS[0],
+                    "tag": "speculation",
                     "statement": "Another factor could sit behind the gap.",
                     "support": "The main result fits it.",
                     "against": "Nothing in this run.",
