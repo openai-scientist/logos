@@ -192,6 +192,10 @@ class DatasetSnapshot(HandoffObject):
     #: A descriptive profile of each column, computed on the rows the profile names (never a
     #: confirmation row). Left out when empty, for the same reason.
     table_profile: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: Which data checks ran and found something, ran and found nothing, or did not apply; the rows
+    #: the profile rests on and the counts of the cleaning. Counts only, never a cell value. Left
+    #: out when empty, for the same reason.
+    ida_summary: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The verdict of the table for the question, its reasons and who accepted it. Left out when
     #: empty, for the same reason.
     fitness_verdict: dict[str, Any] = Field(
