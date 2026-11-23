@@ -78,8 +78,8 @@ NO_MARGIN_WORDS = (
 )
 #: The line the lock reply is echoed with, for each typed line: read and applied, or not read.
 ECHO_HEAD = 'You wrote "'
-ECHO_APPLIED = '" in the lock reply: applied.'
-ECHO_NOT_READ = '" in the lock reply: not read, '
+ECHO_APPLIED = " in the lock reply: applied."
+ECHO_NOT_READ = " in the lock reply: not read, "
 NOT_A_LOCK_LINE = "it is not a lock line; answer it at the timing question"
 #: When a column was recorded against the exposure, and the words that say it.
 TIMES: Mapping[str, tuple[str, ...]] = {

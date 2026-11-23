@@ -134,17 +134,20 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     """Record each line of ``text`` as the researcher's; the reason the first one fails, or None.
     Each line applied, and each ``word: word`` line that is no key, is kept as a decided line the
     researcher reads at the next screen."""
-    for line in (typed_words.canonical_line(raw.strip()) for raw in text.splitlines()):
+    for typed in (raw.strip() for raw in text.splitlines()):
+        line = typed_words.canonical_line(typed)
+        # the student's own words, with the line code read in brackets when it is another
+        said = f'{typed}"' + (f" ({line})" if line != typed else "")
         if _CANDIDATE.match(line) is None:
             if _SHAPED.match(line) is not None:
                 ws.note_decided(
-                    f"{typed_words.ECHO_HEAD}{line}{typed_words.ECHO_NOT_READ}"
+                    f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_NOT_READ}"
                     f"{typed_words.NOT_A_LOCK_LINE}."
                 )
             continue
         if (reason := _one(ctx, ws, line)) is not None:
             return f"not applied, so nothing is locked: {line!r} {reason}; the researcher fixes it"
-        ws.note_decided(f"{typed_words.ECHO_HEAD}{line}{typed_words.ECHO_APPLIED}")
+        ws.note_decided(f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_APPLIED}")
     return None
 
 

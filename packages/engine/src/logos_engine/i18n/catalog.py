@@ -213,22 +213,25 @@ def _vietnamese() -> Catalog:
         ),
         (
             re.compile(
-                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"(?: \((.*?)\))?'
                 rf"{re.escape(typed_words.ECHO_APPLIED)}$",
                 re.M,
             ),
-            lambda m: f'{m[1]}Dòng "{m[2]}" trong câu trả lời khóa: đã áp dụng.',
+            lambda m: (
+                f'{m[1]}Dòng "{m[2]}"{f" ({m[3]})" if m[3] else ""} trong câu trả lời khóa: '
+                "đã áp dụng."
+            ),
         ),
         (
             re.compile(
-                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"(?: \((.*?)\))?'
                 rf"{re.escape(typed_words.ECHO_NOT_READ)}"
                 rf"{re.escape(typed_words.NOT_A_LOCK_LINE)}\.$",
                 re.M,
             ),
             lambda m: (
-                f'{m[1]}Dòng "{m[2]}" trong câu trả lời khóa: không đọc được, không phải dòng '
-                "khóa; trả lời ở câu hỏi thời điểm."
+                f'{m[1]}Dòng "{m[2]}"{f" ({m[3]})" if m[3] else ""} trong câu trả lời khóa: '
+                "không đọc được, không phải dòng khóa; trả lời ở câu hỏi thời điểm."
             ),
         ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
