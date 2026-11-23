@@ -431,7 +431,7 @@ class ResearchFinding(ContractModel):
 # The one wording of a finding's answer. Every reader that states the answer in words (the
 # Platform's report, the experiment result's reason) calls these and words nothing itself.
 
-_CLAIM_WORDS = {
+CLAIM_WORDS = {
     "supported": "Supported",
     "unsupported": "Not supported",
     "inconclusive": "Inconclusive",
@@ -439,6 +439,7 @@ _CLAIM_WORDS = {
     "conditional": "Conditional",
     "exploratory": "Exploratory, not confirmed",
 }
+_CLAIM_WORDS = CLAIM_WORDS  # the earlier private name
 _BY_WORDS = {"researcher": "the researcher", "agent": "an agent", "code": "a rule of code"}
 _STATE_WORDS = {
     "confirmed": "confirmed by the researcher",
@@ -496,7 +497,7 @@ def premise_words(premise: FindingPremise) -> str:
 
 #: Where a locked answer places the effect, in words that never name a claim: an answer that
 #: turns on an open premise is not ``supported`` whatever its verdict.
-_PLACE_WORDS = {
+PLACE_WORDS = {
     "supported": "clear of the margin in the predicted direction",
     "contradicted": "clear of the margin against the prediction",
     "equivalent": "inside the margin",
@@ -505,6 +506,7 @@ _PLACE_WORDS = {
     "inconclusive": "not settled against the margin",
     "not_computed": "not computed",
 }
+_PLACE_WORDS = PLACE_WORDS  # the earlier private name
 
 
 def order_words(order: dict[str, str]) -> str:

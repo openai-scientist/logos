@@ -36,6 +36,7 @@ from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.grade import grade
+from logos_execution.report.headline import column_meanings
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.references import reference_entries
@@ -249,6 +250,8 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     workspace holds them now (see ``report.assessment.with_layers``)."""
     plan, verdicts = plan_of(ws), listing(ws, "verdicts")
     deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
+    snapshot = ws.get("snapshot")
+    meanings = column_meanings(snapshot.get("dictionary") or []) if snapshot else None
     layered = with_layers(
         plan,
         verdicts,
@@ -257,6 +260,7 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
         blind_end,
         mapping(ws, "evalues"),
         mapping(ws, "dry_runs"),
+        meanings,
     )
     return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
 
