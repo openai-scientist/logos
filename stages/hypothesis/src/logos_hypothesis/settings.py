@@ -74,9 +74,10 @@ class HypothesisSettings(BaseModel):
     #: its token cap, and screening, the first round's too, starts no new batch past it: what is
     #: screened stays and the other records are counted as not screened. The cards, the map and
     #: the hypotheses still need the rest. Past it the stopping rule is a gap of the review. The
-    #: default is a starting value until it is calibrated: a live round cost about a fifth of a
-    #: two-million token cap, and the steps after the search about two fifths.
-    search_budget_share: float = Field(0.4, gt=0, le=1)
+    #: default is calibrated on a live run: screening cost about 650 tokens a record, so about 650
+    #: records cost about 430 thousand tokens, on top of about 340 thousand the stage spends
+    #: before them; the steps after the search took about 760 thousand of a two-million cap.
+    search_budget_share: float = Field(0.5, gt=0, le=1)
     #: A review with at most this many records has every record screened by two screeners; a
     #: larger one has every fifth record screened by two, and by all when the agreement is low.
     screening_dual_limit: int = Field(300, ge=0)
@@ -92,7 +93,7 @@ class HypothesisSettings(BaseModel):
     #: hits; the others are counted in the PRISMA flow as not screened and are a gap of the
     #: review. A wide question composes hundreds of queries and thousands of records, which one
     #: stage cannot screen.
-    max_screened_per_round: int = Field(200, ge=1)
+    max_screened_per_round: int = Field(400, ge=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in
