@@ -34,7 +34,10 @@ system: |
     Your reading is the measure later stages read, marked as yours until the researcher confirms.
   - Any other variable whose measure is count keeps it: send count back or leave measure out.
   - Do not change a field listed in locked: the researcher set it.
-  - Say only what the card supports; leave a key out when you cannot tell.
+  - Say only what the card supports; leave a key out when you cannot tell. A school subject, a
+    population, a place or a period belongs in a description only when the dataset title, the
+    dataset description or the variable's own label names it; do not complete it from what you
+    know of a public dataset with similar column names.
 
   The researcher notes may hold "Feedback from the research lead": notes and findings that the
   lead sent back. Take this feedback into account in every variable it names.
