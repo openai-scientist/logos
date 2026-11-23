@@ -1646,6 +1646,19 @@ async def _repairs(
                     pipeline.leave_gap(m.key, ended)
                     _record_limit(ws, m, ended)
                     continue
+                if m.at_task_end is not None and m.key not in state.waiting:
+                    # the question only the researcher can answer is put once by code before the
+                    # item goes to them as stuck
+                    queued_at_end = await _call_by_code(
+                        ctx, m, now, ws, wrapped_now(), pipeline, coded, at_end=True
+                    )
+                    if queued_at_end is not None:
+                        status = await settled_refresh(ctx, spec, ws, status, state.limited)
+                        if queued_at_end:
+                            state.waiting[m.key] = queued_at_end
+                        if status[m.key].state is not ItemState.red or queued_at_end:
+                            continue
+                        now = status[m.key]
                 why = reasons[-1] if reasons else ""
                 if not m.boundary:
                     # evidence only: no boundary rests on it, so it is a stated limit and the
@@ -1923,18 +1936,21 @@ async def _call_by_code(
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
     at_limit: bool = False,
+    at_end: bool = False,
 ) -> list[str] | None:
     """Make the call the item names for itself (``ContractItem.by_code``, or with ``at_limit`` its
     ``at_time_limit``) instead of starting an agent task. ``None`` when no call was made; else the
     actions this call queued for the away researcher: only those of entries this call made, so a
     call that runs beside another of the same action never takes that one's question for its own.
     A call that fails leaves the item red, and the item gets its agent task."""
-    build = item.at_time_limit if at_limit else item.by_code
+    build = item.at_task_end if at_end else item.at_time_limit if at_limit else item.by_code
     if build is None:
         return None
     # the call at the limit keeps its own count: a refused call by code earlier never stops it
-    earlier = coded.setdefault(f"{item.key}@limit" if at_limit else item.key, [])
-    if len(earlier) >= _CODE_CALLS or red.reason in earlier:
+    tag = "@end" if at_end else "@limit" if at_limit else ""
+    earlier = coded.setdefault(f"{item.key}{tag}", [])
+    # a call at the end of a task is made for each ending, so the reason does not stop it
+    if len(earlier) >= _CODE_CALLS or (red.reason in earlier and not at_end):
         return None
     call = build(ws)
     if call is None:
