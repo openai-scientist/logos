@@ -206,15 +206,20 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "findings", body.get("findings") or [], Actor.code)
     put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
-    # the outcomes whose 0s the researcher read as missing, with the columns measured earlier
+    # the outcomes whose 0s the researcher answered for at the data step, with the columns measured
+    # earlier and the answer: "exclude" sets a rule, "keep" sets none unless they type one
     put(
         ws,
         "outcome_floors",
         [
-            {"column": c["column"], "earlier": list(c["answer"]["earlier"])}
+            {
+                "column": c["column"],
+                "earlier": list(c["answer"]["earlier"]),
+                "status": c["answer"]["status"],
+            }
             for c in body.get("confirmations") or []
             if c["kind"] == "outcome_floor"
-            and c["answer"].get("status") == "exclude"
+            and c["answer"].get("status") in ("exclude", "keep")
             and c["answer"].get("earlier")
         ],
         Actor.code,

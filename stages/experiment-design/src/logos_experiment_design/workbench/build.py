@@ -950,8 +950,11 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
         column = f["column"]
         if column not in row["outcome"] or column not in known:
             continue
-        # the columns the researcher typed replace the ones of the question they answered
+        # the columns the researcher typed replace the ones of the question they answered; a
+        # "keep" answer sets no rule unless they typed one
         said = typed.get(column)
+        if not said and f.get("status") == "keep":
+            continue
         named = [c for c in (said["earlier"] if said else f["earlier"]) if c in known]
         rule = {
             "variable": column,
@@ -962,11 +965,16 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
         words = f"; they wrote {said['words']!r}" if said else ""
         if named:
             rules.append(rule)
-            reason = (
-                f"the researcher read the 0s of {column} where {' or '.join(named)} is above 0 as "
-                f"missing (their answer to the question that named {' and '.join(named)}{words}), "
-                "so the main program leaves those rows out"
+            answered = (
+                "they answered 'keep' at the data step and then wrote "
+                f"{said['words']!r}, so they read the 0s of {column} where {' or '.join(named)} "
+                "is above 0 as missing"
+                if f.get("status") == "keep"
+                else f"the researcher read the 0s of {column} where {' or '.join(named)} is above "
+                f"0 as missing (their answer to the question that named {' and '.join(named)}"
+                f"{words})"
             )
+            reason = f"{answered}, so the main program leaves those rows out"
         elif said:
             reason = (
                 f"the researcher wrote {said['words']!r}: no column, so the 0s of {column} stay "
@@ -996,8 +1004,21 @@ def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -
     without = explore_row(ctx, ws, hid, {**row, "drop_rows": []}, split)
     if "n_used" not in without:
         return
+    kept = {
+        f["column"] for f in ws.get("outcome_floors") or [] if f.get("status") == "keep"
+    }
     for rule in row["drop_rows"]:
         column = rule["variable"]
+        if column in kept:
+            ws.note_decided(
+                f"{hid}: you changed your 'keep' answer at the data step to 'exclude' for "
+                f"{column} = 0: it drops the rows where {column} = 0 when "
+                f"{' or '.join(rule['when_above'])} > 0, {without['n_used'] - first['n_used']} of "
+                f"{without['n_used']} exploration rows, so n={first['n_used']}; the doubt fork "
+                f"reads them. To change the columns, write 'floor {column}: G1' in the lock note, "
+                f"or 'floor {column}: none'. The confirmation count is shown after the unseal."
+            )
+            continue
         ws.note_decided(
             f"{hid}: drops the rows where {column} = 0 when {' or '.join(rule['when_above'])} > 0 "
             f"(your 'exclude' answer at the data step): {without['n_used'] - first['n_used']} of "
@@ -1263,6 +1284,21 @@ def rebuild(ctx: RunContext, ws: Workspace, h: dict[str, Any]) -> None:
 add_words(
     "vi",
     anchored=[
+        (
+            re.compile(
+                r"^(H\d+): you changed your 'keep' answer at the data step to 'exclude' for "
+                r"(\w+) = 0: it drops the rows where \w+ = 0 when ([^\n]+?) > 0, (\d+) of (\d+) "
+                r"exploration rows, so n=(\d+); [^\n]*$",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}: bạn đổi từ 'giữ' sang 'loại' cho {m[2]} = 0: loại các dòng {m[2]} = 0 "
+                f"khi {m[3].replace(' or ', ' hoặc ')} > 0, {m[4]} trên {m[5]} dòng khám phá, "
+                f"còn n={m[6]}; nhánh nghi ngờ đọc cả các dòng đó. Muốn đổi cột, hãy gõ "
+                f"`cột sàn {m[2]}: G1` hoặc `cột sàn {m[2]}: không` trong ghi chú khóa. Số dòng "
+                "của phần xác nhận được hiện sau khi mở niêm phong."
+            ),
+        ),
         (
             re.compile(r"^(H\d+): the time of (\w+) against (\w+) is not confirmed$", re.M),
             lambda m: f"{m[1]}: thời điểm của {m[2]} so với {m[3]} chưa được xác nhận",
