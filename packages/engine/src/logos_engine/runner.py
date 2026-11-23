@@ -53,6 +53,7 @@ from .context import (
 )
 from .harness.timing import emit_span
 from .i18n import presenter_for
+from .narrate import narrate
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
@@ -267,9 +268,16 @@ class Runner:
             phase=store.record.phase,
             step_key=step_key,
             actor=self.spec.engine_key,
-            summary=f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
-            f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run resumes "
-            f"({pauses}/{MAX_PROVIDER_PAUSES})",
+            summary=narrate(
+                store.request.language,
+                "provider_unavailable",
+                f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
+                f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run "
+                f"resumes ({pauses}/{MAX_PROVIDER_PAUSES})",
+                wait=f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f}",
+                pauses=pauses,
+                limit=MAX_PROVIDER_PAUSES,
+            ),
         )
         if not await self._wait(PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]):
             return
@@ -432,7 +440,11 @@ class Runner:
         if previous != step.key:
             store.update(step_key=step.key)
             store.append_event(
-                "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
+                "run.step_changed",
+                payload={"from": previous},
+                phase=step.phase,
+                step_key=step.key,
+                summary=narrate(ctx, f"step.{step.key}", "") or None,
             )
         ctx.begin(step.key)
         if self._began is not None:
@@ -462,7 +474,9 @@ class Runner:
                     ctx.emit(
                         f"{self.spec.engine_key}.step_retry",
                         {"error": type(exc).__name__},
-                        summary=f"Step {step.key} failed, retrying once",
+                        summary=narrate(
+                            ctx, "step_retry", f"Step {step.key} failed, retrying once"
+                        ),
                     )
                     ctx.begin(step.key)
                     continue

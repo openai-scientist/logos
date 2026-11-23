@@ -50,6 +50,7 @@ from .ask_text import ASK_MAX_CHARS, IN_REPORT, YOURS_TAG, capped, split_backgro
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
+from .narrate import narrate
 from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
@@ -813,7 +814,7 @@ class RunContext:
             self._record_activity(
                 f"{self._engine_key}.{payload.KIND}",
                 body,
-                f"{payload.KIND}: {payload.key}"[:240],
+                narrate(self, f"content.{payload.KIND}", f"{payload.KIND}: {payload.key}")[:240],
                 step_key=step_key,
             )
             sent[slot] = digest
@@ -840,7 +841,12 @@ class RunContext:
         self._record_activity(
             f"{self._engine_key}.usage.assumed",
             {"role": role, "tokens": tokens, "bound": bound},
-            f"The provider reported no usage; {tokens} tokens were charged ({bound}).",
+            narrate(
+                self,
+                "usage.assumed",
+                f"The provider reported no usage; {tokens} tokens were charged ({bound}).",
+                tokens=tokens,
+            ),
         )
 
     def _record_activity(
@@ -971,7 +977,13 @@ class RunContext:
             self.emit(
                 f"{self._engine_key}.assumption",
                 {"question": question, "default": default, "reason": reason},
-                summary=f"Assumed {default!r} for: {question}",
+                summary=narrate(
+                    self,
+                    "assumption",
+                    f"Assumed {default!r} for: {question}",
+                    default=default,
+                    question=question,
+                ),
             )
         return default
 
@@ -1103,7 +1115,12 @@ class RunContext:
                         **answer.model_dump(),
                         **({"recommended": recommended} if sealed else {}),
                     },
-                    f"Answered by the {answer.by}: {answer.label}",
+                    narrate(
+                        self,
+                        f"ask_user_answered.{answer.by}",
+                        f"Answered by the {answer.by}: {answer.label}",
+                        label=answer.label,
+                    ),
                 )
             return Answer.model_validate(entry["answer"])
 
@@ -1131,7 +1148,7 @@ class RunContext:
                     **shown,
                     "why": why,
                 },
-                summary=f"Asking: {question}",
+                summary=narrate(self, "ask_user", f"Asking: {question}", question=question),
             )
         if self.mode == InteractionMode.auto:
             self.assume(question, list(labels.values()), labels[recommended], why)

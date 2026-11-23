@@ -10,6 +10,7 @@ from logos_contract.actions import PermissionPolicy, Presence, Preset
 
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
+from ..narrate import narrate
 from . import requests
 from .actions import APPROVE, ASK_SUFFIX, DecisionEntry, InboxItem, InboxKind, Outcome
 from .checkpoint import Checkpoint
@@ -458,7 +459,12 @@ async def ask_stage_review(
         ctx.emit(
             f"{getattr(ctx, 'engine_key', '')}.revise.budget",
             {"requests": closed, "unfinished": len(closed)},
-            summary=f"no revision left: {len(closed)} request(s) not done",
+            summary=narrate(
+                ctx,
+                "revise.budget",
+                f"no revision left: {len(closed)} request(s) not done",
+                count=len(closed),
+            ),
         )
         shown = requests.reply_lines(
             ws,
@@ -603,7 +609,12 @@ async def ask_stage_review(
             ctx.emit(
                 f"{getattr(ctx, 'engine_key', '')}.revise.budget",
                 {"requests": closed, "unfinished": len(closed)},
-                summary=f"revision ended: {len(closed)} request(s) not done",
+                summary=narrate(
+                    ctx,
+                    "revise.budget",
+                    f"revision ended: {len(closed)} request(s) not done",
+                    count=len(closed),
+                ),
             )
             if once and not reasked:
                 reasked = asked_again = True

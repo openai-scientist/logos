@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..narrate import narrate
 from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
@@ -150,7 +151,7 @@ def answer_logger(
         ctx.emit(
             f"{ctx.engine_key}.action",
             entry.model_dump(mode="json"),
-            summary=f"{entry.action}: {entry.outcome.value}",
+            summary=_said(ctx, entry),
         )
 
     return log
@@ -207,6 +208,16 @@ def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return f"{action.name} {text}"
+
+
+def _said(ctx: Any, entry: DecisionEntry) -> str:
+    """The sentence of a decision's activity event: whose it was, or that it waits or is refused."""
+    kind = (
+        f"action.{entry.outcome.value}"
+        if entry.outcome is not Outcome.done
+        else f"action.{'user' if entry.actor is Actor.user else 'agent'}"
+    )
+    return narrate(ctx, kind, f"{entry.action}: {entry.outcome.value}")
 
 
 def _digest(args: dict[str, Any]) -> str:
@@ -381,7 +392,11 @@ class ActionPipeline:
                     self._ctx.emit(
                         f"{self._ctx.engine_key}.question_data",
                         {"action": action.name, "data": data},
-                        f"Data of the question about {action.name}",
+                        narrate(
+                            self._ctx,
+                            "question_data",
+                            f"Data of the question about {action.name}",
+                        ),
                         check=False,
                     )
                 answer = await self._ctx.ask_async(
@@ -584,7 +599,7 @@ class ActionPipeline:
         self._ctx.emit(
             f"{self._ctx.engine_key}.action",
             entry.model_dump(mode="json"),
-            summary=f"{entry.action}: {entry.outcome.value}",
+            summary=_said(self._ctx, entry),
         )
 
     def _add_item(

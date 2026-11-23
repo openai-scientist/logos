@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
 from ..context import AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
+from ..narrate import narrate
 from ..redact import scrub
 from ..spec import SpecError
 from . import requests
@@ -1097,7 +1098,9 @@ def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) 
             "reason": after.reason,
             "spent_tokens": after.spent_tokens,
         },
-        summary=f"{after.key}: {after.state.value}",
+        summary=narrate(
+            ctx, f"item.{after.state.value}", f"{after.key}: {after.state.value}", key=after.key
+        ),
     )
 
 
