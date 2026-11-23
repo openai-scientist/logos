@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from logos_engine.context import AsWritten, Presenter
 
-from .catalog import CATALOGS, Catalog, bind_sentence
+from .catalog import CATALOGS, Catalog, add_words, bind_sentence
 from .rewrite import Rewriting
 
-__all__ = ["CATALOGS", "Catalog", "bind_sentence", "presenter_for"]
+__all__ = ["CATALOGS", "Catalog", "add_words", "bind_sentence", "presenter_for"]
 
 
 def presenter_for(language: str) -> Presenter:

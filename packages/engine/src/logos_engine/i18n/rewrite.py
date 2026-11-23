@@ -19,7 +19,7 @@ from typing import Any
 
 from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
-from logos_contract.language import NAMES, difference, numbers
+from logos_contract.language import NAMES, numbers
 from pydantic import BaseModel
 
 from logos_engine.agent import Finish
@@ -91,7 +91,10 @@ def _ids(p: _Pair) -> str | None:
 
 def _numbers(p: _Pair) -> str | None:
     before, after = p.texts()
-    lost, added = difference(numbers(*before), numbers(*after))
+    # the set of numbers, not how often each stands: a count of "0" in a source that says it six
+    # times may be said in words or once in the rewrite, while a number that is lost or new fails
+    kept, said = set(numbers(*before)), set(numbers(*after))
+    lost, added = sorted(kept - said), sorted(said - kept)
     if not lost and not added:
         return None
     return f"the numbers must be the ones of the original (missing {lost}, not in it {added})"

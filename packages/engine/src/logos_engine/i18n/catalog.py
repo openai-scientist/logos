@@ -321,6 +321,21 @@ def _vietnamese() -> Catalog:
 CATALOGS: dict[str, Catalog] = {"vi": _vietnamese()}
 
 
+def add_words(
+    language: str,
+    *,
+    phrases: dict[str, str] | None = None,
+    anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] | None = None,
+    headers: dict[str, str] | None = None,
+) -> None:
+    """Register the words a stage writes itself (its question, its options, its topic label) in
+    ``language``, so the gate shows them translated when no rewrite of the question passes."""
+    catalog = CATALOGS[language]
+    catalog.phrases.update(phrases or {})
+    catalog.anchored.extend(anchored or [])
+    catalog.headers.update(headers or {})
+
+
 def bind_sentence(language: str, source: str, translation: str) -> None:
     """Register the translation of a sentence the researcher is bound to by approving."""
     CATALOGS[language].binding[source] = translation
