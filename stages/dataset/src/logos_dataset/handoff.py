@@ -301,6 +301,7 @@ def build_data_card_markdown(ws: Workspace) -> str:
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
         provenance=snapshot.origin.get("parts"),
+        origin=snapshot.origin,
         provided_by_author=snapshot.origin.get("provided_by") == "author",
         key_points=impact.key_points(
             snapshot.findings,

@@ -454,6 +454,7 @@ def render_markdown(
     order_lines: Sequence[str] = (),
     confirm_lines: Sequence[str] = (),
     provided_by_author: bool = False,
+    origin: Mapping[str, Any] | None = None,
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -486,7 +487,8 @@ def render_markdown(
     if method_lines:
         lines += ["", "## What the documentation says of the method", "", *method_lines]
     if attributes is not None:
-        lines += ["", "## Where the data came from", "", *record.provenance_lines(provenance)]
+        came = record.provenance_lines(provenance, origin)
+        lines += ["", "## Where the data came from", "", *came]
     lines += ["", "## Open items", "", *(record.open_items(card) or ["- none"])]
     lines += ["", "## Source and how to cite it", ""]
     cited = record.source_lines(card)

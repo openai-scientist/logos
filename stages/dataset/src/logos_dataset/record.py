@@ -316,10 +316,31 @@ def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     }
 
 
-def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
+def provenance_lines(
+    provenance: Mapping[str, Any] | None, origin: Mapping[str, Any] | None = None
+) -> list[str]:
     """Where the data came from: the researcher's words, or "not stated by the researcher" for
-    what they did not say."""
-    return [f"- {_ORIGIN_LABELS[k]}: {text}" for k, text in _stated(provenance).items()]
+    what they did not say. With the ``origin`` of the snapshot a part nobody confirmed names who
+    says it and the passage it rests on, so a licence or a kind of data is never read as the
+    researcher's word."""
+    states = (origin or {}).get("states") or {}
+    quotes = (origin or {}).get("quotes") or {}
+    lines = []
+    for k, text in _stated(provenance).items():
+        note = ""
+        if states.get(k) == "proposed":
+            quote = " ".join(str(quotes.get(k) or "").split())
+            if k == "data_kind":
+                source = "code reads an upload as your own data; say so, or correct it"
+            elif not quote:
+                source = "from the record of the source"
+            elif k == "citation":  # the quote is the citation itself
+                source = "the documentation states it"
+            else:
+                source = f"the documentation says: “{quote[:160]}”"
+            note = f" (a proposal, not confirmed by you; {source})"
+        lines.append(f"- {_ORIGIN_LABELS[k]}: {text}{note}")
+    return lines
 
 
 def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:
