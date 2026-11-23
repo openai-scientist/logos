@@ -42,12 +42,17 @@ from logos_hypothesis.evidence.evidence_map import literature_summary, placed_ef
 from logos_hypothesis.evidence.models import (
     Card,
     EvidenceMap,
+    NotScreenedReason,
     Prisma,
     Protocol,
     Record,
     ReviewMethod,
 )
-from logos_hypothesis.evidence.screening import agreement_restrictions
+from logos_hypothesis.evidence.screening import (
+    agreement_restrictions,
+    limit_line,
+    unscreened_lines,
+)
 from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
     build_prisma,
@@ -618,18 +623,16 @@ def review_method(ws: Workspace) -> ReviewMethod:
         for source, error in sorted(failed.items())
     ]
     if screeners == 1:
-        not_done.append(
-            "one screener decided each record: no second screener, so no agreement between "
-            "screeners was measured"
-        )
+        not_done.append(limit_line("one_screener"))
     rounds_run = max((e["round"] for e in log), default=0)
     if depth == "brief":
         not_done.append(
             f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
             "a round found nothing new"
         )
-    if unscreened := len(ws.get("not_screened") or []):
-        not_done.append(f"{unscreened} records the search found were never screened")
+    not_done.extend(
+        unscreened_lines([NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []])
+    )
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,

@@ -197,9 +197,10 @@ Evidence. Rapid reviews draw on indirect evidence. The population criterion of t
 admits the target population and comparable ones (for example other occupations or a general
 workforce when the target is one profession). The appraisal judges how well each study's
 population matches, and the evidence map shows it as a gap. So do not exclude for population
-what can inform the question. Write the population of the protocol as the field's (the kind of
+what can inform the question. Write kind_of_person of the protocol as the field's (the kind of
 people the question is about, for example secondary-school students), never as the rows or the
-schools of the table at hand: a study of the same kind of people elsewhere is evidence.
+schools of the table at hand, and put the table's own place or course in stratum, a comment that
+never excludes: a study of the same kind of people elsewhere is evidence.
 The literature is searched in English whatever language the run speaks: the terms of a concept
 are English words and synonyms that papers use, and a label in the researcher's language is for
 the researcher. When a round finds few eligible papers, read the exclusion reasons and refine:

@@ -662,9 +662,10 @@ class _Builder:
                 ],
             )
         restrictions = as_list(as_dict(base.get("evidence_map")).get("restrictions"))
-        if restrictions:
+        not_done = as_list(as_dict(as_dict(base.get("prisma_flow")).get("method")).get("not_done"))
+        if restrictions or not_done:
             r.add("p", "Limits of the review:")
-            r.add("ul", [str(x) for x in restrictions[:2]])
+            r.add("ul", [str(x) for x in [*restrictions[:2], *not_done]])
         self._method_references()
 
     def _chosen_gaps(self, base: Mapping[str, Any]) -> None:

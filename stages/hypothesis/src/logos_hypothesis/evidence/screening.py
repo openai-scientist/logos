@@ -38,6 +38,7 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.i18n import add_templates
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -71,19 +72,71 @@ REASONS = [
     if reason not in (ExclusionReason.retracted, ExclusionReason.no_abstract)
 ]
 
+#: The limit lines of the screening, each as ``(English source, Vietnamese)``. A slot is filled by
+#: code; the Vietnamese form is registered with the catalog, so the gate and the package show it
+#: translated whatever number it holds.
+LIMIT_TEMPLATES: dict[str, tuple[str, str]] = {
+    "unscreened_round_cap": (
+        "{n} records were not screened (round cap)",
+        "{n} tài liệu chưa được sàng lọc (giới hạn mỗi vòng)",
+    ),
+    "unscreened_budget": (
+        "{n} records were not screened (token budget)",
+        "{n} tài liệu chưa được sàng lọc (hết ngân sách token)",
+    ),
+    "one_screener": (
+        "one screener, no agreement check",
+        "một người sàng lọc, không kiểm tra đồng thuận",
+    ),
+}
+add_templates("vi", LIMIT_TEMPLATES.values())
+
+
+def limit_line(key: str, **slots: object) -> str:
+    """The English limit line ``key`` with its slots filled."""
+    return LIMIT_TEMPLATES[key][0].format(**slots)
+
+
+def unscreened_lines(reasons: list[NotScreenedReason]) -> list[str]:
+    """One limit line for each reason code left records out of the screening, with its count."""
+    return [
+        limit_line(key, n=count)
+        for key, reason in (
+            ("unscreened_round_cap", NotScreenedReason.round_cap),
+            ("unscreened_budget", NotScreenedReason.budget),
+        )
+        if (count := reasons.count(reason))
+    ]
+
+
+def backlog_hint(left_over: int, cap: int) -> str:
+    """What the screen tool tells the agent when the round cap left records unscreened."""
+    return (
+        f"{left_over} records are left over by the round cap of {cap}. Call screen with backlog "
+        "true to screen up to one more cap of them, and again while some remain and the review "
+        "can still use them; those left at the end are published as a limit of the review."
+    )
+
+
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
     "(true or false), score (0 to 1, your confidence in your own decision) and reason. Apply "
     "every criterion as written, the study design included: a design that the inclusion criteria "
-    "do not name does not meet them, and is excluded as wrong_design. The population criterion "
-    "names the field's population, never the table the researcher holds: a paper about the same "
-    "kind of people in another school, city or country meets it, and a paper about another kind "
-    "of people is wrong_population only when its findings cannot bear on the question. When "
+    "do not name does not meet them, and is excluded as wrong_design. For wrong_population read "
+    "only peco.kind_of_person: a paper about the same kind of people in any school, city, "
+    "country or course meets it, and a paper about another kind of people is wrong_population "
+    "only when its findings cannot bear on the question. stratum_comment, when shown, says where "
+    "the researcher's own table sits; it is a comment and never a reason to exclude, and where an "
+    "inclusion criterion also names that place or course, apply the criterion to the kind of "
+    "person alone. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
-    "record whose abstract is empty is judged from its title alone: answer include true only when "
-    "the title alone fits the criteria; code keeps such a record as not read in full and never "
-    "includes it. " + RULE
+    "record whose abstract is empty is judged from its title alone, and you exclude only on what "
+    "the record itself shows: when a criterion (the study design above all) cannot be judged "
+    "from the title, the record is unclear, never excluded for that criterion. Answer include "
+    "true with a low score (below 0.5) for an unclear record, and false only when the title "
+    "itself shows a criterion is not met; code keeps such a record as not read in full and "
+    "never includes it. " + RULE
 )
 FIRST_SYSTEM = (
     "You are the first screener of a rapid review. You decide, record by record, whether a paper "
@@ -182,14 +235,18 @@ def _task(
         if earlier is not None:
             item["earlier_decisions"] = earlier[record.record_id]
         items.append(item)
-    return {
+    peco = protocol.peco.model_dump(mode="json", exclude={"stratum", "population"})
+    task: dict[str, Any] = {
         "question": protocol.question,
-        "peco": protocol.peco.model_dump(mode="json"),
+        "peco": peco,
         "inclusion": protocol.inclusion,
         "exclusion": protocol.exclusion,
         "exclusion_reasons": REASONS,
         "records": items,
     }
+    if protocol.peco.stratum:
+        task["stratum_comment"] = protocol.peco.stratum
+    return task
 
 
 async def _decide(
@@ -407,7 +464,11 @@ async def _screen(
         if beyond and not todo:
             # Nothing is left to screen; the records beyond the cap still count in the flow.
             ws.put("prisma", _flow(ws), Actor.code)
-            return {"screened": 0, "not_screened_beyond_round_cap": len(beyond)}
+            return {
+                "screened": 0,
+                "not_screened_beyond_round_cap": len(beyond),
+                "next": backlog_hint(len(beyond), cap),
+            }
     if not todo:
         return {"error": "Every record already has a screening."}
 
@@ -495,6 +556,7 @@ async def _screen(
                 Screening(
                     protocol_version=protocol.version,
                     record_id=record.record_id,
+                    title=record.title,
                     decisions=ds,
                     title_only=unread,
                     include=last.include and not unread,
@@ -659,6 +721,8 @@ async def _screen(
             1 for r in left.values() if r is NotScreenedReason.round_cap
         ),
     }
+    if result["not_screened_beyond_round_cap"] and not stopped:
+        result["next"] = backlog_hint(result["not_screened_beyond_round_cap"], cap)
     if stopped:
         result["stopped"] = (
             f"the stage spent more than {share:.0%} of its tokens, so screening stopped: "

@@ -4,9 +4,9 @@ and the evidence map. Code fills every count; a model fills only the judged fiel
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class _Record(BaseModel):
@@ -122,10 +122,41 @@ class Concept(_Record):
 
 
 class Peco(_Record):
-    population: str
+    #: The kind of person the question is about, as the field names it (for example "secondary
+    #: school students"). The only part of the population that excludes a record.
+    kind_of_person: str = Field(
+        description="The kind of person the question is about, as the field names it, with no "
+        "country, school, course or table (for example 'secondary school students'). A paper "
+        "about another kind of person is the only one excluded for its population."
+    )
+    #: Where or in which group the researcher's own rows sit (for example "learning Portuguese in
+    #: Portugal"). A comment for the relevance note; it never excludes a record.
+    stratum: str = Field(
+        "",
+        description="Optional: the stratum of the researcher's own table (a country, a course, a "
+        "school). It is a comment: it may colour a relevance note and never excludes a paper.",
+    )
     exposure: str
     comparator: str
     outcome: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _plain_population(cls, data: Any) -> Any:
+        """A protocol stored with one ``population`` string reads as its ``kind_of_person``."""
+        if isinstance(data, dict) and "population" in data:
+            rest = {k: v for k, v in data.items() if k != "population"}
+            if "kind_of_person" in data:
+                return rest
+            return {"kind_of_person": data["population"], **rest}
+        return data
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def population(self) -> str:
+        """The kind of person and, when given, the stratum in brackets: the one string this field
+        always held, kept in the stored shape so a reader of the base sees what it saw before."""
+        return f"{self.kind_of_person} ({self.stratum})" if self.stratum else self.kind_of_person
 
 
 class StopRule(_Record):
@@ -276,6 +307,9 @@ class Screening(_Record):
     screener."""
 
     record_id: str
+    #: The record's title, kept so the screened base can be audited without the record list; left
+    #: out on a screening stored before the field existed.
+    title: str = Field("", exclude_if=lambda text: not text)
     #: The protocol version the record was screened against; an amendment of the eligibility
     #: criteria screens it again.
     protocol_version: int = Field(1, ge=1)
