@@ -192,6 +192,11 @@ def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
     outcome = estimand.get("outcome") or {}
     intercurrent = estimand.get("intercurrent") or {}
     return [
+        *(
+            [f"- Your question, as you wrote it: {fmt(estimand['question_quote'])}"]
+            if estimand.get("question_quote")
+            else []
+        ),
         f"- Population: {fmt(estimand.get('population'))}",
         f"- Exposure: {fmt(exposure.get('variable'))}, contrast {_contrast(exposure)}",
         f"- Outcome: {fmt(outcome.get('variable'))}, transform {fmt(outcome.get('transform'))}",
@@ -676,6 +681,10 @@ def render_sap(plan: AnalysisPlan) -> str:
                 f"{r['column']} sit at the {r['end']} of its scale, so a change past that end "
                 "cannot show and the effect may be understated."
                 for r in item.get("floor_ceiling_limitations") or []
+            ],
+            *[
+                f"- Limitation: the dataset stage found in the outcome {r['column']}: {r['text']}"
+                for r in item.get("outcome_data_issues") or []
             ],
             *[
                 f"- Sensitivity request {r['id']} ({r['kind']}) on {r['column']}: {r['reason']}. "

@@ -27,6 +27,8 @@ _CANDIDATE = re.compile(r"^\s*(margin|forecast|split)\b[^\n]*:", re.IGNORECASE |
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+#: The words that state no margin: the result then reads a direction only.
+_NO_MARGIN = ("not set", "none", "unknown", "direction only", "direction_only")
 
 
 def lines(ws: Workspace) -> list[str]:
@@ -39,9 +41,14 @@ def lines(ws: Workspace) -> list[str]:
         hid = h["id"]
         answer = ledger.researcher_margin(ws, hid)
         if answer is None or answer.value is None:
+            offered = margin.choices(None, ws, hid, margin.event_share(None, ws, hid))
+            picks = "".join(
+                f", 'margin {hid}: {option_id}' ({value:g}: {words})"
+                for option_id, (value, words) in offered.items()
+            )
             found.append(
                 f"margin {hid}: not set. The agent sets no number: the result reads a direction "
-                f"only. Change: write 'margin {hid}: <number>'."
+                f"only. Change: write 'margin {hid}: <number>'{picks}."
             )
         if hid not in given:
             found.append(
@@ -92,12 +99,27 @@ def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
         held = ws.get(student_forecast.KEY) or {}
         put(ws, student_forecast.KEY, {**held, hid: probability}, Actor.user)
         return None
-    if _NUMBER.fullmatch(value) is None:
-        return "is not a positive number"
-    typed = float(value)
-    if margin.as_test_reads(ws, hid, typed, margin.event_share(ctx, ws, hid)) is None:
+    event = margin.event_share(ctx, ws, hid)
+    word = value.strip().lower()
+    reason = value
+    if word in _NO_MARGIN:
+        margin._write(ws, hid, None, "")  # noqa: SLF001
+        ledger.settle_objection(ws, MARGIN, hid)
+        margin._rebuild(ctx, ws, hid)  # noqa: SLF001
+        return None
+    if word in (margin.LITERATURE, margin.CONVENTION):
+        offered = margin.choices(ctx, ws, hid, event)
+        if word not in offered:
+            return f"names {word}, which code cannot compute for {hid}"
+        typed, words = offered[word]
+        reason = f"{word}: {words}"
+    elif _NUMBER.fullmatch(value) is None:
+        return "is not a positive number, 'literature', 'convention' or 'not set'"
+    else:
+        typed = float(value)
+    if margin.as_test_reads(ws, hid, typed, event) is None:
         return "states no margin the test can read (it must be above zero and leave room)"
-    margin._write(ws, hid, typed, value)  # noqa: SLF001
+    margin._write(ws, hid, typed, reason)  # noqa: SLF001
     ledger.settle_objection(ws, MARGIN, hid)
     margin._rebuild(ctx, ws, hid)  # noqa: SLF001
     return None

@@ -249,6 +249,8 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
             "exposure_contrast": f"a difference in {exposure}",
             "outcome": outcome,
             "summary_measure": "set in the design stage",
+            # what the student wrote, kept as typed: the design stage reads the question from it
+            "student_quote": str(claim["question"]),
         },
         "prediction": direction,
         "falsify": falsification(direction, [exposure], [outcome], causal=claim_type == "causal"),

@@ -235,9 +235,12 @@ def _estimand(
     ws: Workspace, h: dict[str, Any], option: dict[str, Any], contrast: Any
 ) -> dict[str, Any]:
     exposure, outcome = h["exposure"][0], h["outcome"][0]
+    quote = str((h.get("draft_estimand") or {}).get("student_quote") or "").strip()
     return {
         "effect_measure": option["effect_measure"],
         "population": _population_words(h),
+        # the researcher's own words, as the hypothesis stage kept them; never reworded here
+        **({"question_quote": quote} if quote else {}),
         "exposure": {"variable": exposure, "contrast": contrast},
         "outcome": {"variable": outcome, "transform": None},
         "intercurrent": {
