@@ -54,7 +54,7 @@ from logos_engine import (
     Step,
 )
 
-from logos_writing import checkpoints, decisions
+from logos_writing import checkpoints, decisions, gate_words
 from logos_writing import desk as editor
 from logos_writing.feedback import Feedback
 from logos_writing.settings import WritingSettings
@@ -239,8 +239,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
 
     def lock_payload(ctx: RunContext):
         return (
-            "Lock the claims and freeze the graph? Once frozen, any sentence that says more than "
-            "these claims is caught by the read-back and sent back.",
+            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS)),
             [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
         )
 
