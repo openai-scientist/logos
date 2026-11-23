@@ -31,7 +31,7 @@ from typing import Any
 from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 from logos_contract.handoff import DatasetSnapshot
-from logos_engine import EngineSpec, RunContext, Step, StepError
+from logos_engine import EngineSpec, RunContext, Step, StepError, research_ledger
 from logos_engine.harness import (
     Actor,
     Budgets,
@@ -336,6 +336,7 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
+    research_ledger.seed(ws, snapshot.ledger)
 
 
 #: The end of the reason of a stopping rule that a stage limit left unmet.

@@ -32,6 +32,7 @@ from logos_contract.handoff import (
     content_hash,
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
+from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exposure_listing, gaps, ledger
@@ -761,4 +762,5 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         ],
         not_studied=list(selection.get("not_studied") or []),
         decisions=records,
+        ledger=research_ledger.carry(ws),
     )

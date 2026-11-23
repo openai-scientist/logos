@@ -23,6 +23,7 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
+from logos_engine import research_ledger
 from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
@@ -325,7 +326,11 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         bundle = bundle.model_copy(update={"interpretation": reading})
     if ws.get("blind_end"):
         return bundle.model_copy(
-            update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
+            update={
+                "ended_blind": True,
+                "next_step": NextStepKind.revise_plan,
+                "ledger": research_ledger.carry(ws),
+            }
         )
     # the plan's records, with the challenges of this stage's review and their answers once the
     # review attached them (``decisions.attach_review``)
@@ -348,6 +353,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             "findings": findings,
             "verdicts": verdicts,
             "next_step": step,
+            "ledger": research_ledger.carry(ws),
         }
     )
 
