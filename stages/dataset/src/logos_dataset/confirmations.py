@@ -26,7 +26,7 @@ from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine.context import AskOption
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 
@@ -690,6 +690,9 @@ def ask_timing(ctx: Any, ws: Workspace) -> None:
         _record(ws, reused, now, earlier=True)
     done = {r["column"] for r in reused}
     left = [i for i in items if i["column"] not in done]
+    decided: list[dict[str, Any]] = []
+    if left and owed(ctx):
+        decided, left = _decide_times(ws, left)
     if left and policy_for(ctx.request).presence is not Presence.away:
         _ask_times(ctx, ws, left, now)
     else:
@@ -697,8 +700,37 @@ def ask_timing(ctx: Any, ws: Workspace) -> None:
     # written after the answer: a run that stops before puts the same card again and gets the
     # stored answer, never a second question
     held = recorded(ws)
-    keys = [_time_key(i) for i in items if i["column"] in done or i in left]
+    keys = [_time_key(i) for i in items if i["column"] in done or i in left or i in decided]
     put(ws, OBJECT, {**held, "asked": [*held["asked"], *keys]}, Actor.code)
+
+
+def _decide_times(
+    ws: Workspace, items: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Only the exposure and the outcome with no time the documents give are the researcher's to
+    say (they decide what the comparison means). Every other column keeps the stage's proposal
+    unconfirmed, and one the documents leave open is written as a ``column_time`` of ``unknown``;
+    one line says so. Returns the columns decided and the columns still owed."""
+    owed_items = [i for i in items if i["tier"] == "unknown" and i["end"]]
+    rest = [i for i in items if i not in owed_items]
+    open_ = [i["column"] for i in rest if i["tier"] == "unknown"]
+    for column in open_:
+        ledger.left_open(ws, column, "the documentation gives no passage that dates this column")
+    if rest:
+        placed = [f"{i['column']} {i['tier']}" for i in rest if i["tier"] != "unknown"]
+        said = []
+        if placed:
+            said.append(
+                f"the documents' own passages place {short_list(placed)} (a proposal, not "
+                "confirmed by you)"
+            )
+        if open_:
+            said.append(f"the documents leave {short_list(open_)} open, so the time stays a limit")
+        ws.note_decided(
+            f"Timing: {'; '.join(said)}. To set a time yourself, name the column and before, "
+            "concurrent, after or unknown in your note."
+        )
+    return rest, owed_items
 
 
 def _time_key(item: dict[str, Any]) -> str:

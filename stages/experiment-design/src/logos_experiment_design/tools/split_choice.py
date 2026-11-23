@@ -25,10 +25,11 @@ from logos_engine.harness import (
     current_workspace,
     frame,
 )
+from logos_engine.harness.questions import owed as asks_only_owed
 from pydantic import BaseModel
 
 from logos_experiment_design.plan import current_diagnosis, label_reason
-from logos_experiment_design.tools.common import ask_researcher, refuse
+from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.tools.diagnosis import settle_label
 from logos_experiment_design.workspace import (
     ALL_ROWS,
@@ -171,9 +172,31 @@ def _every_row(ws: Workspace) -> None:
     put(ws, "decision_rules", rules, Actor.code)
 
 
-def _store(ws: Workspace, option: str, power: float | None) -> dict[str, Any]:
+def _decided_why(ws: Workspace) -> str:
+    """The reason the agent states when it decides the split: what made the question due, plainly,
+    and how the researcher reverses it."""
+    asked = why_asked(ws)
+    power = confirmation_power(ws)
+    facts = []
+    if "prior" in asked:
+        facts.append("you said you looked at this data before the plan")
+    if "power" in asked:
+        facts.append(f"the confirmation part has a power of {_power_words(power)}, under 0.5")
+    return (
+        "The agent chose the suggested split because "
+        + " and ".join(facts)
+        + ". The plan states it as a limit. To change it, type the split you want at the lock "
+        "note: every row as exploratory, the split kept, or collect more data first."
+    )
+
+
+def _store(
+    ws: Workspace, option: str, power: float | None, actor: Actor = Actor.user
+) -> dict[str, Any]:
     kind = ALL_ROWS if option == EVERY_ROW else str(split_of(ws).get("kind") or "none")
     choice: dict[str, Any] = {"kind": kind, "option": option, "power": power}
+    if actor is Actor.agent:
+        choice["by"] = "agent"
     if option == EVERY_ROW:
         choice["limit"] = (
             "the researcher chose to use every row with no confirmation part, so no result is a "
@@ -184,7 +207,7 @@ def _store(ws: Workspace, option: str, power: float | None) -> dict[str, Any]:
             f"the researcher kept the split although the confirmation part has a power of "
             f"{power:.2f}, so a test may miss a real effect"
         )
-    put(ws, KEY, choice, Actor.user)
+    put(ws, KEY, choice, actor)
     if option == EVERY_ROW:
         _every_row(ws)
     # the choice is a limit of the label of every claim: settle the label of a diagnosed one
@@ -209,16 +232,21 @@ def _record(ctx: RunContext, args: SplitArgs) -> dict[str, Any]:
     if reason := confirmation_read(ws):
         return refuse(f"{reason}; every row can be chosen only before that")
     try:
-        answer = ask_researcher(ctx, KEY, _ask, (KEY,))
+        answer = decide_or_ask(ctx, KEY, _ask, (KEY,), why=_decided_why(ws))
     except QuestionRefused as exc:
         return refuse(str(exc))
-    if answer.by != "researcher":
+    # a light run decides it: the agent takes the suggested option, and the choice is stored as
+    # code's with the same limits; the researcher overrules it at the lock
+    by_agent = answer.by != "researcher" and asks_only_owed(ctx)
+    if answer.by != "researcher" and not by_agent:
         return refuse("no researcher answered the question, so the split stands unchanged")
     if answer.option_id not in (EVERY_ROW, KEEP_SPLIT, MORE_DATA):
         return refuse("the answer was none of the three options, so the split stands unchanged")
     if answer.option_id == EVERY_ROW and (reason := confirmation_read(ws)):
         return refuse(f"{reason}; every row can be chosen only before that")
-    return _store(ws, answer.option_id, confirmation_power(ws))
+    return _store(
+        ws, answer.option_id, confirmation_power(ws), Actor.agent if by_agent else Actor.user
+    )
 
 
 def split_choice_tools() -> list[HarnessTool]:

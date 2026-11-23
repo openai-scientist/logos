@@ -17,7 +17,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace, frame
 from pydantic import BaseModel
 
-from logos_experiment_design.tools.common import ask_researcher, refuse
+from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.workspace import hypotheses_of, put
 
 MIN_PROBABILITY = 0.01
@@ -91,12 +91,14 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
     unread: list[str] = []
     for h in hypotheses_of(ws):
         try:
-            answer = ask_researcher(
+            answer = decide_or_ask(
                 ctx,
                 f"{KEY}:{h['id']}",
                 lambda ws, h=h: _ask(h["id"], h["statement"]),
                 (KEY,),
-                suggestion_last=False,
+                why="The forecast is yours to give, and the agent gives none for you: the plan "
+                f"states 'forecast: not given by the student' for {h['id']}. To give one, write "
+                f"'forecast {h['id']}: <0.01 to 0.99>' in the lock note.",
             )
         except QuestionRefused as exc:
             return refuse(str(exc))

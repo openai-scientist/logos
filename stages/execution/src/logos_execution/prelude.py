@@ -20,7 +20,7 @@ from logos_contract.artifacts import (
     SignalSeverity,
 )
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
-from logos_engine import RunContext, StepError
+from logos_engine import RunContext, StepError, research_ledger
 from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
@@ -97,6 +97,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", snapshot.model_dump(mode="json"))
     put(ws, "plan", plan.model_dump(mode="json"))
     put(ws, "lock", lock.model_dump(mode="json"))
+    research_ledger.seed(ws, plan.ledger)
     sent = {i.ref.sha256 for i in ctx.inputs if i.ref.schema_id == names.DATASET_FILE}
     put(
         ws,

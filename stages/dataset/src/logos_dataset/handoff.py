@@ -23,7 +23,7 @@ from logos_contract.artifacts import (
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
-from logos_engine import StepError
+from logos_engine import StepError, research_ledger
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
@@ -551,6 +551,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
     }
+    snapshot["ledger"] = research_ledger.carry(ws, snapshot["limit_records"])
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 
 

@@ -72,6 +72,13 @@ def _note(ws: Workspace, **fields: Any) -> None:
         return  # a weaker decider leaves the record in force as it is
 
 
+def left_open(ws: Workspace, column: str, reason: str) -> None:
+    """Write that the documents leave the time of ``column`` open, as the agent's record (a
+    ``column_time`` of ``unknown``): a later stage reads the column as already looked at, and the
+    time stays a limit."""
+    _note(ws, kind=COLUMN_TIME, subject=column, value="unknown", by="agent", reason=reason)
+
+
 def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
     """Write the agent's tier ``record`` again with the independent reading of the passage it
     cites (``time_reading``): it stands when the two agree, else it stays proposed, both kept."""

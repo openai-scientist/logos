@@ -16,7 +16,7 @@ from .handoff_dataset import (
     SensitivityRequest,
     Timeline,
 )
-from .handoff_decisions import Decision
+from .handoff_decisions import Decision, LedgerEntry
 from .handoff_finding import ResearchFinding
 
 
@@ -206,6 +206,9 @@ class DatasetSnapshot(HandoffObject):
     #: The decisions of the stage, each with who made it, why and how far it stands. Left out when
     #: empty, for the same reason.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger the next stage starts from (``LedgerEntry``). Left out when empty, for
+    #: the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -438,6 +441,8 @@ class HypothesisSet(HandoffObject):
     #: Every decision so far: those of the snapshot and the literature base, with their present
     #: status, then this stage's own. Left out when empty, so a set saved without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:
@@ -506,6 +511,8 @@ class AnalysisPlan(HandoffObject):
     #: design's own (the adjustment set, the exposure form, the rows kept, the family, the margin,
     #: each premise about column order). Left out when empty, so a plan without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Forecast(ContractModel):
@@ -604,6 +611,9 @@ class EvidenceBundle(HandoffObject):
     #: claim, the next step, the researcher's acceptance). Left out when empty, so a bundle saved
     #: without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``), without any sealed confirmatory value. Left
+    #: out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: One finding per main hypothesis, built by code (``logos_contract.handoff_finding``). Left
     #: out when empty, for the same reason.
     findings: list[ResearchFinding] = Field(

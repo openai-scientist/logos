@@ -54,6 +54,7 @@ __all__ = [
     "Challenge",
     "Decision",
     "IMPLICATIONS",
+    "LedgerEntry",
     "IMPLICATION_ASSUMES",
     "IMPLICATION_OF_ROLE",
     "ImplicationTest",
@@ -541,6 +542,36 @@ class Decision(ContractModel):
         if self.status == "standing" and self.by == "agent" and not self.reason.strip():
             raise ValueError("an agent's decision stands only on a stated reason")
         return self
+
+
+LedgerKind = Literal["fact", "decision", "open_question", "limit", "words"]
+LedgerSource = Literal["data", "document", "student", "agent"]
+LedgerState = Literal["confirmed", "suggested", "none"]
+
+
+class LedgerEntry(ContractModel):
+    """One line of the research ledger a stage hands to the next, so a later stage does not ask
+    again what an earlier one learned. It is a view over the stage's records, never a second
+    source: a fact or a decision is a ``Decision`` read in other words, a ``words`` entry is what
+    the researcher typed, an ``open_question`` a request not yet done, a ``limit`` a limit of the
+    data. Entries are only added; one that replaces another names it in ``supersedes``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    id: str = Field(min_length=1)
+    kind: LedgerKind
+    #: What it is about: ``<decision kind>:<decision subject>`` for a fact or a decision.
+    subject: str = Field(min_length=1)
+    value: Any = None
+    source: LedgerSource
+    #: ``confirmed``: the researcher said it or a document states it; ``suggested``: nobody stands
+    #: behind it yet; ``none``: no claim of truth (a question, a limit, a replaced entry).
+    state: LedgerState
+    by: DecisionBy
+    at: str = ""  # ISO 8601
+    supersedes: str | None = None
+    #: The researcher's words, verbatim, when the entry is theirs.
+    quote: str | None = None
+    stage: str = ""
 
 
 #: How strong a status is, for the record in force.
