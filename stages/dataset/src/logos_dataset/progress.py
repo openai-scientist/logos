@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from logos_engine import RunContext
+from logos_engine.narrate import add, narrate
 
 from logos_dataset.names import ENGINE_KEY
 
@@ -33,12 +34,44 @@ _WORDS = {
     "checks": "Running the data checks",
 }
 _OTHER = "Computing over the table"
+_VI_WORDS = {
+    READING: "Đang đọc tệp và mô tả từng cột",
+    DESCRIBING: "Đang nhờ mô hình viết ý nghĩa của các cột",
+    "quality": "Đang đo chất lượng của từng cột",
+    "missingness": "Đang tìm những con số bất thường trong các cột",
+    "text_variants": "Đang tìm những ký tự lạ trong phần chữ",
+    "screening": "Đang kiểm tra bảng xem có vấn đề gì không",
+    "recipe": "Đang áp các bước làm sạch lên bảng",
+    "complete": "Đang đếm số hàng mà câu hỏi dùng được",
+    "checks": "Đang chạy các phép kiểm tra dữ liệu",
+}
+_VI_OTHER = "Đang tính trên bảng dữ liệu"
+add(
+    {
+        "en": {
+            f"{ENGINE_KEY}.progress.running": "{words}: {seconds} s so far.",
+            f"{ENGINE_KEY}.progress.done": "{words}: done in {seconds} s.",
+        },
+        "vi": {
+            f"{ENGINE_KEY}.progress.running": "{words}… đã {seconds} giây.",
+            f"{ENGINE_KEY}.progress.done": "{words}: xong sau {seconds} giây.",
+        },
+    }
+)
 
 
 def _say(ctx: RunContext, task: str, state: str, started: float) -> None:
     seconds = int(time.monotonic() - started)
     words = _WORDS.get(task, _OTHER)
     summary = f"{words}: {seconds} s so far" if state == _RUNNING else f"{words}: {seconds} s"
+    vi = getattr(ctx, "language", "en") == "vi"
+    summary = narrate(
+        ctx,
+        f"{PROGRESS}.{'running' if state == _RUNNING else 'done'}",
+        summary,
+        words=(_VI_WORDS.get(task, _VI_OTHER) if vi else words),
+        seconds=seconds,
+    )
     ctx.emit(PROGRESS, {"task": task, "state": state, "seconds": seconds}, summary, check=False)
 
 

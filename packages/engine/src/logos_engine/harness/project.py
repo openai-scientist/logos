@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import Tool
 from ..context import RunContext
+from ..narrate import narrate
 
 PROJECT_TOOL_NAMES = ("project_brief", "project_records")
 _SHORT = 8
@@ -115,7 +116,14 @@ def keep_answer(
     ctx.emit(
         f"{ctx.engine_key}.{ANSWER_KEPT}",
         kept.model_dump(mode="json", exclude_none=True),
-        f"Kept the researcher's answer: {topic} of {column} is {word}",
+        narrate(
+            ctx,
+            "answer_kept",
+            f"Kept the researcher's answer: {topic} of {column} is {word}",
+            topic=topic,
+            column=column,
+            word=word,
+        ),
         check=False,
     )
 

@@ -39,6 +39,8 @@ from logos_engine.harness import (
     current_workspace,
 )
 from logos_engine.i18n import add_templates
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -62,6 +64,19 @@ SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment
 #: The activity event of the screening's progress: one each time a batch of records is stored, and
 #: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
 SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
+_LOOKUP = f"{SCREEN_PROGRESS}.lookup"
+add_sentences(
+    {
+        "en": {
+            SCREEN_PROGRESS: "Reading {total} papers to keep the ones that fit: {done} done.",
+            _LOOKUP: "Looking up the abstracts of {count} papers by their DOI.",
+        },
+        "vi": {
+            SCREEN_PROGRESS: "Đang đọc {total} bài để giữ những bài phù hợp: xong {done} bài.",
+            _LOOKUP: "Đang tìm tóm tắt của {count} bài theo mã DOI.",
+        },
+    }
+)
 
 
 #: The reasons a screener may give. Code alone excludes a retracted record, and code alone gives
@@ -498,7 +513,12 @@ async def _screen(
             ctx.emit(
                 SCREEN_PROGRESS,
                 {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
-                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
+                summary=narrate(
+                    ctx,
+                    _LOOKUP,
+                    f"screening: looking up the abstracts of {len(blank)} records by DOI",
+                    count=len(blank),
+                ),
             )
 
         looking_up()
@@ -657,7 +677,13 @@ async def _screen(
         ctx.emit(
             SCREEN_PROGRESS,
             {"done": len(added), "total": len(todo), "running": running},
-            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+            summary=narrate(
+                ctx,
+                SCREEN_PROGRESS,
+                f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+                done=len(added),
+                total=len(todo),
+            ),
         )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:

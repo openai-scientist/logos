@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ..budget import BudgetExhausted, StageCapReached
 from ..context import RunContext
+from ..narrate import narrate
 from .contract import Actor, Workspace
 from .timing import emit_span
 
@@ -294,7 +295,14 @@ async def _rounds(
                 "blocking": len(blocking),
                 "ms": ms,
             },
-            summary=f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+            summary=narrate(
+                ctx,
+                "review.blocking" if blocking else "review.clean",
+                f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+                round=round_no,
+                findings=len(found),
+                blocking=len(blocking),
+            ),
         )
         if not blocking:
             break
@@ -571,7 +579,14 @@ async def review_before(
                 "blocking": blocking,
                 "ms": ms,
             },
-            summary=f"Review round {round_no} of {obj_name}: {blocking} blocking",
+            summary=narrate(
+                ctx,
+                "review.blocking" if blocking else "review.clean",
+                f"Review round {round_no} of {obj_name}: {blocking} blocking",
+                round=round_no,
+                findings=len(new),
+                blocking=blocking,
+            ),
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
 
@@ -632,5 +647,10 @@ async def review_stable(
             "blocking": blocking,
             "ms": ms,
         },
-        summary=f"Review of {obj_name} once it was stable: {blocking} blocking",
+        summary=narrate(
+            ctx,
+            "review.stable.blocking" if blocking else "review.stable.clean",
+            f"Review of {obj_name} once it was stable: {blocking} blocking",
+            blocking=blocking,
+        ),
     )

@@ -10,6 +10,8 @@ from logos_engine import EnvelopeRefused, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.loop import peek
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_execution import items, judging, programs, search
@@ -22,6 +24,16 @@ RERUN = CATALOGUE["execution.rerun"]
 #: The items that must be green before the results may be opened. A failed rehearsal, dry run or
 #: robustness check is a stated limit, not a refusal.
 BEFORE_UNSEAL = ("lock", "confirmatory")
+UNSEALED = f"{ENGINE_KEY}.unsealed"
+add_sentences(
+    {
+        "en": {UNSEALED: "The results are opened now; {sealed} confirmatory results were sealed."},
+        "vi": {
+            UNSEALED: "Đã mở niêm phong kết quả; trước đó có {sealed} kết quả xác nhận bị "
+            "niêm phong."
+        },
+    }
+)
 
 
 def unseal_refusal(ws: Workspace) -> str | None:
@@ -82,9 +94,14 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             for s in programs.slots(plan_of(ws))
         )
         ctx.emit(
-            f"{ENGINE_KEY}.unsealed",
+            UNSEALED,
             {"sealed_results": sealed_count, "posted_results": len(posted)},
-            f"results opened after {sealed_count} confirmatory results were sealed",
+            narrate(
+                ctx,
+                UNSEALED,
+                f"results opened after {sealed_count} confirmatory results were sealed",
+                sealed=sealed_count,
+            ),
             check=False,
         )
     elif ws.get("verdicts") is not None:

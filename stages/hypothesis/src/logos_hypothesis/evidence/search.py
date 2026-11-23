@@ -14,6 +14,8 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.models import (
@@ -39,6 +41,18 @@ SEARCH = ActionType(name="hypothesis.search", group=ActionGroup.read_compute)
 #: The activity event of a search round: one when it starts, then at least every
 #: ``progress_seconds`` while the sources answer.
 SEARCH_PROGRESS = f"{ENGINE_KEY}.search_progress"
+add_sentences(
+    {
+        "en": {
+            SEARCH_PROGRESS: "Searching the literature, round {round}: {queries} queries sent to "
+            "{sources}; waiting for the answers."
+        },
+        "vi": {
+            SEARCH_PROGRESS: "Đang tìm tài liệu, vòng {round}: đã gửi {queries} truy vấn tới "
+            "{sources}, đang chờ kết quả."
+        },
+    }
+)
 
 T = TypeVar("T")
 
@@ -666,7 +680,7 @@ def _run_search(
         # A brief asks a source again once for the queries it failed for a reason asking again
         # can mend: that round finds no new string, it fills the hole of the first.
         mendable = retryable(log, retries)
-        retry =limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
+        retry = limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
             q in mendable.get(s, []) for q, named in asked.items() for s in named
         )
         if round_number > cap + (1 if retry else 0):
@@ -687,8 +701,15 @@ def _run_search(
             ctx.emit(
                 SEARCH_PROGRESS,
                 {"round": round_number, "queries": len(asked), "sources": sources},
-                summary=f"search round {round_number}: {len(asked)} queries sent to "
-                f"{', '.join(sources)}, waiting for the answers",
+                summary=narrate(
+                    ctx,
+                    SEARCH_PROGRESS,
+                    f"search round {round_number}: {len(asked)} queries sent to "
+                    f"{', '.join(sources)}, waiting for the answers",
+                    round=round_number,
+                    queries=len(asked),
+                    sources=", ".join(sources),
+                ),
             )
 
         searching()

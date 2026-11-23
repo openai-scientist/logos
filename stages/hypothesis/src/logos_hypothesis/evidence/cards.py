@@ -20,6 +20,8 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,6 +36,12 @@ from .support import check_card, store_support
 EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
 #: The activity event of the extraction's progress: one each time the calls of a card end.
 CARD_PROGRESS = f"{ENGINE_KEY}.cards_progress"
+add_sentences(
+    {
+        "en": {CARD_PROGRESS: "Reading each paper closely: {done} of {total} done."},
+        "vi": {CARD_PROGRESS: "Đang đọc kỹ từng bài: xong {done}/{total} bài."},
+    }
+)
 
 #: The Quoted fields of a card, in the order the problems are listed.
 _QUOTED_FIELDS = ("population", "setting", "design", "sample_size")
@@ -517,7 +525,13 @@ async def _each(
         ctx.emit(
             CARD_PROGRESS,
             {"step": step, "done": len(ended), "total": len(record_ids), "record_id": record_id},
-            summary=f"cards {step}: {len(ended)} of {len(record_ids)}",
+            summary=narrate(
+                ctx,
+                CARD_PROGRESS,
+                f"cards {step}: {len(ended)} of {len(record_ids)}",
+                done=len(ended),
+                total=len(record_ids),
+            ),
         )
 
     jobs = [asyncio.ensure_future(job(record_id)) for record_id in record_ids]

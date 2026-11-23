@@ -14,6 +14,8 @@ import math
 from typing import Any
 
 from logos_engine.harness import Workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 
 from logos_execution import search
 from logos_execution.workspace import limits_of, mapping, put
@@ -97,6 +99,42 @@ _WORDS = {
         },
     },
 }
+
+
+#: What the researcher reads when a node is added: the head names the try and its hypothesis, the
+#: rest says whether it ran and how its held-out fit compares with the earlier tries.
+add_sentences(
+    {
+        "en": {
+            "execution.node.draft": "Draft {n} for {hid}: {how}",
+            "execution.node.debug": "Repair {n} for {hid}: {how}",
+            "execution.node.improve": "Improvement {n} for {hid}: {how}",
+            "execution.node.direction": "New direction for {hid}: {how}",
+            "execution.node.robustness": "Sensitivity check for {hid}: {how}",
+            "execution.node.ran": "it ran",
+            "execution.node.failed": "it did not run ({error})",
+            "execution.node.open": "not run, the cap on tries was reached",
+            "execution.node.fit_better": "it fits the held-out rows better than the earlier tries",
+            "execution.node.fit_worse": "it fits the held-out rows worse than the best earlier try",
+            "execution.node.outranked": "a better try of this hypothesis exists",
+            "execution.node.above_fdr": "it does not pass the false discovery level",
+        },
+        "vi": {
+            "execution.node.draft": "Nháp {n} cho {hid}: {how}",
+            "execution.node.debug": "Bản sửa lỗi {n} cho {hid}: {how}",
+            "execution.node.improve": "Bản cải tiến {n} cho {hid}: {how}",
+            "execution.node.direction": "Hướng mới cho {hid}: {how}",
+            "execution.node.robustness": "Kiểm tra độ nhạy cho {hid}: {how}",
+            "execution.node.ran": "chạy được",
+            "execution.node.failed": "chưa chạy được ({error})",
+            "execution.node.open": "chưa chạy vì đã hết số lần thử cho phép",
+            "execution.node.fit_better": "độ khớp trên hàng giữ lại tốt hơn các bản trước",
+            "execution.node.fit_worse": "độ khớp trên hàng giữ lại kém hơn bản tốt nhất trước đó",
+            "execution.node.outranked": "đã có bản khác của giả thuyết này tốt hơn",
+            "execution.node.above_fdr": "không qua mức kiểm soát khám phá sai",
+        },
+    }
+)
 
 
 def words(language: str) -> dict[str, Any]:
@@ -342,6 +380,71 @@ def line_of(public: dict[str, Any], node: dict[str, Any], language: str) -> str:
     if note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
     return f"{head}: {text}"
+
+
+def _cv_loss(node: dict[str, Any]) -> float | None:
+    loss = ((node.get("fit") or {}).get("diagnostics") or {}).get("outcome_cv_loss")
+    return float(loss) if isinstance(loss, int | float) and math.isfinite(loss) else None
+
+
+def _ordinal(found: dict[str, Any], node: dict[str, Any]) -> int:
+    """The place of a draft, a repair or an improvement among the tries of its kind: a repair
+    counts the repairs in a row above it, the others the tries of the same hypothesis so far."""
+    if node["kind"] == DEBUG:
+        depth, parent = 1, node_of(found, node["parent_id"]) if node["parent_id"] else None
+        while parent is not None and parent["kind"] == DEBUG:
+            depth += 1
+            parent = node_of(found, parent["parent_id"]) if parent["parent_id"] else None
+        return depth
+    return sum(
+        n["kind"] == node["kind"]
+        and n["hypothesis_id"] == node["hypothesis_id"]
+        and n["index"] <= node["index"]
+        for n in found["nodes"]
+    )
+
+
+def narration_of(public: dict[str, Any], node: dict[str, Any], found: dict[str, Any]) -> str:
+    """The sentence the researcher reads when ``node`` is added, in the run language: which try it
+    is, how it computes, whether it ran and whether its held-out fit beat the earlier tries. A
+    comparison is made only when both fits were computed; no estimate or p-value is in it."""
+    language = found["language"]
+    how = (
+        node["direction"]["title"]
+        if node.get("direction")
+        else words(language)[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
+    )
+    head = narrate(
+        language,
+        f"execution.node.{node['kind']}",
+        public["line"],
+        n=_ordinal(found, node),
+        hid=public["hypothesis_id"] or "-",
+        how=how,
+    )
+    status, reason = public["status"], public["reason_code"] or ""
+    if status == OPEN:
+        tail = ["open"]
+    elif status == BUGGY:
+        tail = ["failed"]
+    else:
+        tail = ["ran"]
+        loss = _cv_loss(node)
+        earlier = [
+            v
+            for n in found["nodes"]
+            if n["hypothesis_id"] == node["hypothesis_id"] and n["index"] < node["index"]
+            if (v := _cv_loss(n)) is not None
+        ]
+        if loss is not None and earlier:
+            tail.append("fit_better" if loss < min(earlier) else "fit_worse")
+        if reason.startswith("outranked:"):
+            tail.append("outranked")
+        elif reason == "above_fdr":
+            tail.append("above_fdr")
+    error = public["error"] or ("mô hình không đưa ra mã" if language == "vi" else NO_CODE)
+    phrases = [narrate(language, f"execution.node.{t}", "", error=error) for t in tail]
+    return ", ".join([head, *(p for p in phrases if p)])
 
 
 # -- the contract shape --------------------------------------------------------------------------

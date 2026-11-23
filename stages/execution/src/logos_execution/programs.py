@@ -15,6 +15,8 @@ from logos_contract.envelope import EnvelopeEntry, result_sha256
 from logos_contract.handoff import AnalysisPlan
 from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import branches, names, run_record
@@ -61,6 +63,22 @@ _PHASE_WORDS = {
     SEALED: "Computing the sealed results",
     RERUN: "Computing every result again after the unseal",
 }
+add_sentences(
+    {
+        "en": {
+            f"{PROGRESS}.{SEALED}": "Computing the results that stay sealed: analysis {place} of "
+            "{total}.",
+            f"{PROGRESS}.{RERUN}": "Computing every result again after the unseal: analysis "
+            "{place} of {total}.",
+        },
+        "vi": {
+            f"{PROGRESS}.{SEALED}": "Đang tính các kết quả còn niêm phong: phân tích {place}/"
+            "{total}.",
+            f"{PROGRESS}.{RERUN}": "Đang tính lại mọi kết quả sau khi mở niêm phong: phân tích "
+            "{place}/{total}.",
+        },
+    }
+)
 
 
 class NotDerived(Exception):
@@ -580,7 +598,13 @@ def say_progress(
             "hypothesis_id": hid,
             "kind": kind,
         },
-        f"{_PHASE_WORDS[phase]}: program {place} of {total}, {entry_id}",
+        narrate(
+            ctx,
+            f"{PROGRESS}.{phase}",
+            f"{_PHASE_WORDS[phase]}: program {place} of {total}, {entry_id}",
+            place=place,
+            total=total,
+        ),
         check=False,
     )
 
