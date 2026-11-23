@@ -374,6 +374,16 @@ def problems(
     allowed = (mapping(ws, "families")).get(hid) or []
     family = program.get("family")
     ends = [*(program.get("outcome") or []), *(program.get("exposure") or [])]
+    first = (program.get("outcome") or [""])[0]
+    if first in known and known[first].get("measure") == "ordinal" and not word_labels(ws, first):
+        # an ordinal outcome of whole numbers is read as numbers, so the families of a number fit
+        scored = {
+            o["family"]
+            for options in (mapping(ws, "measures").get(hid) or {}).values()
+            for o in options
+            if o["outcome_transform"]
+        }
+        allowed = sorted({*allowed, *scored})
     if family not in allowed and not _recoded(program, ends):
         outcome = known.get((program.get("outcome") or [""])[0]) or {}
         hint = ""

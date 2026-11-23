@@ -16,7 +16,14 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import DataCard, IndexedExperiment, RowFilter, Transform, Variable
+from logos_contract.artifacts import (
+    AnalysisFamily,
+    DataCard,
+    IndexedExperiment,
+    RowFilter,
+    Transform,
+    Variable,
+)
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
@@ -422,6 +429,36 @@ def _counted_covariates(row: IndexedExperiment, variables: dict[str, Variable]) 
     }
 
 
+#: The families that fit a number as the outcome: an ordinal outcome of whole numbers is one.
+_NUMERIC_OUTCOME_FAMILIES = frozenset(
+    {
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.mean_difference,
+        AnalysisFamily.rank_difference,
+        AnalysisFamily.anova,
+        AnalysisFamily.kruskal,
+        AnalysisFamily.pearson,
+        AnalysisFamily.spearman,
+    }
+)
+
+
+def _scored_outcome(row: IndexedExperiment, variables: dict[str, Variable]) -> set[str]:
+    """The outcome that enters as one number: an ordinal column of numbers that a family fitting
+    a number takes, when neither the exposure nor a transform reads the same column."""
+    if row.family not in _NUMERIC_OUTCOME_FAMILIES:
+        return set()
+    read = {*row.exposure, *(n for t in row.transforms for n in t.variables)}
+    return {
+        name
+        for name in row.outcome
+        if name not in read
+        and name in variables
+        and variables[name].type == "numeric"
+        and variables[name].measure == "ordinal"
+    }
+
+
 def build_analysis(
     table: pd.DataFrame,
     card: DataCard,
@@ -459,7 +496,7 @@ def build_analysis(
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
     columns = _Columns({}, {})
     unplaced: dict[str, pd.Series] = {}
-    counted = _counted_covariates(row, variables)
+    counted = _counted_covariates(row, variables) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
             raise NotComputedError("missing_variable")

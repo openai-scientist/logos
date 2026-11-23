@@ -43,6 +43,18 @@ MATCH, MISMATCH, UNPROVEN = "match", "mismatch", "unproven"
 
 #: A nominal or ordinal column of whole numbers with a range under this is read as a category.
 CODED_RANGE = 50
+#: The families that fit a number as the outcome: an ordinal outcome of whole numbers is one.
+NUMERIC_OUTCOME_FAMILIES = frozenset(
+    {
+        "linear_regression",
+        "mean_difference",
+        "rank_difference",
+        "anova",
+        "kruskal",
+        "pearson",
+        "spearman",
+    }
+)
 #: Strings a survey file uses for "no answer". The snapshot does not state them.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
 
@@ -582,7 +594,15 @@ def analysed_frame(
     # release never showed is still a score
     scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean")]
     summed = {n for t in scales for n in t["variables"]}
-    as_number = adjusting | summed
+    # the outcome of a family that fits a number is read as numbers when its measure is ordinal,
+    # unless the exposure or a transform reads the same column
+    read = {*program["exposure"], *(n for t in transforms for n in t["variables"])}
+    scored = (
+        {n for n in program["outcome"] if n not in read}
+        if program.get("family") in NUMERIC_OUTCOME_FAMILIES
+        else set()
+    )
+    as_number = adjusting | summed | scored
     cols = {n: release.column(kept, n, covariate=n in as_number) for n in sorted(needed)}
     unseen = {n: release.unseen(kept, n, covariate=n in as_number) for n in needed}
     binarized: set[str] = set()
@@ -1325,7 +1345,8 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         "The plan does not state how a whole-number column of a short range with a nominal or "
         "ordinal measure enters a model. The release calls it numeric; the analysis reads it as "
         "a category, one dummy column for each level but the first, except an ordinal column "
-        "that is only a covariate, which enters as one number. This script applies the same "
+        "that is only a covariate, or the outcome of a family that fits a number, which enters "
+        "as one number. This script applies the same "
         f"rule, a range under {CODED_RANGE}, to the values of the rows the release read.",
     ]
     families = {e.get("family") for e in entries}

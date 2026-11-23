@@ -68,6 +68,7 @@ from logos_experiment_design.workspace import (
     population_choice,
     put,
     variables_of,
+    word_labels,
 )
 
 #: Marks the answer and the diagnosis of the workbench: the diagnosis holds a twin and a golden
@@ -287,8 +288,10 @@ def _choice(
     covs: list[str],
     event: str | None = None,
     per_step: bool = False,
+    words: bool = False,
 ) -> dict[str, Any]:
-    """The choice of the program; ``per_step`` reads an ordered exposure as a number."""
+    """The choice of the program; ``per_step`` reads an ordered exposure as a number, and
+    ``words`` says the outcome's levels are labels, not numbers."""
     family = option["family"]
     choice: dict[str, Any] = {
         "family": family,
@@ -296,7 +299,7 @@ def _choice(
     }
     if family in state.NEEDS_EVENT and event is not None:
         choice["event_level"] = event
-    if option["outcome_transform"] == "scale_mean":
+    if option["outcome_transform"] == "scale_mean" and words:
         choice["transforms"] = [
             {"kind": "scale_mean", "variables": [outcome], "into": f"{outcome}_score"}
         ]
@@ -329,7 +332,10 @@ def _program(
     per_step = contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
 
     def choice() -> dict[str, Any]:
-        made = _choice(option, exposure, outcome, contrast, covs, event, per_step)
+        # an outcome of whole-number levels is read as numbers as it stands; only word labels
+        # would need a recode, which the researcher decides
+        words = bool(word_labels(ws, outcome))
+        made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words)
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made
