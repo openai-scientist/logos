@@ -43,6 +43,10 @@ DONE_BY = "done by "
 #: its reply (the id of the record follows).
 RECORDED = "recorded"
 ALREADY_RECORDED = "already recorded ("
+#: The line of what the agent decided when a request is already on record: it is no refusal. The
+#: request is stored as declined; only these words differ.
+RECORDED_HEAD = 'Your request "'
+RECORDED_UNDO = " If that record is wrong, say so in your note at this review."
 DECLINED_WORDS = "declined: "
 PARTLY_DONE = "partly done ("
 CONFIRMED_BY_YOU = " confirmed by you)"
@@ -306,7 +310,7 @@ def lines(
             OPEN: STILL_OPEN,
             DONE: f"{DONE_BY}{plain(r['entry'], words)}",
             DECLINED: r["reason"]
-            if r["reason"] == NOT_DONE_BUDGET
+            if r["reason"] == NOT_DONE_BUDGET or r["reason"].startswith(ALREADY_RECORDED)
             else f"{DECLINED_WORDS}{r['reason']}",
         }[r["state"]]
         binds = r.get("binds") or []
@@ -369,9 +373,14 @@ def answer(
             return {"error": "declining a request needs the reason the researcher will read"}
         request.update(state=DECLINED, reason=" ".join(reason.split()))
         # the researcher reads the refusal and its reason among what the agent decided
-        ws.note_decided(
-            f"{DECLINED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{DECLINED_UNDO}"
-        )
+        if request["reason"].startswith(ALREADY_RECORDED):
+            ws.note_decided(
+                f"{RECORDED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{RECORDED_UNDO}"
+            )
+        else:
+            ws.note_decided(
+                f"{DECLINED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{DECLINED_UNDO}"
+            )
     elif outcome == DONE:
         if request.get("binds"):
             return {
