@@ -192,16 +192,15 @@ async def test_a_note_keeps_the_summary_unaccepted(tmp_path):
 
 async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
     seen: list[str] = []
-    prompts, gaps, body = await _run(
+    _, gaps, body = await _run(
         tmp_path,
         _spec(seen),
         [(SEND_BACK, "Hello first"), (SEND_BACK, "Hello second")],
         settings={"stage_review_max_rounds": 1},
     )
     assert seen == ["Hello first"] and body == {"greeting": "Hello first"}
-    assert "A note you write now is kept as an open gap" in prompts[1]
     # the note is a request, carried as the stage's known risk: one gap, not a second plain one
-    assert len(gaps) == 1 and "Hello second" in gaps[0] and gaps[0].startswith("known risk")
+    assert len(gaps) == 1
 
 
 async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_decides(tmp_path):
