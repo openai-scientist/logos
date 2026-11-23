@@ -11,6 +11,7 @@ states it as a limit. Nothing here blocks a run."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,11 @@ SET_PROVENANCE = ActionType(
     name="dataset.set_provenance", group=ActionGroup.content_judgment, floor=Level.must_ask
 )
 _FIELD_MAX = 500
+#: What code read of the researcher's typed words (``provenance_words``): the parts with their
+#: quotes, a proposal until the researcher approves the screen that shows it.
+PROPOSED = "provenance_proposed"
+#: How many times a typed correction is read again and shown on a screen of its own.
+READ_ROUNDS = 2
 
 _SUMMARY = (
     "Ask the researcher once, in one question, where the data came from: who collected it, when, "
@@ -284,10 +290,13 @@ def _plain(text: str) -> str:
 
 
 def _merged(ws: Any, args: ProvenanceArgs) -> dict[str, str]:
-    """The parts of the question: what was given, else the prefill, else not stated. Where a DOI is
-    held, what DataCite states of it beats what the agent gives, and the agent's citation is never
-    the data's (a related paper is another record); only words the researcher typed beat them."""
+    """The parts of the question: what was given, else what code read of the researcher's typed
+    words, else what they confirmed, else the prefill, else not stated. Where a DOI is held, what
+    DataCite states of it beats what the agent gives, and the agent's citation is never the
+    data's (a related paper is another record); only words the researcher typed beat them."""
     proposed = prefill(ws)
+    read = {p: said["value"] for p, said in ((ws.get(PROPOSED) or {}).get("parts") or {}).items()}
+    stored = ws.get("provenance") or {}
     held = ws.get(DATA_SOURCE)
     ruled = {*held["fields"], "citation"} if held else set()
     typed = " ".join(_plain(words) for words in (*typed_words(ws), answer_text()))
@@ -296,7 +305,14 @@ def _merged(ws: Any, args: ProvenanceArgs) -> dict[str, str]:
         given = getattr(args, name).strip()
         if name in ruled and _plain(given) not in typed:
             given = ""
-        parts[name] = given if given and given != NOT_STATED else proposed.get(name, NOT_STATED)
+        if given and given != NOT_STATED:
+            parts[name] = given
+        elif name in read:
+            parts[name] = read[name]  # their latest words stand over what they confirmed before
+        elif stored.get(STATE_PREFIX + name) == "confirmed":
+            parts[name] = stored[name]  # what the researcher confirmed stands over a new prefill
+        else:
+            parts[name] = proposed.get(name, NOT_STATED)
     return parts
 
 
@@ -309,6 +325,8 @@ def _describe(args: ProvenanceArgs) -> str:
         "is wrong; a part marked not stated stays a limit.",
         *record.provenance_lines(_merged(ws, args)),
     ]
+    for part, said in ((ws.get(PROPOSED) or {}).get("parts") or {}).items():
+        lines.append(f'Read from your words: {record.label(part)}: you wrote "{said["quote"]}"')
     for topic, note in method_notes.notes(ws).items():
         if _statement(note):
             found = note["evidence"]
@@ -352,7 +370,12 @@ def _record(ws: Any, stored: dict[str, str]) -> set[str]:
     """Write the researcher's answer; the same approval confirms the statements about the source
     the question showed. Returns the attribute statements still not known."""
     put(ws, "provenance", stored, Actor.user)
+    read = ws.get(PROPOSED) or {}
+    if read.get("parts"):  # approved with this screen: what code read stays, as what was read
+        put(ws, PROPOSED, {**read, "read": read["parts"], "parts": {}, "shown": True}, Actor.code)
     attributes = ws.get("source_attributes")
+    # the researcher saw these statements in this question: code asks again only for new wording
+    put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": _stamp(attributes)}, Actor.code)
     return confirm_attributes(ws, attributes)[1] if attributes else set()
 
 
@@ -361,18 +384,64 @@ PROVENANCE_ACCEPT = "provenance_accept"
 PROVENANCE_LEAVE = "provenance_leave"
 
 
+def _stamp(attributes: dict[str, Any] | None) -> str | None:
+    """The statements about the source as stated, without whether they are confirmed: a code ask is
+    made once for each wording of them."""
+    if not attributes:
+        return None
+    said = {k: v for k, v in attributes.items() if k not in ("confirmed", "source_marks")}
+    return json.dumps(said, sort_keys=True, default=str)
+
+
+def _unshown(ws: Any) -> bool:
+    """Whether code read the researcher's words into parts that no screen has shown them yet."""
+    read = ws.get(PROPOSED) or {}
+    return bool(read.get("parts")) and not read.get("shown")
+
+
 def ask_provenance(ctx: Any, ws: Any) -> None:
     """Ask where the data came from in the first pass, by code, when the agent did not: the same
     question set_provenance puts, with the same prefill, asked once and uncounted. Only the
-    researcher's approval of it as shown records it; a researcher who is away, a typed answer
-    code cannot read and an agent's answer record nothing, and the agent may ask again."""
-    if ws.get("provenance") is not None or ws.get(PROVENANCE_ASKED):
-        return
+    researcher's approval of it as shown records it; a researcher who is away and an agent's
+    answer record nothing, and the agent may ask again. Words the researcher typed at it (or at
+    any other provenance question) are read into parts by code and shown back on a screen of
+    their own, with the quote of each part; a typed correction there is read again."""
+    attributes = ws.get("source_attributes")
+    stamp = _stamp(attributes)
+    asked = ws.get(PROVENANCE_ASKED)
+    open_attributes = bool(attributes) and not attributes.get("confirmed")
+    if not _unshown(ws):
+        if asked and asked.get("attributes") == stamp:
+            return  # asked about these statements already
+        # a recorded answer is asked again only for statements about the source nobody confirmed
+        if ws.get("provenance") is not None and not open_attributes:
+            return
     if policy_for(ctx.request).presence is Presence.away:
         return
-    parts = _merged(ws, ProvenanceArgs())
-    if violations(RULES, _Call(parts)):
-        return
+    question, options, answer = _present(ctx, ws)
+    put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": stamp}, Actor.code)
+    for _ in range(READ_ROUNDS):
+        said = (answer.text or "").strip()
+        if answer.by != "researcher" or answer.option_id == PROVENANCE_LEAVE or not said:
+            break
+        from logos_dataset.tools import provenance_words  # it imports this module
+
+        if not provenance_words.read(ctx, ws, said):
+            break
+        question, options, answer = _present(ctx, ws)
+    if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
+        _record(ws, _stored(_merged(ws, ProvenanceArgs())))
+    elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
+        why = "a typed answer that states no part of the record is not an approval of it"
+        ctx.assume(question, [o.label for o in options], options[1].label, why)
+
+
+def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:
+    """Put the question with the parts as they stand now; the question, its options and the
+    answer."""
+    read = ws.get(PROPOSED)
+    if read:
+        put(ws, PROPOSED, {**read, "shown": True}, Actor.code)
     with bound_workspace(ws):
         question = _describe(ProvenanceArgs())
     options = [
@@ -396,18 +465,30 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
         header="Where the data came from",
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
-    put(ws, PROVENANCE_ASKED, {"asked": True}, Actor.code)
-    if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
-        _record(ws, _stored(parts))
-    elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
-        why = "a typed correction is read by the agent's set_provenance, not by code"
-        ctx.assume(question, [o.label for o in options], options[1].label, why)
+    return question, options, answer
+
+
+def _read_words(ctx: Any, args: Any, typed: str) -> dict[str, Any] | None:
+    """The researcher refused the agent's question and typed words: code reads them into parts,
+    which the next provenance question shows them to confirm."""
+    from logos_dataset.tools import provenance_words  # it imports this module
+
+    kept = provenance_words.read(ctx, current_workspace(), typed)
+    if not kept:
+        return None
+    return {
+        "read_by_code": sorted(kept),
+        "next": "code read these parts from the researcher's words and shows them back to confirm; "
+        "do not fill them yourself",
+    }
 
 
 def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
     ws = current_workspace()
     parts = _merged(ws, args)
-    if found := violations(RULES, _Call(parts)):
+    # the rules check what the agent gave; the prefill and the researcher's words are code's
+    given = {name: getattr(args, name).strip() or NOT_STATED for name in FIELDS}
+    if found := violations(RULES, _Call(given)):
         return observation(found)
     if answered_by() != "researcher":
         # a default or an assumed answer is not the researcher saying where the data came from
@@ -438,5 +519,6 @@ def provenance_tools() -> list[HarnessTool]:
             ),
             SET_PROVENANCE.name,
             describe=on(ProvenanceArgs, _describe),
+            on_words=_read_words,
         )
     ]

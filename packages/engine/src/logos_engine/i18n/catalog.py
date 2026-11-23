@@ -14,15 +14,20 @@ that translation word for word.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
-from logos_engine.harness import stage_review
+from logos_engine.harness import requests, stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
 from logos_engine.harness.checkpoint import (
+    ACCEPT_TAIL,
+    CHOOSE_OPEN,
+    CHOOSE_TAIL,
     FRAME_LABELS,
     NOT_APPROVED_DEFAULT,
     REVIEWED_OTHERWISE,
+    RISK_LABEL,
 )
 from logos_engine.harness.questions import WHY
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
@@ -40,9 +45,16 @@ class Catalog:
     line_labels: dict[str, str]  # a label that opens a line of a framed question
     headers: dict[str, str]  # topic labels, at most 12 characters
     binding: dict[str, str] = field(default_factory=dict)  # see ``bind_sentence``
+    #: words that are translated only where code writes them (the start of a line, the end of a
+    #: request line), so a stage's own sentence with the same words is left as written
+    anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] = field(
+        default_factory=list
+    )
 
     def text(self, text: str) -> str:
         """``text`` with every fixed phrase and line label of the harness translated."""
+        for pattern, said in self.anchored:
+            text = pattern.sub(said, text)
         for source, shown in sorted(
             {**self.phrases, **self.binding}.items(), key=lambda kv: -len(kv[0])
         ):
@@ -69,6 +81,16 @@ class Catalog:
             [*(self.option(o) for o in options), self.option(OTHER_OPTION)],
             self.headers.get(header, header),
         )
+
+
+def _line(source: str, shown: str) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
+    """``source`` where it opens a line (after any indent)."""
+    return re.compile(rf"^(\s*){re.escape(source)}", re.M), lambda m: f"{m[1]}{shown}"
+
+
+def _tail(pattern: str, shown: str) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
+    """What ``pattern`` matches, replaced by ``shown``."""
+    return re.compile(pattern, re.M), lambda m: shown
 
 
 def _vietnamese() -> Catalog:
@@ -102,16 +124,44 @@ def _vietnamese() -> Catalog:
         send_back.description: "Agent làm theo ghi chú của bạn, rồi câu hỏi sẽ quay lại.",
         keep_gap.label: "Giữ ghi chú của tôi như một khoảng trống còn mở",
         keep_gap.description: "Ghi chú của bạn được giữ như một khoảng trống còn mở của stage.",
-        # written inline by ``checkpoint.render``
-        "Approve if you accept what is shown above.": (
-            "Chọn Đồng ý nếu bạn chấp nhận những gì ở trên."
-        ),
         stage_review.REPLY_LABEL: "Agent trả lời ghi chú của bạn:",
+        # whole constants; the reply is cut to one line, so they do not start a line there
+        stage_review.NOTHING_DONE: "- các công cụ chưa làm gì",
+        stage_review.AGENT_SAYS: "Agent nói:",
         "Review: ": "Xem lại: ",
         " The idea: ": " Ý tưởng: ",
     }
     words = ("Quyết định", "Dữ liệu cho thấy", "Đề xuất", "Nếu bạn chọn khác", "Vì sao quan trọng")
-    line_labels = {**dict(zip(FRAME_LABELS, words, strict=True)), "Risk": "Rủi ro"}
+    line_labels = {**dict(zip(FRAME_LABELS, words, strict=True)), RISK_LABEL: "Rủi ro"}
+    # these match only where code writes them, so a stage's own sentence of the same words stays
+    labels = "|".join(map(re.escape, line_labels))
+    head = re.escape(CHOOSE_OPEN)
+
+    def choose(tail: str, said: str) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
+        pattern = re.compile(rf'^((?:{labels}): )?{head}([^"\n]*){re.escape(tail)}', re.M)
+        return pattern, lambda m: f'{m[1] or ""}Chọn "{m[2]}{said}'
+
+    state = r'(?<=": )'
+    anchored = [
+        choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
+        choose(CHOOSE_TAIL, '".'),
+        _line(requests.LABEL, "Các yêu cầu của bạn và tình trạng từng yêu cầu:"),
+        _line(
+            requests.BIND_LABEL,
+            "Tôi hiểu yêu cầu của bạn là các bản ghi sau (nếu sai, hãy nói với tôi):",
+        ),
+        _tail(state + re.escape(requests.STILL_OPEN) + "$", "vẫn còn mở"),
+        _tail(state + re.escape(requests.DONE_BY), "đã xong bởi "),
+        _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
+        (
+            re.compile(
+                state + re.escape(requests.PARTLY_DONE) + r"(\d+/\d+)"
+                + re.escape(requests.CONFIRMED_BY_YOU) + "$",
+                re.M,
+            ),
+            lambda m: f"xong một phần ({m[1]} bạn đã xác nhận)",
+        ),
+    ]  # fmt: skip
     headers = {
         "Import": "Nhập dữ liệu",
         "Outcome": "Kết quả đo",
@@ -125,7 +175,10 @@ def _vietnamese() -> Catalog:
         "Plan": "Kế hoạch",
         "Lock": "Khóa",
     }
-    return Catalog("vi", "bạn", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers)
+    return Catalog(
+        "vi", "bạn", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers,
+        anchored=anchored,
+    )  # fmt: skip
 
 
 #: The catalog of each language other than English, which code writes.

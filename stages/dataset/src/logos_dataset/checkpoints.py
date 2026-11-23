@@ -44,20 +44,6 @@ _WORDS: dict[str, Checkpoint] = {
         "reads it.",
         risk="A statement that is too favourable makes the data look fitter than it is.",
     ),
-    "dataset.confirm_source_attributes": Checkpoint(
-        idea=(
-            "External validity is how far a result reaches beyond the people measured. It "
-            "depends on how the data was collected and who the sample stands for (Shadish, "
-            "Cook and Campbell, 2002)."
-        ),
-        decides="Confirm how your data was collected: how it was measured, its design, how the "
-        "sample was drawn, which larger group it comes from and whether it represents that group.",
-        why="An assistant read these from the data and cannot know them. The sample decides how "
-        "far results reach beyond these people.",
-        if_approved="The statements are marked as confirmed by you and the data card shows them "
-        "as facts.",
-        risk="If you confirm a wrong statement, the data looks more representative than it is.",
-    ),
     "dataset.set_survey_design": Checkpoint(
         decides="Say whether a column is a weight, a cluster or a stratum of your survey.",
         why="Some columns look like a survey weight, a sampling cluster (such as a school) or a "
@@ -179,12 +165,6 @@ _WORDS: dict[str, Checkpoint] = {
         "that nobody confirmed it.",
         risk="A wrong exposure is carried into the hypothesis and the design with your name on it.",
         otherwise="Type which column is wrong; the agent maps the question again.",
-    ),
-    "dataset.record_typed_roles": Checkpoint(
-        decides="Record that your own words confirmed the exposure and the outcome.",
-        why="You already wrote that these columns are right; only your words can say so.",
-        if_approved="The sentence you wrote is kept as your confirmation.",
-        risk="None beyond the words themselves: code checks they are yours.",
     ),
     "dataset.explain_finding": Checkpoint(
         decides="Put the reason a finding of the screening holds into words.",
@@ -324,7 +304,6 @@ HEADERS: dict[str, str] = {
     "dataset.set_dictionary_row": "Column",
     "dataset.confirm_key_meaning": "Key column",
     "dataset.set_source_attributes": "Source",
-    "dataset.confirm_source_attributes": "Source",
     "dataset.set_survey_design": "Survey",
     "dataset.set_provenance": "Provenance",
     "dataset.state_blank_meaning": "Blank cells",
@@ -339,7 +318,6 @@ HEADERS: dict[str, str] = {
     "dataset.propose_questions": "Questions",
     "dataset.map_question": "Question",
     "dataset.confirm_roles": "Roles",
-    "dataset.record_typed_roles": "Roles",
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
     "dataset.group_labels": "Groups",

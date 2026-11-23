@@ -154,7 +154,7 @@ def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_p
     assert "Sampling: not confirmed" in text and "Sampling: census" not in text
     assert any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
     with as_researcher():
-        call(ctx, ws, "confirm_source_attributes")
+        call(ctx, ws, "set_provenance")  # the one question about the source confirms them
     text = handoff.build_data_card_markdown(ws)
     assert "Sampling: every unit of the group (confirmed by the researcher)" in text
     assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])

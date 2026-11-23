@@ -44,7 +44,7 @@ def _action(name: str) -> ActionType:
     ("tool", "args", "name"),
     [
         ("confirm_key_meaning", {"column": "ResponseId"}, "dataset.confirm_key_meaning"),
-        ("confirm_source_attributes", {}, "dataset.confirm_source_attributes"),
+        ("set_provenance", {}, "dataset.set_provenance"),
         ("set_survey_design", {"column": "Pay", "role": "weight"}, "dataset.set_survey_design"),
     ],
 )

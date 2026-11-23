@@ -6,6 +6,7 @@ the DOI leaves the stage, and not at all for data that stays local or has strict
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
@@ -53,8 +54,11 @@ def _normal(doi: str) -> str:
 
 
 class _Call:
-    def __init__(self, ws: Any, doi: str, quote: str, min_chars: int) -> None:
+    def __init__(
+        self, ws: Any, doi: str, quote: str, min_chars: int, said: Sequence[str] = ()
+    ) -> None:
         self.ws, self.doi, self.quote, self.min_chars = ws, doi, quote, min_chars
+        self.said = said  # words the researcher typed that the decision log does not hold yet
 
 
 def _shape(call: _Call) -> str | None:
@@ -66,14 +70,16 @@ def typed_words(ws: Any) -> list[str]:
     gave and what they said they will do with the result."""
     intent = ws.get("intent") or {}
     brief = [intent.get("objective"), intent.get("problem"), intent.get("intent_text")]
-    return [*ws.researcher_words(), *(t for t in brief if isinstance(t, str) and t)]
+    said = ws.researcher_words(with_approved=True)
+    return [*said, *(t for t in brief if isinstance(t, str) and t)]
 
 
 def _typed(call: _Call) -> bool:
     """True when the researcher typed this DOI themselves: it is their fact, so no document has to
     name it. It still goes through the DataCite lookup."""
     doi = call.doi.lower()
-    return any(doi in documents._flat(words).lower() for words in typed_words(call.ws))
+    heard = [*typed_words(call.ws), *call.said]
+    return any(doi in documents._flat(words).lower() for words in heard)
 
 
 def _named(call: _Call) -> str | None:
@@ -133,9 +139,16 @@ def _may_look_up(ctx: RunContext) -> str | None:
 
 def _propose(ctx: RunContext, args: Any) -> dict[str, Any]:
     given = args if isinstance(args, ProposeArgs) else ProposeArgs.model_validate(args)
-    ws = current_workspace()
+    return propose_from(ctx, current_workspace(), given)
+
+
+def propose_from(
+    ctx: RunContext, ws: Any, given: ProposeArgs, said: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Propose the data source of a DOI: the tool's body, for code that holds a DOI the researcher
+    typed (``said`` are words of theirs the decision log does not hold yet)."""
     doi = _normal(given.doi)
-    call = _Call(ws, doi, given.quote, ctx.settings.quote_min_chars)
+    call = _Call(ws, doi, given.quote, ctx.settings.quote_min_chars, said)
     if found := violations(RULES, call):
         return observation(found)
     if _typed(call):

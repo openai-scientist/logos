@@ -13,7 +13,7 @@ from logos_contract.runs import InteractionMode
 from logos_engine.context import Answer
 
 from logos_dataset import confirmations, derived, handoff, screen
-from logos_dataset.workspace import put
+from logos_dataset.workspace import dictionary_of, put
 from tests.support import call, meanings, pair, prepared
 
 #: Twenty-six ordered pay brackets, as the labels of one survey question.
@@ -54,6 +54,12 @@ def _state(tmp_path, *, proposals=None, prior=None):
     if prior is not None:
         ctx.params = {**ctx.params, PRIOR_CONFIRMATIONS_PARAM: prior}
     meanings(ws)
+    # the key is confirmed, so the card of readings has nothing to put and only the order is asked
+    put(
+        ws,
+        "dictionary",
+        [{**r, "key_confirmed": True} if r["role"] == "key" else r for r in dictionary_of(ws)],
+    )
     call(
         ctx,
         ws,

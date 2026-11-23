@@ -80,12 +80,12 @@ def write_checks(*checks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
-    # code describes the columns before this task, so its first task already turns the item green:
-    # the agent corrects the rows, asks the researcher and proposes the join in one turn
-    "dictionary": [
+    # code describes the columns and the researcher confirms the key on the card, so the dictionary
+    # item is green before any task: the agent corrects the rows and proposes the join in the
+    # first task that runs
+    "gap_readings": [
         [
             [
-                ("confirm_key_meaning", {"column": "ResponseId"}),
                 ("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"}),
                 write_rows(
                     row("RemoteWork", time_axis="before"),
@@ -97,12 +97,6 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                     row("Education", time_axis="before"),
                     row("Pay", time_axis="unknown", min=1000, max=1_000_000, rule_source=MODEL),
                 ),
-            ],
-        ],
-    ],
-    "gap_readings": [
-        [
-            [
                 (
                     "explain_finding",
                     {

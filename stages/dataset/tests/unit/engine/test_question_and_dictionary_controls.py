@@ -3,8 +3,7 @@
 import pytest
 from logos_engine.harness import bound_workspace
 
-from logos_dataset.tools import dictionary as dictionary_tools
-from logos_dataset.tools import question
+from logos_dataset.tools import provenance, question
 from logos_dataset.workspace import put, row_of
 from tests.support import (
     call,
@@ -110,11 +109,9 @@ def test_a_statement_stays_the_agents_until_the_researcher_answers(state):
     call(ctx, ws, "set_source_attributes", **{**ATTRIBUTES, "source": "codebook", "quote": quote})
     stored = ws.get("source_attributes")
     assert set(stored["source_marks"].values()) == {"model"} and stored["evidence"]["quote"]
-    held = next(
-        t for t in dictionary_tools.dictionary_tools() if t.tool.name == "confirm_source_attributes"
-    )
+    held = next(t for t in provenance.provenance_tools() if t.tool.name == "set_provenance")
     with bound_workspace(ws):
-        assert quote[:30] in held.describe(dictionary_tools.ConfirmAttributesArgs())
+        assert quote[:30] in held.describe(provenance.ProvenanceArgs())
 
 
 def _serve_leakage(monkeypatch, seen: list) -> None:

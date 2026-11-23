@@ -10,6 +10,7 @@ from logos_engine.harness.permissions import effective_level
 
 from logos_dataset import handoff
 from logos_dataset.tools.roles import CONFIRM_ROLES
+from tests.fakes import ScriptedLLM, give_model
 from tests.fixtures import pair
 from tests.support import as_researcher, asks, call, meanings, prepared
 
@@ -104,7 +105,7 @@ EARLIER = "Confirmed: RemoteWork is the exposure, JobSat the outcome."
 def _typed(ctx, ws, said):
     ctx.revision = SimpleNamespace(notes=[NOTE])
     ws.put("researcher_notes", {"notes": [EARLIER, NOTE]}, Actor.user)
-    return call(ctx, ws, "record_typed_roles", said=said)
+    return call(ctx, ws, "confirm_roles", said=said)
 
 
 @pytest.mark.parametrize(
@@ -124,6 +125,45 @@ def test_a_typed_confirmation_is_the_researchers_only_when_it_is_theirs_and_name
     _map(ctx, ws)
     answer = _typed(ctx, ws, said)
     assert ("error" not in answer) is stored
+    by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
+    assert (by_kind["exposure"] == by_kind["outcome"] == "researcher") is stored
+
+
+GATE_NOTE = (
+    "Em thấy phần nguồn đã đúng, nhưng còn mấy chỗ. (1) Em đã xác nhận paid là phơi nhiễm (học "
+    "thêm có trả phí) và G3 là kết quả (điểm cuối kỳ) ở các ghi chú trước, mà phiếu vẫn ghi 'bạn "
+    "chưa xác nhận điều này'; xin ghi là đã xác nhận."
+)
+GATE_SAID = (
+    "Em đã xác nhận paid là phơi nhiễm (học thêm có trả phí) và G3 là kết quả (điểm cuối kỳ)"
+)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "confirms", "stored"),
+    [
+        (GATE_SAID, True, True),
+        (GATE_SAID, False, False),  # control: a note the model does not read as a yes
+        ("Em đã xác nhận paid là phơi nhiễm (học thêm có trả phí)", True, False),  # one only
+        ("Em xác nhận paid là phơi nhiễm và G3 là kết quả, em thề", True, False),  # invented
+    ],
+)
+def test_a_note_read_by_code_confirms_the_pair_only_when_it_is_theirs_and_names_it(
+    state, sentence, confirms, stored
+):
+    from logos_dataset.tools.roles import read_note
+
+    ctx, ws = state
+    asks(ws, QUESTION)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question=QUESTION,
+        requirements=[{**EXPOSURE, "label": "paid"}, {**OUTCOME, "label": "G3"}],
+    )
+    give_model(ctx, ScriptedLLM(roles_note=lambda c: {"sentence": sentence, "confirms": confirms}))
+    assert read_note(ctx, ws, GATE_NOTE) is stored
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
     assert (by_kind["exposure"] == by_kind["outcome"] == "researcher") is stored
 
