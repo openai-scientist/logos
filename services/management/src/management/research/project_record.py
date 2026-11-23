@@ -29,7 +29,13 @@ from logos_contract.handoff import (
     EvidenceBundle,
     HypothesisSet,
 )
-from logos_contract.handoff_decisions import COLUMN_TIME, QUESTION_COLUMN, Decision
+from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
+    CODE_ADDED_SUFFIX,
+    COLUMN_TIME,
+    QUESTION_COLUMN,
+    Decision,
+)
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -51,6 +57,7 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    is_code_added_set,
     is_standing_covariate,
     settled_premises,
 )
@@ -729,6 +736,17 @@ def settles(decision: Decision, raw: dict[str, Any] | None = None) -> bool:
             and r.get("by") == "researcher"
             and r.get("status") == "confirmed"
             and str(r.get("subject", "")).startswith(("exposure:", "outcome:"))
+            for r in (raw or {}).get("decisions") or []
+        )
+    if is_code_added_set(decision):
+        # code's columns travel only with the set the researcher approved in the same object
+        base = decision.subject.removesuffix(CODE_ADDED_SUFFIX)
+        return any(
+            isinstance(r, dict)
+            and r.get("kind") == ADJUSTMENT_SET
+            and r.get("subject") == base
+            and r.get("by") == "researcher"
+            and r.get("status") == "confirmed"
             for r in (raw or {}).get("decisions") or []
         )
     return (

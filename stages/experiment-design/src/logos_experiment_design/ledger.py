@@ -22,6 +22,7 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
     ASSIGNMENT_BY_MEASURED,
+    CODE_ADDED_SUFFIX,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
@@ -34,6 +35,7 @@ from logos_contract.handoff_decisions import (
     UNMEASURED_CAUSE,
     Decision,
     RoleParts,
+    code_added_subject,
     in_force,
     role_subject,
     unmeasured_causes,
@@ -139,7 +141,10 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
             hid = by_pair.get(pair or "")
             if hid is None:
                 continue
-            record = record.model_copy(update={"subject": hid})
+            added = record.subject.endswith(CODE_ADDED_SUFFIX)
+            record = record.model_copy(
+                update={"subject": code_added_subject(hid) if added else hid}
+            )
         found.append(record)
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
 
@@ -184,8 +189,13 @@ def publish(ws: Workspace) -> None:
     held = [
         r
         for r in records(ws)
-        if (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
-        and carried_from(r) is None
+        if carried_from(r) is None
+        and (
+            (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
+            # the columns code added to the set they approved travel with it, as code's
+            or (r.kind, r.by) == (ADJUSTMENT_SET, "code")
+            and r.subject.endswith(CODE_ADDED_SUFFIX)
+        )
     ]
     if not held:
         return
@@ -837,13 +847,18 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
         or not isinstance(found.value, list)
     ):
         return None
+    # the columns code added to the set they approved stay with it, as code's choice
+    added = in_force(records(ws), ADJUSTMENT_SET, code_added_subject(hid))
+    extra = (
+        list(added.value)
+        if added is not None
+        and added.by == "code"
+        and carried_from(added) is not None
+        and isinstance(added.value, list)
+        else []
+    )
     known = variables_of(ws)
-    return [str(c) for c in found.value if c in known]
-
-
-def code_added_subject(hid: str) -> str:
-    """The subject of the record of the columns code added to the set the researcher approved."""
-    return f"{hid}:+code"
+    return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
 
 
 def approve_adjustments(ws: Workspace) -> None:
@@ -884,7 +899,9 @@ def approve_adjustments(ws: Workspace) -> None:
                 reason=f"code added {', '.join(added)} to the set the researcher approved",
                 derived=True,
                 rests_on=[found.id],
+                evidence_refs=pair_ref(h),
             )
+            publish(ws)
 
 
 def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
