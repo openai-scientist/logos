@@ -35,6 +35,7 @@ from logos_hypothesis.handoff import (
     build_literature_base,
 )
 from logos_hypothesis.hypotheses import ProposeArgs, record_hypothesis
+from logos_hypothesis.review_lines import review_lines
 
 PROTOCOL = Protocol(
     version=2,
@@ -301,6 +302,20 @@ def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
         "Searched 4 records in 1 source (openalex); included 2 papers; what they found: "
         "1 positive, 1 negative."
     )
+
+
+def test_the_review_table_quotes_n_and_country_and_says_not_reported_when_a_card_has_none():
+    ws = workspace()
+    cards = ws.get("cards")
+    cards[0]["sample_size"] = {"value": "8000", "quote": "approx. 8000 students"}
+    cards[0]["setting"] = {"value": "Jamaica", "quote": "in Jamaica"}
+    ws.put("cards", cards, Actor.code)
+    records = ws.get("records")
+    records[0]["authors"] = ["Ana Maria Lopez", "B. Chan"]
+    ws.put("records", records, Actor.code)
+    first, second = (line.split(" | ") for line in review_lines(ws) if line.startswith("- "))
+    assert first[:3] == ["- Lopez et al. (2020)", "n: approx. 8000 students", "country: in Jamaica"]
+    assert second[1:3] == ["n: not reported", "country: not reported"]
 
 
 def test_a_finding_whose_quote_is_not_in_the_abstract_is_refused_and_counted():
