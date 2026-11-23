@@ -56,6 +56,63 @@ BUNDLE = {
 }
 
 
+RESULT_PACKAGE = {
+    "quality": {
+        "trust": {
+            "H1": {
+                "specifications": 7,
+                "same_sign": 6,
+                "exclude_zero": 5,
+                "power_at_sesoi": 0.36,
+                "failed_checks": ["H1-fork-1-heteroscedasticity"],
+            }
+        },
+        "assurance": {"conditions": ["condition-marker 3 blind checks covered H1"]},
+    },
+    "results": {
+        "checks": [
+            {
+                "check_id": "H1-fork-1-heteroscedasticity",
+                "analysis_id": "H1-analysis",
+                "assumption": "heteroscedasticity",
+                "status": "violated",
+                "evidence": "value 0.0011 evidence-marker",
+            }
+        ],
+        "confounding_sensitivity": [
+            {
+                "comparison_id": "H1-main",
+                "hypothesis_id": "H1",
+                "status": "computed",
+                "measure": "smd",
+                "evalue_point": 2.17,
+                "evalue_limit": 1.4,
+            }
+        ],
+        "next_steps": [
+            {
+                "what": "alternative",
+                "why": "why-marker",
+                "test": "test-marker",
+                "runnable": True,
+                "check": {"op": "spread", "result": {"bp_p": 0.013}},
+            }
+        ],
+    },
+    "provenance": {
+        "code": [
+            {
+                "code_id": "pipeline-source",
+                "kind": "pipeline",
+                "entrypoint": "the pipeline",
+                "command": "none",
+                "sha256": "ab" * 32,
+            }
+        ]
+    },
+}
+
+
 def blob(value: dict) -> bytes:
     return json.dumps(value).encode()
 
@@ -180,6 +237,42 @@ async def test_a_limit_a_stage_stated_reaches_the_manifest_and_the_report(
         manifest, report = await read()
         assert manifest["stated_limits"] == [limit]
         assert limit["label"] in report and limit["reason"] in report
+
+        held = RESULT_PACKAGE
+        step = held["results"]["next_steps"][0]
+        for held_value in (
+            held["quality"]["assurance"]["conditions"][0],
+            held["results"]["checks"][0]["evidence"],
+            held["provenance"]["code"][0]["sha256"],
+            step["test"],
+            json.dumps(step["check"]["result"]),
+        ):
+            assert held_value not in report
+        await add_artifact(
+            harness,
+            run["id"],
+            execution,
+            "result.json",
+            blob(held),
+            version=1,
+            schema_id=PLATFORM_EXPERIMENT_RESULT,
+        )
+        _, report = await read()
+        trust = held["quality"]["trust"]["H1"]
+        sensitivity = held["results"]["confounding_sensitivity"][0]
+        for held_value in (
+            *(str(trust[k]) for k in ("specifications", "same_sign", "exclude_zero")),
+            trust["failed_checks"][0],
+            held["results"]["checks"][0]["check_id"],
+            held["results"]["checks"][0]["evidence"],
+            str(sensitivity["evalue_point"]),
+            held["quality"]["assurance"]["conditions"][0],
+            step["why"],
+            step["test"],
+            json.dumps(step["check"]["result"]),
+            held["provenance"]["code"][0]["sha256"],
+        ):
+            assert held_value in report
 
 
 # --- a run that ends at Execution, and a manuscript asked for afterwards ----------------------

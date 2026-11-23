@@ -83,6 +83,30 @@ _WHEN_WORDS = {
 _OWNER_ORDER = ("researcher", "data owner", "next study")
 _MORE_THAN = 5
 
+#: Fixed phrases of the sections that print what the result package holds.
+TRUST_LEAD = "What to weigh this result with, as the result package holds it:"
+TRUST_HEADER = [
+    "Specifications computed",
+    "With the sign of the primary estimate",
+    "Interval excludes zero",
+    "Power at the smallest effect of interest",
+    "Checks that failed",
+]
+CHECKS_LEAD = "Checks of the result package and the evidence of each:"
+CHECKS_HEADER = ["Check", "Status", "Evidence"]
+EVALUE_LEAD = (
+    "How strong an unmeasured confounder would have to be to explain a comparison away (E-value):"
+)
+EVALUE_HEADER = ["Comparison", "Scale", "E-value of the estimate", "E-value of the interval limit"]
+CONDITIONS_LEAD = "Conditions of the assurance level the result package states:"
+NEXT_STEPS_LEAD = "What to do next, as the result package lists it:"
+NEXT_STEP_WHY = "why"
+NEXT_STEP_TEST = "test"
+NEXT_STEP_RAN = "ran"
+NEXT_STEP_RUNNABLE = "a check in this stage can run this test"
+NEXT_STEP_NOT_RUNNABLE = "no check in this stage can run this test"
+PIPELINE_LEAD = "The pipeline that computed the results:"
+
 
 def _who(value: Any) -> str:
     return _WHO.get(str(value), str(value) if value else "not recorded")
@@ -424,6 +448,7 @@ class _Builder:
             self._sensitivity(hypothesis, verdict)
             self._table_one(hid)
             self._diagnostics(result)
+            self._held(hid)
             self._exploratory(hid)
         r.add("p", "The second computation.")
         lines = []
@@ -475,6 +500,70 @@ class _Builder:
                 for d in checks
             ],
         )
+
+    def _held(self, hid: Any) -> None:
+        """What the result package holds for one hypothesis and the report did not print: the trust
+        block, the checks with their evidence, and the E-value. Each is read as held."""
+        package = as_dict(get(self.objects, RESULT))
+        trust = as_dict(as_dict(as_dict(package.get("quality")).get("trust")).get(hid))
+        if trust:
+            self.report.add("p", TRUST_LEAD)
+            self.table(
+                TRUST_HEADER,
+                [
+                    (
+                        num(trust.get("specifications")),
+                        num(trust.get("same_sign")),
+                        num(trust.get("exclude_zero")),
+                        num(trust.get("power_at_sesoi")),
+                        ", ".join(as_list(trust.get("failed_checks"))) or "none",
+                    )
+                ],
+            )
+        results = as_dict(package.get("results"))
+        checks = [
+            c
+            for c in as_list(results.get("checks"))
+            if isinstance(c, dict) and c.get("analysis_id") == f"{hid}-analysis"
+        ]
+        if checks:
+            self.report.add("p", CHECKS_LEAD)
+            self.table(
+                CHECKS_HEADER,
+                [(c.get("check_id"), c.get("status"), c.get("evidence")) for c in checks],
+            )
+        sensitivity = [
+            s
+            for s in as_list(results.get("confounding_sensitivity"))
+            if isinstance(s, dict) and s.get("hypothesis_id") == hid
+        ]
+        if sensitivity:
+            self.report.add("p", EVALUE_LEAD)
+            self.table(
+                EVALUE_HEADER,
+                [
+                    (
+                        s.get("comparison_id"),
+                        s.get("measure") or "not computed",
+                        num(s.get("evalue_point")),
+                        num(s.get("evalue_limit")),
+                    )
+                    for s in sensitivity
+                ],
+            )
+
+    def _next_step_line(self, step: Mapping[str, Any]) -> str:
+        line = (
+            f"{step.get('what')}: {NEXT_STEP_WHY} {step.get('why')}; "
+            f"{NEXT_STEP_TEST} {step.get('test')}"
+        )
+        check = as_dict(step.get("check"))
+        if "result" in check:
+            said = json.dumps(check["result"], ensure_ascii=False)
+            line += f"; {NEXT_STEP_RAN} {check.get('op')}: {said}"
+        if "runnable" in step:
+            line += f" ({NEXT_STEP_RUNNABLE if step['runnable'] else NEXT_STEP_NOT_RUNNABLE})"
+        return line
 
     def _exploratory(self, hid: Any) -> None:
         leads = [
@@ -572,6 +661,19 @@ class _Builder:
         if unsure := self._cannot_tell():
             r.add("p", "The order of these columns stays unconfirmed, a limit of the claim:")
             r.add("ul", [f"the researcher could not tell when {c} was recorded" for c in unsure])
+        package = as_dict(get(self.objects, RESULT))
+        if conditions := as_list(
+            as_dict(as_dict(package.get("quality")).get("assurance")).get("conditions")
+        ):
+            r.add("p", CONDITIONS_LEAD)
+            r.add("ul", [str(c) for c in conditions])
+        if steps := [
+            s
+            for s in as_list(as_dict(package.get("results")).get("next_steps"))
+            if isinstance(s, dict)
+        ]:
+            r.add("p", NEXT_STEPS_LEAD)
+            r.add("ul", [self._next_step_line(s) for s in steps])
         studies = as_list(as_dict(get(self.objects, RESULT).get("results")).get("next_study"))
         if studies:
             r.add("p", "What a next study needs:")
@@ -956,6 +1058,13 @@ class _Builder:
                 "The computation digest covers what the program computes; compare it with the "
                 "one the plan records for the first answer.",
             )
+        pipeline = [
+            c
+            for c in as_list(as_dict(get(self.objects, RESULT).get("provenance")).get("code"))
+            if isinstance(c, dict) and c.get("kind") == "pipeline"
+        ]
+        for c in pipeline:
+            r.add("p", f"{PIPELINE_LEAD} {c.get('entrypoint')}; sha256 {c.get('sha256')}.")
         libraries = as_dict(replication.get("library_versions"))
         if libraries:
             r.add("p", "Libraries: " + ", ".join(f"{k} {v}" for k, v in libraries.items()) + ".")
