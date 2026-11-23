@@ -26,6 +26,8 @@ from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
 from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 
 from logos_execution.data import tables
 from logos_execution.names import ENGINE_KEY
@@ -44,6 +46,17 @@ from logos_execution.workspace import (
 KEY = "search"
 #: The activity event that says the search stopped and the run went on with the locked programs.
 DROPPED = f"{ENGINE_KEY}.search_dropped"
+add_sentences(
+    {
+        "en": {
+            DROPPED: "Stopped trying other analyses; the run goes on with the locked programs only."
+        },
+        "vi": {
+            DROPPED: "Đã dừng thử các cách phân tích khác; chạy tiếp chỉ với các chương trình đã "
+            "khóa."
+        },
+    }
+)
 CONFIRM_PREFIX = "confirm:"
 COMMIT_PREFIX = "commit:"
 DRAFT, DEBUG, IMPROVE = "draft", "debug", "improve"
@@ -92,7 +105,7 @@ def drop(ctx: RunContext, ws: Workspace, reason: str) -> None:
     ctx.emit(
         DROPPED,
         {"reason": reason[:300]},
-        f"the approach search stopped: {reason[:300]}",
+        narrate(ctx, DROPPED, f"the approach search stopped: {reason[:300]}"),
         check=False,
     )
 

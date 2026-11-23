@@ -401,7 +401,10 @@ def _public(ws: Workspace, node_id: str) -> dict[str, Any]:
 
 def _announce(ctx: RunContext, ws: Workspace, node_id: str) -> None:
     public = _public(ws, node_id)
-    ctx.emit(NODE_ADDED, public, public["line"][:240] or node_id, check=False)
+    found = tree.state(ws)
+    node = tree.node_of(found, node_id)
+    said = tree.narration_of(public, node, found) if node is not None else public["line"]
+    ctx.emit(NODE_ADDED, public, said[:240] or node_id, check=False)
 
 
 def _store(ws: Workspace, node: dict[str, Any]) -> None:
