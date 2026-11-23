@@ -934,7 +934,7 @@ def lowered_share_line(
             if still
             else ""
         )
-        + ". To change it, say the share you want in your note at this review."
+        + ". To use every row instead, write `split: every row` at the lock."
     )
 
 

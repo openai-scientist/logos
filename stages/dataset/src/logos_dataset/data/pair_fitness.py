@@ -322,11 +322,16 @@ def _pair_mde(
     arms = _confirming_arms(exposure, complete, share, facts)
     if arms is not None:
         found = detectable_effect(*arms, limits.split_alpha, limits.split_power)
-        return found, "standard deviations of the outcome"
+        return (
+            found,
+            "standard deviations of the outcome (approximate, before the method is chosen)",
+        )
     variable = facts.variables.get(exposure)
     rows = complete * share
     if variable is not None and not reads_levels(variable) and rows > 3:
-        return detectable_correlation(rows, limits.split_alpha, limits.split_power), "correlation"
+        return detectable_correlation(rows, limits.split_alpha, limits.split_power), (
+            "correlation (approximate, before the method is chosen)"
+        )
     return None, None
 
 

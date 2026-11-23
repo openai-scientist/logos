@@ -305,7 +305,8 @@ def fitness(
             + (
                 ""
                 if split.mde is None
-                else f"; the smallest difference they detect is {split.mde:.2f} standard deviations"
+                else f"; the smallest difference they detect is {split.mde:.2f} standard "
+                "deviations (approximate, before the method is chosen)"
             )
         )
     if repeated and repeated.get("units"):
