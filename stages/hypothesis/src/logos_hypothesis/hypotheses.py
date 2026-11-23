@@ -13,6 +13,7 @@ import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
+from logos_contract import InteractionMode
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
@@ -1776,6 +1777,24 @@ def handed_set_lines(ws: Workspace) -> list[str]:
     if chosen is None:
         return []
     return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
+
+
+SET_BY_POLICY = "Hypothesis set handed over as chosen by the policy, not approved by you"
+add_templates(
+    "vi", [(SET_BY_POLICY, "bộ giả thuyết chuyển đi do chính sách tự chọn, chưa được bạn duyệt")]
+)
+
+
+def assume_handed_set(ctx: RunContext, ws: Workspace) -> None:
+    """In an auto run the stage hands over its best set with no researcher's approval: one
+    assumption says so. A light run asks the researcher at its review question instead."""
+    if ctx.mode is not InteractionMode.auto or handover_selection(ws) is None:
+        return
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return
+    ctx.assume(
+        SET_BY_POLICY, ["policy"], "policy", "an auto run has no researcher to approve the set"
+    )
 
 
 def approve_handed_set(ws: Workspace, gate_id: str) -> None:

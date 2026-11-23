@@ -138,6 +138,7 @@ from logos_hypothesis.hypotheses import (
     PROPOSE,
     SELECT_SET,
     approve_handed_set,
+    assume_handed_set,
     check_hypotheses,
     check_selected_set,
     handed_set_lines,
@@ -671,7 +672,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         budgets=BUDGETS,
         gaps=_stage_gaps,
         before_item=inquiry.before_item,
-        before_handoff=inquiry.before_handoff,
+        before_handoff=_before_handoff,
         guards=[*GUARDS, frozen_after_selection],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
@@ -740,6 +741,11 @@ def _closes_search(step: Step, kit: Kit, last: bool) -> Step:
         return result
 
     return replace(step, run=run)
+
+
+def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
+    inquiry.before_handoff(ctx, ws)
+    assume_handed_set(ctx, ws)
 
 
 def build_spec(kit: Kit | None = None) -> EngineSpec:
