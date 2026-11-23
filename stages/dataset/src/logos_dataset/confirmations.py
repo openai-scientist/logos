@@ -31,7 +31,7 @@ from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 
-from logos_dataset import derived, ledger, orders, screen, time_reading, words
+from logos_dataset import derived, ledger, orders, outcome_floor, screen, time_reading, words
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
     PRIMARY,
@@ -50,6 +50,7 @@ ONE_BY_ONE = "one_by_one"
 #: The kind of the answer about the order of a column's labels, and the options of its question.
 ORDER_KIND = "column_order"
 ORDER_HEADER = "Order"
+FLOOR_HEADER = "Zeros"
 ORDER_YES = "order_yes"
 ORDER_NO = "order_no"
 #: The workspace object that keeps the order a model sent for a column when it described it:
@@ -526,6 +527,97 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
         "only you can say whether these labels have an order; without an answer they stay "
         "unordered categories and the claim ceiling stays where it is",
         header=ORDER_HEADER,
+        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+    )
+
+
+# -- the 0s of an outcome ----------------------------------------------------------------------
+
+
+def _floor_question(item: dict[str, Any]) -> str:
+    return (
+        f"{item['column']} is 0 on {outcome_floor.counted(item)} where "
+        f"{' and '.join(item['earlier'])}, measured earlier, is above 0. A 0 may be a real lowest "
+        "score, or a value nobody measured (a person who left before the last measure). Code "
+        "cannot tell which; you can. The table keeps every value either way, because an outcome "
+        "keeps its values. If you read them as missing, the analysis is also run without those "
+        "rows, and the claim says so."
+    )
+
+
+def _floor_options() -> list[AskOption]:
+    return [
+        AskOption(
+            id=outcome_floor.KEEP,
+            label="Keep: they are real scores (recommended)",
+            description="The 0s count as the lowest score and nothing more is asked.",
+        ),
+        AskOption(
+            id=outcome_floor.EXCLUDE,
+            label="Exclude: they are missing values",
+            description="The 0s are read as no measure; a later stage also analyses without them.",
+        ),
+    ]
+
+
+def _floor_answer(answer: Any, earlier: list[str]) -> dict[str, Any] | None:
+    """What the researcher's answer says about the 0s, or None when it says nothing usable."""
+    if answer is None or answer.by != "researcher":
+        return None
+    if answer.option_id in (outcome_floor.KEEP, outcome_floor.EXCLUDE):
+        return {"status": answer.option_id, "earlier": earlier}
+    return None
+
+
+def ask_floor(ctx: Any, ws: Workspace) -> None:
+    """Ask once, for each outcome with 0s that may be missing values, whether to keep them or read
+    them as missing: reuse the answer an earlier run gave on the same file, else ask. A researcher
+    who is away, an answer an agent gave in an auto run and a reply that picks neither confirm
+    nothing: the rows stay as real 0s, the limit stays and the analysis is also run without them.
+    The values never change: the answer is the researcher's reading, kept with the file."""
+    wait_for_derived((screen.DERIVED,))
+    asked = set(recorded(ws)["asked"])
+    for item in outcome_floor.due(ws):
+        column, earlier = item["column"], item["earlier"]
+        key = f"{outcome_floor.KIND}:{column}"
+        if key in asked:
+            continue
+        question, options = _floor_question(item), _floor_options()
+        prior = _prior(ctx, ws).get(key)
+        kept = None if prior is None else _floor_answer_of(prior["answer"], earlier)
+        reused = kept is not None
+        at = prior["at"] if reused else datetime.now(UTC).date().isoformat()
+        if not reused:
+            away = policy_for(ctx.request).presence is Presence.away
+            answer = None if away else _put_floor(ctx, question, options)
+            kept = _floor_answer(answer, earlier)
+            if kept is None and (answer is None or answer.by == "researcher"):
+                why = "the researcher is away" if answer is None else "the answer chose neither"
+                ctx.assume(question, [o.label for o in options], "keep the rows as real 0s", why)
+        held = recorded(ws)
+        put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
+        if kept is not None:
+            _record(
+                ws, [{"kind": outcome_floor.KIND, "column": column, "answer": kept}], at, reused
+            )
+
+
+def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any] | None:
+    """The answer an earlier run gave on this file, when it names one of the two readings."""
+    status = given.get("status")
+    if status in (outcome_floor.KEEP, outcome_floor.EXCLUDE):
+        return {"status": status, "earlier": earlier}
+    return None
+
+
+def _put_floor(ctx: Any, question: str, options: list[AskOption]) -> Any:
+    return ctx.ask(
+        question,
+        options,
+        outcome_floor.KEEP,
+        "only you know whether a person with a 0 sat the last measure; without an answer the 0s "
+        "stay as real scores, the limit stays and the analysis is also run without them",
+        header=FLOOR_HEADER,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
 

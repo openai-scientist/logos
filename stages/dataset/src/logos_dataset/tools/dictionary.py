@@ -35,7 +35,16 @@ from logos_engine.harness.tool_rules import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import anomalies, confirmations, derived, describe, documents, kinds, progress
+from logos_dataset import (
+    anomalies,
+    confirmations,
+    derived,
+    describe,
+    documents,
+    kinds,
+    progress,
+    screen,
+)
 from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
@@ -1104,12 +1113,14 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if found := violations(ATTRIBUTES_RULES, _Attributes(ctx, ws, args)):
         return observation(found)
     evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
+    groups = [g.model_dump() for g in args.measurement_groups]
+    regrouped = groups != ((ws.get("source_attributes") or {}).get("measurement_groups") or [])
     put(
         ws,
         "source_attributes",
         {
             "measurement": args.measurement,
-            "measurement_groups": [g.model_dump() for g in args.measurement_groups],
+            "measurement_groups": groups,
             "design": args.design,
             "sampling": args.sampling,
             "larger_set": args.larger_set.strip(),
@@ -1122,6 +1133,10 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
             **({"evidence": evidence} if evidence else {}),
         },
     )
+    if regrouped:
+        # the groups say which columns come before an outcome in the same measure, and the
+        # screening reads them: a screening that ran before them must run again
+        screen.defer(ws)
     return accepted()
 
 

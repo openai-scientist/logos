@@ -194,6 +194,7 @@ def fitness(
     anomalies: Sequence[Mapping[str, Any]] = (),
     wide_failures: Sequence[Mapping[str, Any]] = (),
     incomplete: str | None = None,
+    outcome_floors: Sequence[str] = (),
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired. The limits of this
     question come first and those of the design of the source after them.
@@ -211,12 +212,13 @@ def fitness(
     ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly that touches a question
     column is a limit too; one of other columns stays a finding and says nothing of this question.
     ``wide_failures`` are the checks that fail on many rows (``columns``, ``text``); one on a
-    question column is a limit. ``incomplete`` is the reason when most rows are not complete on
-    the question's columns. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
-    verdict as it was. A population row says who the question is about: while the researcher has
-    not confirmed it (``coverage_by``) the verdict carries ``population_unconfirmed``, and a
-    population no column covers carries ``population_gap``, and a proxy population with no level
-    chosen, which keeps every row, carries ``population_not_narrowed``. A map with no population
+    question column is a limit. ``outcome_floors`` are the limits of outcomes whose 0s may stand
+    for a measure never taken, each already a sentence. ``incomplete`` is the reason when most
+    rows are not complete on the question's columns. A rule in ``_STATED_ONLY`` is stated with its
+    reason and leaves the verdict as it was. A population row says who the question is about:
+    while the researcher has not confirmed it (``coverage_by``) the verdict carries
+    ``population_unconfirmed``, and a population no column covers carries ``population_gap``, and a
+    proxy population with no level chosen, which keeps every row, carries ``population_not_narrowed``. A map with no population
     row states nothing about it.
     """
     reasons: list[str] = []
@@ -330,6 +332,9 @@ def fitness(
         if found := [a for a in of_question if a.get("kind") == kind]:
             rules.append(kind)
             reasons.append(reason(found))
+    if outcome_floors:
+        rules.append("outcome_floor")
+        reasons.append("; ".join(outcome_floors[:_SHOWN]))
     if found := [w for w in wide_failures if set(w["columns"]) & in_question]:
         rules.append("check_fails_widely")
         reasons.append(_column_reason(found))

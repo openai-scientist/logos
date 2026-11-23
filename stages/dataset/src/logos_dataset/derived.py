@@ -30,7 +30,7 @@ from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import ledger, screen, table_profile, tables
+from logos_dataset import ledger, outcome_floor, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
@@ -353,6 +353,16 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] == UNCONFIRMED_RULE
         for column in anomaly["columns"]
         if column in asked
+    ]
+    requests += [
+        SensitivityRequest(
+            id=f"floor:{item['column']}",
+            column=item["column"],
+            kind="suspect_code",
+            reason=outcome_floor.reason_of(item),
+            value=outcome_floor.ZERO,
+        )
+        for item in outcome_floor.doubted(ws)
     ]
     from logos_dataset import kinds as column_kinds  # it reads this module
 
@@ -1146,6 +1156,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         anomalies_of(ws),
         wide_failures(ws),
         incomplete_reason(ws.get("pair_complete") or {}, limits_of(ws)),
+        [outcome_floor.limit_of(item) for item in outcome_floor.doubted(ws)],
     )
 
 
