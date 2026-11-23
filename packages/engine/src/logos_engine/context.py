@@ -590,6 +590,13 @@ class RunContext:
         self._deps[f"{step_key}/{name}"] = sha256(data)
         return data
 
+    def read_written(self, name: str) -> bytes:
+        """Read back an output this step has written. It records no dependency: a step never
+        depends on its own output. A name this step did not write is refused."""
+        if name not in self._written:
+            raise KeyError(f"{name!r} was not written by step {self.step_key!r}")
+        return self._store.read_output(self.step_key, name)
+
     def read_text(self, step_key: str, name: str) -> str:
         return self.read_bytes(step_key, name).decode("utf-8")
 

@@ -40,6 +40,7 @@ from logos_tables.split import split_seed
 from logos_execution import handoff
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
+from logos_execution.report.artifact_records import artifact_records
 from logos_execution.report.assessment import (
     computed_once,
     second_path_differs,
@@ -52,9 +53,11 @@ from logos_execution.report.claims import (
     held_claim_of,
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
+from logos_execution.report.figure_rows import estimate_figures, outcome_figures
 from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
 from logos_execution.report.references import METHODS, methods_used
+from logos_execution.report.replication_code import replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -962,8 +965,11 @@ def _added_analyses(
 def _figures(
     plan: AnalysisPlan,
     bundle: EvidenceBundle,
+    flow: Sequence[Mapping[str, Any]],
     descriptives: Sequence[Mapping[str, Any]],
-    comparison_ids: set[str],
+    comparisons: Sequence[Mapping[str, Any]],
+    analyses: Sequence[Mapping[str, Any]],
+    run_ids: set[str],
     units: Mapping[str, str],
     hypothesis_of: Mapping[str, str],
 ) -> list[dict[str, Any]]:
@@ -979,7 +985,7 @@ def _figures(
                 for s in steps
                 if isinstance(s.get("rows"), int)
             ]
-            sources = [d["descriptive_id"] for d in descriptives]
+            sources = [d["descriptive_id"] for d in flow]
             if rows and sources:
                 found.append(
                     {
@@ -994,33 +1000,17 @@ def _figures(
                         "source_ids": sources,
                     }
                 )
-        elif key == "estimate_interval" and data.get("experiment_id") in comparison_ids:
-            eid = data["experiment_id"]
-            found.append(
-                {
-                    "figure_id": figure["slot_id"],
-                    "title": title,
-                    "chart": "interval",
-                    "x": {"field": "comparison_id", "label": "Analysis", "unit": None},
-                    "y": {
-                        "field": "estimate",
-                        "label": "Estimate",
-                        "unit": units.get(hypothesis_of[eid]),
-                    },
-                    "group": None,
-                    "rows": [
-                        {
-                            "comparison_id": eid,
-                            "estimate": data.get("value"),
-                            "ci_low": data.get("ci_low"),
-                            "ci_high": data.get("ci_high"),
-                            "n_used": data.get("n_used"),
-                        }
-                    ],
-                    "source_ids": [eid],
-                }
-            )
-    return found
+    tables = [
+        table
+        for figure in bundle.tables_and_figures
+        if figure.get("chart_key") == "table_one"
+        for table in (figure["data"].get("hypotheses") or {}).values()
+    ]
+    return [
+        *found,
+        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
+        *estimate_figures(comparisons, analyses, hypothesis_of, units),
+    ]
 
 
 def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -1062,6 +1052,7 @@ def result_package(
     now: datetime | None = None,
     models: Sequence[StageModelUse] = (),
     cards: Mapping[str, DataCard] | None = None,
+    artifacts: Sequence[Mapping[str, Any]] = (),
 ) -> ExperimentResultPackage | None:
     """The package, or None when the plan has no hypothesis to state results for.
 
@@ -1534,14 +1525,11 @@ def result_package(
                 },
             }
         )
-    code = [
-        {
-            "code_id": "locked-programs",
-            "entrypoint": "the programs of the analysis plan",
-            "command": f"{_generated_by()} computes each program of the plan",
-            "sha256": lock.program_hash,
-        }
-    ]
+    try:
+        main_source: Mapping[str, Any] | None = primary_source(snapshot)
+    except ValueError:
+        main_source = None
+    code = replication_code(lock, main_source)
     if environments:
         library_versions = bundle.replication_package.get("library_versions")
         environments = [
@@ -1621,8 +1609,18 @@ def result_package(
             "findings": [f.model_dump(mode="json") for f in bundle.findings],
             "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
         },
-        "artifacts": [],
-        "figures": _figures(plan, bundle, flow, compared, units, hypothesis_of),
+        "artifacts": [dict(a) for a in artifacts],
+        "figures": _figures(
+            plan,
+            bundle,
+            flow,
+            descriptives,
+            comparisons,
+            spec["analyses"],
+            run_ids,
+            units,
+            hypothesis_of,
+        ),
         "provenance": {
             "data": data,
             "code": code,
@@ -1630,7 +1628,13 @@ def result_package(
             "models": [m.model_dump(mode="json") for m in models],
         },
     }
-    missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
+    if not artifacts:
+        missing.add("artifacts", "artifacts", "attach the files the stage wrote with their digests")
+    for c in comparisons:
+        if c["ci_low"] is None:
+            warnings.append(
+                f"no interval figure for {c['comparison_id']}: its interval was not computed"
+            )
     package["quality"] = {
         "gates": _gates(plan, snapshot, bundle, package, flags, missing),
         "assurance": {
@@ -1931,7 +1935,13 @@ def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
         }
     )
     quality = package.quality.model_copy(update={"gates": gates, "assurance": assurance})
-    return package.model_copy(update={"quality": quality})
+    finished = package.model_copy(update={"quality": quality})
+    # the status is the contract's own rule: complete when the check of a complete package holds
+    if finished.status == "partial":
+        complete = finished.model_copy(update={"status": "complete"})
+        if not check_result_package(complete):
+            return complete
+    return finished
 
 
 _PACKAGE_GAP = "result_package_gap"
@@ -1967,6 +1977,7 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             question,
             models=ws.ctx.request.inputs.stage_models,
             cards=_cards(ws),
+            artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
         )
         if built is not None and (written := ws.get("interpretation")) is not None:
             reading = Interpretation.model_validate(written)
