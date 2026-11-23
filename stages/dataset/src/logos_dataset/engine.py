@@ -689,7 +689,8 @@ def harness_spec() -> HarnessSpec:
         # before the question that accepts the verdict
         review_records=ledger.held,
         reviewed_actions={ACCEPT_FITNESS: FITNESS_OBJECT},
-        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
+        split_note=True,
         outputs=[
             (
                 names.DATA_CARD_MARKDOWN_FILE,

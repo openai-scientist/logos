@@ -62,6 +62,7 @@ __all__ = [
     "Statement",
     "confirm",
     "named",
+    "parts",
     "read",
     "record",
     "take",
@@ -341,6 +342,22 @@ def units(text: str) -> list[tuple[int, int]]:
     if carry is not None:
         merged.append((carry, spans[-1][1]))
     return merged
+
+
+def parts(text: str) -> list[str]:
+    """The units of ``text`` (``units``) as typed, one string each, spaces collapsed. Words that
+    come before the first numbered part are not a unit of their own: they open that part."""
+    spans = units(text)
+    found = [" ".join(text[lo:hi].split()) for lo, hi in spans]
+    first = next(
+        (
+            n
+            for n, (lo, hi) in enumerate(spans)
+            if _PART.match(text[lo:hi]) or _LINE_PART.match(text[lo:hi])
+        ),
+        0,
+    )
+    return [" ".join(found[: first + 1]), *found[first + 1 :]] if found else []
 
 
 def _touched(text: str, quote: str, spans: Sequence[tuple[int, int]]) -> set[int]:

@@ -115,6 +115,16 @@ _TIME_REASONS_VI = {
 }
 
 
+def _request_state(reply: str) -> str:
+    """The reply of a request line when it says only where the request stands (``done by X.`` or
+    ``still open.``); any other reply is the agent's own words and stays as written."""
+    if reply == f"{requests.STILL_OPEN}.":
+        return "vẫn còn mở."
+    if reply.startswith(requests.DONE_BY) and reply.endswith(".") and "\n" not in reply:
+        return f"đã xong bởi {reply[len(requests.DONE_BY):]}"
+    return reply
+
+
 #: The line shown while the researcher has not locked the plan and the stage stays at the lock.
 NOT_LOCKED = "You have not locked: the plan stays as it is; lock it when you are ready"
 
@@ -199,8 +209,8 @@ def _vietnamese() -> Catalog:
                 re.M | re.S,
             ),
             lambda m: (
-                f'{m[1]}Từ ghi chú của bạn "{m[2]}": {m[3]} Muốn đổi, hãy trả lời ở câu hỏi kế '
-                "tiếp hoặc trong ghi chú review của stage sau."
+                f'{m[1]}Từ ghi chú của bạn "{m[2]}": {_request_state(m[3])} Muốn đổi, hãy trả '
+                "lời ở câu hỏi kế tiếp hoặc trong ghi chú review của stage sau."
             ),
         ),
         (

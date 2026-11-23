@@ -21,6 +21,7 @@ from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace
+from .requests import unanswered
 from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
@@ -369,10 +370,13 @@ class Revised(BaseModel):
 Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision]]
 
 
-def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
+def agent_fix(
+    system_prompt: str, render: Render, *, turns: int, close_requests: bool = False
+) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
     top-level fields of the rendered object whose text changed, and the agent's finish note: the
-    researcher reads it when the findings were their note."""
+    researcher reads it when the findings were their note. With ``close_requests`` the agent's
+    finish is refused while a request of the researcher is open."""
 
     async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
@@ -398,7 +402,7 @@ def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
             task=task,
             frame_results=True,
             tools=current_tools(),
-            finish=Finish(Revised, lambda *_: []),
+            finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
         after = flatten(render(ws))
