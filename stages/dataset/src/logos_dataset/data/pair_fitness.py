@@ -480,10 +480,7 @@ def _timing(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
             reason=f"{said}, as the researcher said, so {exposure} is not shown to come "
             f"first{mediators}",
         )
-    reason = (
-        f"the time order of {exposure} and {outcome} is not confirmed: the researcher is asked it "
-        "only after there are hypotheses"
-    )
+    reason = f"the time order of {exposure} and {outcome} is not confirmed by the researcher"
     if any(
         f.check_id == ORDER_UNCONFIRMED and set(f.columns) == {exposure, outcome}
         for f in facts.findings

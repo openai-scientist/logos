@@ -11,6 +11,7 @@ from logos_dataset.workspace import put, row_of
 from tests.support import call, mapped, one_check, one_row, prepared, with_row
 
 AT_INTAKE = "RemoteWork was recorded at intake, before any exposure could act."
+COVARIATE = "WorkExp was recorded at intake, before any exposure could act."
 AFTER = "JobSat was asked in the closing survey, after the work setting."
 NO_NAME = "Everything here was asked at intake, before any exposure could act."
 SCALE = "JobSat: job satisfaction, 1 to 5"
@@ -40,7 +41,7 @@ def _two_columns(top):
 
 def _with_guide(ws, kind="document"):
     top = _top(ws)
-    lines = [_about("Pay", top), _about("Bonus", top), AT_INTAKE, AFTER, NO_NAME, SCALE]
+    lines = [_about("Pay", top), _about("Bonus", top), AT_INTAKE, COVARIATE, AFTER, NO_NAME, SCALE]
     text = "\n".join([*lines, _other_first(top), _own_first(top), _two_columns(top)])
     records, _ = documents.stored([documents.Member("guide.txt", kind, text.encode())], 9999)
     put(ws, documents.DOCUMENTS, records)
@@ -133,6 +134,7 @@ def _dated(ctx, ws):
     """The question map and a proposed tier with its passage for the exposure and the outcome."""
     mapped(ctx, ws)
     one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
@@ -150,7 +152,9 @@ def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
     ("option", "typed", "remote_work", "file_states"),
     [
         (confirmations.TIME_ACCEPT, "", "before", False),  # every tier shown becomes theirs
-        ("other", "RemoteWork: after", "after", False),  # an exception is recorded as typed
+        ("other", "WorkExp: after", "after", False),  # an exception is recorded as typed
+        # a bad line never voids a good one, and a column the card did not list is read too
+        ("other", "RemoteWork: after\nNoSuch: after\nWorkExp: sau", "after", False),
         # a tier whose passage the file itself states is still theirs once they accept it
         (confirmations.TIME_ACCEPT, "", "before", True),
     ],
@@ -169,23 +173,24 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
 
     assert len(cards) == 1
     snapshot = build_snapshot(ws)
-    for column, tier in (("RemoteWork", remote_work), ("JobSat", "after")):
+    for column, tier in (("WorkExp", remote_work), ("JobSat", "after")):
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
         assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
         claim = snapshot.timeline.columns[column]
         assert (claim.source, claim.status, claim.value) == ("researcher", "confirmed", tier)
-    assert snapshot.timeline.precedes("RemoteWork", "JobSat") is (remote_work == "before")
+    assert snapshot.timeline.precedes("WorkExp", "JobSat") is (remote_work == "before")
 
 
 @pytest.mark.parametrize(("agrees", "shown"), [(True, "before"), (False, "unknown")])
 def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, shown):
     ctx, ws = state
     _dated(ctx, ws)
-    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "RemoteWork")
+    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "WorkExp")
     reading = TimeReading(ref="passage", tier="before" if agrees else "unknown", agrees=agrees)
     ledger.reread(ws, record, reading)
     tiers = {i["column"]: i["tier"] for i in confirmations.time_items(ws)}
-    assert tiers["RemoteWork"] == shown
+    assert tiers["WorkExp"] == shown
+    assert "RemoteWork" not in tiers  # the exposure is the reference, not a column to date
 
 
 @pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again
@@ -195,7 +200,7 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
     ctx.ask = _researcher([])
     confirmations.ask_timing(ctx, ws)
     given = [c.model_dump(mode="json") for c in confirmations.snapshot(ws)]
-    assert {"RemoteWork", "JobSat"} <= {c["column"] for c in given if c["kind"] == "column_time"}
+    assert {"WorkExp", "JobSat"} <= {c["column"] for c in given if c["kind"] == "column_time"}
     if not same_file:
         given = [{**c, "sha256": "0" * 64} for c in given]  # the answers of another file
 
