@@ -186,6 +186,7 @@ class DatasetSettings(BaseModel):
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
     document_max_bytes: int = Field(50_000_000, ge=1)  # largest documentation file read from a zip
     document_max_chars: int = Field(2_000_000, ge=1)  # text kept per documentation file
+    document_max_pages: int = Field(200, ge=1)  # pages of a PDF read per documentation file
     document_read_chars: int = Field(6000, ge=100)  # text one read_document call returns
     # a quote shorter than this cannot stand for a passage of the documentation
     quote_min_chars: int = Field(10, ge=1)

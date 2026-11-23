@@ -80,15 +80,17 @@ class Member:
     as_text: bool = False
 
 
-def text_of(filename: str, data: bytes, as_text: bool = False) -> str:
-    """The text of a documentation file, the pages of a PDF apart. A file it cannot parse raises.
-    With ``as_text`` the bytes are text whatever the extension says."""
+def text_of(filename: str, data: bytes, as_text: bool = False, max_pages: int | None = None) -> str:
+    """The text of a documentation file, the pages of a PDF apart, the first ``max_pages`` of them
+    when a limit is given. A file it cannot parse raises. With ``as_text`` the bytes are text
+    whatever the extension says."""
     if as_text:
         return data.decode("utf-8-sig", errors="replace")
     ext = _suffix(filename)
     if ext == ".pdf":
         pages = PdfReader(BytesIO(data)).pages
-        return PAGE_BREAK.join(page.extract_text() or "" for page in pages)
+        kept = pages if max_pages is None else pages[:max_pages]
+        return PAGE_BREAK.join(page.extract_text() or "" for page in kept)
     if ext == ".xlsx":
         sheets = pd.read_excel(BytesIO(data), sheet_name=None, header=None, dtype=str)
         return "\n".join(
@@ -251,7 +253,10 @@ def _suffix(filename: str) -> str:
 
 
 def stored(
-    members: list[Member], max_chars: int, columns: Collection[str] = ()
+    members: list[Member],
+    max_chars: int,
+    columns: Collection[str] = (),
+    max_pages: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The records of the ``documents`` object and the gap of each file that gave no usable text
     or that may hold data rows. Only prose goes through: a file is read when it is the matched
@@ -266,10 +271,19 @@ def stored(
             gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
             continue
         try:  # documentation is help: a file that cannot be read is a gap, not a failed run
-            text = text_of(member.filename, member.data, member.as_text)
+            text = text_of(member.filename, member.data, member.as_text, max_pages)
+            cut = (
+                max_pages is not None
+                and not member.as_text
+                and _suffix(member.filename) == ".pdf"
+                and text.count(PAGE_BREAK) + 1 == max_pages
+                and len(PdfReader(BytesIO(member.data)).pages) > max_pages
+            )
         except Exception as exc:
             gaps.append(f"{member.filename} could not be read as documentation: {exc}"[:240])
             continue
+        if cut:
+            gaps.append(f"Only the first {max_pages} pages of {member.filename} were read.")
         if not text.replace(PAGE_BREAK, "").strip():
             gaps.append(f"{member.filename} holds no text that code can read (a scan, perhaps).")
             continue
