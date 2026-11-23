@@ -264,32 +264,58 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
         _tools.reset(token)
 
 
-class _AnswerRequestArgs(BaseModel):
+class _OneAnswer(BaseModel):
     id: str = Field(description="The id of the researcher's request, from the request list.")
-    outcome: Literal["done", "declined"]
+    outcome: Literal["done", "declined", "recorded"]
     done_by: str = Field(
         default="",
         description="For done: the tool you called after the request that changed the work.",
     )
     reason: str = Field(
         default="",
-        description="For declined: why you did not do it, in words the researcher reads.",
+        description="For declined or recorded: why, in words the researcher reads.",
+    )
+    record: str = Field(
+        default="",
+        description="For recorded: the id of the ledger record that already holds the request.",
+    )
+
+
+class _AnswerRequestArgs(_OneAnswer):
+    """One answer in the fields of this object, or several in ``answers``."""
+
+    id: str = Field(default="", description="The request id, when you answer one request here.")
+    outcome: Literal["done", "declined", "recorded"] = "done"
+    answers: list[_OneAnswer] = Field(
+        default_factory=list, description="Several requests closed in one call."
     )
 
 
 def request_tool(entries: Callable[[], Sequence[Any]]) -> Tool[Any]:
-    """The tool that closes one of the researcher's requests (``requests.answer``)."""
+    """The tool that closes the researcher's requests (``requests.answer``), one or several in a
+    call."""
+
+    def one(a: _OneAnswer) -> dict[str, Any]:
+        return requests.answer(
+            current_workspace(), entries(), a.id, a.outcome, a.done_by, a.reason, a.record
+        )
 
     def run(ctx: Any, args: _AnswerRequestArgs) -> dict[str, Any]:
-        return requests.answer(
-            current_workspace(), entries(), args.id, args.outcome, args.done_by, args.reason
-        )
+        if not args.answers:
+            return one(args)
+        results = [{"request": a.id, **one(a)} for a in args.answers]
+        return {
+            "results": results,
+            "open": [r["id"] for r in requests.open_of(current_workspace())],
+        }
 
     return Tool(
         "answer_request",
-        "Close a request the researcher made: done, naming the tool you called after it that "
-        "changed the work, or declined, with the reason the researcher will read. Every open "
-        "request must be closed before the stage is accepted.",
+        "Close requests the researcher made, one in the fields of the call or several in "
+        "`answers`: done, naming the tool you called after it that changed the work; declined, "
+        "with the reason the researcher will read; or recorded, citing the id of the ledger "
+        "record that already holds what the request asks for. Every open request must be closed "
+        "before the stage is accepted.",
         _AnswerRequestArgs,
         run,
         mutates=True,

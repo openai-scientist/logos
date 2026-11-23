@@ -184,6 +184,13 @@ _WORDS: dict[str, Checkpoint] = {
         "documents. No limit is removed.",
         risk="A passage can be read too widely, so a limit of the data may seem to be lifted.",
     ),
+    "dataset.add_card_line": Checkpoint(
+        decides="Put a limit or a note you asked for on the data card.",
+        why="A request of your note can ask the card to say something no check computes.",
+        if_approved="The line goes on the data card as your own words, with the request that "
+        "asked for it; a limit also joins the limits of the table.",
+        risk="A line states what you said, not what the data show.",
+    ),
     "dataset.group_labels": Checkpoint(
         decides="Propose groups for the many labels of a column.",
         why="Many labels with few people each are too thin to compare; grouping them by "
@@ -322,6 +329,7 @@ HEADERS: dict[str, str] = {
     "dataset.confirm_roles": "Roles",
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
+    "dataset.add_card_line": "Card line",
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
     "dataset.read_sample": "Sample",
@@ -365,6 +373,7 @@ _LABELS_VI = {
     "dataset.confirm_roles": "xác nhận cột nào là yếu tố nghiên cứu của câu hỏi",
     "dataset.explain_finding": "diễn giải lý do một phát hiện của bước sàng lọc đúng",
     "dataset.quote_method": "ghi lại tài liệu nói gì về cách dữ liệu hình thành",
+    "dataset.add_card_line": "đưa một giới hạn hoặc ghi chú bạn yêu cầu lên thẻ dữ liệu",
     "dataset.group_labels": "đề xuất nhóm cho nhiều nhãn của một cột",
     "dataset.propose_variant": "đưa ra các biến thể câu hỏi mà nhiều dòng hơn trả lời được",
     "dataset.read_sample": "xem vài dòng dữ liệu công khai để biết các ô được viết ra sao",

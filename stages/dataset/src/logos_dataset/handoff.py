@@ -23,6 +23,7 @@ from logos_contract.artifacts import (
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
+from logos_contract.language import DEFAULT_LANGUAGE
 from logos_engine import StepError, research_ledger
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
@@ -30,6 +31,7 @@ from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
 from logos_dataset import (
+    card_lines,
     confirmations,
     consequences,
     ida_summary,
@@ -39,12 +41,14 @@ from logos_dataset import (
     ledger,
     method_notes,
     orders,
+    outcome_floor,
     record,
     table_profile,
     variants,
 )
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
+from logos_dataset.card_words import in_language
 from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
     cleaned_card,
@@ -55,6 +59,7 @@ from logos_dataset.derived import (
     verdict,
 )
 from logos_dataset.figure import flow_svg
+from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
@@ -291,6 +296,12 @@ def _accepted(
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
+    """The card as text, with its fixed words in the language the run is read in."""
+    language = str((ws.get("intent") or {}).get("language") or DEFAULT_LANGUAGE)
+    return in_language(_data_card_text(ws), language)
+
+
+def _data_card_text(ws: Workspace) -> str:
     computed = verdict(ws)
     accepted = _accepted(ws, computed)
     snapshot = build_snapshot(ws)
@@ -301,6 +312,8 @@ def build_data_card_markdown(ws: Workspace) -> str:
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
         provenance=snapshot.origin.get("parts"),
+        origin=snapshot.origin,
+        asked_lines=card_lines.lines(ws.get(card_lines.LINES)),
         provided_by_author=snapshot.origin.get("provided_by") == "author",
         key_points=impact.key_points(
             snapshot.findings,
@@ -544,6 +557,13 @@ def _found_by_agent(
     return {"by": "agent", **held, "created_by": "; ".join(held["creators"]), "states": states}
 
 
+def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
+    """The findings with the closing sentence of a zero-outcome finding read from the researcher's
+    answer, so the card and the snapshot never say a 0 they excluded still counts as real."""
+    said = outcome_floor.answers(ws)
+    return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -601,7 +621,10 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "table_limits": computed[1] if computed else [],
+        "table_limits": [
+            *(computed[1] if computed else []),
+            *card_lines.limits(ws.get(card_lines.LINES)),
+        ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)
             for r in limit_records(
@@ -615,7 +638,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         ],
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
-        "findings": findings_of(ws),
+        "findings": _findings_as_answered(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],

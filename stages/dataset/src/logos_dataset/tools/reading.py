@@ -99,7 +99,6 @@ def _read_document(ctx: RunContext, raw: Any) -> dict[str, Any]:
     found = documents_of(ws)
     listed = [{k: d[k] for k in ("id", "filename", "kind", "chars")} for d in found]
     document = next(d for d in found if args.document in (None, d["id"]))
-    mark_opened(ws, document["id"])  # a topic is said silent only on documents the run opened
     text = document["text"].replace(PAGE_BREAK, "\n\n")
     head = {"documents": listed, "document": document["id"]}
     if args.query:
@@ -107,7 +106,21 @@ def _read_document(ctx: RunContext, raw: Any) -> dict[str, Any]:
         passages = [
             text[max(0, m.start() - _AROUND) : m.end() + _AROUND] for m in matches[:_MATCHES]
         ]
+        if not matches:
+            # a search that found nothing showed no text, so the document is not read: a topic is
+            # said silent only on a document the run saw words of
+            return accepted(
+                **head,
+                matches=0,
+                passages=[],
+                note=(
+                    "the query is matched as one exact phrase, so a list of words finds nothing; "
+                    "search one word, or read with no query"
+                ),
+            )
+        mark_opened(ws, document["id"])
         return accepted(**head, matches=len(matches), passages=passages)
+    mark_opened(ws, document["id"])  # a topic is said silent only on documents the run read
     end = args.offset + ctx.settings.document_read_chars
     return accepted(
         **head,

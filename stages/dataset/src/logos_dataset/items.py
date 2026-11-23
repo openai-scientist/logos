@@ -450,7 +450,10 @@ def check_split(ws: Workspace) -> CheckResult:
     stale = "the split is out of date: map_question or define_outcome decides it again"
     if split is None or split.get("inputs") != split_inputs(ws):
         return CheckResult(False, stale)
-    decision = decide(ws, split["n_rows"], split["n_complete"])
+    # the stored split was sized from the arms of the weakest comparison; the same arms size it here
+    stored_arms = split.get("arms")
+    arms = (stored_arms[0], stored_arms[1]) if stored_arms else None
+    decision = decide(ws, split["n_rows"], split["n_complete"], arms)
     if (decision.kind.value, decision.sizes) != (split["kind"], split["sizes"]):
         return CheckResult(False, stale)
     if (decision.method, decision.unit_column) != (

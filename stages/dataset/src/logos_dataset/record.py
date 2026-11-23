@@ -59,6 +59,7 @@ class FlowStep:
     name: str
     label: str
     rows: int | None  # None: withheld because it is a small count
+    planned: int | None = None  # the rows the plan gave this part, when the draw gave another count
 
 
 def strongest_ceiling(pairs: Sequence[PairFitness]) -> str | None:
@@ -150,9 +151,19 @@ def row_flow(card: DataCard, snapshot: DatasetSnapshot) -> list[FlowStep]:
             FlowStep("complete", "Rows with an answer on every column of the question", complete)
         )
         # the split divides every row of the file, so a part can hold more rows than the step above
+        planned = split.get("sizes") or {}
+        comparable = split.get("n_rows") == split.get("n_complete")
         for name, rows in (split.get("parts") or {}).items():
             if name in PART_WORDS and rows != 0:
-                steps.append(FlowStep(name, f"{PART_WORDS[name].capitalize()}, of all rows", rows))
+                differs = comparable and rows is not None and planned.get(name) not in (None, rows)
+                steps.append(
+                    FlowStep(
+                        name,
+                        f"{PART_WORDS[name].capitalize()}, of all rows",
+                        rows,
+                        planned[name] if differs else None,
+                    )
+                )
     return steps
 
 
@@ -183,7 +194,16 @@ def missing_lines(missing: Sequence[tuple[str, int | None]]) -> list[str]:
 
 
 def flow_lines(steps: Sequence[FlowStep]) -> list[str]:
-    return [f"- {s.label}: {'withheld' if s.rows is None else s.rows}" for s in steps]
+    return [
+        f"- {s.label}: {'withheld' if s.rows is None else s.rows}"
+        + (
+            ""
+            if s.planned is None
+            else f" (the plan gave {s.planned}: each row is drawn on its own, so a part holds "
+            "about its share, not exactly)"
+        )
+        for s in steps
+    ]
 
 
 _STEP_WORDS = {
@@ -316,10 +336,31 @@ def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     }
 
 
-def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
+def provenance_lines(
+    provenance: Mapping[str, Any] | None, origin: Mapping[str, Any] | None = None
+) -> list[str]:
     """Where the data came from: the researcher's words, or "not stated by the researcher" for
-    what they did not say."""
-    return [f"- {_ORIGIN_LABELS[k]}: {text}" for k, text in _stated(provenance).items()]
+    what they did not say. With the ``origin`` of the snapshot a part nobody confirmed names who
+    says it and the passage it rests on, so a licence or a kind of data is never read as the
+    researcher's word."""
+    states = (origin or {}).get("states") or {}
+    quotes = (origin or {}).get("quotes") or {}
+    lines = []
+    for k, text in _stated(provenance).items():
+        note = ""
+        if states.get(k) == "proposed":
+            quote = " ".join(str(quotes.get(k) or "").split())
+            if k == "data_kind":
+                source = "code reads an upload as your own data; say so, or correct it"
+            elif not quote:
+                source = "from the record of the source"
+            elif k == "citation":  # the quote is the citation itself
+                source = "the documentation states it"
+            else:
+                source = f"the documentation says: “{quote[:160]}”"
+            note = f" (a proposal, not confirmed by you; {source})"
+        lines.append(f"- {_ORIGIN_LABELS[k]}: {text}{note}")
+    return lines
 
 
 def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:

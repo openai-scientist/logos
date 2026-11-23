@@ -181,7 +181,7 @@ def _request_state(reply: str, done_by: Callable[[str], str]) -> str:
     if reply == f"{requests.NOT_DONE_BUDGET}.":
         return f"{NOT_DONE_BUDGET_VI}."
     if reply.startswith(requests.DONE_BY) and reply.endswith(".") and "\n" not in reply:
-        return f"{done_by(reply[len(requests.DONE_BY):])}."
+        return f"{done_by(reply[len(requests.DONE_BY) :])}."
     return reply
 
 
@@ -321,6 +321,18 @@ def _vietnamese() -> Catalog:
         ),
         (
             re.compile(
+                rf"^((?:- )?){re.escape(requests.RECORDED_HEAD)}(.*?)"
+                rf"{re.escape(requests.DECLINED_MID)}{re.escape(requests.ALREADY_RECORDED)}"
+                rf"(.*?){re.escape(requests.RECORDED_UNDO)}$",
+                re.M | re.S,
+            ),
+            lambda m: (
+                f'{m[1]}Yêu cầu "{m[2]}" của bạn: đã có ({m[3]} Nếu bản ghi đó chưa đúng, hãy nói '
+                "trong ghi chú ở bước duyệt này."
+            ),
+        ),
+        (
+            re.compile(
                 rf"^((?:- )?){re.escape(requests.DECLINED_HEAD)}(.*?)"
                 rf"{re.escape(requests.DECLINED_MID)}(.*?){re.escape(requests.DECLINED_UNDO)}$",
                 re.M | re.S,
@@ -389,6 +401,7 @@ def _vietnamese() -> Catalog:
             lambda m: catalog.done_by(m[1]),
         ),
         _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
+        _tail(state + re.escape(requests.ALREADY_RECORDED), "đã có ("),
         (
             re.compile(
                 state + re.escape(requests.PARTLY_DONE) + r"(\d+/\d+)"
