@@ -230,7 +230,10 @@ async def test_a_full_run_posts_unseals_judges_and_publishes(tmp_path):
         assert len(h.platform.unseal_log) == 1
         assert h.platform.unseal_log[0].approved_by == "auto"
         states = last_states(h)
-        assert len(states) == 14 and set(states.values()) == {"green"}, states
+        # a confirm round has no tree and no choice of findings: those two items do not apply
+        assert len(states) == 14, states
+        assert {k for k, v in states.items() if v != "green"} == {"tree", "choice"}, states
+        assert {states["tree"], states["choice"]} == {"not_applicable"}, states
         files = uploaded(h)
         # the skeptic's review reaches the Platform too
         assert set(files) == {

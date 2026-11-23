@@ -42,7 +42,6 @@ from tests.data.builders import program as make_program
 N_ROWS = 3000
 FAST = {
     "permutation_k": 12,
-    "explore_permutations": 40,
     "min_cell": 5,
 }
 TWIN_N, TWIN_SEED = 400, 7
@@ -675,6 +674,7 @@ class StubCtx:
     """What the prelude, the tools and the checks use of a run context, kept in memory."""
 
     engine_key = names.ENGINE_KEY
+    language = "en"
     _runs = itertools.count(1)
 
     def __init__(
