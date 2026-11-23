@@ -706,7 +706,10 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         # each confirmed finding is a challenge on the record it names; the agent answers it
         # before the selection question
         review_records=ledger.held,
-        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
+        # a note of several parts is one request each; a request is closed before the stage
+        # finishes, or by code as not done when the revision runs out of budget
+        split_note=True,
         repair_turns=REPAIR_TURNS,
         handoff_items={HYPOTHESIS_SET_FILE: "hypotheses"},  # experiment design needs the set
         outputs=[

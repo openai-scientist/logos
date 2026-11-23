@@ -1,6 +1,8 @@
 """The words of each question the researcher meets in the hypothesis stage."""
 
 from logos_engine.harness import Checkpoint
+from logos_engine.harness.requests import checkpoint_words
+from logos_engine.i18n import add_words
 
 CHECKPOINTS: dict[str, Checkpoint] = {
     "hypothesis.draft_protocol": Checkpoint(
@@ -166,3 +168,28 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         header="Hypotheses",
     ),
 }
+
+#: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
+_LABELS_VI = {
+    "hypothesis.draft_protocol": "viết kế hoạch tổng quan tài liệu",
+    "hypothesis.accept_protocol": "khóa kế hoạch tổng quan tài liệu",
+    "hypothesis.search": "tìm thêm bài trong tài liệu theo kế hoạch đã khóa",
+    "hypothesis.screen": "sàng các bài theo quy tắc của kế hoạch đã khóa",
+    "hypothesis.extract_cards": "điền thẻ bằng chứng từ tóm tắt của mỗi bài được chọn",
+    "hypothesis.appraise": "đánh giá chất lượng của các thẻ bằng chứng",
+    "hypothesis.build_map": "dựng bản đồ bằng chứng",
+    "hypothesis.write_brief": "viết điều các nghiên cứu nói về từng cặp biến",
+    "hypothesis.dictionary_columns": "liệt kê các cột của từ điển dữ liệu",
+    "hypothesis.state_claim": "ghi lại điều khẳng định bạn muốn kiểm định",
+    "hypothesis.record_claim": "lưu điều khẳng định bạn nêu thành một giả thuyết",
+    "hypothesis.select_gaps": "chọn khoảng trống tài liệu mà các giả thuyết sẽ giải quyết",
+    "hypothesis.record_gaps": "lưu và giải thích các khoảng trống bạn đã chọn",
+    "hypothesis.propose": "đề xuất một giả thuyết trên một ô của bản đồ bằng chứng",
+    "hypothesis.check_prior_art": "tìm bài đã kiểm định giả thuyết này",
+    "hypothesis.ask_again": "hỏi lại bạn một câu đã trả lời ở lần chạy trước",
+    "hypothesis.confirm_covariate_roles": "nói mỗi cột thứ ba là gì với yếu tố và kết quả",
+    "hypothesis.add_rival": "thêm một giải thích đối lập của giả thuyết",
+    "hypothesis.select_set": "chọn các giả thuyết đi tiếp sang thiết kế thí nghiệm",
+}
+_english = checkpoint_words(CHECKPOINTS)
+add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})
