@@ -52,6 +52,10 @@ class WritingSettings(BaseModel):
     #: section included; "light" stops at the argument, the story and the plan, and takes the
     #: recommended writing of each section without asking (it is still scored and kept).
     review_depth: Literal["full", "light"] = "full"
+    #: In a light run, approve a checkpoint without asking when the way built is the way code
+    #: recommends and no hard rule of it fails. The approval is recorded as the policy's, never
+    #: the researcher's, with how to reverse it. False asks at every checkpoint.
+    light_policy_approval: bool = True
     #: Independent readings of each part of the paper: two (criteria first, then text first)
     #: unless the run is cut to one.
     review_passes: int = Field(default=2, ge=1, le=2)

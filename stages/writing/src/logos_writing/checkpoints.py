@@ -23,6 +23,7 @@ from logos_contract import InteractionMode
 from logos_engine import AskLimitReached, AskOption, RunContext, StepError
 from pydantic import BaseModel, Field
 
+from logos_writing import gate_words
 from logos_writing.feedback import Feedback
 
 #: The checkpoints in the order the paper is built; a section's is "S:<section_id>".
@@ -45,6 +46,9 @@ MAX_OPTIONS = 3
 NOTE_ROUNDS = 2
 #: Times the researcher's own edits are applied and shown again at one checkpoint.
 EDIT_ROUNDS = 1
+#: Who decided a checkpoint the light-mode policy approved, and the policy's name.
+POLICY_BY = "policy"
+POLICY = "light_mechanical"
 
 Status = Literal["pending", "evaluated_fail", "evaluated_pass", "approved", "reopened"]
 
@@ -150,7 +154,7 @@ class Decision(BaseModel):
     checkpoint: str
     option_id: str  # the way taken; "note" when the researcher sent a note
     approved: bool
-    by: Literal["researcher", "agent"]
+    by: Literal["researcher", "agent", "policy"]
     note: str = ""
     #: The researcher's own changes to what was shown (``option_id="edit"``): edits to the plan,
     #: or a choice of option for each paragraph.
@@ -251,6 +255,7 @@ def checkpoint(
     shown = rank([o for i, o in enumerate(options) if i == 0 or not o.scorecard.h_failed])
     shown = shown[:MAX_OPTIONS]
     built = options[0]
+    prior = load_state(ctx, feedback).get(key, {})
     state = evaluated(ctx, feedback, key, built.scorecard, digest(artifacts))
     for name, (schema, body) in {
         **artifacts,
@@ -298,6 +303,9 @@ def checkpoint(
             scorecard=recommended.scorecard.as_json(),
         )
         return skipped.model_copy(update=seen)
+    if _policy_applies(ctx, key, built, recommended, earlier, prior):
+        decision = _decide(ctx, feedback, key, recommended, "policy", earlier=earlier)
+        return decision.model_copy(update=seen)
     decision = _checkpoint_answer(
         ctx,
         feedback,
@@ -313,6 +321,46 @@ def checkpoint(
     return decision.model_copy(
         update={**seen, "scorecard": decision.scorecard or built.scorecard.as_json()}
     )
+
+
+def _policy_applies(
+    ctx: RunContext,
+    key: str,
+    built: Option,
+    recommended: Option,
+    earlier: list[str],
+    prior: dict[str, Any],
+) -> bool:
+    """Whether the light-mode policy may approve this checkpoint without asking. All must hold:
+    the run is light; the way taken is the one built and no hard rule of it fails; every
+    checkpoint before it is approved; and it is not the researcher's own step (the lock, P1).
+    A checkpoint that the policy approved and that is built again asks, so re-running the step
+    is how the researcher takes the decision back."""
+    return (
+        ctx.mode == InteractionMode.light
+        and ctx.settings.light_policy_approval
+        and key != "P1"
+        and recommended.option_id == built.option_id
+        and not built.scorecard.h_failed
+        and not recommended.scorecard.h_failed
+        and not earlier
+        and prior.get("by") != POLICY_BY
+    )
+
+
+def policy_line(key: str) -> str:
+    """The decided line of a policy approval: what was decided and how to reverse it."""
+    name = f"{key} ({TITLES[key]})" if key in TITLES else key
+    return gate_words.POLICY_LINE.format(name=name)
+
+
+def policy_lines(state: dict[str, dict[str, Any]]) -> list[str]:
+    """One decided line for each checkpoint the policy approved and that still stands."""
+    return [
+        policy_line(k)
+        for k, v in sorted(state.items(), key=lambda kv: (_order_of(kv[0]), kv[0]))
+        if v.get("by") == POLICY_BY and v.get("status") == "approved"
+    ]
 
 
 def _scored(card: Scorecard, approved: bool) -> dict[str, Any]:
@@ -344,7 +392,10 @@ def _checkpoint_answer(
     choices = [
         AskOption(
             id=o.option_id,
-            label=f"{o.label} ({o.strategy}; {o.scorecard.summary()})"[:300],
+            label=(
+                f"{o.label} ({o.strategy}; "
+                f"{gate_words.HARD_FAILING.format(n=o.scorecard.h_failed)})"
+            )[:300],
         )
         for o in shown
     ]
@@ -356,11 +407,15 @@ def _checkpoint_answer(
             choices[:3],
             recommended.option_id,
             f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
-            "have it rebuilt with your note.",
+            "have it rebuilt with your note. The rules of each way: "
+            + " | ".join(f"{o.option_id}: {o.scorecard.summary()}" for o in shown),
+            # A checkpoint is the researcher's to settle: the step's cap on questions an agent
+            # asks must not leave it unapproved with no gate shown. Notes and edits bound it.
+            counted=False,
             action="hard_rule_failed" if built_failed else "",
         )
     except AskLimitReached:
-        # No question left in the step: the recommended way is taken, but no one approved it.
+        # A run with no way to ask: the recommended way is taken, but no one approved it.
         return _decide(ctx, feedback, key, recommended, "agent", earlier=earlier)
     if answer.params.get("edits") or answer.params.get("choice"):
         _ledger(
@@ -391,19 +446,21 @@ def _decide(
     feedback: Feedback,
     key: str,
     chosen: Option,
-    by: Literal["researcher", "agent"],
+    by: Literal["researcher", "agent", "policy"],
     *,
     earlier: list[str],
 ) -> Decision:
     """Approve the chosen way, unless a hard rule of it fails or a checkpoint before it is not
     approved: then it is taken but stays evaluated, and the paper cannot be ready on it."""
     state = load_state(ctx, feedback)
-    # The system approves only in auto mode; with a researcher at hand, only they approve.
+    # The system approves only in auto mode; with a researcher at hand, only they approve, or
+    # the light-mode policy, which says so and is never recorded as theirs.
     approved = (
         not chosen.scorecard.h_failed
         and not earlier
-        and (by == "researcher" or ctx.mode == InteractionMode.auto)
+        and (by in ("researcher", "policy") or ctx.mode == InteractionMode.auto)
     )
+    policy = {"policy": POLICY, "reverse": policy_line(key)} if by == "policy" else {}
     # The state is the way taken, not the version built first.
     state[key] = {
         **state.get(key, {}),
@@ -411,6 +468,7 @@ def _decide(
         "option": chosen.option_id,
         "by": by,
         "at": _now(),
+        **policy,
         **({"waiting_for": earlier} if earlier else {}),
     }
     feedback.save(ctx, STATE, state)
@@ -425,8 +483,15 @@ def _decide(
             "actor": "user" if by == "researcher" else "system",
             "at": _now(),
             "checksum": state[key].get("checksum", ""),
+            **policy,
         },
     )
+    if policy and approved:
+        ctx.emit(
+            "writing.policy_approved",
+            {"checkpoint": key, "policy": POLICY, "reverse": policy["reverse"]},
+            summary=policy["reverse"],
+        )
     return Decision(
         checkpoint=key,
         option_id=chosen.option_id,

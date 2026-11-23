@@ -608,7 +608,7 @@ class Runner:
                 gate_id=f"{gate.key}-{seq}",
                 kind=gate.kind,
                 step_key=step.key,
-                prompt=prompt,
+                prompt=self.ctx.present_gate(prompt),
                 artifact_ids=ids,
                 selection=selection,
                 opened_at=now(),

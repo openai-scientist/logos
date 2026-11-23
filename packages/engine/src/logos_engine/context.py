@@ -388,9 +388,16 @@ class Presenter(Protocol):
         self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown: ...
 
+    def gate(self, prompt: str) -> str:
+        """The prompt of an artifact-review gate, which has no options, in the language."""
+        ...
+
 
 class AsWritten:
     """The question as code wrote it, in English."""
+
+    def gate(self, prompt: str) -> str:
+        return prompt
 
     async def present(
         self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
@@ -494,6 +501,10 @@ class RunContext:
     def bind_presenter(self, presenter: Presenter) -> None:
         """Runner only: how a question reads at the gate in the run's language."""
         self._presenter = presenter
+
+    def present_gate(self, prompt: str) -> str:
+        """Runner only: the prompt of an artifact-review gate in the run's language."""
+        return self._presenter.gate(prompt)
 
     def bind_own_columns(self, names: Callable[[], list[str]] | None) -> None:
         """Harness steps: where a stage that builds the data's description reads the column names
