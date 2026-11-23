@@ -7,6 +7,7 @@ from typing import Any
 
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
+    Actor,
     Ask,
     Question,
     QuestionRefused,
@@ -14,6 +15,7 @@ from logos_engine.harness import (
     ask_question,
     current_workspace,
 )
+from logos_engine.harness.questions import ask_or_decide, owed
 
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of
 
@@ -71,3 +73,24 @@ def ask_researcher(
     if suggestion_last:
         options.sort(key=lambda o: o.id == ask.recommended)
     return ctx.ask(ask.text, options, ask.recommended, ask.why, counted=counted, sealed=ask.sealed)
+
+
+def decide_or_ask(
+    ctx: RunContext,
+    key: str,
+    build: Callable[[Workspace], Ask | None],
+    feeds: tuple[str, ...] = (),
+    *,
+    why: str,
+    fact: tuple[str, str] | None = None,
+) -> Answer:
+    """``ask_researcher`` for a question that only a full co-working run asks. In a light run
+    that asks only what is owed, the agent takes the recommended option: the decision, why and how
+    to reverse it are logged and listed in the stage review, and the researcher is not asked.
+    ``fact`` is the (kind, subject) the question asks, skipped when the ledger holds it."""
+    if not owed(ctx):
+        return ask_researcher(ctx, key, build, feeds)
+    # the lock question lists what the agent decided, only in a run that decides
+    current_workspace().put("light_decided", True, Actor.code)
+    question = Question(key, build, kept_by_the_tool, feeds=feeds)
+    return ctx._blocking(ask_or_decide(ctx, question, why=why, fact=fact))
