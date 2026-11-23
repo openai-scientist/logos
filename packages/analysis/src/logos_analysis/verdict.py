@@ -267,7 +267,7 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/9"
+RULE_ID = "assessment/10"
 #: The value and the code of a supported verdict read on every row with no part held back to test
 #: it: the claim is consistent with the hypothesis and not confirmed.
 EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"

@@ -67,7 +67,7 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/9")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/10")
 
 
 @pytest.mark.parametrize(
