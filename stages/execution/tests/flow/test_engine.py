@@ -233,7 +233,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         }
         assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
         assert len(h.platform.unseal_log) == 1
-        assert h.platform.unseal_log[0].approved_by == "user"
+        assert h.platform.unseal_log[0].approved_by == "auto"
         states = last_states(h)
         assert len(states) == 13 and set(states.values()) == {"green"}, states
         files = uploaded(h)
@@ -418,7 +418,9 @@ MILESTONES = {"presets": {"execution": "milestones"}, "presence": "present"}
 STAGE_QUESTION = "The agent did this for you without asking first:"
 
 
-async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp_path):
+async def test_execution_asks_no_stage_question_and_no_question_shows_an_estimate_before_accept(
+    tmp_path,
+):
     asked: list[str] = []
     h, _, made = await start(tmp_path)
     async with h:
@@ -426,52 +428,14 @@ async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp
         assert state["phase"] == "published", state
         numbers = _estimate_texts(h.platform.envelope)
         bundle = uploaded(h)["evidence_bundle.json"][1].decode()
-    assert any("Open the results" in a for a in asked)
     assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
-    # no question up to the unseal shows an estimate; the matcher finds the numbers where they
-    # are written, and in the acceptance questions, which come after the unseal and show them
-    unseal = next(i for i, a in enumerate(asked) if "Open the results" in a)
+    # the unseal asks nothing; no question before the claim acceptance shows an estimate (the
+    # matcher finds the numbers where they are written, and in the acceptance questions)
     accepts = [i for i, a in enumerate(asked) if ACCEPT_WORDS in a]
-    assert accepts and min(accepts) > unseal
+    assert accepts
     assert [n for n in numbers if n in bundle]
-    assert not [n for n in numbers if any(n in a for a in asked[: unseal + 1])]
+    assert not [n for n in numbers if any(n in a for a in asked[: min(accepts)])]
     assert [n for n in numbers if any(n in asked[i] for i in accepts)]
-
-
-async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
-    asked: list[str] = []
-    h, _, made = await start(tmp_path)
-    async with h:
-        state = await drive(h, made, answer="reject", asked=asked)
-        assert state["phase"] == "published", state
-        assert [a for a in asked if "Open the results" in a]
-        assert h.platform.unseal_log == []
-        meta, _ = uploaded(h)["evidence_bundle.json"]
-        gaps = meta.metadata["gaps"]
-        assert any(g.startswith("unseal: ") for g in gaps), gaps
-        assert "ready_to_unseal" not in gaps
-        actions = [e.payload for e in h.platform.of_type("execution.action")]
-        assert any(a["action"] == "execution.unseal" and a["outcome"] == "refused" for a in actions)
-    # nothing opened, so no saved object holds an estimate
-    assert_no_estimate_saved(tmp_path / "runs")
-
-
-async def test_an_away_researcher_leaves_the_unseal_queued_and_the_run_ends_with_the_gap(tmp_path):
-    asked: list[str] = []
-    h, _, made = await start(tmp_path)
-    away = {"presets": {"execution": "autopilot"}, "presence": "away"}
-    async with h:
-        state = await drive(h, made, away, asked=asked)
-        assert state["phase"] == "published", state
-        assert asked == []
-        assert h.platform.unseal_log == []
-        meta, _ = uploaded(h)["evidence_bundle.json"]
-        assert "ready_to_unseal" in meta.metadata["gaps"]
-        actions = [e.payload for e in h.platform.of_type("execution.action")]
-        assert any(a["action"] == "execution.unseal" and a["outcome"] == "queued" for a in actions)
-        items = [e.payload for e in h.platform.of_type("execution.inbox_item")]
-        assert any(i["action"] == "execution.unseal" and i["kind"] == "question" for i in items)
-    assert_no_estimate_saved(tmp_path / "runs")
 
 
 async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_the_gap(tmp_path):

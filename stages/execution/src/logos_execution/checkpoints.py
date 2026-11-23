@@ -8,9 +8,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
             "Analysis comes before seeing the results, so the choices cannot bend toward a "
             "wanted answer. This is called blind analysis (MacCoun and Perlmutter, 2015)."
         ),
-        decides="Open the results of the locked analysis.",
+        decides="Code opens the results of the locked analysis once every confirmatory result is "
+        "posted and named; no researcher click stands between.",
         why="Code has already computed every result from the locked plan and kept them sealed, so "
-        "no one chose the analysis after seeing a number.",
+        "no one chose the analysis after seeing a number. The lock was the decision.",
         if_approved="Code judges each hypothesis by the rules of the plan, grades it and runs the "
         "check on the validation source. After this the agent may explore.",
         risk="Once the results are open, you cannot go back to not having seen them.",

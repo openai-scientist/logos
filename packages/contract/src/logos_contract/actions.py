@@ -77,6 +77,8 @@ def _catalogue(group: ActionGroup, *names: str) -> dict[str, ActionType]:
     return {name: ActionType(name=name, group=group) for name in names}
 
 
+#: ``experiment_design.define_estimand`` and ``execution.use_validation_source`` have no tool bound
+#: to them; they stay so that no value of the catalogue is removed.
 CATALOGUE: Mapping[str, ActionType] = {
     **_catalogue(
         ActionGroup.pinned,
