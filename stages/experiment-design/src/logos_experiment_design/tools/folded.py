@@ -13,9 +13,9 @@ from logos_contract.handoff_decisions import MARGIN
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import ledger
+from logos_experiment_design import ledger, plan, timing
 from logos_experiment_design.tools import margin, split_choice, student_forecast
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import hypotheses_of, mapping, put
 
 #: Set when a light run decided a question for the agent: only then does the lock list the parts.
 DECIDED = "light_decided"
@@ -23,7 +23,10 @@ HEAD = (
     "Proposed by the agent and not yet your answers. To change one, write its line in the lock "
     "note, for example 'margin H1: 0.3':"
 )
-_CANDIDATE = re.compile(r"^\s*(margin|forecast|split)\b[^\n]*:", re.IGNORECASE | re.MULTILINE)
+_CANDIDATE = re.compile(
+    r"^\s*(margin|forecast|split|assignment)\b[^\n]*:", re.IGNORECASE | re.MULTILINE
+)
+_ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -62,7 +65,35 @@ def lines(ws: Workspace) -> list[str]:
             f"{choice.get('limit') or 'The split stands.'} Change: write 'split: every row' or "
             "'split: keep'."
         )
+    ready = _by_measured_ready(ws)
+    for hid in ready:
+        name = f" {hid}" if len(hypotheses_of(ws)) > 1 else ""
+        found.append(
+            f"assignment{name}: by_measured? It means the exposure was set only by causes this "
+            "table measures, so the claim may say 'an effect under the assumption of no "
+            "unmeasured common cause', with its E-value. Silence leaves it unsaid. Change: write "
+            f"'assignment{name}: by_measured'."
+        )
     return [HEAD, *found] if found else []
+
+
+def _by_measured_ready(ws: Workspace) -> list[str]:
+    """The hypotheses whose only open rival is a cause no table column measures, with every order
+    settled: the researcher's word is all that stands between their claim and an effect under
+    the assumption."""
+    found = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        rivals = plan.rivals_of(
+            h,
+            mapping(ws, "programs").get(hid),
+            plan._changed_by_exposure(ws, h),  # noqa: SLF001
+            ledger.records(ws),
+            plan._earlier_measures(ws, h),  # noqa: SLF001
+        )
+        if ledger.by_measured_ready(ws, hid, rivals) and not timing.unsettled(ws, hid):
+            found.append(hid)
+    return found
 
 
 def without_lines(text: str) -> str:
@@ -84,11 +115,16 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
 
 def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
     ids = {h["id"] for h in hypotheses_of(ws)}
+    if (assignment := _ASSIGNMENT.match(line)) is not None:
+        return _by_measured(ws, assignment.group(1), line)
     if (split := _SPLIT.match(line)) is not None:
         return _split(ws, split.group(1).lower())
     keyed = _KEYED.match(line)
     if keyed is None:
-        return "is not 'margin H1: <number>', 'forecast H1: <number>' or 'split: every row|keep'"
+        return (
+            "is not 'margin H1: <number>', 'forecast H1: <number>', 'split: every row|keep' or "
+            "'assignment: by_measured'"
+        )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
     if hid not in ids:
         return f"names {hid}, which is not a hypothesis ({', '.join(sorted(ids))})"
@@ -122,6 +158,22 @@ def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
     margin._write(ws, hid, typed, reason)  # noqa: SLF001
     ledger.settle_objection(ws, MARGIN, hid)
     margin._rebuild(ctx, ws, hid)  # noqa: SLF001
+    return None
+
+
+def _by_measured(ws: Workspace, named: str | None, line: str) -> str | None:
+    """Record the researcher's typed ``assignment: by_measured`` for the one hypothesis it names
+    (or the only one ready); refused when that hypothesis is not ready for it."""
+    ready = _by_measured_ready(ws)
+    hid = named or (ready[0] if len(ready) == 1 else None)
+    if hid is None:
+        return "names no hypothesis: write 'assignment H1: by_measured'"
+    if hid not in ready:
+        return (
+            f"has nothing to settle for {hid}: it needs the orders settled, no other rival open "
+            "and no unmeasured cause recorded"
+        )
+    ledger.researcher_by_measured(ws, hid, line)
     return None
 
 

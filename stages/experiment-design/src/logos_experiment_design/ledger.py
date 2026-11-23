@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from itertools import product
 from typing import Any
 
+from logos_analysis.rivals import LOWERS_KIND, is_unmeasured
 from logos_contract import EXPERIMENT_DESIGN_DECISIONS
 from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
+    ASSIGNMENT_BY_MEASURED,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
@@ -32,6 +35,7 @@ from logos_contract.handoff_decisions import (
     RoleParts,
     in_force,
     role_subject,
+    unmeasured_causes,
 )
 from logos_engine import statements
 from logos_engine.context import RunContext
@@ -669,6 +673,36 @@ def researcher_order(
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,
     )
+
+
+def researcher_by_measured(ws: Workspace, hid: str, quote: str) -> None:
+    """The researcher's typed word that the exposure of ``hid`` was set only by causes the table
+    measures, with their line as the reason. Only a line they typed calls this."""
+    write(
+        ws,
+        kind=ASSIGNMENT,
+        subject=hid,
+        value=ASSIGNMENT_BY_MEASURED,
+        by="researcher",
+        reason=quote,
+    )
+
+
+def by_measured_ready(ws: Workspace, hid: str, rivals: Sequence[dict[str, Any]]) -> bool:
+    """Whether the one thing left between the claim of ``hid`` and an effect under the assumption
+    of no unmeasured common cause is the researcher's word: the rivals that lower the claim and
+    stay open are all causes no column measures, the order of every column is settled, no cause
+    that no column measures is recorded, and the researcher has not said it already."""
+    open_ = [r for r in rivals if r.get("kind") in LOWERS_KIND and not r.get("handled")]
+    if not open_ or not all(is_unmeasured(r) for r in open_):
+        return False
+    held = records(ws)
+    found = in_force(held, ASSIGNMENT, hid)
+    if found is not None and (found.by, found.value) == ("researcher", ASSIGNMENT_BY_MEASURED):
+        return False
+    hypothesis = hypothesis_of(ws, hid) or {}
+    pairs = product(hypothesis.get("exposure") or [], hypothesis.get("outcome") or [])
+    return not any(unmeasured_causes(held, e, o) for e, o in pairs)
 
 
 def agent_order(ws: Workspace, column: str, reason: str) -> None:
