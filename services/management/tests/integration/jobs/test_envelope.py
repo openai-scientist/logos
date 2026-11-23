@@ -1,6 +1,7 @@
 """The envelope and unseal routes: results held per lock, released together after one unseal."""
 
-from uuid import uuid4
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, EnvelopeEntry, UnsealRequest, result_sha256
@@ -12,7 +13,9 @@ from management.core.engine_settings import EngineSettings
 from management.infra.file_store import put_json
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.models import RunArtifact, RunEvent, StageRun
-from tests.helpers.research import open_pipeline
+from tests.helpers.identity import login
+from tests.helpers.projects import PROJECTS
+from tests.helpers.research import open_pipeline, open_pipeline_api
 
 KEY = {"X-Service-Key": "execution-test-key"}
 SPEC_HASH = "s" * 64
@@ -258,3 +261,55 @@ async def test_a_stage_run_that_is_closed_or_unknown_takes_no_result(envelope):
         closed = await post(client, stage, entry("H1-main"))
     assert wrong_engine.status_code == 404
     assert closed.status_code == 409 and closed.json()["code"] == "STAGE_CLOSED"
+
+
+async def test_the_ledger_of_a_run_is_for_its_members_and_keeps_a_claim_sealed_until_the_unseal(
+    tmp_path,
+):
+    async with open_pipeline_api(tmp_path) as (harness, client, _session, project, run, _fakes):
+        path = f"{PROJECTS}/{project['id']}/runs/{run['id']}/ledger"
+        lines = [
+            {"id": "l-claim", "kind": "decision", "subject": "claim:H1", "source": "agent"},
+            {"id": "l-fact", "kind": "fact", "subject": "column_type:age", "source": "data"},
+        ]
+        for line in lines:
+            line.update(state="suggested", by="agent")
+        key = f"runs/{run['id']}/{uuid4()}.json"
+        stored = await put_json(harness.app.state.file_store, key, {"ledger": lines})
+        async with harness.factory() as db:
+            db.add(
+                RunArtifact(
+                    run_id=UUID(run["id"]),
+                    schema_id=HANDOFF_SCHEMAS[Lock],
+                    version=1,
+                    kind="other",
+                    filename="handoff.json",
+                    content_type="application/json",
+                    storage_key=key,
+                    size_bytes=stored.size_bytes,
+                    sha256=stored.sha256,
+                )
+            )
+            await db.commit()
+        async with harness.client() as stranger:
+            await login(harness, stranger, uid="stranger", email="stranger@example.com")
+            outside = await stranger.get(path)
+        sealed = await client.get(path)
+        async with harness.factory() as db:
+            now = datetime.now(UTC)
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=UUID(run["id"]),
+                    lock_id="lock-1",
+                    unsealed_at=now,
+                    last_confirmatory_at=now,
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+        opened = await client.get(path)
+    assert outside.status_code == 404
+    # before the unseal a line that rests on a confirmatory result stays out
+    assert [i["id"] for i in sealed.json()["data"]["items"]] == ["l-fact"]
+    # positive control: after a valid unseal the same line is listed
+    assert [i["id"] for i in opened.json()["data"]["items"]] == ["l-claim", "l-fact"]
