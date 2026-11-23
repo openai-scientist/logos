@@ -32,11 +32,11 @@ def _z(alpha: float, power: float) -> float:
     return normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
 
 
-def required_n(effect_size: float, alpha: float, power: float) -> int:
-    """Rows, both groups together, for one comparison of two equal groups to detect
-    ``effect_size`` (normal approximation). It decides the split; it promises no power for a
-    comparison of unequal groups."""
-    return 2 * math.ceil(2 * (_z(alpha, power) / effect_size) ** 2)
+def required_n(effect_size: float, alpha: float, power: float, share: float = 0.5) -> int:
+    """Rows, both groups together, for one comparison to detect ``effect_size`` (normal
+    approximation, the inverse of ``detectable_effect``). ``share`` is the part of the rows in the
+    smaller group: 0.5 is two equal groups, a smaller share needs more rows."""
+    return 2 * math.ceil((_z(alpha, power) / effect_size) ** 2 / (2 * share * (1 - share)))
 
 
 def detectable_effect(n_one: float, n_other: float, alpha: float, power: float) -> float:
@@ -64,6 +64,7 @@ def decide_split(
     min_units: int = 0,
     min_cell: int = 1,
     keep_exploration: bool = False,
+    arms: tuple[float, float] | None = None,
 ) -> SplitDecision:
     """The split of the rows. ``exploring`` is a run whose question comes from the data: it always
     has an exploration part. With ``keep_exploration`` any other run has one too, from
@@ -74,8 +75,12 @@ def decide_split(
     leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
     column leaves a part that many units, the next smaller split is tried, and the last is no
     split. A column marked ``found`` (it looks like a grouping, no name says so) with too few
-    values leaves a split by row; a column named like an id does not."""
-    need = required_n(effect_size, alpha, power)
+    values leaves a split by row; a column named like an id does not.
+    ``arms`` are the row counts of the two groups of the weakest comparison of the question; the
+    rows a part needs and the effect it detects are sized from them, and without them from two
+    equal groups."""
+    share = 0.5 if arms is None else min(arms) / sum(arms)
+    need = required_n(effect_size, alpha, power, share)
     e, r = exploration_fraction, reserve_fraction
 
     def decision(
@@ -130,7 +135,12 @@ def decide_split(
             "before any outcome is read, a limitation",
             "too_few_rows",
         )
-    for_one = "the rows one comparison of two equal groups needs"
+    groups = "two equal groups" if arms is None else f"groups of {arms[0]:g} and {arms[1]:g} rows"
+    for_one = f"the rows one comparison of {groups} needs"
+
+    def effect_of(rows: float) -> float:
+        return detectable_effect(rows * share, rows * (1 - share), alpha, power)
+
     keeps_enough = f"the confirmation part keeps at least {need} rows, {for_one}"
     no_reserve = f"a reserve would leave the confirmation part under {need} rows, {for_one}"
     three_way = (
@@ -154,9 +164,8 @@ def decide_split(
             cost = (
                 f"an exploration part of {e:g} is kept: the confirmation part of about {kept} "
                 f"rows detects a standardised difference of "
-                f"{detectable_effect(kept / 2, kept / 2, alpha, power):.2f} or more (two equal "
-                f"groups, alpha {alpha:g}, power {power:g}); without it, "
-                f"{detectable_effect(n_complete / 2, n_complete / 2, alpha, power):.2f}"
+                f"{effect_of(kept):.2f} or more ({groups}, alpha {alpha:g}, power {power:g}); "
+                f"without it, {effect_of(n_complete):.2f}"
             )
         options = [three_way, (SplitKind.two_way, with_exploration, True, cost, "")]
     else:

@@ -222,9 +222,8 @@ def fitness(
         rules.append("underpowered")
         reasons.append(
             f"the rows kept for checking your claim are fewer than the {split.required_n} that "
-            "one comparison of two equal groups needs to find a small difference (0.2 standard "
-            "deviations, the default), so it may miss a real difference of that size; a "
-            "comparison of unequal groups needs more"
+            "the comparison needs, at the sizes of its groups, to find a small difference (0.2 "
+            "standard deviations, the default), so it may miss a real difference of that size"
         )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
