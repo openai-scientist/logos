@@ -20,7 +20,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
-from logos_experiment_design.tools import implication
+from logos_experiment_design.tools import implication, mediated
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import barred_reason, order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
@@ -254,6 +254,11 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
             # their leaving out is a record of its own on each column: the set stays the agent's
             for column in owed:
                 ledger.leave_out(ws, hid, column, decided)
+    # a column said to be a step between the exposure and the outcome stays in the set only by the
+    # researcher's answer, asked once; one they removed never returns
+    columns, refusal = mediated.settle(ctx, ws, hid, columns)
+    if refusal:
+        return refuse(refusal)
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None

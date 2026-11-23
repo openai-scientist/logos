@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from logos_contract.actions import CATALOGUE, ActionType, Level, Presence
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
@@ -24,6 +24,7 @@ from ..context import AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
 from ..redact import scrub
 from ..spec import SpecError
+from . import requests
 from .actions import (
     APPROVE,
     FRAMED_OPTIONS,
@@ -32,6 +33,7 @@ from .actions import (
     InboxKind,
     Outcome,
     ToolRefused,
+    _answer_text,
     entry_owner,
 )
 from .arguments import NORMALIZED, check_arguments
@@ -120,7 +122,13 @@ class Repaired(BaseModel):
 
 
 #: Tools every repair task has, besides the engine's own. Engine tools may not use these names.
-BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair", *PROJECT_TOOL_NAMES)
+BUILTIN_TOOLS = (
+    "read_object",
+    "contract_status",
+    "cannot_repair",
+    "answer_request",
+    *PROJECT_TOOL_NAMES,
+)
 _LOOKS = ("read_object", "contract_status")  # the builtins that change nothing and need no item
 _SHOWN = 2_000  # characters of an object shown in a repair task
 _READ = 8_000  # characters of an object one read returns
@@ -218,6 +226,7 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
                 for ht in spec.tools
             ),
             *looks,
+            request_tool(pipeline.entries),
             *project_tools(),
         ]
     )
@@ -225,6 +234,38 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
         yield
     finally:
         _tools.reset(token)
+
+
+class _AnswerRequestArgs(BaseModel):
+    id: str = Field(description="The id of the researcher's request, from the request list.")
+    outcome: Literal["done", "declined"]
+    done_by: str = Field(
+        default="",
+        description="For done: the tool you called after the request that changed the work.",
+    )
+    reason: str = Field(
+        default="",
+        description="For declined: why you did not do it, in words the researcher reads.",
+    )
+
+
+def request_tool(entries: Callable[[], Sequence[Any]]) -> Tool[Any]:
+    """The tool that closes one of the researcher's requests (``requests.answer``)."""
+
+    def run(ctx: Any, args: _AnswerRequestArgs) -> dict[str, Any]:
+        return requests.answer(
+            current_workspace(), entries(), args.id, args.outcome, args.done_by, args.reason
+        )
+
+    return Tool(
+        "answer_request",
+        "Close a request the researcher made: done, naming the tool you called after it that "
+        "changed the work, or declined, with the reason the researcher will read. Every open "
+        "request must be closed before the stage is accepted.",
+        _AnswerRequestArgs,
+        run,
+        mutates=True,
+    )
 
 
 SETTLE_NOTE_MS = 20  # a settle or a part of one shorter than this leaves no note
@@ -424,8 +465,14 @@ def _wrapped(
         chosen = mine[-1].chosen if mine else ""
         told: dict[str, Any] = {}
         if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
-            # the researcher's pick settles something only code records
-            told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+            # the researcher's pick settles something only code records; the words typed with
+            # the pick are what ``answer_text`` gives it
+            spoke = mine[-1].typed.strip() if mine[-1].answered_by == "researcher" else ""
+            said = _answer_text.set(spoke)
+            try:
+                told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+            finally:
+                _answer_text.reset(said)
         elif mine and mine[-1].answered_by == "researcher" and (typed := mine[-1].typed.strip()):
             if ht.on_words is not None:
                 # the researcher's own words may name a record by its id
@@ -1461,7 +1508,7 @@ async def _repairs(
                     ),
                     task=pending["task"],
                     frame_results=True,
-                    tools=[*wrapped_now(), *builtins],
+                    tools=[*wrapped_now(), *builtins, request_tool(pipeline.entries)],
                     finish=Finish(
                         Repaired,
                         _accepted(

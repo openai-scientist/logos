@@ -49,6 +49,7 @@ from logos_engine.context import Answer, AskOption
 from logos_engine.decisions import DecisionRefused, note, of_workspace, value_words
 from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question
 from logos_engine.harness import frame as framed
+from logos_engine.harness import requests as asked
 
 logger = logging.getLogger("logos_engine.statements")
 
@@ -98,6 +99,9 @@ class Frame:
     hypotheses: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     kinds: tuple[str, ...] = KINDS
     upstream: Callable[[Workspace], Sequence[Any]] = lambda ws: ()
+    #: For a column placed before the exposure: what the table's own records say against being
+    #: able to know it (one cross-section, the exposure's questionnaire, a concurrent timeline).
+    facts: Callable[[str], Sequence[str]] = lambda column: ()
 
 
 @dataclass(frozen=True)
@@ -128,7 +132,7 @@ class Reading:
     open: tuple[tuple[str, str], ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.statements or self.unplaced or self.open)
+        return bool(self.statements or self.unplaced or self.open or self.requests)
 
 
 READ_SYSTEM = """You read what a researcher typed in answer to a question about their study. \
@@ -148,7 +152,10 @@ staff chose, or that say nothing of how it was assigned, are no assignment item.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
-- request: the words ask for a change of the work (adjust for, drop, test, state plainly).
+- request: the words ask for a change of the work: adjust for or drop a column, test or state \
+something plainly, add a hypothesis or a rival explanation, search for or show studies, or \
+state the question differently ("add a rival H2: weaker students select into tutoring" is a \
+request).
 - unclear: the words state something of the study you cannot put in one of the kinds above.
 An item is a statement only when the words assert it as a fact of this study. Words that only \
 suppose it (if, may, might, could, would), guess it (I think, probably, maybe, I guess) or ask \
@@ -331,11 +338,19 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
     )
 
 
-def against(reading: Reading, records: Sequence[Decision]) -> Reading:
+def against(reading: Reading, records: Sequence[Decision], frame: Frame | None = None) -> Reading:
     """``reading`` with a line for each statement that differs from the record in force on its
-    subject: what that record holds and on what ground (a document, the agent, code)."""
+    subject: what that record holds and on what ground (a document, the agent, code). A column
+    placed before the exposure that the table's own records give no ground for (``frame.facts``)
+    gets a line too: a challenge, never a block, since the order is the researcher's to state."""
     differs = []
     for s in reading.statements:
+        if frame is not None and s.kind == COLUMN_TIME and s.value == "before":
+            if seen := frame.facts(s.subject):
+                differs.append(
+                    f"{s.line}: {'; '.join(seen)}. The table cannot show which came first, so "
+                    "'before' rests on your word, and the plan states it as a limit"
+                )
         held = in_force(records, s.kind, s.subject)
         if held is None or held.value == s.value or held.by == "researcher":
             continue
@@ -354,7 +369,10 @@ def question_words(reading: Reading) -> str:
         lines.append("I understood:")
         lines += [f'- {s.line} (you wrote: "{s.quote}")' for s in reading.statements]
     if reading.differs:
-        lines.append("Check these first: recording them replaces what the run holds now.")
+        lines.append(
+            "Check these first: recording them replaces what the run holds now, or rests on "
+            "your word alone."
+        )
         lines += [f"- {d}" for d in reading.differs]
     lines += [f'- {c} stays open (you wrote: "{q}")' for c, q in reading.open]
     if reading.unplaced:
@@ -452,7 +470,7 @@ def confirm(
     words are always followed by one question on all of it, so nothing they said is dropped
     unasked. ``records`` are the records in force, for the lines that say what a statement would
     replace. A question the frame refuses confirms nothing."""
-    shown = against(reading, records)
+    shown = against(reading, records, frame)
     for round_ in range(ROUNDS + 1):
         if not shown:
             return (), shown
@@ -471,7 +489,7 @@ def confirm(
         if round_ == ROUNDS:
             # no more reading: the words stay the agent's to act on, as typed
             return (), replace(shown, requests=(*shown.requests, typed))
-        shown = against(_merged(shown, read(ctx, typed, frame)), records)
+        shown = against(_merged(shown, read(ctx, typed, frame)), records, frame)
     return (), shown
 
 
@@ -518,7 +536,11 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
     if shown.open:
         told["left_open"] = [c for c, _ in shown.open]
     if shown.requests:
+        # each is kept until the agent does it or declines it with a reason
+        asked.add(ws, shown.requests, frame.stage)
         told["requests"] = list(shown.requests)
+        told["open_requests"] = [{"id": r["id"], "quote": r["quote"]} for r in asked.open_of(ws)]
+        told["next"] = "close each open request with answer_request: done, or declined with why"
     return told
 
 

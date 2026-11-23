@@ -1,7 +1,7 @@
 """A completed stage goes straight to the stage outcome; obligations, notes and run totals."""
 
-
 import pytest
+from logos_contract import Anchor, Finding, ReviewFindings
 
 from management.research.models import ResearchRun
 from tests.helpers.pi_env import blocked_outcome, blocking, decided, pi_env
@@ -79,6 +79,49 @@ async def test_a_blocking_finding_on_the_whole_artifact_is_a_known_risk_not_a_se
         assert item["target_stage_key"] == "experiment_design"
         quality = (await env.client.get(env.url())).json()["data"]["quality"]
         assert quality["blocking"] == 1 and quality["obligations_open"] == 1
+
+
+@pytest.mark.parametrize(
+    ("severity", "open_obligations"),
+    [
+        # a request of the researcher that the stage left open is published as a blocking finding
+        # (category other on the wire): accepting over it makes an obligation
+        ("blocking", 1),
+        # control: no blocking finding, no obligation
+        ("minor", 0),
+    ],
+)
+async def test_an_open_request_in_the_review_of_a_runs_stage_is_an_open_obligation(
+    tmp_path, severity, open_obligations
+):
+    quote = "add a rival H2: weaker students select into tutoring"
+    findings = ReviewFindings(
+        round=1,
+        reviewed_artifact_id="x",
+        reviewer_model="review",
+        findings=[
+            Finding(
+                finding_id="F1",
+                anchor=Anchor(locator="greeting"),
+                severity=severity,
+                category="other",
+                issue=f"The researcher asked for this and it is not done: {quote} "
+                f"(evidence: {quote})",
+                author="reviewer",
+            )
+        ],
+        passed=severity != "blocking",
+    )
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
+        outcome = await blocked_outcome(env, findings)
+        await env.pi.respond(
+            outcome,
+            decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}}),
+        )
+        assert (await env.consultation(outcome)).status == "applied"
+        assert len(await obligations(env)) == open_obligations
+        quality = (await env.client.get(env.url())).json()["data"]["quality"]
+        assert quality["obligations_open"] == open_obligations
 
 
 # --- inputs of the next stage and the run API ---------------------------------------------

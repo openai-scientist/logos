@@ -5,23 +5,26 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
-from logos_contract.base import Severity
 
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
+from . import requests
 from .actions import APPROVE, ASK_SUFFIX, DecisionEntry, InboxItem, InboxKind, Outcome
 from .checkpoint import Checkpoint
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
-from .review import CHECK_THE_FINDINGS, HarnessFinding, Revision, Verification, short_text
+from .review import CHECK_THE_FINDINGS, HarnessFinding, Revision, short_text
 
 SEND_BACK = "send_back"
 #: The workspace object that keeps the researcher's notes, written only for a researcher's reply.
 RESEARCHER_NOTES = "researcher_notes"
 _NO_NOTE = "The researcher sent the stage back and did not say what to change."
+#: The note of a round the harness opens when the researcher accepts over an open request.
+_OPEN_REQUESTS = "The researcher accepted while a request of theirs was still open."
 #: What opens the agent's answer to the researcher's last note, when the question comes again.
 REPLY_LABEL = "The agent's answer to your note:"
+REQUESTS_LABEL = requests.LABEL
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -113,10 +116,12 @@ def question_words(
     summary: Sequence[str] = (),
     reads: Sequence[str] = (),
     reply: str = "",
+    asked: Sequence[str] = (),
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
     count; the full findings stay in the review record. ``summary`` is what the stage's own code
-    decided: its first line stays, and the lines after it shrink with the problems."""
+    decided: its first line stays, and the lines after it shrink with the problems. ``asked`` is
+    each request of the researcher with its state; it is never cut."""
     for shown_lines, shown_risks, width in _SHRINKS:
         shown_summary = shown_risks + 1
         text = _question(
@@ -131,8 +136,9 @@ def question_words(
             len(summary) - shown_summary,
             reads,
             short_text(reply, width * 2) if reply else "",
+            asked,
         )
-        if len(text) <= _QUESTION_BUDGET:
+        if len(text) <= _QUESTION_BUDGET + sum(len(a) for a in asked):
             return text
     return text
 
@@ -156,10 +162,13 @@ def _question(
     more_summary: int = 0,
     reads: Sequence[str] = (),
     reply: str = "",
+    asked: Sequence[str] = (),
 ) -> str:
     parts = []
     if reply:
         parts.append(f"{REPLY_LABEL} {reply}")
+    if asked:
+        parts += [REQUESTS_LABEL, *asked]
     if summary:
         parts += [*summary]
         if more_summary > 0:
@@ -250,20 +259,6 @@ def _note_of(answer: Answer) -> str | None:
     return None
 
 
-def _note_finding(object_name: str, note: str) -> HarnessFinding:
-    """The note as a finding the stage's revise step already takes: confirmed and blocking, with
-    the researcher's words as the instruction."""
-    return HarnessFinding(
-        category="researcher_note",
-        severity=Severity.blocking,
-        anchor=object_name,
-        evidence=note,
-        failure_scenario=f"The researcher read your work and wrote this instruction: {note}",
-        fix=note,
-        verification=Verification.confirmed,
-    )
-
-
 async def ask_stage_review(
     ctx: HarnessHost,
     journal: Journal,
@@ -291,11 +286,12 @@ async def ask_stage_review(
     state = journal.state
     review = state.stage_review or StageReview()
     state.stage_review = review
+    forced = False  # the one extra round after an accept over an open request
     while not review.closed:
         lines = done_lines(state.inbox, checkpoints)
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
-        if not lines and not unmet and not decided:
+        if not lines and not unmet and not decided and not requests.open_of(ws):
             review.closed = True
             break
         # a stage with no revise step cannot act on a note: the question says so
@@ -311,6 +307,7 @@ async def ask_stage_review(
                 decided,
                 reads,
                 review.reply,
+                requests.lines(ws),
             ),
             _options(last, framed=bool(header)),
             APPROVE,
@@ -329,22 +326,30 @@ async def ask_stage_review(
         note = _note_of(answer)
         for key in unmet:
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
-        if note is None:
+        if note is None and not (requests.open_of(ws) and not last and not forced):
             review.closed = review.accepted = True
             if on_accepted is not None:
                 on_accepted(ws)
             break
+        if note is None:
+            # accepting over an open request: the agent answers each one first, then the
+            # question comes again with the state of each. This happens once; after it, what is
+            # still open is carried as a blocking known risk and the stage goes on.
+            note, forced = _OPEN_REQUESTS, True
+        else:
+            # kept whole as a request even at the last round: with no revision left it is
+            # carried as a blocking known risk instead of a plain gap
+            requests.add(ws, [note], getattr(ctx, "engine_key", ""))
         review.rounds += 1
         review.notes.append(note)
         ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
         journal.save()
         if last:
-            review.gaps.append(f"researcher's note not acted on, no revision is left: {note}")
             review.closed = True
             break
         before = len(journal.state.entries)
         try:
-            revision = await revise([_note_finding(review_object, note)])
+            revision = await revise(requests.findings(ws, review_object))
         except StageCapReached:
             review.gaps.append(f"researcher's note not acted on, the stage cap was reached: {note}")
             review.closed = True
@@ -357,4 +362,8 @@ async def ask_stage_review(
         done = done or "- the tools did nothing"
         review.reply = f"{done}\nThe agent says: {revision.reply}" if revision.reply else done
         journal.save()
+    if requests.open_of(ws):
+        # what the researcher asked and the stage did not close is a blocking finding of the
+        # stage: the Platform carries it forward as an obligation
+        state.review = requests.carry(state.review, ws, review_object)
     journal.save()

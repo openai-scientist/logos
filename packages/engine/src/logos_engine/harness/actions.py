@@ -620,6 +620,9 @@ class ActionPipeline:
     ) -> str:
         if asking and (history := self._history(action)):
             notes = f"{notes}\n{history}" if notes else history
+        if asking and (asked := self._requests()):
+            # what the researcher asked in the words that refused it, and where each stands
+            notes = f"{notes}\n{asked}" if notes else asked
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args, self._content_limit)
@@ -630,6 +633,13 @@ class ActionPipeline:
         shown = text or describe(action, args)
         question = f"Allow {shown}?" if asking else f"Review {shown}"
         return f"{question}\n{notes}" if notes else question
+
+    def _requests(self) -> str:
+        """The researcher's requests with their state, or nothing when they made none."""
+        from . import requests  # noqa: PLC0415 - requests imports this module
+
+        found = requests.lines(self._ws)
+        return "\n".join([requests.LABEL, *found]) if found else ""
 
     def _history(self, action: ActionType) -> str:
         """What the researcher wrote when they refused this action before, so they see that their
