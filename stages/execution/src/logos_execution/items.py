@@ -13,7 +13,7 @@ from dataclasses import replace
 
 from logos_engine.harness import CheckResult, ContractItem, Workspace
 
-from logos_execution import exploration, handoff, investigation, programs
+from logos_execution import exploration, handoff, investigation, programs, tree
 from logos_execution.data.subgroups import LINEAR_FAMILIES
 from logos_execution.tools import acceptance
 from logos_execution.tools.interpret import NoArgs, check_interpretation, interpretation_call
@@ -330,12 +330,29 @@ def _unless_ended(check: Callable[[Workspace], CheckResult]) -> Callable[[Worksp
     def checked(ws: Workspace) -> CheckResult:
         if ws.get("blind_end"):
             return CheckResult(True, "the run ended before the unseal", not_applicable=True)
+        if tree.explore_round(ws):
+            return CheckResult(
+                True, "an explore round computes no confirmatory result", not_applicable=True
+            )
         return check(ws)
 
     return checked
 
 
-CONTRACT = [replace(item, check=_unless_ended(item.check)) for item in _ITEMS]
+def check_tree(ws: Workspace) -> CheckResult:
+    """The experiment tree of an explore round: code grows it before any repair, and it always
+    ends (every stage has a node cap), so this is red only while the run has not reached it."""
+    if not tree.explore_round(ws):
+        return CheckResult(True, "a confirm round has no experiment tree", not_applicable=True)
+    if not tree.ended(ws):
+        return CheckResult(False, "the experiment tree has not finished")
+    return CheckResult(True)
+
+
+CONTRACT = [
+    *[replace(item, check=_unless_ended(item.check)) for item in _ITEMS],
+    ContractItem("tree", "tree", check_tree, label="the experiment tree"),
+]
 
 
 def unmet(ws: Workspace, keys: tuple[str, ...]) -> list[str]:

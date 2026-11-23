@@ -91,12 +91,20 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot, the plan and the lock; match the Platform's files to the sources."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", DATASET_ADVICE)
     plan = _read(ctx, names.PLAN, AnalysisPlan, "the analysis plan", DESIGN_ADVICE)
-    lock = _read(ctx, names.LOCK, Lock, "the lock", NO_LOCK_ADVICE)
+    row_mode = str(getattr(plan, "row_mode", "confirm") or "confirm")
+    # an explore round has no lock yet: the researcher locks after the tree, in the next round
+    lock = (
+        None
+        if row_mode == "explore" and ctx.input(names.LOCK) is None
+        else _read(ctx, names.LOCK, Lock, "the lock", NO_LOCK_ADVICE)
+    )
     if not plan.hypotheses:
         raise StepError(INVALID_PARAMS, "The analysis plan names no hypothesis.")
     put(ws, "snapshot", snapshot.model_dump(mode="json"))
     put(ws, "plan", plan.model_dump(mode="json"))
-    put(ws, "lock", lock.model_dump(mode="json"))
+    put(ws, "row_mode", row_mode)
+    if lock is not None:
+        put(ws, "lock", lock.model_dump(mode="json"))
     research_ledger.seed(ws, plan.ledger)
     sent = {i.ref.sha256 for i in ctx.inputs if i.ref.schema_id == names.DATASET_FILE}
     put(
