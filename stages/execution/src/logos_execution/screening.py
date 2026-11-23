@@ -56,7 +56,7 @@ def rows_left_to_test(labels: np.ndarray) -> bool:
     return bool(((labels == EXPLORATION) | (labels == RESERVE)).any())
 
 
-def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
+def _statement(candidate: dict[str, Any], adjusted_for: list[str], reserve_rows: int) -> str:
     where = (
         f"{candidate['exposure']} = {candidate['one']}"
         if candidate["one"] is not None
@@ -68,7 +68,8 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
         (f"{caution} " if caution else "")
         + f"The screen found {where} associated with {candidate['outcome']} "
         f"({'higher' if candidate['estimate'] > 0 else 'lower'} {candidate['outcome']}){kept}. "
-        "It was not planned; the reserve rows decide."
+        "It was not planned; "
+        + ("the reserve rows decide." if reserve_rows > 0 else "deciding it needs new data.")
     )
 
 
@@ -115,6 +116,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
     proposed = record["candidates"][:room]
     mains = {h["program"]["outcome"][0]: h["id"] for h in reversed(plan.hypotheses)}
     first = len(cards) + 1
+    reserve_rows = int((data.labels == RESERVE).sum())
     for index, candidate in enumerate(proposed, start=first):
         adjusted_for = card_adjustment(record, candidate)
         cards.append(
@@ -132,7 +134,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
                 "direction": "positive" if candidate["estimate"] > 0 else "negative",
                 "timing": "unknown",
                 "order": candidate.get("order", "unknown"),
-                "statement": _statement(candidate, adjusted_for),
+                "statement": _statement(candidate, adjusted_for, reserve_rows),
                 "seen": {
                     k: candidate[k] for k in ("estimate", "se", "p_value", "q_value", "n", "effect")
                 },
