@@ -964,7 +964,8 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
             by="researcher",
             reason=(
                 f"the researcher read the 0s of {rule['variable']} where "
-                f"{' or '.join(rule['when_above'])} is above 0 as missing, so the main program "
+                f"{' or '.join(rule['when_above'])} is above 0 as missing (their answer to the "
+                f"question that named {' and '.join(rule['when_above'])}), so the main program "
                 "leaves those rows out"
             ),
             evidence_refs=[rule["source"], *ledger.pair_ref(h)],
