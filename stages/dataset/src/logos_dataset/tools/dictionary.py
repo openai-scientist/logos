@@ -151,7 +151,8 @@ def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
 _DESCRIBE_SUMMARY = (
     "Have a model write the meaning, the time axis and the unit of columns, from the data card "
     "(names, labels, types, value counts and summaries; never a row, and no extreme value of an "
-    "identifier). One call per batch of columns. With no columns it covers every column without a "
+    "identifier) and the lines of the documentation that name each column. "
+    "One call per batch of columns. With no columns it covers every column without a "
     "meaning, a time axis (a key needs none) or the unit of a numeric column."
 )
 _DESCRIBE_EXAMPLE = 'describe_columns(columns=["Age", "JobSat"])'
@@ -211,17 +212,26 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     notes = with_lead_feedback("", ctx)
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
+    documentation = documents.passages_about(
+        ws,
+        names,
+        limit=ctx.settings.dating_passages,
+        max_chars=ctx.settings.dating_passage_chars,
+    )
 
     # a batch shows the model only its own columns and changes only them, so the batches wait for
     # the model side by side (``describe_parallel`` at once); what each answered goes into the card
     # in the order of the file, as when one follows the other
     with progress.reporting(ctx, progress.DESCRIBING):
-        describe.describe_batches(ctx, client, card, batches, notes, logs)
+        describe.describe_batches(
+            ctx, client, card, batches, notes, logs, documentation=documentation
+        )
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):
         ctx.checkpoint()
-        describe.dataset_fields(ctx, client, card, log)
+        prose = documents.prose_of(ws, names, max_chars=ctx.settings.describe_prose_chars)
+        describe.dataset_fields(ctx, client, card, log, prose)
     by_name = {v["name"]: v for v in card["variables"]}
     numeric = numeric_columns(ws)
     described = []

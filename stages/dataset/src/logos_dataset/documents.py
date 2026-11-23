@@ -443,7 +443,7 @@ _BLANK_LINE = re.compile(r"\n\s*\n")
 
 def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     """The start of a line that opens an entry of ``column``: its name or its own label, as whole
-    words, after nothing but marks (``- age``, ``### Age``)."""
+    words, after nothing but marks and a list number (``- age``, ``### Age``, ``33 G3 - grade``)."""
     names = [
         _flat(n)
         for n in (column, _own_label(ws, column))
@@ -451,7 +451,7 @@ def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     ]
     if not names:
         return None
-    return re.compile(rf"\W*(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
+    return re.compile(rf"\W*(?:\d+[.):]?\s+)?(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
 
 
 def _entries(lines: list[str], opened: list[str | None]) -> dict[str, list[str]]:
@@ -525,6 +525,21 @@ def passages_about(
         if found:
             result[column] = sorted(dict.fromkeys(found), key=len)[:limit]
     return result
+
+
+def prose_of(ws: Workspace, columns: list[str], *, max_chars: int) -> str:
+    """The prose of the documentation that is about the dataset as a whole, as written, at most
+    ``max_chars`` long: the blocks of text (set apart by a blank line) in which no line opens the
+    entry of a column. The attribute list is left out; prose that merely names columns stays."""
+    heads = [h for c in columns if (h := _head(ws, c)) is not None]
+    blocks: list[str] = []
+    for document in documents_of(ws):
+        for page in document["text"].split(PAGE_BREAK):
+            for block in _BLANK_LINE.split(page):
+                lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                if lines and not any(h.match(_flat(ln)) for ln in lines for h in heads):
+                    blocks.append("\n".join(lines))
+    return "\n\n".join(dict.fromkeys(blocks))[:max_chars]
 
 
 _SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")

@@ -199,6 +199,9 @@ class DatasetSettings(BaseModel):
     # dated against the exposure and the outcome: how many, and how long each may be
     dating_passages: int = Field(3, ge=1)
     dating_passage_chars: int = Field(600, ge=50)
+    # the prose of the documentation that names no single column, shown to the call that writes
+    # the dataset's unit of observation and description: at most this many characters
+    describe_prose_chars: int = Field(2000, ge=100)
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
     # how often a computation over a table that is still going says so to the researcher

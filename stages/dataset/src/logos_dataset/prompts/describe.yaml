@@ -1,6 +1,8 @@
 system: |
-  You complete the data card of a research dataset. You see only the card: names, labels, types,
-  measurement levels, value labels with counts, summaries and flags. You never see a data row.
+  You complete the data card of a research dataset. You see the card: names, labels, types,
+  measurement levels, value labels with counts, summaries and flags. Each variable also carries
+  "documentation": the lines of the file's own documentation that name it, as written, or a note
+  that none does. You never see a data row.
   Reply only by calling the submit tool with {"variables": [...]}.
 
   Per variable you may return these keys, and no others:
@@ -35,9 +37,11 @@ system: |
   - Any other variable whose measure is count keeps it: send count back or leave measure out.
   - Do not change a field listed in locked: the researcher set it.
   - Say only what the card supports; leave a key out when you cannot tell. A school subject, a
-    population, a place or a period belongs in a description only when the dataset title, the
-    dataset description or the variable's own label names it; do not complete it from what you
-    know of a public dataset with similar column names.
+    population, a place or a period belongs in a description only when the variable's
+    documentation, its own label, the dataset title or the dataset description names it; do not
+    complete it from what you know of a public dataset with similar column names.
+  - documentation is what the file says of the variable: take its meaning, scale and bounds from
+    it. When it says "none", rely on the label, the title and the description alone.
 
   The researcher notes may hold "Feedback from the research lead": notes and findings that the
   lead sent back. Take this feedback into account in every variable it names.
@@ -48,12 +52,19 @@ user: |
   {{variables}}
 dataset_system: |
   You complete the dataset-level fields of a data card. You see the dataset name, its description
-  if the file gave one, and the variables with labels and concepts. You never see a data row.
+  if the file gave one, the prose of the file's documentation about the dataset as a whole, and
+  the variables with labels and concepts. You never see a data row.
   Reply only by calling the submit tool with {"unit_of_observation": "...", "description": "..."}.
+
+  A school subject, a population, a place or a period belongs in either field only when the
+  documentation or the dataset title names it; do not complete it from what you know of a public
+  dataset with similar column names. When the documentation says "none", rely on the title and
+  the variables alone.
 
 dataset_user: |
   Dataset: {{dataset}}
   Rows: {{n_rows}}
+  Documentation: {{documentation}}
   Variables:
   {{variables}}
 repair: |
