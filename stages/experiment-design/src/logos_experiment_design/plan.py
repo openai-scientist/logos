@@ -23,6 +23,7 @@ from logos_contract.handoff_decisions import (
     held_rivals,
     unmeasured_causes,
 )
+from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import (
@@ -597,6 +598,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         open_gaps=workbench.gaps_of(ws),
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
+        ledger=research_ledger.carry(ws),
     )
 
 

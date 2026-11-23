@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
-from logos_engine import RunContext, StepError
+from logos_engine import RunContext, StepError, research_ledger
 from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
@@ -132,6 +132,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
+    research_ledger.seed(ws, hypothesis_set.ledger)
     put(ws, "hypotheses", hypotheses, Actor.code)
     ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
