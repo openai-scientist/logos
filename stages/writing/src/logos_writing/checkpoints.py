@@ -5,9 +5,10 @@ rules it was checked by, and up to three ways to take it; the researcher keeps i
 or sends a note.
 
 A checkpoint is approved only when no hard rule fails and every checkpoint before it is
-approved. Code alone scores and ranks: a model never grades what it wrote. In auto mode the
-system takes the recommended way and says so; a checkpoint whose hard rules fail is never taken
-for the researcher, and the run stops there.
+approved; a plan checkpoint the researcher keeps with a hard rule failing is approved as their
+choice, with the rules recorded. Code alone scores and ranks: a model never grades what it
+wrote. In auto mode the system takes the recommended way and says so; a checkpoint whose hard
+rules fail is never taken for the researcher, and the run stops there.
 """
 
 from __future__ import annotations
@@ -406,8 +407,9 @@ def _checkpoint_answer(
             f"{question} Read {', '.join(artifacts)} and Scorecard_{key}.json.",
             choices[:3],
             recommended.option_id,
-            f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
-            "have it rebuilt with your note. The rules of each way: "
+            f"Recommended by code: {recommended.scorecard.summary()}. "
+            + (f"{gate_words.KEEP_FAILING} " if built_failed and key in ORDER else "")
+            + "Write a note instead to have it rebuilt with your note. The rules of each way: "
             + " | ".join(f"{o.option_id}: {o.scorecard.summary()}" for o in shown),
             # A checkpoint is the researcher's to settle: the step's cap on questions an agent
             # asks must not leave it unapproved with no gate shown. Notes and edits bound it.
@@ -455,11 +457,17 @@ def _decide(
     state = load_state(ctx, feedback)
     # The system approves only in auto mode; with a researcher at hand, only they approve, or
     # the light-mode policy, which says so and is never recorded as theirs.
+    # A plan checkpoint (P1-P5) the researcher keeps as it stands is approved though a hard rule
+    # of it fails: the draft is written only from an approved plan, so the researcher's own
+    # choice is what lets it go on. The failing rules stay on the scorecard, in the state and
+    # in the ledger. A written section keeps its hard rule as a stop.
+    accepted = chosen.scorecard.h_failed if by == "researcher" and key in ORDER else 0
     approved = (
-        not chosen.scorecard.h_failed
+        (not chosen.scorecard.h_failed or bool(accepted))
         and not earlier
         and (by in ("researcher", "policy") or ctx.mode == InteractionMode.auto)
     )
+    kept_failing = {"accepted_hard": accepted} if approved and accepted else {}
     policy = {"policy": POLICY, "reverse": policy_line(key)} if by == "policy" else {}
     # The state is the way taken, not the version built first.
     state[key] = {
@@ -469,6 +477,7 @@ def _decide(
         "by": by,
         "at": _now(),
         **policy,
+        **kept_failing,
         **({"waiting_for": earlier} if earlier else {}),
     }
     feedback.save(ctx, STATE, state)
@@ -484,6 +493,7 @@ def _decide(
             "at": _now(),
             "checksum": state[key].get("checksum", ""),
             **policy,
+            **kept_failing,
         },
     )
     if policy and approved:

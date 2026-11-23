@@ -39,6 +39,12 @@ POLICY_LINE = (
 #: A checkpoint's way as an option shows its rules: the count of hard rules failing, the rest in
 #: the reason.
 HARD_FAILING = "{n} hard rules failing"
+#: Said at a plan checkpoint whose built way fails a hard rule: what each answer does.
+KEEP_FAILING = (
+    "Keeping it approves it as your decision, with the failing hard rules recorded on its "
+    "scorecard and in the ledger; the draft is then written from it. Building it again, or a "
+    "note, approves nothing."
+)
 
 
 def lock_prompt(labels: dict[str, Any]) -> str:

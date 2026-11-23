@@ -98,6 +98,21 @@ def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_
     assert checkpoints.open_checkpoints(state)[0].startswith("P3 (the sections)")
 
 
+def test_a_plan_the_researcher_keeps_is_approved_with_its_failing_rules_recorded(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", "")] * 3)
+    for key in ("P2", "P3", "P4"):
+        hard = 1 if key == "P4" else 0
+        _, decision = _show(ctx, feedback, key, [_option("built", key=key, hard=hard)])
+        assert decision.approved and decision.by == "researcher"
+    entry = checkpoints.load_state(ctx, feedback)["P4"]
+    assert entry["status"] == "approved" and entry["h_failed"] == 1 and entry["accepted_hard"] == 1
+    assert feedback.load(ctx, "approvals")[-1]["accepted_hard"] == 1
+    # A written section is not a plan: its hard rule still keeps it unapproved.
+    _, section = _show(ctx, feedback, "S:results", [_option("built", key="S:results", hard=1)])
+    assert not section.approved
+
+
 def test_a_checkpoint_records_the_scorecard_of_the_way_taken_not_of_the_one_built(tmp_path):
     feedback = Feedback(tmp_path)
     ctx = Ctx(answers=[("A", "")])
