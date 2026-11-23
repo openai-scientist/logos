@@ -146,6 +146,16 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
                 update={"subject": code_added_subject(hid) if added else hid}
             )
         found.append(record)
+    # the columns code added rest on the set as it is carried now: the Platform renamed its record
+    sets = {r.subject: r.id for r in found if r.kind == ADJUSTMENT_SET and r.by == "researcher"}
+    found = [
+        r.model_copy(update={"rests_on": [sets[base]]})
+        if r.kind == ADJUSTMENT_SET
+        and r.subject.endswith(CODE_ADDED_SUFFIX)
+        and (base := r.subject.removesuffix(CODE_ADDED_SUFFIX)) in sets
+        else r
+        for r in found
+    ]
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
 
 
