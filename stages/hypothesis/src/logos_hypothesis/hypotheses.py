@@ -834,6 +834,9 @@ def hypotheses_gaps(ws: Workspace) -> list[str]:
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
+#: Requests whose hypothesis was refused for sharing a pair with an earlier one of the researcher:
+#: request id to that hypothesis, the label the new one would have had and the pair.
+SAME_PAIR = "same_pair_requests"
 
 
 def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1088,6 +1091,30 @@ def _draft(
     same = next((h for h in found if _distinct_key(h) == stored["pair_key"]), None)
     if same is not None:
         if user or same.get("origin") in ("user", STUDENT):
+            if args.request_id:
+                # the researcher's second claim on one pair is a rival of the first, not a
+                # second hypothesis: the pair is remembered so add_rival can tell them so
+                ws.update(
+                    SAME_PAIR,
+                    lambda held: {
+                        **(held or {}),
+                        args.request_id: {
+                            "hypothesis": same["id"],
+                            "label": stored["id"],
+                            "pair": " + ".join(stored["variables"]["exposure"])
+                            + " -> "
+                            + " + ".join(stored["variables"]["outcome"]),
+                        },
+                    },
+                    Actor.code,
+                )
+                return {
+                    "error": f"{same['id']} already makes the claim on {stored['pair_key']}; a "
+                    "second claim on the same columns is a rival of it, not another hypothesis. "
+                    f"Call add_rival with hypothesis_id {same['id']}, request_id "
+                    f"{args.request_id}, the kind of rival, the researcher's words as typed and "
+                    "the observable it predicts"
+                }
             return {
                 "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
                 "propose another"

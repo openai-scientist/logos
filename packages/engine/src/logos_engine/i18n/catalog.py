@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from logos_engine import typed_words
+from logos_engine import rival_records, typed_words
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import requests, stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
@@ -128,6 +128,32 @@ _TIME_REASONS_VI = {
 
 
 NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
+
+#: How code says the table tells a rival from a hypothesis (``rivals.distinguish``), in Vietnamese;
+#: a note with no entry stays as written.
+_HOW_VI = [
+    (r"adjusting for (.+) tells it apart", r"điều chỉnh theo \1 để phân biệt hai giải thích"),
+    (
+        r"a confirmed time order puts the exposure before the outcome",
+        "thứ tự thời gian đã xác nhận đặt yếu tố trước kết quả",
+    ),
+    (
+        r"a sensitivity analysis on (.+) bounds it",
+        r"phân tích độ nhạy trên \1 để chặn giới hạn của nó",
+    ),
+    (r"(.+) measures the concept a second way", r"\1 đo khái niệm đó theo cách thứ hai"),
+    (
+        r"the table cannot tell them apart(.*)",
+        r"bảng dữ liệu không phân biệt được hai giải thích\1",
+    ),
+]
+
+
+def _how_vi(note: str) -> str:
+    for source, said in _HOW_VI:
+        if re.fullmatch(source, note):
+            return re.sub(source, said, note)
+    return note
 
 
 def _request_state(reply: str, done_by: Callable[[str], str]) -> str:
@@ -241,6 +267,19 @@ def _vietnamese() -> Catalog:
             lambda m: (
                 f'{m[1]}Chưa xếp được, đã ghi lại nguyên văn: "{m[2]}" — nếu cần, viết lại '
                 "trong ghi chú"
+            ),
+        ),
+        (
+            re.compile(
+                rf"^((?:- )?)(\S+){re.escape(rival_records.SAME_PAIR_OF)}(.*?)"
+                rf"{re.escape(rival_records.SAME_PAIR_AS)}(\S+)"
+                rf"{re.escape(rival_records.SAME_PAIR_SO)}(\S+)"
+                rf"{re.escape(rival_records.SAME_PAIR_BY)}(.*)\.$",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}{m[2]} của bạn dùng cùng cặp {m[3].replace('->', '→')}, nên được ghi là "
+                f"giả thuyết đối lập của {m[5]}; nó được kiểm bằng: {_how_vi(m[6])}."
             ),
         ),
         (
