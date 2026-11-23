@@ -40,8 +40,9 @@ _NAMES = ("column", "requirement")
 _SUMMARY = (
     "Ask the researcher whether the exposure of the question map is the right column. Call it "
     "right after map_question stores a map, once. Their approval marks it as confirmed by them; "
-    "a reply that names a wrong column is a change request: map the question again. The outcome "
-    "is confirmed by the approval of define_outcome, which asks about it, so it is not asked here. "
+    "a reply that names a wrong column is a change request: map the question again. The approval "
+    "of define_outcome confirms the exposure together with the outcome, so after it nothing is "
+    "asked here. "
     "When the researcher already confirmed the exposure and the outcome in words they typed (a "
     "note of a send-back), give the sentence exactly as they wrote it in `said`: nothing is asked "
     "again. Code refuses a sentence that is not in their words or that does not name both the "

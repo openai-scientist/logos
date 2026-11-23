@@ -16,7 +16,12 @@ __all__ = [
     "ECHO_APPLIED",
     "ECHO_HEAD",
     "ECHO_NOT_READ",
+    "ECHO_TIME_APPLIED",
+    "ECHO_TIME_NOT_READ",
     "NOT_A_LOCK_LINE",
+    "NOT_A_TIME_COLUMN",
+    "NOT_A_TIME_LINE",
+    "NOT_A_TIME_WORD",
     "INTENTS",
     "intent_of",
     "KEYS",
@@ -81,6 +86,12 @@ ECHO_HEAD = 'You wrote "'
 ECHO_APPLIED = " in the lock reply: applied."
 ECHO_NOT_READ = " in the lock reply: not read, "
 NOT_A_LOCK_LINE = "it is not a lock line; answer it at the timing question"
+#: The line the timing answer is echoed with, for each typed line: applied as a time, or not read.
+ECHO_TIME_APPLIED = " in the timing answer: applied as "
+ECHO_TIME_NOT_READ = " in the timing answer: not read, "
+NOT_A_TIME_LINE = 'it is not a "column: time" line'
+NOT_A_TIME_COLUMN = "it names no column of the timeline"
+NOT_A_TIME_WORD = "it names no time (before, concurrent, after or unknown)"
 #: When a column was recorded against the exposure, and the words that say it.
 TIMES: Mapping[str, tuple[str, ...]] = {
     "before": ("before", "truoc"),

@@ -102,6 +102,19 @@ def _tail(pattern: str, shown: str) -> tuple[re.Pattern[str], Callable[[re.Match
     return re.compile(pattern, re.M), lambda m: shown
 
 
+_TIME_WORDS_VI = {
+    "before": "trước",
+    "concurrent": "đồng thời",
+    "after": "sau",
+    "unknown": "chưa rõ",
+}
+_TIME_REASONS_VI = {
+    typed_words.NOT_A_TIME_LINE: 'không phải dòng "cột: thời điểm"',
+    typed_words.NOT_A_TIME_COLUMN: "không có cột nào tên như vậy trong dòng thời gian",
+    typed_words.NOT_A_TIME_WORD: "không có thời điểm nào (trước, đồng thời, sau hoặc chưa rõ)",
+}
+
+
 #: The line shown while the researcher has not locked the plan and the stage stays at the lock.
 NOT_LOCKED = "You have not locked: the plan stays as it is; lock it when you are ready"
 
@@ -232,6 +245,28 @@ def _vietnamese() -> Catalog:
             lambda m: (
                 f'{m[1]}Dòng "{m[2]}"{f" ({m[3]})" if m[3] else ""} trong câu trả lời khóa: '
                 "không đọc được, không phải dòng khóa; trả lời ở câu hỏi thời điểm."
+            ),
+        ),
+        (
+            re.compile(
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"'
+                rf"{re.escape(typed_words.ECHO_TIME_APPLIED)}(.*) (\w+)\.$",
+                re.M,
+            ),
+            lambda m: (
+                f'{m[1]}Dòng "{m[2]}" trong câu trả lời thời điểm: đã áp dụng, {m[3]} '
+                f"{_TIME_WORDS_VI.get(m[4], m[4])} so với yếu tố."
+            ),
+        ),
+        (
+            re.compile(
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"'
+                rf"{re.escape(typed_words.ECHO_TIME_NOT_READ)}(.*)\.$",
+                re.M,
+            ),
+            lambda m: (
+                f'{m[1]}Dòng "{m[2]}" trong câu trả lời thời điểm: không đọc được, '
+                f"{_TIME_REASONS_VI.get(m[3], m[3])}."
             ),
         ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),

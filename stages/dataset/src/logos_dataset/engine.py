@@ -339,11 +339,11 @@ withheld too.
   population, and a population column does not decide which rows are complete. An exposure may
   name levels too: a column that holds a level the question does not name is never exact, so mark
   it derived; code then records the levels nobody has placed as a plan requirement. Right after
-  the first map, ask the researcher with confirm_roles whether its exposure is the right column;
-  their approval is the confirmation, and your own word never is. The outcome is confirmed by
-  their approval of define_outcome, so confirm_roles does not ask about it. When a note of a
-  send-back already confirms the pair, call confirm_roles with `said`, the sentence exactly as they
-  wrote it: nothing is asked again, and code refuses one that is not in their words. Code also
+  the first map, call define_outcome: it shows the outcome and the exposure together, and their
+  approval confirms both, while your own word never does. Do not call confirm_roles for that.
+  When a note of a send-back already confirms the pair, call confirm_roles with `said`, the
+  sentence exactly as they wrote it in that note (never their first question: it is not a note):
+  nothing is asked again, and code refuses one that is not in their words. Code also
   reads each send-back note before you revise: a note that confirms the pair is recorded, and the
   parts of the source it states are shown to the researcher to confirm. Look at the question map
   before you ask again.
