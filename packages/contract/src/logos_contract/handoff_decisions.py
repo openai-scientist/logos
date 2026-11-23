@@ -85,6 +85,7 @@ __all__ = [
     "RIVAL",
     "SENSITIVE",
     "STATUS_RANK",
+    "STUDENT_FORECAST",
     "TIME_TIERS",
     "UNMEASURED_CAUSE",
     "ground_words",
@@ -163,6 +164,9 @@ RIVAL = "rival"
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
 MARGIN = "margin"
+#: The probability the student gave, before the lock, that the verdict of a hypothesis will be
+#: ``supported``; the subject is its id. Only the researcher writes it.
+STUDENT_FORECAST = "student_forecast"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"

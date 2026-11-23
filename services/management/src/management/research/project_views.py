@@ -34,6 +34,7 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     EXPOSURE_FORM,
     MARGIN,
+    STUDENT_FORECAST,
     UNMEASURED_CAUSE,
     Decision,
 )
@@ -65,15 +66,16 @@ EXPOSURE_SCREEN = "exposure_screen"
 TIMING = "timing"
 #: The kinds of a researcher's record a later run on the same file takes as its own: the facts of
 #: the file (when a column was recorded, what it means, its unit and its measure) and the answers
-#: to the questions of a design (the margin, whom to compare, the role of a column, the way the
-#: exposure was assigned, a cause no column measures). A later run asks none of them again; the
-#: researcher can still change one.
+#: to the questions of a design (the margin, the student's forecast, whom to compare, the role of
+#: a column, the way the exposure was assigned, a cause no column measures). A later run asks none
+#: of them again; the researcher can still change one.
 SETTLED_KINDS = (
     COLUMN_TIME,
     COLUMN_MEANING,
     COLUMN_UNIT,
     COLUMN_MEASURE,
     MARGIN,
+    STUDENT_FORECAST,
     EXPOSURE_FORM,
     COVARIATE_ROLE,
     ASSIGNMENT,
