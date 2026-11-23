@@ -189,7 +189,8 @@ def test_the_provenance_gate_reads_the_states_the_dataset_stage_records(done):
     fields = ("licence", "citation", "source_url")
     states = {k: "confirmed" for k in fields} | {"citation": "proposed"}
     sources = [
-        {**s, **{k: "a value" for k in fields}, "data_kind": "published", "states": states} for s in snapshot.sources
+        {**s, **{k: "a value" for k in fields}, "data_kind": "published", "states": states}
+        for s in snapshot.sources
     ]
     package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
     assert gate_of(package, "QG02").status == "pending"
