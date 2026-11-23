@@ -133,6 +133,7 @@ AGENT_VIEWS = {
             "redesigns",
             "interpretation",
             "claim_acceptances",
+            "finding_choice",
             "investigation",
             "table_one",
             "exposure_shape",

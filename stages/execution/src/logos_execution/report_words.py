@@ -519,6 +519,138 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "record the split method in the snapshot",
         "ghi lại phương pháp chia trong ảnh chụp dữ liệu",
     ),
+    # the claim gate: a short question; the details stay in the stage report
+    "claim_head": (
+        "Accept the final claim of {hid}: {statement}",
+        "Chấp nhận kết luận cuối của {hid}: {statement}",
+    ),
+    "claim_estimate": (
+        "Main result: {value} (95% interval {low} to {high}), on {n} rows.",
+        "Kết quả chính: {value} (khoảng tin cậy 95% từ {low} đến {high}), trên {n} dòng.",
+    ),
+    "claim_no_estimate": (
+        "The main program gave no estimate.",
+        "Chương trình chính không cho ước lượng nào.",
+    ),
+    "claim_states": (
+        "How the program ran: {ran}; the estimate against the margin: {place}; claim "
+        "assessment: {assessment}.",
+        "Cách chương trình chạy: {ran}; vị trí của ước lượng so với biên: {place}; đánh giá "
+        "kết luận: {assessment}.",
+    ),
+    "claim_s5_equal": (
+        "Two independent computations gave the same result.",
+        "Hai lần tính độc lập cho cùng kết quả.",
+    ),
+    "claim_s5_differs": (
+        "The second, independent computation gave another number: the result counts as computed "
+        "once.",
+        "Lần tính độc lập thứ hai cho số khác: kết quả chỉ được coi là tính một lần.",
+    ),
+    "claim_s5_once": (
+        "Computed once: the second, independent computation did not run.",
+        "Chỉ tính một lần: lần tính độc lập thứ hai không chạy được.",
+    ),
+    "claim_more": (
+        "The 90% interval, the checks and the review points are in the stage report.",
+        "Khoảng 90%, các kiểm tra và các điểm rà soát nằm trong báo cáo của giai đoạn.",
+    ),
+    "claim_ask": (
+        "Say in your own words what this claim means and what it does not mean.",
+        "Hãy viết bằng lời của bạn kết luận này nghĩa là gì và không có nghĩa là gì.",
+    ),
+    "run_computed": ("computed", "đã tính"),
+    "run_not_computed": ("no estimate was computed", "không tính được ước lượng"),
+    "run_blind_end": (
+        "the run ended before the results were unsealed",
+        "lần chạy dừng trước khi mở niêm phong kết quả",
+    ),
+    "run_deviated": (
+        "computed, with a deviation from the lock",
+        "đã tính, có lệch khỏi bản khóa",
+    ),
+    "run_control_failed": (
+        "the released result did not match its receipt, so it was not used",
+        "kết quả được mở không khớp biên nhận nên không được dùng",
+    ),
+    "place_supported": (
+        "clear of the margin in the predicted direction",
+        "rõ ràng nằm ngoài biên theo hướng dự đoán",
+    ),
+    "place_contradicted": (
+        "clear of the margin against the prediction",
+        "rõ ràng nằm ngoài biên theo hướng ngược dự đoán",
+    ),
+    "place_equivalent": ("inside the margin", "nằm trong biên"),
+    "place_trivial": (
+        "clear of zero but inside the margin",
+        "khác không nhưng nằm trong biên",
+    ),
+    "place_size_ruled_out": (
+        "short of the margin on the predicted side",
+        "chưa tới biên ở phía dự đoán",
+    ),
+    "place_inconclusive": ("not settled against the margin", "chưa rõ so với biên"),
+    "place_not_computed": ("not computed", "chưa tính"),
+    "assess_supported": ("Supported", "Được hỗ trợ"),
+    "assess_unsupported": ("Not supported", "Không được hỗ trợ"),
+    "assess_inconclusive": ("Inconclusive", "Chưa kết luận được"),
+    "assess_invalid": ("Withheld as invalid", "Giữ lại vì không hợp lệ"),
+    "assess_conditional": ("Conditional", "Có điều kiện"),
+    "assess_exploratory": ("Exploratory, not confirmed", "Khám phá, chưa xác nhận"),
+    "not_given": ("not given", "không có"),
+    # the gate that chooses the findings to confirm
+    "choose_decision": (
+        "Choose 0-2 findings to confirm on the sealed rows.",
+        "Chọn 0-2 phát hiện để xác nhận trên các dòng được niêm phong.",
+    ),
+    "choose_counts": (
+        "The search tried {tried} directions on the exploration rows; {tests} tests were "
+        "corrected together (Benjamini-Hochberg).",
+        "Quá trình tìm đã thử {tried} hướng trên các dòng khám phá; {tests} phép kiểm định được "
+        "hiệu chỉnh chung (Benjamini-Hochberg).",
+    ),
+    "choose_node": (
+        "{i}. {line} (estimate {value}, 95% interval {low} to {high}, n {n}, BH p {p})",
+        "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, "
+        "p BH {p})",
+    ),
+    "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
+    "choose_type_hint": (
+        "To choose, pick an option or type the numbers, for example 1 or 1,2.",
+        "Để chọn, bấm một lựa chọn hoặc gõ số, ví dụ 1 hoặc 1,2.",
+    ),
+    "choose_retry": (
+        "No valid number was typed: type 1 or 2 numbers from the list.",
+        "Chưa có số hợp lệ: hãy gõ 1 hoặc 2 số trong danh sách.",
+    ),
+    "choose_why": (
+        "Only you decide which finding is worth testing on rows no try has touched.",
+        "Chỉ bạn quyết định phát hiện nào đáng được kiểm tra trên các dòng chưa ai chạm vào.",
+    ),
+    "choose_none_label": (
+        "Do not confirm: take the exploration package",
+        "Không xác nhận, nhận gói khám phá",
+    ),
+    "choose_none_does": (
+        "The run ends with the exploration package: the findings stay exploratory.",
+        "Lần chạy kết thúc với gói khám phá: các phát hiện vẫn chỉ là khám phá.",
+    ),
+    "choose_all_label": ("Confirm all of them", "Xác nhận tất cả"),
+    "choose_all_does": (
+        "The design stage locks them with you and tests them on the sealed rows.",
+        "Giai đoạn thiết kế sẽ khóa chúng cùng bạn rồi kiểm tra trên các dòng được niêm phong.",
+    ),
+    "choose_type_label": (
+        "Choose by number: type 1 or 2 numbers",
+        "Chọn theo số: gõ 1 hoặc 2 số",
+    ),
+    "choose_type_does": (
+        "Type the numbers in the answer box, for example 2 or 1,3; those findings go to the "
+        "design stage.",
+        "Gõ số vào ô trả lời, ví dụ 2 hoặc 1,3; các phát hiện đó được chuyển sang giai đoạn "
+        "thiết kế.",
+    ),
 }
 
 

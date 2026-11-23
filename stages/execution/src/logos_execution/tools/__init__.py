@@ -8,6 +8,8 @@ from logos_engine.harness import HarnessTool
 from logos_execution.tools.acceptance import ACTIONS as ACCEPTANCE_ACTIONS
 from logos_execution.tools.acceptance import acceptance_tools
 from logos_execution.tools.analysis import analysis_tools
+from logos_execution.tools.choose import ACTIONS as CHOOSE_ACTIONS
+from logos_execution.tools.choose import choose_tools
 from logos_execution.tools.exploration import exploration_tools
 from logos_execution.tools.interpret import INTERPRET, interpret_tools
 from logos_execution.tools.investigation import ACTIONS as INVESTIGATION_ACTIONS
@@ -21,6 +23,7 @@ ACTIONS: dict[str, ActionType] = {
     INTERPRET.name: INTERPRET,
     **INVESTIGATION_ACTIONS,
     **ACCEPTANCE_ACTIONS,
+    **CHOOSE_ACTIONS,
     **SEARCH_ACTIONS,
 }
 
@@ -34,5 +37,6 @@ def engineer_tools() -> list[HarnessTool]:
         *analysis_tools(),
         *interpret_tools(),
         *redesign_tools(),
+        *choose_tools(),
         *acceptance_tools(),
     ]
