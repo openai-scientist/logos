@@ -20,7 +20,7 @@ from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
-from .loop import current_tools, current_workspace
+from .loop import current_tools, current_workspace, revision_tools
 from .requests import unanswered
 from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
@@ -401,7 +401,7 @@ def agent_fix(
             system=system_prompt,
             task=task,
             frame_results=True,
-            tools=current_tools(),
+            tools=revision_tools() if close_requests else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
