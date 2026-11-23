@@ -19,7 +19,6 @@ from management.research.models import (
 )
 from management.research.pi import apply
 from management.research.pi.service import flush_consultations, request_consultation
-from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
     CHARTER,
@@ -30,6 +29,7 @@ from tests.helpers.pi_env import (
     pi_env,
 )
 from tests.helpers.research import RUN_BUDGET
+from tests.helpers.split_seed import seed_split, table_csv
 
 pytestmark = pytest.mark.slow
 
@@ -493,13 +493,10 @@ async def test_auto_pi_explore_stores_a_note_and_asks_again(tmp_path, monkeypatc
 
     monkeypatch.setattr(explorations, "ask", explorer)
     async with pi_env(tmp_path, "auto", explorer_url="http://explorer.test") as env:
-        version = (await upload_dataset(env.client, env.session, env.project["id"])).json()["data"][
-            "latest_version"
-        ]
         await env.settle_charter()
         async with env.harness.factory() as db:
-            (await db.get(ResearchRun, env.run_id)).dataset_version_id = UUID(version["id"])
-            await db.commit()
+            # the real precondition: an accepted dataset stage whose snapshot decided the split
+            await seed_split(env.harness, db, await db.get(ResearchRun, env.run_id), table_csv())
         first = next_outcome(env)
         await env.pi.respond(
             first, decided(first, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
@@ -519,6 +516,30 @@ async def test_auto_pi_explore_stores_a_note_and_asks_again(tmp_path, monkeypatc
             ("Mean by group?", [{"group": "A", "mean": 1.5}])
         ]
         assert len(await env.events("pi.explored")) == 1
+
+
+async def test_a_stale_explore_the_route_would_refuse_is_refused_before_it_is_asked(tmp_path):
+    async with pi_env(tmp_path, "auto", explorer_url="http://explorer.test") as env:
+        await env.settle_charter()
+        async with env.harness.factory() as db:
+            await seed_split(env.harness, db, await db.get(ResearchRun, env.run_id), table_csv())
+        first = next_outcome(env)
+        await env.pi.respond(
+            first, decided(first, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
+        )
+        outcome = next_outcome(env)
+        assert "explore" in {a.action for a in outcome.allowed}
+        # the dataset stage stops being accepted after the advice was asked for
+        async with env.harness.factory() as db:
+            for row in await db.scalars(select(StageRun).where(StageRun.engine_key == "dataset")):
+                row.status = "COMPLETED"
+            await db.commit()
+        await env.pi.respond(
+            outcome, decided(outcome, {"action": "explore", "question": "Mean by group?"})
+        )
+        row = await env.consultation(outcome)
+        assert row.result["escalate"]["reason_code"] == "cannot_decide"
+        assert await env.rows(ExplorationNote) == []
 
 
 async def test_a_pi_accept_that_locks_the_plan_is_still_the_researchers(tmp_path, monkeypatch):

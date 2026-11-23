@@ -68,7 +68,7 @@ CHOICE_NOT_APPLIED = "choice_not_applied"
 
 #: A part the workbench does not make by itself, and the object that holds the researcher's reply
 #: once the agent put its question: the gap stands only while nobody was asked.
-ASKED_SINCE = {"premortem_not_done": "premortem", "forecasts_not_done": "student_forecasts"}
+ASKED_SINCE = {"forecasts_not_done": "student_forecasts"}
 
 
 def gaps_of(ws: Workspace) -> list[dict[str, Any]]:

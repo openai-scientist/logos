@@ -16,6 +16,7 @@ PRIOR = "experiment_design.record_prior_knowledge"
 
 class _Ctx:
     engine_key = "experiment_design"
+    language = "en"
 
     def __init__(self, reply: str):
         self.reply = reply

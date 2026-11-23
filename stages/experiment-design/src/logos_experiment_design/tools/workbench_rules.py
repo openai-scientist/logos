@@ -13,6 +13,7 @@ from logos_contract.handoff_decisions import parts_words
 from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
+from logos_experiment_design import ledger
 from logos_experiment_design.families import takes_number
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.tools.common import unknown_hypothesis
@@ -112,6 +113,11 @@ def _not_barred(call: Call) -> str | None:
         if name in ends:
             continue  # the rule on the exposure and the outcome names it
         hid, outcome = call.hypothesis_id, hypothesis["outcome"][0]
+        if (
+            ledger.barred_by_role(call.ws, hid, name)
+            and ledger.mediated_answer(call.ws, hid, name) is None
+        ):
+            continue  # the researcher's role is put to them once, in the set's own question
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
             if name in reasons:

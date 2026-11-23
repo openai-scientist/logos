@@ -83,6 +83,7 @@ class _LLM:
 
 class _Ctx:
     engine_key = "hypothesis"
+    language = "en"
 
     def __init__(self, replies: list[Reply], settings: HypothesisSettings | None = None):
         self.llm = _LLM(replies)

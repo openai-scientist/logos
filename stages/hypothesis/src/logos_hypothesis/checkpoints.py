@@ -133,6 +133,24 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code forgets the earlier answer and asks you, showing what you said before.",
         risk="A changed claim or choice of gaps can change the hypotheses the agent proposed.",
     ),
+    "hypothesis.confirm_covariate_roles": Checkpoint(
+        decides="Say what each third column is to the exposure and the outcome.",
+        why="The design adjusts for a column only on a role you stand behind. A role nobody "
+        "confirmed is a proposal, and a conflict between readings is yours to settle.",
+        if_approved="Each role you confirm or state is recorded as yours, with its sources. A "
+        "role you leave stays a proposal.",
+        risk="A column called a common cause that is a step between the two hides part of the "
+        "effect when the design adjusts for it.",
+    ),
+    "hypothesis.add_rival": Checkpoint(
+        decides="Add a rival explanation of a hypothesis, in the words it was given.",
+        why="A rival named before the results are seen can be tested fairly against them later. "
+        "A rival you typed is recorded as yours; one the agent adds is recorded as the agent's.",
+        if_approved="The rival is recorded with who wrote it, travels with the hypotheses and "
+        "joins the rivals of the plan.",
+        risk="A rival that names no column of the table stays a stated limit; the table cannot "
+        "tell it from the hypothesis.",
+    ),
     "hypothesis.select_set": Checkpoint(
         idea=(
             "A claim fixed in advance is a confirmatory test; a claim found while looking at "

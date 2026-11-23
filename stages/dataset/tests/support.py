@@ -78,6 +78,7 @@ class StubCtx:
     """What the prelude, the tools and the checks use of a run context, kept in memory."""
 
     engine_key = "dataset"
+    language = "en"
 
     def __init__(self, settings: DatasetSettings, params: dict[str, Any], inputs: list[InputFile]):
         self.run_id = f"stub-run-{next(_runs)}"

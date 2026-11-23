@@ -12,7 +12,7 @@ from typing import Any
 from logos_analysis.finding import bound_from
 from logos_analysis.verdict import direction_of, rules_out
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.handoff_finding import bound_words
+from logos_contract.handoff_finding import CLAIM_WORDS, PLACE_WORDS, bound_words
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -134,6 +134,28 @@ def _bound_line(ws: Workspace, hypothesis: dict[str, Any], found: dict[str, Any]
     return bound_words(bound_from(ruled)) if ruled is not None else ""
 
 
+#: How the program ran, in plain words; the states stay apart from the verdict and the assessment.
+_RUN_WORDS = {
+    "computed": "computed",
+    "not_computed": "no estimate was computed",
+    "blind_end": "the run ended before the results were unsealed",
+    "deviated": "computed, with a deviation from the lock",
+    "control_failed": "the released result did not match its receipt, so it was not used",
+}
+
+
+def _three_states(found: dict[str, Any], assessment: dict[str, Any]) -> str:
+    """The run state, the place of the estimate against the margin (the verdict) and the claim
+    assessment, each in the words a researcher reads and each kept apart."""
+    state = (found.get("execution_status") or {}).get("state")
+    value = assessment.get("value")
+    return (
+        f"How the program ran: {_RUN_WORDS.get(state, state or 'not given')}; where the estimate "
+        f"falls against the margin: {PLACE_WORDS.get(found['verdict'], found['verdict'])}; "
+        f"claim assessment: {CLAIM_WORDS.get(value, value or 'not given')}."
+    )
+
+
 def _claim_words(ws: Workspace, hid: str) -> str:
     """The claim in plain words for the question: the statement of the hypothesis, the headline
     (the estimate, its interval, the size against the margin and the single strongest reason to
@@ -152,8 +174,7 @@ def _claim_words(ws: Workspace, hid: str) -> str:
         f"{head} "
         + (f"What the data show: {read} " if read else "")
         + (f"{bound} " if bound else "")
-        + f"(Run: {(found.get('execution_status') or {}).get('state', 'not given')}; verdict: "
-        f"{found['verdict']}; assessment: {assessment.get('value', 'not given')}.) "
+        + f"({_three_states(found, assessment)}) "
         "Write in one sentence of your own what this result shows, and what limits it."
     )
 

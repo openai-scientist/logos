@@ -773,7 +773,10 @@ async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_i
     ]
     monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_timeline)
     monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
-    h, model = await start(tmp_path, {"review_depth": "brief", "brief_search_rounds": 1})
+    # each cell of the scripted search holds two studies, so the stop rule asks for two
+    h, model = await start(
+        tmp_path, {"review_depth": "brief", "brief_search_rounds": 1, "min_studies_per_cell": 2}
+    )
     async with h:
         await run_light(h)
         files = uploaded(h)

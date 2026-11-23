@@ -581,6 +581,14 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "rows": [{"study_time": 2, "exam_score": 61.5}],
             "split_digest": "d1e2f3",
         },
+        "OpenRequestInput": {
+            "request_id": "R1",
+            "source_stage_key": "dataset",
+            "target_stage_key": "hypothesis",
+            "finding_id": "F1",
+            "text": "The researcher asked for the source to be confirmed and it is not done.",
+            "status": "open",
+        },
         "StageModelUse": {
             "stage_key": "dataset",
             "role": "stage",

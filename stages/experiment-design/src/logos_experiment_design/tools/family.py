@@ -20,7 +20,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
-from logos_experiment_design.tools import implication, mediated
+from logos_experiment_design.tools import mediated
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import barred_reason, order_is_open
 from logos_experiment_design.tools.estimands import PER_UNIT
@@ -104,7 +104,8 @@ ORDER_PARTS_HELP = (
     "sentence from how the column is made or when it is recorded, and the ref it is known from or "
     "none when you assume it: can the exposure change it, can the outcome change it, can it "
     "change the exposure, can it change the outcome, and when is it fixed relative to the "
-    "exposure. Code derives the role; cannot_tell is a valid answer. A column the researcher said "
+    "exposure. The parts are your reason for the column's order, shown to the researcher as a "
+    "proposal; they record no role. cannot_tell is a valid answer. A column the researcher said "
     "the exposure could have changed is refused whatever the parts say."
 )
 
@@ -277,15 +278,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
             f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "
             "column out, or let the researcher place it"
         )
-    for column in stated:
-        # the role the parts give, for each pair of the hypothesis, and the order they place
-        ledger.agent_role(ws, hypothesis, column, args.order_parts[column])
     for column, reason in orders.items():
         # the order the set rests on is a premise of the plan, with the agent's reason
         ledger.agent_order(ws, column, reason)
-    # what each stated role implies, tested on the exploration rows; a role they do not fit is
-    # contested
-    implication.check(ctx, ws, hypothesis, list(stated))
     choices = dict(ws.get(state.ADJUSTMENT) or {})
     # the unit of work that chose it: a repair pass is shown at the lock
     unit = {"unit": u} if (u := current_unit.get()) else {}

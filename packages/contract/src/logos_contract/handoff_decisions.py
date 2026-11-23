@@ -18,6 +18,7 @@ the record that replaced it. Authority runs researcher over agent over code.
 Each hand-off object carries the records as they stand when it is published: the records of the
 objects it was built on, with their present status, and its own after them."""
 
+import hashlib
 from collections.abc import Iterable, Sequence
 from typing import Any, Literal, Self
 
@@ -79,14 +80,17 @@ __all__ = [
     "QUESTION_COLUMN",
     "QUESTION_KIND",
     "QUESTION_KINDS",
+    "RIVAL",
     "SENSITIVE",
     "STATUS_RANK",
     "TIME_TIERS",
     "UNMEASURED_CAUSE",
     "ground_words",
     "grounded_time",
+    "held_rivals",
     "in_force",
     "of_kind",
+    "rival_subject",
     "role_subject",
     "settled_order",
     "unmeasured_causes",
@@ -144,6 +148,11 @@ COVARIATE_ROLE = "covariate_role"
 #: A cause of both the exposure and the outcome that no column measures, named in words (the
 #: value); the subject is ``role_subject(exposure, outcome, name)``.
 UNMEASURED_CAUSE = "unmeasured_cause"
+#: A rival explanation of a hypothesis that a person or code adds beside the ones the hypothesis
+#: stage named: the value is ``{"kind", "statement", "columns", "card_ids"}`` (``RivalKind``), the
+#: subject ``rival_subject(hypothesis id, statement)``. The plan merges each record in force into
+#: the rivals of its hypothesis, with who wrote it.
+RIVAL = "rival"
 #: The gaps of the evidence map the review works on; the subject is ``gaps``.
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
@@ -190,6 +199,13 @@ DERIVED_ROLES = COVARIATE_ROLES[:5]
 def role_subject(exposure: str, outcome: str, column: str) -> str:
     """The subject of a ``covariate_role``: what ``column`` is to the pair exposure, outcome."""
     return f"{exposure}->{outcome}:{column}"
+
+
+def rival_subject(hid: str, statement: str) -> str:
+    """The subject of a ``rival``: the hypothesis and the words of the rival, so the same words
+    for the same hypothesis are one record."""
+    digest = hashlib.sha256(" ".join(statement.split()).casefold().encode()).hexdigest()[:10]
+    return f"{hid}:{digest}"
 
 
 class RolePart(ContractModel):
@@ -604,3 +620,12 @@ def unmeasured_causes(records: Sequence[Decision], exposure: str, outcome: str) 
         r.subject for r in records if r.kind == UNMEASURED_CAUSE and r.subject.startswith(prefix)
     )
     return [r for s in subjects if (r := in_force(records, UNMEASURED_CAUSE, s)) is not None]
+
+
+def held_rivals(records: Sequence[Decision], hid: str) -> list[Decision]:
+    """The ``rival`` records in force for hypothesis ``hid``, in order of writing."""
+    prefix = f"{hid}:"
+    subjects = dict.fromkeys(
+        r.subject for r in records if r.kind == RIVAL and r.subject.startswith(prefix)
+    )
+    return [r for s in subjects if (r := in_force(records, RIVAL, s)) is not None]

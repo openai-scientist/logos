@@ -66,7 +66,6 @@ Kind = Literal[
     "mechanism", "confounding", "measurement_error", "chance", "reverse_causation", "selection"
 ]
 KINDS: tuple[str, ...] = get_args(Kind)
-Status = Literal["matched", "not_matched", "not_testable"]
 MadeBy = Literal["researcher", "code", "agent", "no_one"]
 RESULT, FORK, FLAG, LIMIT, CARD, RIVAL, DECISION, STUDY = (
     "result",
@@ -130,21 +129,18 @@ The parts of a reading:
 
 The task gives, for each hypothesis, its statement, its claim type (the claim the locked plan lets
 the text state), the verdict that code decided, the facts you may quote, each with its mark ready to
-paste, and the records you may cite. The researcher may also have named, at the lock, reasons for a
-result opposite to the prediction: the task lists them as items. Answer by calling finish with
-readings (one for each hypothesis of the task) and premortem (one entry for each item of the task,
-or an empty list when the task has no items)."""
+paste, and the records you may cite. Answer by calling finish with readings (one for each
+hypothesis of the task)."""
 
 #: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
 #: the rules the model reads and the check code runs are one list (``RULES``).
-READINGS, SHAPE, TEXT, NUMBER, WORDS, REFS, ITEMS = (
+READINGS, SHAPE, TEXT, NUMBER, WORDS, REFS = (
     "readings",
     "shape",
     "text",
     "number",
     "words",
     "refs",
-    "items",
 )
 
 
@@ -167,7 +163,6 @@ class Reading:
     hypotheses: list[dict[str, Any]]
     records: dict[str, dict[str, dict[str, str]]]
     facts: dict[str, dict[str, Any]]
-    items: list[dict[str, Any]]
 
 
 def _kind_check(kind: str):
@@ -224,14 +219,6 @@ RULES = (
         'cannot tell, because the sample chose itself".',
         _kind_check(WORDS),
         "rewrite the word if it states a cause; keep it if it states a limit",
-    ),
-    HarnessRule(
-        "A premortem entry has item_id (an id of the task), status and refs. The status is "
-        "matched when a result of the run bears out the reason (cite that result in refs), "
-        "not_matched when the results do not bear it out, and not_testable when the data cannot "
-        "test it. Give each item once. Add no other item.",
-        _kind_check(ITEMS),
-        "give each item once; cite a result of the run for a matched item",
     ),
 )
 #: The call that writes the interpretation. Parts that fail after the repairs are dropped alone;
@@ -295,15 +282,8 @@ class _Reading(BaseModel):
     left_out: dict[str, str] = Field(default_factory=dict)
 
 
-class _Mark(BaseModel):
-    item_id: str
-    status: Status
-    refs: list[str] = Field(default_factory=list)
-
-
 class _Answer(BaseModel):
     readings: list[_Reading]
-    premortem: list[_Mark] = Field(default_factory=list)
 
 
 class NoArgs(BaseModel):
@@ -536,7 +516,6 @@ class Task:
     hypotheses: list[tuple[dict[str, Any], dict[str, Any]]]
     records: dict[str, dict[str, dict[str, str]]]
     facts: dict[str, dict[str, dict[str, Any]]]
-    items: list[dict[str, Any]]
 
     def reading(self, answer: _Answer) -> Reading:
         return Reading(
@@ -544,7 +523,6 @@ class Task:
             [h for h, _ in self.hypotheses],
             self.records,
             {hid: {k: r["value"] for k, r in rows.items()} for hid, rows in self.facts.items()},
-            self.items,
         )
 
 
@@ -554,7 +532,6 @@ def task_for(ctx: Any, ws: Workspace) -> Task:
         held_mains(ws),
         records_of(ws, studies),
         fact_rows(ws, studies),
-        list(plan_of(ws).premortem),
     )
 
 
@@ -582,12 +559,7 @@ def task_of(task: Task, nonce: str) -> dict[str, Any]:
                 **({} if any(r["kind"] == STUDY for r in own) else {"studies": "none reached"}),
             }
         )
-    return {
-        "hypotheses": hypotheses,
-        "premortem": [
-            {"id": item["id"], "text": frame(item["text"], nonce)} for item in task.items
-        ],
-    }
+    return {"hypotheses": hypotheses}
 
 
 # -- the check -----------------------------------------------------------------------------------
@@ -810,7 +782,7 @@ def _found(subject: Reading) -> list[Found]:
         )
     by_id = {h["id"]: h for h in hypotheses}
     every = {i for own in records.values() for i in own}
-    every |= set(wanted) | {item["id"] for item in subject.items}
+    every |= set(wanted)
     for reading in answer.readings:
         hypothesis = by_id.get(reading.hypothesis_id)
         if hypothesis is None:
@@ -823,27 +795,6 @@ def _found(subject: Reading) -> list[Found]:
             subject.facts.get(reading.hypothesis_id, {}),
             tokens,
         )
-    wanted_items = [item["id"] for item in subject.items]
-    marked = [m.item_id for m in answer.premortem]
-    if sorted(set(marked)) != sorted(wanted_items):
-        found.append(Found(ITEMS, "", f"give one premortem entry for each of {wanted_items}"))
-    results = {i for own in records.values() for i, r in own.items() if r["kind"] in (RESULT, FORK)}
-    seen: set[str] = set()
-    for mark in answer.premortem:
-        unit = f"premortem {mark.item_id}"
-        if mark.item_id in seen or mark.item_id not in wanted_items:
-            found.append(Found(ITEMS, unit, f"{mark.item_id} is given twice or is not an item"))
-        seen.add(mark.item_id)
-        if stray := sorted(set(mark.refs) - results):
-            found.append(
-                Found(
-                    ITEMS,
-                    unit,
-                    f"{mark.item_id} cites ids that are not results of the run: {', '.join(stray)}",
-                )
-            )
-        if mark.status == "matched" and not mark.refs:
-            found.append(Found(ITEMS, unit, f"{mark.item_id} is matched but cites no result"))
     return found
 
 
@@ -852,10 +803,9 @@ def answer_problems(
     hypotheses: list[dict[str, Any]],
     records: dict[str, dict[str, dict[str, str]]],
     facts: dict[str, dict[str, Any]],
-    items: list[dict[str, Any]],
 ) -> list[str]:
     """What is wrong with ``answer``, in the words the model reads when it is sent back."""
-    return [f.text for f in _found(Reading(answer, hypotheses, records, facts, items))]
+    return [f.text for f in _found(Reading(answer, hypotheses, records, facts))]
 
 
 # -- what is published ---------------------------------------------------------------------------
@@ -935,34 +885,17 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
             if getattr(reading, part) is not None and kept(part):
                 out[part] = getattr(reading, part).model_dump(mode="json")
         readings.append(out)
-    items = {item["id"]: item["text"] for item in task.items}
-    premortem = []
-    done: set[str] = set()
-    for mark in answer.premortem:
-        unit = f"premortem {mark.item_id}"
-        if problems := sunk.pop(unit, []):
-            findings.append(f"{unit} is not published: {'; '.join(problems)}")
-        elif mark.item_id in items and mark.item_id not in done:
-            done.add(mark.item_id)
-            premortem.append(
-                {
-                    "item_id": mark.item_id,
-                    "text": items[mark.item_id],
-                    **mark.model_dump(mode="json", exclude={"item_id"}),
-                }
-            )
     findings += [f"{unit}: {'; '.join(problems)}" for unit, problems in sunk.items()]
     every_fact = {k: r for rows in task.facts.values() for k, r in rows.items()}
     return {
         "readings": readings,
-        "premortem": premortem,
         "findings": [*findings, *review],
         "facts": _quoted(iter(texts), every_fact),
     }
 
 
 def _nothing(findings: list[str]) -> dict[str, Any]:
-    return {"readings": [], "premortem": [], "findings": findings}
+    return {"readings": [], "findings": findings}
 
 
 # -- the call ------------------------------------------------------------------------------------

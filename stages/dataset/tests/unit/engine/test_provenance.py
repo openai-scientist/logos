@@ -4,12 +4,25 @@ stated by the researcher" on the card and in the snapshot, with a limit."""
 
 from __future__ import annotations
 
+import httpx
+import pytest
+from logos_discovery.sources.datacite import Record
+from logos_engine.context import Answer
+from logos_engine.harness import bound_workspace
+
 from logos_dataset import handoff
 from logos_dataset.documents import DOCUMENTS
 from logos_dataset.record import FIELDS, NOT_STATED
-from logos_dataset.tools.provenance import proposals
+from logos_dataset.tools import data_source
+from logos_dataset.tools.dictionary import attributes_question
+from logos_dataset.tools.provenance import (
+    PROVENANCE_ACCEPT,
+    PROVENANCE_LEAVE,
+    ask_provenance,
+    proposals,
+)
 from logos_dataset.workspace import put
-from tests.support import as_researcher, call, mapped, prepared
+from tests.support import as_researcher, asks, call, mapped, prepared
 
 ANSWER = {
     "collected_when": "May to June 2025",
@@ -174,3 +187,129 @@ def test_a_doi_the_documentation_names_is_proposed_with_its_source(tmp_path):
     assert set(held["fields"]) == {"doi", "source_url"}
     assert "codebook.pdf" in held["sources"]["doi"]
     assert proposals(ws)["doi"][0] == "10.24432/C5TG6P"
+
+
+DOI = "10.24432/C5TG6P"
+PAPER = "P. Cortez and A. Silva, Using data mining to predict student performance, FUBUTEC 2008."
+
+
+def _typed(monkeypatch, ws, text):
+    """The researcher typed ``text`` at an earlier question of the stage."""
+    monkeypatch.setattr(type(ws), "researcher_words", lambda self, action=None: [text])
+
+
+def _datacite(monkeypatch, record):
+    def lookup(client, doi):
+        if record is None:
+            raise httpx.ConnectError("offline")
+        return record
+
+    monkeypatch.setattr(data_source, "lookup", lookup)
+
+
+@pytest.mark.parametrize(
+    ("problem", "looked_up"),
+    [
+        (f"Does study time raise grades in the data at doi:{DOI}?", True),  # the brief is theirs
+        ("Does study time raise grades in this data?", False),  # control: the DOI is agent text
+    ],
+)
+def test_a_doi_in_the_problem_the_researcher_wrote_is_theirs_and_is_looked_up(
+    tmp_path, monkeypatch, problem, looked_up
+):
+    ctx, ws = _run(tmp_path)
+    asks(ws, problem)
+    asked = []
+
+    def lookup(client, doi):
+        asked.append(doi)
+        return None
+
+    monkeypatch.setattr(data_source, "lookup", lookup)
+    call(ctx, ws, "propose_data_source", doi=DOI)
+    assert (ws.get("data_source") is not None) is looked_up
+    assert asked == ([DOI] if looked_up else [])
+
+
+def test_what_datacite_states_beats_the_paper_the_agent_types(tmp_path, monkeypatch):
+    ctx, ws = _run(tmp_path)
+    call(ctx, ws, "propose_data_source", doi=DOI)
+    assert ws.get("data_source") is None  # control: no passage and no typed DOI proposes nothing
+    _typed(monkeypatch, ws, f"the data is at doi:{DOI}")
+    found = Record(
+        doi=DOI,
+        title="Student performance",
+        creators=("Cortez, Paulo", "Silva, Alice"),
+        year=2008,
+        publisher="UCI Machine Learning Repository",
+        version=None,
+        license="CC-BY-4.0",
+        url="https://archive.ics.uci.edu/dataset/320",
+        kind="Dataset",
+    )
+    _datacite(monkeypatch, found)
+    call(ctx, ws, "propose_data_source", doi=DOI)
+    with as_researcher():
+        call(ctx, ws, "set_provenance", citation=PAPER, created_by="P. Cortez")
+    stored = ws.get("provenance")
+    assert stored["citation"] == data_source.citation_of(found)
+    assert stored["created_by"] == "Cortez, Paulo; Silva, Alice"
+    source = handoff.build_snapshot(ws).sources[0]
+    assert (source["creators"], source["year"]) == (["Cortez, Paulo", "Silva, Alice"], 2008)
+
+
+def test_a_doi_the_researcher_typed_stays_theirs_when_the_lookup_fails(tmp_path, monkeypatch):
+    ctx, ws = _run(tmp_path)
+    _typed(monkeypatch, ws, f"the data is at doi:{DOI}")
+    _datacite(monkeypatch, None)
+    call(ctx, ws, "propose_data_source", doi=DOI)
+    with as_researcher():
+        call(ctx, ws, "set_provenance", citation=PAPER)  # the agent offers the 2008 paper
+    stored = ws.get("provenance")
+    assert (stored["doi"], stored["state:doi"]) == (DOI, "confirmed")
+    assert (stored["citation"], stored["state:citation"]) == (NOT_STATED, "unknown")
+    assert (stored["created_by"], stored["state:created_by"]) == (NOT_STATED, "unknown")
+    assert "creators" not in handoff.build_snapshot(ws).sources[0]
+
+
+@pytest.mark.parametrize(
+    ("option", "recorded", "answered_first"),
+    [
+        (PROVENANCE_ACCEPT, True, False),  # the researcher approves the question code asked
+        (PROVENANCE_LEAVE, False, False),  # control: leaving it records nothing
+        (PROVENANCE_ACCEPT, True, True),  # control: the agent asked first, so code asks nothing
+    ],
+)
+def test_a_run_reaching_the_hand_off_with_no_provenance_answer_asks_it(
+    tmp_path, option, recorded, answered_first
+):
+    ctx, ws = _run(tmp_path)
+    cards = []
+
+    def ask(question, options, recommended, why, **_):
+        cards.append(question)
+        return Answer(option_id=option, label=option, text="", by="researcher")
+
+    ctx.ask = ask
+    if answered_first:
+        with as_researcher():
+            call(ctx, ws, "set_provenance", **ANSWER)
+    ask_provenance(ctx, ws)
+    ask_provenance(ctx, ws)  # asked once
+    assert len(cards) == (0 if answered_first else 1)
+    assert (ws.get("provenance") is not None) is recorded
+
+
+@pytest.mark.parametrize(
+    ("groups", "shown"),
+    [
+        ([{"columns": ["JobSat"], "measurement": "administrative"}], False),
+        ([], True),  # control: with no group the table-level word is what is shown
+    ],
+)
+def test_the_table_level_self_report_word_is_not_shown_where_groups_exist(tmp_path, groups, shown):
+    ctx, ws = _run(tmp_path)
+    attributes = {**ws.get("source_attributes"), "measurement_groups": groups}
+    put(ws, "source_attributes", attributes)
+    with bound_workspace(ws):
+        assert ("self-report" in attributes_question()) is shown

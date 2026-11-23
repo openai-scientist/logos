@@ -16,6 +16,7 @@ from logos_engine import (
     runner,
 )
 from logos_engine.context import OptionFact
+from logos_engine.language import language_rule
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import PROVIDER_WAITS
 from logos_engine.testing import EngineHarness, tool_reply
@@ -307,6 +308,9 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             assert [f.model_dump() for f in drop.facts] == [f.model_dump() for f in DROP_FACTS]
             assert (drop.source_refs, drop.strategy) == (["card:missing-scores"], "complete cases")
             assert (keep.facts, keep.source_refs, keep.strategy) == ([], [], "")
+            # the model that writes the question is told the run's language by the shared agent path
+            told = json.dumps(language_rule("vi"))[1:-1] in json.dumps(script.sent)
+            assert told is (language == "vi")
             if kept:  # the facts never went to the model
                 assert "334" not in json.dumps(script.sent)
             await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")

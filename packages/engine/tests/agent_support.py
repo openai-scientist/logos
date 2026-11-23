@@ -77,6 +77,7 @@ class Host:
     activity; the first time it says yes, the emit raises a pause (and never again)."""
 
     engine_key = "demo"
+    language = "en"
 
     def __init__(
         self,

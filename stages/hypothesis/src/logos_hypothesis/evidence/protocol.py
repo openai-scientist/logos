@@ -32,7 +32,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.evidence.models import Concept, Peco, Protocol
+from logos_hypothesis.evidence.models import Concept, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +339,14 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
         search_strings=queries,
         version=version,
         locked=False,
+        stop_rule=(
+            StopRule(
+                min_studies_per_cell=ctx.settings.min_studies_per_cell,
+                max_rounds=ctx.settings.search_rounds(),
+            )
+            if depth == "brief"
+            else None
+        ),
     )
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
     result: dict[str, Any] = {

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_contract.case import ResearchCase
+from logos_contract.runs import GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES
 from logos_engine import RunContext, StepError
 
 from logos_hypothesis.dataset_inputs import INVALID_PARAMS, DatasetContext, read_dataset
@@ -16,7 +17,6 @@ from logos_hypothesis.literature.search import MultiSourceSearch, build_literatu
 from logos_hypothesis.settings import HypothesisSettings
 
 MAX_DOMAINS = 6
-MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS = 20, 500
 
 LiteratureFactory = Callable[[RunContext, HypothesisSettings], LiteraturePort]
 
@@ -98,10 +98,14 @@ def read_job(ctx: RunContext) -> Job:
     domains = [d.strip() for d in case.domains if d.strip()][:MAX_DOMAINS]
     if dataset is not None and dataset.brief is not None and not domains:
         domains = [d.strip() for d in dataset.brief.domains if d.strip()][:MAX_DOMAINS]
-    guidance = _strings(params, "guidance", MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS)
+    guidance = _strings(params, "guidance", GUIDANCE_MAX_LINES, GUIDANCE_MAX_CHARS)
     notes = [c.strip() for c in case.constraints]
     notes += [DATASET_RULE] if dataset is not None else []
     notes += [f"Research lead: {g.strip()}" for g in guidance if g.strip()]
+    notes += [
+        f"Open request {r.request_id} from {r.source_stage_key}, in full: {r.text.strip()}"
+        for r in ctx.request.inputs.open_requests
+    ]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"
         for f in ctx.request.inputs.feedback

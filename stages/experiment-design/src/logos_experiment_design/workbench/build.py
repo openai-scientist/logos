@@ -179,21 +179,7 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
                 "design cannot adjust for it and the table cannot tell it from the hypothesis",
             )
         elif rival["kind"] != "confounder":
-            held = (ws.get(state.ADJUSTMENT) or {}).get(hid, {}).get("covariates")
-            held = covariates.default_of(ws, hid) if held is None else held
-            inside = [c for c in columns if c in held]
-            state.add_gap(
-                ws,
-                "rival_not_adjusted",
-                field,
-                f"{hid}: the rival '{rival['statement']}' is a {rival['kind']}, not a confounder: "
-                + (
-                    f"the design adjusts for {', '.join(inside)}, which holds part of that path "
-                    "fixed, so the estimate leaves that part out; this stays a limit"
-                    if inside
-                    else "adjusting for it would bias the estimate, so the design leaves it out"
-                ),
-            )
+            continue  # its limit is stated once the set is built (``_rival_limits``)
         else:
             for column in columns:
                 why = (
@@ -212,6 +198,31 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
                 else:
                     found.append(column)
     return list(dict.fromkeys(found))
+
+
+def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None:
+    """The limit each rival that is not a confounder leaves, stated from the set the program
+    adjusts for: a column of the rival the set holds fixes part of that path; one it leaves out
+    does not."""
+    hid, known = h["id"], variables_of(ws)
+    for index, rival in enumerate((h.get("inquiry") or {}).get("rivals") or []):
+        columns = [c for c in rival.get("columns") or [] if c in known]
+        if not columns or rival["kind"] == "confounder":
+            continue
+        inside = [c for c in columns if c in adjusted]
+        state.add_gap(
+            ws,
+            "rival_not_adjusted",
+            f"{hid}.rival{index + 1}",
+            f"{hid}: the rival '{rival['statement']}' is a {rival['kind']}, not a confounder: "
+            + (
+                f"the design adjusts for {', '.join(inside)}, which holds part of that path "
+                "fixed, so the estimate leaves that part out; this stays a limit"
+                if inside
+                else f"the design does not adjust for {', '.join(columns)}, so the estimate "
+                "keeps that path"
+            ),
+        )
 
 
 def _population_words(h: dict[str, Any]) -> str:
@@ -890,7 +901,12 @@ def build_hypothesis(
     # exploration rows give it, as a stated premise; the design without it stays a comparison
     premises.read(ctx, ws, hid)
     grounded = [n for n in premises.entering(ws, hid) if not barred_reason(ws, hid, n, outcome)]
-    covs = list(dict.fromkeys([*covs, *named, *grounded]))
+    # a column the researcher called a mediator or a collider enters only on their own answer
+    covs = [
+        c
+        for c in dict.fromkeys([*covs, *named, *grounded])
+        if ledger.barred_by_role(ws, hid, c) is None
+    ]
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     if chosen_set is not None:
         # the researcher's later answer outranks the agent's order: a column the exposure could have
@@ -907,6 +923,7 @@ def build_hypothesis(
     else:
         put(ws, "protocols", {**mapping(ws, "protocols"), hid: fields}, Actor.code)
     program_covs = covs if option["adjusts_for_covariates"] else []
+    _rival_limits(ws, h, program_covs)
     if h["claim_type"] == "causal":
         _dag(ctx, ws, h, covs)
     if covs and not option["adjusts_for_covariates"]:

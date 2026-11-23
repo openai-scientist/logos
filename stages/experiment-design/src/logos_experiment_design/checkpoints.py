@@ -108,14 +108,14 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="None beyond a guess that turns out wrong. You can skip, and then no forecast of "
         "yours is kept.",
     ),
-    "experiment_design.record_premortem": Checkpoint(
-        decides="Say what could explain a result that is the opposite of the prediction.",
-        why="A reason named before the results are seen can be checked fairly against them "
-        "later. Only you know what you would expect to be behind a surprise.",
-        if_approved="You are asked once, in your own words, one reason on each line. Each reason "
-        "is written in the plan. After the results are open, code sets each one against them.",
-        risk="If you leave it out, the plan carries no reasons of yours. The results are then "
-        "read without them, and nothing else changes.",
+    "experiment_design.add_rival": Checkpoint(
+        decides="Add a rival explanation of a hypothesis to the plan, in the words it was given.",
+        why="A rival named before the results are seen can be tested fairly against them later. "
+        "A rival you typed is recorded as yours; one the agent adds is recorded as the agent's.",
+        if_approved="The rival is recorded with who wrote it and joins the rivals of the plan. "
+        "After the results are open, code tests it with the refit the plan holds for its columns.",
+        risk="A rival that names a column the design adjusts for is already closed; one that "
+        "names none stays a stated limit.",
     ),
     "experiment_design.ask_margin": Checkpoint(
         idea=(

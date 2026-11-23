@@ -275,6 +275,9 @@ class RivalKind(StrEnum):
     selection = "selection"
     measurement_error = "measurement_error"
     mediator = "mediator"
+    #: A group picked for an extreme value of the outcome's earlier measure moves back toward the
+    #: average by chance alone; only code or a person proposes it, never the rivals model.
+    regression_to_mean = "regression_to_mean"
 
 
 class Rival(ContractModel):
@@ -294,6 +297,11 @@ class Rival(ContractModel):
     distinguishing_note: str = ""
     #: The exploration scan that ran the telling-apart check, if one ran.
     scan_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Who put the rival forward when it is not the hypothesis stage's own list: ``agent``,
+    #: ``code`` or ``researcher``. Left out when the hypothesis stage named it.
+    by: Literal["agent", "code", "researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StakesScenario(ContractModel):

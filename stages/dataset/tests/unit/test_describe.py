@@ -73,19 +73,27 @@ def test_the_model_reads_what_whole_numbers_are_and_a_scale_item_stays_ordinal(d
     assert (item["measure"], item["measure_source"]) == ("ordinal", "code")
     sessions = {**json.loads(json.dumps(item)), "name": "Sessions", "position": 99}
     data["variables"].append(sessions)
+    # a 0 to 20 grade that code read as a count: a bounded score is a scale
+    grade = {**sessions, "name": "G1", "position": 100, "measure": "count"}
+    data["variables"].append(grade)
     reason = "the number of physiotherapy sessions attended: a count"
     reply = {
         "variables": [
             {"name": "JobSat", "measure": "ordinal", "description": "Self-rated, 1 to 10"},
             {"name": "Sessions", "measure": "count", "measure_reason": reason},
+            {"name": "G1", "measure": "scale", "measure_reason": "a grade in points, 0 to 20"},
         ]
     }
-    batch(ScriptedLLM(describe=lambda c: reply), data, ["JobSat", "Sessions"])
+    batch(ScriptedLLM(describe=lambda c: reply), data, ["JobSat", "Sessions", "G1"])
     found = {
         name: (var(data, name)["measure"], var(data, name)["measure_source"])
-        for name in ("JobSat", "Sessions")
+        for name in ("JobSat", "Sessions", "G1")
     }
-    assert found == {"JobSat": ("ordinal", "code"), "Sessions": ("count", "llm")}
+    assert found == {
+        "JobSat": ("ordinal", "code"),
+        "Sessions": ("count", "llm"),
+        "G1": ("scale", "llm"),
+    }
     assert var(data, "Sessions")["measure_reason"] == reason
 
 

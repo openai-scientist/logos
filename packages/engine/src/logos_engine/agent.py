@@ -897,7 +897,7 @@ class _Agent[T: BaseModel]:
         if frame_results and OUTSIDE_RULE not in system:
             system = f"{system}\n\n{OUTSIDE_RULE}"
         # the agent writes to the researcher in the language they read (``language``)
-        if (rule := language_rule(getattr(host, "language", "en"))) and rule not in system:
+        if (rule := language_rule(host.language)) and rule not in system:
             system = f"{system}\n\n{rule}"
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user

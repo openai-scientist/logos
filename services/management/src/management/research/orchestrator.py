@@ -123,7 +123,7 @@ from management.research.models import (
 )
 from management.research.pi.authority import authority_for, engine_mode, run_mode
 from management.research.pi.findings import ReviewUnreadable, latest_review
-from management.research.pi.guidance import build_guidance, with_guidance
+from management.research.pi.guidance import build_guidance, open_requests, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
     add_note,
@@ -676,7 +676,11 @@ async def start_stage(
         )
     pi = pi_active(app_state, run)
     if pi:
-        inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
+        inputs = with_guidance(
+            inputs,
+            await build_guidance(db, run, stage.stage_key),
+            open_requests(run, stage.stage_key),
+        )
     models, integrations = await _engine_keys(db, app_state, caps)
     if stage.engine == "execution":
         if blind_reason := await accepted_blind_end_reason(db, run):
@@ -1332,7 +1336,11 @@ async def accept_stage(
                 **connection_provenance(version.source_type, version.source_details),
             ),
         )
-        add_snapshot_reference(run, await snapshot_source(db, app_state, stage_run))
+        gap = add_snapshot_reference(run, await snapshot_source(db, app_state, stage_run))
+        if gap:  # the case cannot cite the data: the code is shown, never made up
+            append_run_event(
+                db, run, stage_run, "case.data_reference_missing", {"reason": gap}, actor="system"
+            )
     await write_seal(
         db,
         app_state,

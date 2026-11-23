@@ -31,8 +31,6 @@ from logos_contract.handoff_decisions import (
     Decision,
     RoleParts,
     in_force,
-    parts_words,
-    role_of,
     role_subject,
 )
 from logos_engine import statements
@@ -472,6 +470,19 @@ def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
     return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
 
 
+def common_causes_of(ws: Workspace, hid: str) -> list[str]:
+    """The columns the researcher called a common cause of a pair of ``hid``, in dictionary
+    order; an agent's role names none."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    return [
+        column
+        for column in variables_of(ws)
+        if column not in ends
+        and any((r.by, r.value) == ("researcher", "common_cause") for r in _roles(ws, hid, column))
+    ]
+
+
 def owed_columns(ws: Workspace, hid: str) -> list[str]:
     """The columns the researcher named a common cause of a pair of ``hid`` and placed before the
     exposure: the plan of ``hid`` adjusts for each unless the researcher left it out
@@ -502,11 +513,38 @@ def mediated_sources(ws: Workspace, hid: str) -> dict[str, str]:
         if c not in ends
     }
     for column in variables_of(ws):
-        if column not in ends and any(
-            (r.by, r.value) == ("researcher", "mediator") for r in _roles(ws, hid, column)
-        ):
+        if column not in ends and bad_role(ws, hid, column) is not None:
             found[column] = "researcher"
     return found
+
+
+#: The roles of the researcher's that bar a column from the adjustment of a hypothesis unless the
+#: researcher decides to keep adjusting for it (``mediated_answer``).
+BAD_ROLES = ("mediator", "collider")
+#: Why each of them bars the column, in words the researcher reads.
+ROLE_BAR = {
+    "mediator": "you said it is a step between the exposure and the outcome, and adjusting for it "
+    "would hold that path fixed and hide part of the effect",
+    "collider": "you said it is changed by both the exposure and the outcome, and adjusting for "
+    "it would open a path between them that is not a cause",
+}
+
+
+def bad_role(ws: Workspace, hid: str, column: str) -> str | None:
+    """The role of ``column`` for ``hid`` that the researcher gave it and that bars it from the
+    adjustment (``BAD_ROLES``); None when they gave it none. An agent's role never bars."""
+    given = [r for r in _roles(ws, hid, column) if r.by == "researcher"]
+    return next((str(r.value) for r in given if r.value in BAD_ROLES), None)
+
+
+def barred_by_role(ws: Workspace, hid: str, column: str) -> str | None:
+    """Why the researcher's role of ``column`` bars it from the adjustment of ``hid``, in words;
+    None when they gave it no such role, or decided to keep adjusting for it."""
+    role = bad_role(ws, hid, column)
+    if role is None:
+        return None
+    kept = mediated_answer(ws, hid, column)
+    return None if kept is not None and kept.value == KEPT_ADJUSTING else ROLE_BAR[role]
 
 
 def mediated_columns(ws: Workspace, hid: str) -> list[str]:
@@ -637,25 +675,6 @@ def agent_order(ws: Workspace, column: str, reason: str) -> None:
     """The design agent's order of ``column`` before the exposure, on its stated reason: a
     proposal, since the reason names no ground code can check."""
     write(ws, kind=COLUMN_TIME, subject=column, value="before", by="agent", reason=reason)
-
-
-def agent_role(ws: Workspace, hypothesis: dict[str, Any], column: str, parts: RoleParts) -> None:
-    """The design agent's role of ``column`` for each pair of ``hypothesis``, derived from the
-    parts it stated: a proposal, as any role an agent argues."""
-    for e in hypothesis.get("exposure") or []:
-        for o in hypothesis.get("outcome") or []:
-            write(
-                ws,
-                kind=COVARIATE_ROLE,
-                subject=role_subject(e, o, column),
-                value=role_of(parts),
-                by="agent",
-                reason=parts_words(parts),
-                evidence_refs=[
-                    getattr(parts, k).source for k in ROLE_PARTS if getattr(parts, k).source
-                ],
-                parts=parts,
-            )
 
 
 def source_problems(

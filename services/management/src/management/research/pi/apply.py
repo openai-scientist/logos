@@ -186,6 +186,10 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
             return refuse("target stage is not allowed")
     if decision.action == "explore" and not app_state.settings.explorer_url:
         return refuse("the explorer is not available on this server")
+    if decision.action == "explore":
+        run = await db.get(ResearchRun, stage_run.research_run_id)
+        if not await explorations.explorable(db, app_state, run):
+            return refuse("the exploration rows are not available yet")
     if decision.action == "accept" and consultation.kind == "stage_outcome":
         whole, blocked = await _blocking_scope(db, app_state, stage_run)
         chosen = (

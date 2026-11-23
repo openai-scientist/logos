@@ -11,21 +11,13 @@ from logos_execution.tools.interpret import (
     mains,
     records_of,
 )
-from logos_execution.workspace import put
 from tests.support import world
-
-REASONS = [
-    {"id": "PM1", "text": "The survey mode changed between the waves."},
-    {"id": "PM2", "text": "Staff who left are missing."},
-]
 
 
 @pytest.fixture(scope="module")
 def done(tmp_path_factory):
-    """A run after the unseal and one confirmed candidate, with two reasons of the researcher in
-    the plan."""
+    """A run after the unseal and one confirmed candidate."""
     ctx, ws = world.prepared(world.build(tmp_path_factory.mktemp("interpretation")))
-    put(ws, "plan", {**ws.get("plan"), "premortem": REASONS})
     world.call(ctx, ws, "request_unseal")
     world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
     world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
@@ -33,15 +25,10 @@ def done(tmp_path_factory):
     return ctx, ws
 
 
-def good_answer(ws, *, status="matched") -> dict:
+def good_answer(ws) -> dict:
     """A valid answer built from the records of the run: one live explanation for each
     hypothesis, the other parts left out with a reason."""
     records = records_of(ws)
-    first = mains(ws)[0][0]["id"]
-    marks = [
-        {"item_id": "PM1", "status": status, "refs": [f"{first}-main"]},
-        {"item_id": "PM2", "status": "not_testable", "refs": []},
-    ]
     return {
         "readings": [
             {
@@ -65,15 +52,12 @@ def good_answer(ws, *, status="matched") -> dict:
             }
             for h, _ in mains(ws)
         ],
-        "premortem": marks,
     }
 
 
 def problems_of(ws, raw: dict) -> list[str]:
     hypotheses = [h for h, _ in mains(ws)]
-    return answer_problems(
-        _Answer.model_validate(raw), hypotheses, records_of(ws), facts_of(ws), REASONS
-    )
+    return answer_problems(_Answer.model_validate(raw), hypotheses, records_of(ws), facts_of(ws))
 
 
 def test_a_digit_stands_only_inside_a_mark_of_a_fact_of_the_hypothesis(done):

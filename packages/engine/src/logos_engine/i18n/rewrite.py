@@ -135,6 +135,10 @@ internal id (a candidate "C1", a hypothesis "H2") with what it means for their s
 ("fit_with_limits" becomes "it fits, with limits", in {name}). Put every other word in {name}, \
 a note in brackets too; keep as written only the names of the data's columns, citations, licence \
 names and dataset titles.
+- A column's name is followed by its meaning in brackets. Keep the name as written and the \
+meaning beside it, in {name}. A meaning marked "suggested, not confirmed" is a model's guess: keep \
+that mark in {name}, never state the meaning as a fact, and never put a meaning of your own in \
+place of the column's name.
 - Explain a statistical term in a few words the first time it appears.
 - Name the role of a variable in the words of the student's own field, not of epidemiology: an \
 "exposure" is the factor the study looks at, an "outcome" what it explains.

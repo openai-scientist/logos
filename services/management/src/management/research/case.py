@@ -205,20 +205,42 @@ def _with_reference(case: ResearchCase, reference: Reference) -> ResearchCase:
     return case.model_copy(update={"references": [*case.references, reference]})
 
 
+def _structured_head(source: dict) -> str | None:
+    """"Surname, year" (or "Surname et al., year") from the creators and the year the source
+    holds as fields, or None when either is missing or no creator has a surname."""
+    creators, year = source.get("creators"), source.get("year")
+    if not (isinstance(creators, list) and creators and isinstance(year, int)):
+        return None
+    family = str(creators[0]).split(",")[0].strip()
+    if not (_AUTHOR.match(family) and _YEAR.fullmatch(str(year))):
+        return None
+    return f"{family}{' et al.' if len(creators) > 1 else ''}, {year}"
+
+
+def _leads(citation: str, head: str) -> bool:
+    """True when the citation already starts with the surname of ``head`` and holds its year."""
+    family, year = head.split(",")[0].removesuffix(" et al."), head.rsplit(" ", 1)[1]
+    return citation.lstrip().lower().startswith(family.lower()) and year in citation
+
+
 def snapshot_reference(source: dict | None) -> Reference | None:
     """The data reference the accepted snapshot's primary source supports, or None.
 
-    Only a DOI the researcher confirmed, with a confirmed citation that names a first author and a
-    year (Writing matches the data paper on both). Nothing is made up: a proposed or missing part
-    gives no reference."""
+    Only a DOI the researcher confirmed, with a confirmed citation, a first author and a year
+    (Writing matches the data paper on both). The first author and the year come from the
+    structured creators and year the source holds, else from the citation text, which must then
+    start with a surname. Nothing is made up: a proposed or missing part gives no reference."""
     states = (source or {}).get("states") or {}
     doi, citation = (source or {}).get("doi"), (source or {}).get("citation")
     if states.get("doi") != "confirmed" or states.get("citation") != "confirmed":
         return None
     if not isinstance(doi, str) or not isinstance(citation, str):
         return None
-    if not (_AUTHOR.match(citation) and _YEAR.search(citation)):
+    head = _structured_head(source or {})
+    if head is None and not (_AUTHOR.match(citation) and _YEAR.search(citation)):
         return None
+    if head is not None and not _leads(citation, head):
+        citation = f"{head}. {citation}"
     wanted = doi.strip().lower()
     # the DOI follows a citation that does not carry it
     for text in (citation, f"{citation} doi:{doi.strip()}"):
@@ -231,16 +253,37 @@ def snapshot_reference(source: dict | None) -> Reference | None:
     return None
 
 
-def add_snapshot_reference(run, source: dict | None) -> None:
+#: Why no data reference was made: a closed set, never prose.
+REFERENCE_GAPS = ("no_doi", "doi_unconfirmed", "lookup_failed", "no_structured_author")
+
+
+def _gap_of(source: dict) -> str | None:
+    """The code in ``REFERENCE_GAPS`` that says why ``snapshot_reference`` found nothing; None for
+    data that has no DOI by nature (the researcher's own or unpublished data), which is no gap."""
+    states = source.get("states") or {}
+    if states.get("doi") == "none_by_nature":
+        return None
+    if not source.get("doi"):
+        return "no_doi"
+    if states.get("doi") != "confirmed":
+        return "doi_unconfirmed"
+    if source.get("datacite") == "failed":
+        return "lookup_failed"
+    return "no_structured_author"
+
+
+def add_snapshot_reference(run, source: dict | None) -> str | None:
     """The data reference of the accepted dataset snapshot, added to the run's case when
-    ``snapshot_reference`` finds one. The Platform's own record: the version stays."""
+    ``snapshot_reference`` finds one. The Platform's own record: the version stays. Returns the
+    code (``REFERENCE_GAPS``) of why none was made, else None."""
     reference = snapshot_reference(source)
     if reference is None:
-        return
+        return _gap_of(source or {})
     case = load(run)
     updated = _with_reference(case, reference)
     if updated != case:
         _save(run, updated)
+    return None
 
 
 async def snapshot_source(db, app_state, stage_run) -> dict | None:

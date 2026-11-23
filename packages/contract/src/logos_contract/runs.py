@@ -138,6 +138,36 @@ class ExplorationNoteInput(ContractModel):
     split_digest: str
 
 
+class OpenRequestInput(ContractModel):
+    """One request or risk the researcher's earlier stage left open for the stage that starts: its
+    full text (never cut) and its identity. ``params.guidance`` carries only a pointer to it."""
+
+    request_id: str = Field(min_length=1)
+    source_stage_key: str
+    target_stage_key: str
+    finding_id: str | None = None
+    text: str = Field(min_length=1)
+    status: Literal["open", "unresolved"] = "open"
+
+
+#: What an engine accepts of ``params.guidance``: at most this many lines of at most this many
+#: characters. A longer text travels in ``Inputs.open_requests``.
+GUIDANCE_MAX_LINES, GUIDANCE_MAX_CHARS = 20, 500
+
+
+def validate_guidance(lines: list[str]) -> list[str]:
+    """The guidance lines when they fit what an engine reads, else a ``ValueError``: the Platform
+    calls it before it sends the inputs, so a bad shape fails there, never inside a stage."""
+    if len(lines) > GUIDANCE_MAX_LINES or any(
+        not isinstance(line, str) or len(line) > GUIDANCE_MAX_CHARS for line in lines
+    ):
+        raise ValueError(
+            f"params.guidance must be at most {GUIDANCE_MAX_LINES} strings of at most "
+            f"{GUIDANCE_MAX_CHARS} characters"
+        )
+    return lines
+
+
 class StageModelUse(ContractModel):
     """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
     address or any other setting."""
@@ -168,6 +198,9 @@ class Inputs(ContractModel):
     # Filled for the hypothesis stage: the answered exploration notes of the run. Empty when the
     # researcher asked none.
     exploration_notes: list[ExplorationNoteInput] = Field(default_factory=list)
+    # Filled for every stage the research lead is active at: the requests and risks an earlier
+    # stage left open for this one, each with its full text. Empty on a first stage.
+    open_requests: list[OpenRequestInput] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.

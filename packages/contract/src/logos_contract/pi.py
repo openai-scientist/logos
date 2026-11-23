@@ -179,7 +179,7 @@ class Obligation(ContractModel):
     source_stage_key: str
     item_id: str | None = None
     finding_id: str | None = None
-    text: str = Field(max_length=600)
+    text: str
     target_stage_key: str
     status: Literal["open", "controlled", "unresolved"] = "open"
     #: Set with ``controlled``.

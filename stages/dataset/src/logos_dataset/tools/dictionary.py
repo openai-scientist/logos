@@ -1166,7 +1166,11 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     )
     return "\n".join(
         [
-            f"Collected by: {measurement}.",
+            # the table-level word is the fallback for columns no group names: with groups, the
+            # groups' kinds are what is shown
+            "Collected by, per group of columns:"
+            if stored.get("measurement_groups")
+            else f"Collected by: {measurement}.",
             *[
                 f"  {', '.join(g['columns'])}: {_MEASUREMENT.get(g['measurement'])}."
                 for g in stored.get("measurement_groups") or []

@@ -333,9 +333,12 @@ def build_map(
     search_log: list[dict[str, Any]] | None = None,
     outcome_sides: Mapping[str, str] | None = None,
     screened: set[str] | None = None,
+    related: Mapping[tuple[str, str], list[str]] | None = None,
 ) -> EvidenceMap:
     """``screened`` holds the ids of the records that have a screening; with a search log that
-    records ids, each cell counts the records its search returned that were never screened."""
+    records ids, each cell counts the records its search returned that were never screened.
+    ``related`` holds, for an (exposure, outcome) pair, the cards with a result the concept check
+    judged to be another construct (``related_cards``); a cell lists them apart from its own."""
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
     unplaced = sorted(c.card_id for c in no_effect)
@@ -395,6 +398,10 @@ def build_map(
                     exposure=exposure.key,
                     outcome=outcome.key,
                     card_ids=[c.card_id for c in members],
+                    related_card_ids=sorted(
+                        set((related or {}).get((exposure.key, outcome.key), []))
+                        - {c.card_id for c in members}
+                    ),
                     study_count=len(members),
                     directions=directions,
                     falling_is_good=falling,
@@ -718,6 +725,35 @@ def placed_effects(
     ]
 
 
+def related_cards(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None,
+) -> dict[tuple[str, str], list[str]]:
+    """For each (exposure, outcome) pair, the ids of the cards with an effect the concept check
+    judged ``different`` whose quote the support check did not refute. The effect stays out of
+    every count (``placed_effects``); the card is kept as a related study, with the judge's reason
+    in the stored check."""
+    refuted = {
+        (s["card_id"], e["effect"])
+        for s in support or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "no"
+    }
+    different = {
+        (s["card_id"], e["effect"])
+        for s in concepts or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "different"
+    }
+    found: dict[tuple[str, str], set[str]] = {}
+    for card in cards:
+        for n, effect in enumerate(card.effects, start=1):
+            if (card.card_id, n) in different and (card.card_id, n) not in refuted:
+                found.setdefault((effect.exposure, effect.outcome), set()).add(card.card_id)
+    return {pair: sorted(ids) for pair, ids in found.items()}
+
+
 def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
@@ -727,9 +763,9 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    card_models = placed_effects(
-        [Card.model_validate(c) for c in cards], ws.get("quote_support"), ws.get(CONCEPT_MATCH)
-    )
+    all_cards = [Card.model_validate(c) for c in cards]
+    card_models = placed_effects(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
+    related = related_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     # A check sees no settings, so the build stores the share it used.
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share
@@ -743,6 +779,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         ws.get("search_log"),
         ws.get("outcome_sides"),
         {s["record_id"] for s in ws.get("screening") or []},
+        related,
     )
 
 
@@ -847,6 +884,42 @@ def build_map_call(ws: Workspace) -> tuple[str, BuildMapArgs] | None:
     if not (check_cards(ws).ok and check_appraisal(ws).ok):
         return None
     return None if check_map(ws).ok else ("build_map", _CodeBuildArgs())
+
+
+def check_cell_support(ws: Workspace) -> CheckResult:
+    """The stop rule of the frozen protocol, read from the stored map: green while no map exists
+    or the protocol states no rule, and when every testable cell holds as many placed studies as
+    the rule asks. A related study is not placed and does not count. A red result names the cells
+    and the work left: the records the round cap left unscreened, then new terms."""
+    rule = (ws.get("protocol") or {}).get("stop_rule")
+    stored = ws.get("evidence_map")
+    if not rule or stored is None:
+        return CheckResult(True)
+    thin = [
+        c
+        for c in stored.get("cells", [])
+        if c.get("testable") is not False and c["study_count"] < rule["min_studies_per_cell"]
+    ]
+    if not thin:
+        return CheckResult(True)
+    named = "; ".join(
+        f"{c['exposure']} x {c['outcome']} holds {c['study_count']} "
+        f"(and {len(c.get('related_card_ids') or [])} related, not counted)"
+        for c in thin
+    )
+    backlog = sum(1 for n in ws.get("not_screened") or [] if n["reason"] == "round_cap")
+    first = (
+        f"screen the {backlog} records the round cap left over (screen with backlog true), then "
+        if backlog
+        else ""
+    )
+    return CheckResult(
+        False,
+        f"the protocol's stop rule asks for {rule['min_studies_per_cell']} studies in each cell "
+        f"and up to {rule['max_rounds']} rounds: {named}; {first}amend the protocol with new "
+        "English terms the field uses for the concepts, lock it, search with the new strings and "
+        "screen the new records",
+    )
 
 
 def check_map(ws: Workspace) -> CheckResult:

@@ -17,6 +17,7 @@ from tests.support import call, prepared
 
 class _Ctx:
     engine_key = "dataset"
+    language = "en"
 
     def __init__(self, reply: str):
         self.reply = reply

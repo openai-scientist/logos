@@ -408,7 +408,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons and len(reasons) == 7
+    assert snapshot.table_limits == reasons and len(reasons) == 6
     # the scripted model maps the question and no researcher confirms the columns it names
     assert "coverage_unconfirmed" in snapshot.fitness_verdict["rules"]
     assert reasons[:2] + reasons[3:] == [
@@ -426,9 +426,8 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
-        # the scripted run states the source and no researcher confirms it
-        "how the source was collected and sampled is stated but not confirmed by the researcher, "
-        "so a statement that would lift a limit does not",
+        # the scripted researcher confirms the provenance question code asks in the first pass,
+        # which confirms the stated source: no "not confirmed" limit
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
@@ -440,8 +439,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
     # the key meaning, the outcome, who the question is about and the card of when each column
-    # was recorded; the refused join asked nothing
-    assert asked == 4
+    # was recorded, and where the data came from (code asks it in the first pass); the refused
+    # join asked nothing
+    assert asked == 5
 
 
 async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them(tmp_path):

@@ -13,6 +13,7 @@ from logos_hypothesis.evidence.search import (
     build_prisma,
     check_prisma,
     check_search_log,
+    failed_sources,
     search_tools,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
@@ -30,7 +31,9 @@ PROTOCOL = {
 class Ctx:
     def __init__(self, spent: int = 0, progress_seconds: float = 20.0) -> None:
         self.settings = HypothesisSettings(
-            literature_max_results_per_query=7, progress_seconds=progress_seconds
+            literature_max_results_per_query=7,
+            progress_seconds=progress_seconds,
+            source_retry_wait_seconds=0,
         )
         self.writes: dict[str, Any] = {}
         self.events: list[tuple[str, dict[str, Any]]] = []
@@ -135,3 +138,25 @@ def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_
     assert got.ok is False and "arxiv failed for 1 query" in got.reason
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def _limited(sources: list[str]) -> SearchReport:
+    return SearchReport(
+        papers=[],
+        per_query={"q one": {s: 0 for s in sources}},
+        per_source={"arxiv": SourceStats(errors=["'q one': HTTP 429 (rate limited)"])},
+    )
+
+
+def test_a_rate_limited_source_is_asked_again_once_and_then_stays_a_failure() -> None:
+    both = {**PROTOCOL, "sources": ["openalex", "arxiv"]}
+    ws, literature, call = _setup([_limited(["openalex", "arxiv"]), _limited(["arxiv"])], both)
+    ws.put("limits", {"source_retries": 1}, Actor.code)
+    call(queries=["q one"])
+    assert check_search_log(ws).ok is False  # one repeat is left
+    call(queries=["q one"])
+    assert literature.calls[1]["sources"] == {"q one": ["arxiv"]}  # only the limited source
+    assert check_search_log(ws).ok  # the bound is reached: the failure stays, stated
+    assert failed_sources(ws.get("search_log")) == {"arxiv": ["q one"]}
+    assert "error" in call(queries=["q one"])  # nothing is asked a third time
+    assert len(literature.calls) == 2

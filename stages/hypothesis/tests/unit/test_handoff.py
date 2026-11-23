@@ -8,9 +8,10 @@ from logos_contract.handoff import (
     HypothesisSet,
     content_hash,
 )
+from logos_contract.handoff_decisions import role_subject
 from logos_engine.harness import Actor, Workspace
 
-from logos_hypothesis import gaps
+from logos_hypothesis import gaps, ledger
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -35,6 +36,7 @@ from logos_hypothesis.handoff import (
     build_literature_base,
 )
 from logos_hypothesis.hypotheses import ProposeArgs, record_hypothesis
+from logos_hypothesis.review_lines import review_lines
 
 PROTOCOL = Protocol(
     version=2,
@@ -303,6 +305,20 @@ def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
     )
 
 
+def test_the_review_table_quotes_n_and_country_and_says_not_reported_when_a_card_has_none():
+    ws = workspace()
+    cards = ws.get("cards")
+    cards[0]["sample_size"] = {"value": "8000", "quote": "approx. 8000 students"}
+    cards[0]["setting"] = {"value": "Jamaica", "quote": "in Jamaica"}
+    ws.put("cards", cards, Actor.code)
+    records = ws.get("records")
+    records[0]["authors"] = ["Ana Maria Lopez", "B. Chan"]
+    ws.put("records", records, Actor.code)
+    first, second = (line.split(" | ") for line in review_lines(ws) if line.startswith("- "))
+    assert first[:3] == ["- Lopez et al. (2020)", "n: approx. 8000 students", "country: in Jamaica"]
+    assert second[1:3] == ["n: not reported", "country: not reported"]
+
+
 def test_a_finding_whose_quote_is_not_in_the_abstract_is_refused_and_counted():
     ws = workspace()
     cards = ws.get("cards")
@@ -422,3 +438,16 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip
+    # a common cause that only the researcher's record names still reaches the hand-off
+    assert [c["name"] for c in first.confounders] == ["age"]
+    refused = ledger.note(
+        ws,
+        kind="covariate_role",
+        subject=role_subject("RemoteWork", "JobSat", "Tenure"),
+        value="common_cause",
+        by="researcher",
+        reason="said at the selection",
+    )
+    assert refused is None
+    reached = build_hypothesis_set(ws).hypotheses[0].confounders
+    assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]

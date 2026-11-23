@@ -61,6 +61,7 @@ def snapshot(extra: int = 0) -> dict[str, Any]:
 
 class _Ctx:
     engine_key = "hypothesis"
+    language = "en"
     settings = HypothesisSettings()
 
     def write(self, name: str, value: Any) -> None:

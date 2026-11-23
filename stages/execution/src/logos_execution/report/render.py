@@ -1226,21 +1226,11 @@ def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> li
     return out
 
 
-def _premortem_lines(interpretation: dict[str, Any] | None) -> list[str]:
-    """The researcher's reasons at the lock for an opposite result, set against the results by
-    the model, and what of the reading code did not publish."""
+def _no_reading_lines(interpretation: dict[str, Any] | None) -> list[str]:
+    """Why no reading is published, when the call gave none."""
     if not interpretation:
         return []
     out: list[str] = []
-    if marks := interpretation.get("premortem"):
-        out += ["## Reasons for an opposite result, named at the lock", ""]
-        out += [f"_{_INTERPRETATION_NOTE}_", ""]
-        out += [
-            f"- {m['item_id']}: {m['text']}: {m['status'].replace('_', ' ')}"
-            + (f" [{', '.join(m['refs'])}]" if m.get("refs") else "")
-            for m in marks
-        ]
-        out.append("")
     if not interpretation.get("readings") and interpretation.get("findings"):
         out += ["## Interpretation", "", "No reading is published: "]
         out += [f"- {f}" for f in interpretation["findings"]]
@@ -1280,7 +1270,7 @@ def results_md(
             ),
         )
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
-    out += _premortem_lines(bundle.interpretation)
+    out += _no_reading_lines(bundle.interpretation)
     out += _robustness_lines(bundle)
     out += ["## Deviations", ""]
     out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or ["None recorded."]

@@ -24,6 +24,7 @@ from logos_contract import (
 from logos_contract.artifacts import PROJECT_VIEWS
 from sqlalchemy import func, select
 
+from management.research import explorations
 from management.research.admission import run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
@@ -95,6 +96,7 @@ async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], boo
         and settings.model_gateway_enabled
         and run.dataset_version_id is not None
         and (asked or 0) < settings.pi_explore_per_stage
+        and await explorations.explorable(db, app_state, run)
     )
     return targets, can_explore
 

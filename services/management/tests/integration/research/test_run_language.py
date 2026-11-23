@@ -37,5 +37,6 @@ async def test_the_engine_is_asked_in_the_language_of_the_project(tmp_path, lang
             )
             assert created.status_code == 201, created.text
         requests = [r for fake in fakes.values() for r in fake.requests]
-        assert [r.language for r in requests] == [language or "en"]
-        assert requests[0].to_wire()["language"] == (language or "en")
+        # a project that chose no language is read in the language of its problem (Vietnamese here)
+        assert [r.language for r in requests] == [language or "vi"]
+        assert requests[0].to_wire()["language"] == (language or "vi")

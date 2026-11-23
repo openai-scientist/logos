@@ -151,6 +151,8 @@ def barred_reason(
     row = variables_of(ws).get(name)
     if row is None:
         return None
+    if (bad := ledger.barred_by_role(ws, hid, name)) is not None:
+        return bad  # their confirmed role comes first: only their answer keeps the column
     if row.get("role") == "key":
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):

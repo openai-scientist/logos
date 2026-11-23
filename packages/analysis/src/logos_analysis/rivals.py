@@ -28,7 +28,10 @@ __all__ = [
     "assigned_at_random",
     "closed_by",
     "closed_by_assignment",
+    "REGRESSION_TO_MEAN",
     "limit_words",
+    "rtm_closed",
+    "rtm_proposals",
     "unclosed",
 ]
 
@@ -52,7 +55,87 @@ _LIMIT_REASON = {
     "measurement_error": (
         "a column recorded with error blurs the estimate, and this analysis does not correct it"
     ),
+    "regression_to_mean": (
+        "a group chosen for an extreme earlier value of the outcome moves back toward the average "
+        "by chance; this analysis removes that only when the earlier measure ({columns}) is "
+        "adjusted for"
+    ),
 }
+
+#: The kind of the rival code proposes from an earlier measure of the outcome. It never lowers the
+#: claim kind (it is not in ``LOWERS_KIND``); a test of it is the refit that adjusts for the
+#: earlier column.
+REGRESSION_TO_MEAN = "regression_to_mean"
+
+
+def rtm_proposals(
+    dictionary: Sequence[Mapping[str, Any]],
+    exposures: Collection[str],
+    outcomes: Collection[str],
+    *,
+    groups: Sequence[Collection[str]],
+    before: Collection[str],
+    after: Collection[str],
+) -> list[dict[str, Any]]:
+    """The regression-to-the-mean rivals code proposes for an exposure and its outcome: a column
+    that is an earlier measure of the outcome (the same ``measurement_groups`` entry of the source
+    attributes, the same measure and the same unit in the dictionary; a column in no group entry,
+    or in another one, gives no proposal, whatever its concept) and is dated by a grounded order.
+    ``groups`` is the columns of each entry. ``before`` and ``after`` are the columns whose
+    order with the exposure a decision record or the timeline settles. Before: the rival names the
+    column and ``rtm_closed`` says when adjusting for it closes the rival. After: the column cannot
+    be adjusted for, so the rival names none and keeps it as ``after_exposure``, a stated limit. A
+    column whose order nobody grounded gives no proposal. A proposal is a rival to test, not a
+    finding: over-firing costs a refit and never a claim."""
+    rows = {str(r.get("column")): r for r in dictionary}
+
+    def same(outcome: str, column: str) -> bool:
+        if not any(outcome in g and column in g for g in groups):
+            return False
+        a, b = rows[outcome], rows[column]
+        return all(
+            str(a.get(key) or "").strip().casefold() == str(b.get(key) or "").strip().casefold()
+            for key in ("measure", "unit")
+        )
+
+    proposals: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        if outcome not in rows:
+            continue
+        for column in rows:
+            if column == outcome or column in exposures or column in outcomes:
+                continue
+            if (column not in before and column not in after) or not same(outcome, column):
+                continue
+            late = column in after and column not in before
+            proposals.append(
+                {
+                    "kind": REGRESSION_TO_MEAN,
+                    "statement": (
+                        f"{column} is an earlier measure of {outcome}: a group picked for an "
+                        f"extreme {column} moves back toward the average of {outcome} by chance, "
+                        "which can look like an effect of the exposure."
+                        + (
+                            f" {column} was measured after the exposure, so it cannot be "
+                            "adjusted for and this stays a limit."
+                            if late
+                            else ""
+                        )
+                    ),
+                    "columns": [] if late else [column],
+                    **({"after_exposure": [column]} if late else {}),
+                }
+            )
+    return proposals
+
+
+def rtm_closed(rival: Mapping[str, Any], adjusted: Collection[str]) -> bool:
+    """Whether the design closes a regression-to-the-mean rival: it names its earlier measure and
+    the design adjusts for every column it names."""
+    columns = [str(c) for c in rival.get("columns") or []]
+    if rival.get("kind") != REGRESSION_TO_MEAN or not columns:
+        return False
+    return set(columns) <= set(adjusted)
 
 
 def assigned_at_random(records: Sequence[Decision], hid: str) -> Decision | None:

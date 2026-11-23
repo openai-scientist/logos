@@ -311,24 +311,14 @@ def _section(
         lines.append(f"- {label}: {_value(premise.value)} ({_credit(records, premise)}).")
     lines.append("")
 
-    # what the researcher said before and after
-    premortem = [
-        p
-        for p in (bundle.get("interpretation") or {}).get("premortem") or []
-        if hid in " ".join(p.get("refs") or []) or not p.get("refs")
-    ]
+    # what the researcher said after the results
     taught = [
         c.get("teach_back")
         for c in bundle.get("claim_acceptances") or []
         if c.get("hypothesis_id") == hid and c.get("teach_back")
     ]
-    if premortem or taught:
+    if taught:
         lines.append("**What you said.**")
-        for p in premortem:
-            lines.append(
-                f'- Before the results, as a reason for a surprise: "{p["text"]}" The result '
-                "does not test it."
-            )
         for words in taught:
             lines.append(f'- After the results, in your own words: "{words}"')
         lines.append("")

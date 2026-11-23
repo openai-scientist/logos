@@ -7,13 +7,15 @@ engine about the open ones.
 
 import logging
 
-from logos_contract import FindingKind, Obligation
+from logos_contract import FindingKind, Obligation, OpenRequestInput
 
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
 
 logger = logging.getLogger(__name__)
 
-TEXT_MAX = 600
+#: The most of a risk that the pointer line of the guidance shows; the full text is a typed
+#: open request.
+POINTER_EXCERPT = 200
 #: The target of an obligation that comes from the last stage.
 CLOSE_TARGET = "close"
 
@@ -80,7 +82,7 @@ async def carry_forward(db, app_state, run, stage_run, selection, next_config) -
                 source_stage_key=stage_run.stage_key,
                 item_id=item_id,
                 finding_id=finding_id,
-                text=text[:TEXT_MAX],
+                text=text,
                 target_stage_key=target,
             )
         )
@@ -106,7 +108,21 @@ def guidance_line(item: Obligation) -> str:
         )
         if part
     )
+    text = " ".join(item.text.split())
+    excerpt = text if len(text) <= POINTER_EXCERPT else f"{text[:POINTER_EXCERPT].rstrip()}..."
     return (
-        f"Known risk {item.obligation_id} (from {origin}): {item.text.rstrip().rstrip('.')}. "
-        "State in your output how it is controlled."
+        f"Known risk {item.obligation_id} (from {origin}): {excerpt} "
+        f"Full text: open request {item.obligation_id}. State in your output how it is controlled."
+    )
+
+
+def open_request(item: Obligation) -> OpenRequestInput:
+    """The obligation as the typed record the next stage reads: its text whole."""
+    return OpenRequestInput(
+        request_id=item.obligation_id,
+        source_stage_key=item.source_stage_key,
+        target_stage_key=item.target_stage_key,
+        finding_id=item.finding_id,
+        text=item.text,
+        status="unresolved" if item.status == "unresolved" else "open",
     )
