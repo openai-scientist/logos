@@ -762,5 +762,10 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         ],
         not_studied=list(selection.get("not_studied") or []),
         decisions=records,
-        ledger=research_ledger.carry(ws),
+        ledger=research_ledger.carry(
+            ws,
+            case=research_ledger.hypothesis_entries(
+                [by_id[i] for i in selection["ids"]], "hypothesis"
+            ),
+        ),
     )

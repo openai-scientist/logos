@@ -353,7 +353,10 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             "findings": findings,
             "verdicts": verdicts,
             "next_step": step,
-            "ledger": research_ledger.carry(ws),
+            "ledger": research_ledger.carry(
+                ws,
+                case=research_ledger.finding_entries(findings, mapping(ws, "envelope")),
+            ),
         }
     )
 

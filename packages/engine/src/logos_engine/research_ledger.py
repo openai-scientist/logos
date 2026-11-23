@@ -41,7 +41,18 @@ from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace, requests
 from logos_engine.harness.stage_review import RESEARCHER_NOTES
 
-__all__ = ["OBJECT", "SEALED_KINDS", "UNSEAL", "Entry", "carry", "entries", "known", "seed"]
+__all__ = [
+    "OBJECT",
+    "SEALED_KINDS",
+    "UNSEAL",
+    "Entry",
+    "carry",
+    "entries",
+    "finding_entries",
+    "hypothesis_entries",
+    "known",
+    "seed",
+]
 
 Entry = LedgerEntry
 
@@ -50,7 +61,7 @@ OBJECT = "research_ledger"
 #: The Execution stage's object that exists only after a valid Unseal.
 UNSEAL = "unseal"
 #: The kinds of record that rest on a confirmatory result.
-SEALED_KINDS = frozenset({CLAIM, NEXT_STEP, ANSWER_SELECTED})
+SEALED_KINDS = frozenset({CLAIM, NEXT_STEP, ANSWER_SELECTED, "finding"})
 #: The kinds of record that read the data or the documents; every other kind is a decision.
 _FACT_KINDS = frozenset(
     {
@@ -173,22 +184,81 @@ def _limits(ws: Workspace, given: Sequence[Mapping[str, Any]]) -> list[LedgerEnt
     return list(found.values())
 
 
+def hypothesis_entries(
+    hypotheses: Iterable[Mapping[str, Any]], stage: str, at: str = ""
+) -> list[LedgerEntry]:
+    """The nodes of the question's tree: one ``hypothesis`` entry per hypothesis (``id``,
+    ``statement``, ``origin``), its ``parent`` the id in the hypothesis's ``parent`` key when it
+    names one, else None. A node states a claim to test, never a result."""
+    return [
+        LedgerEntry(
+            id=f"hypothesis:{h['id']}",
+            kind="hypothesis",
+            subject=f"hypothesis:{h['id']}",
+            value=h.get("statement"),
+            source="student" if h.get("origin") in ("student", "user") else "agent",
+            state="suggested",
+            by="researcher" if h.get("origin") in ("student", "user") else "agent",
+            at=at,
+            parent=f"hypothesis:{h['parent']}" if h.get("parent") else None,
+            stage=stage,
+        )
+        for h in hypotheses
+    ]
+
+
+def finding_entries(
+    findings: Iterable[Any], envelope: Iterable[str] = (), stage: str = "execution", at: str = ""
+) -> list[LedgerEntry]:
+    """One ``finding`` entry per finding (``ResearchFinding``): its ``value`` is the claim and its
+    codes, which code derived; the numbers stay in the computations it points to
+    (``computation_ids``, and the ``envelope_refs`` among them that ``envelope`` holds). A model
+    writes none of it. ``entries`` leaves these out until a valid Unseal."""
+    held = set(envelope)
+    found = []
+    for f in findings:
+        ids = list(dict.fromkeys(a.experiment_id for a in f.answers if a.experiment_id))
+        found.append(
+            LedgerEntry(
+                id=f"finding:{f.hypothesis_id}",
+                kind="finding",
+                subject=f"finding:{f.hypothesis_id}",
+                value={"claim": f.claim, "codes": list(f.codes)},
+                source="data",
+                state="none",
+                by="code",
+                at=at,
+                parent=f"hypothesis:{f.hypothesis_id}",
+                computation_ids=ids,
+                envelope_refs=[i for i in ids if i in held],
+                stage=stage,
+            )
+        )
+    return found
+
+
 def _sealed(ws: Workspace, e: LedgerEntry) -> bool:
     """S2: whether ``e`` rests on a confirmatory result no valid Unseal has opened."""
     return e.subject.partition(":")[0] in SEALED_KINDS and ws.get(UNSEAL) is None
 
 
-def entries(ws: Workspace, limits: Sequence[Mapping[str, Any]] = ()) -> list[LedgerEntry]:
+def entries(
+    ws: Workspace,
+    limits: Sequence[Mapping[str, Any]] = (),
+    case: Sequence[LedgerEntry] = (),
+) -> list[LedgerEntry]:
     """The ledger of the stage: the carried entries, then its own records read as entries. An
     entry of the same id is the stage's present reading (a carried decision whose status changed).
     ``limits``: limit records (``text``, ``kind``, ``subject``) the stage holds outside the
-    workspace. Never holds a sealed confirmatory value (``_sealed``)."""
+    workspace. ``case``: the hypothesis and finding entries the stage built. Never holds a sealed
+    confirmatory value (``_sealed``)."""
     carried = [LedgerEntry.model_validate(e) for e in ws.get(OBJECT) or []]
     own = [
         *_from_decisions(decisions.of_workspace(ws)),
         *_words(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
+        *case,
     ]
     merged = {e.id: e for e in [*carried, *own]}
     return [e for e in merged.values() if not _sealed(ws, e)]
@@ -209,6 +279,10 @@ def known(ws: Workspace, kind: str, subject: str) -> LedgerEntry | None:
     return None
 
 
-def carry(ws: Workspace, limits: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+def carry(
+    ws: Workspace,
+    limits: Sequence[Mapping[str, Any]] = (),
+    case: Sequence[LedgerEntry] = (),
+) -> list[dict[str, Any]]:
     """The entries the stage's hand-off publishes (``ledger``), as dumps."""
-    return [e.model_dump(mode="json") for e in entries(ws, limits)]
+    return [e.model_dump(mode="json") for e in entries(ws, limits, case)]
