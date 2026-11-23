@@ -576,11 +576,12 @@ def attach_review(
 ) -> list[str]:
     """``attach_findings`` on the stage's own list (before its first record, ``seen``: the
     records the reviewer was shown); the challenge ids attached."""
-    held = of_workspace(ws, seen)
-    found, attached = attach_findings(held, findings, stage)
-    if found != held:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
-    return attached
+    with ws.exclusive():
+        held = of_workspace(ws, seen)
+        found, attached = attach_findings(held, findings, stage)
+        if found != held:
+            ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+        return attached
 
 
 def review_view(records: Sequence[Decision]) -> dict:
@@ -655,11 +656,12 @@ def of_workspace(ws: Workspace, upstream: Iterable[Any] = ()) -> list[Decision]:
 def note(ws: Workspace, upstream: Iterable[Any] = (), **fields: Any) -> Decision:
     """Write one decision into the stage's records (``record``'s fields); the record in force for
     its subject afterwards. Raises ``DecisionRefused`` as ``record`` does, and writes nothing."""
-    held = of_workspace(ws, upstream)
-    found, current = record(held, **fields)
-    if found != held or ws.get(OBJECT) is None:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
-    return current
+    with ws.exclusive():  # read, add, write back: two writers at once never drop each other's
+        held = of_workspace(ws, upstream)
+        found, current = record(held, **fields)
+        if found != held or ws.get(OBJECT) is None:
+            ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+        return current
 
 
 def value_words(value: Any, kind: str) -> str:

@@ -155,5 +155,6 @@ def store_matches(ws: Workspace, results: list[ConceptMatch]) -> None:
     if not results:
         return
     new = {r.card_id for r in results}
-    kept = [s for s in ws.get(CONCEPT_MATCH) or [] if s["card_id"] not in new]
-    ws.put(CONCEPT_MATCH, [*kept, *(r.model_dump(mode="json") for r in results)], Actor.code)
+    with ws.exclusive():
+        kept = [s for s in ws.get(CONCEPT_MATCH) or [] if s["card_id"] not in new]
+        ws.put(CONCEPT_MATCH, [*kept, *(r.model_dump(mode="json") for r in results)], Actor.code)

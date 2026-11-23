@@ -148,14 +148,15 @@ def carry(ws: Workspace, carried: Sequence[Decision]) -> None:
         for r in carried
         if (r.by == "researcher" and r.status == "confirmed") or _agent_covariate(r)
     ]
-    have = {r.id for r in held(ws)}
-    new = [r for r in found if r.id not in have]
-    if new:
-        ws.put(
-            decisions.OBJECT,
-            [r.model_dump(mode="json") for r in [*held(ws), *new]],
-            Actor.code,
-        )
+    with ws.exclusive():
+        have = {r.id for r in held(ws)}
+        new = [r for r in found if r.id not in have]
+        if new:
+            ws.put(
+                decisions.OBJECT,
+                [r.model_dump(mode="json") for r in [*held(ws), *new]],
+                Actor.code,
+            )
 
 
 def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, Any]:

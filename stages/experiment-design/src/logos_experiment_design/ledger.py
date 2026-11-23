@@ -219,10 +219,11 @@ def decider(ws: Workspace, kind: str, subject: str) -> dict[str, Any]:
 def settle_objection(ws: Workspace, kind: str, subject: str) -> None:
     """The researcher's objection to ``kind`` of ``subject`` is answered: the part was chosen
     again."""
-    held = dict(ws.get(OBJECTIONS) or {})
-    kept = {rid: s for rid, s in held.items() if (s["kind"], s["subject"]) != (kind, subject)}
-    if kept != held:
-        ws.put(OBJECTIONS, kept, Actor.code)
+    with ws.exclusive():
+        held = dict(ws.get(OBJECTIONS) or {})
+        kept = {rid: s for rid, s in held.items() if (s["kind"], s["subject"]) != (kind, subject)}
+        if kept != held:
+            ws.put(OBJECTIONS, kept, Actor.code)
 
 
 def statement_frame(ws: Workspace) -> statements.Frame | None:
@@ -284,10 +285,11 @@ def object_to(ws: Workspace, text: str) -> list[str]:
     named = statements.named(records(ws), text)
     if not named:
         return []
-    held = dict(ws.get(OBJECTIONS) or {})
-    for rid, r in named.items():
-        held[rid] = {"kind": r.kind, "subject": r.subject, "words": text.strip()}
-    ws.put(OBJECTIONS, held, Actor.code)
+    with ws.exclusive():
+        held = dict(ws.get(OBJECTIONS) or {})
+        for rid, r in named.items():
+            held[rid] = {"kind": r.kind, "subject": r.subject, "words": text.strip()}
+        ws.put(OBJECTIONS, held, Actor.code)
     return sorted(named)
 
 

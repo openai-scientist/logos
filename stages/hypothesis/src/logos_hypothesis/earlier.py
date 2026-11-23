@@ -281,14 +281,15 @@ def keep(ctx: RunContext, ws: Workspace, topic: str, word: str) -> None:
 def note_carried(ctx: RunContext, ws: Workspace, topic: str, answer: EarlierAnswer, said: str):
     """Record that code used ``answer`` as the researcher's answer of ``topic``; ``said`` is the
     answer in words."""
-    held = dict(ws.get(CARRIED) or {})
-    held[topic] = {
-        "word": said,
-        "where": where_answered(ctx, answer),
-        "run_id": answer.run_id,
-        "record_id": answer.record_id,
-    }
-    ws.put(CARRIED, held, Actor.code)
+    with ws.exclusive():
+        held = dict(ws.get(CARRIED) or {})
+        held[topic] = {
+            "word": said,
+            "where": where_answered(ctx, answer),
+            "run_id": answer.run_id,
+            "record_id": answer.record_id,
+        }
+        ws.put(CARRIED, held, Actor.code)
 
 
 def carried_of(ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -296,9 +297,10 @@ def carried_of(ws: Workspace) -> dict[str, dict[str, Any]]:
 
 
 def drop_carried(ws: Workspace, topic: str) -> None:
-    held = carried_of(ws)
-    if topic in held:
-        ws.put(CARRIED, {k: v for k, v in held.items() if k != topic}, Actor.code)
+    with ws.exclusive():
+        held = carried_of(ws)
+        if topic in held:
+            ws.put(CARRIED, {k: v for k, v in held.items() if k != topic}, Actor.code)
 
 
 _TOPIC_WORDS = {CLAIM_TOPIC: "your claim", GAPS_TOPIC: "the gaps to work on"}

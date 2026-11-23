@@ -127,6 +127,12 @@ class Workspace:
         with self._lock:
             return self.put(name, change(self.get(name)), actor)
 
+    def exclusive(self) -> Any:
+        """The lock every put takes, for a caller that reads an object and writes it back (or
+        writes several objects that belong together): ``with ws.exclusive():``. It is re-entrant,
+        so a put or an ``update`` inside it is fine."""
+        return self._lock
+
     def put_mark(self) -> int:
         """A point in the order of puts; ``written_since`` names what was put after it."""
         return len(self._put_log)

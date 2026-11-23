@@ -323,9 +323,10 @@ def opened(ws: Workspace) -> list[str]:
 
 
 def mark_opened(ws: Workspace, document_id: str) -> None:
-    held = opened(ws)
-    if document_id not in held:
-        ws.put(OPENED, [*held, document_id], Actor.agent)
+    with ws.exclusive():
+        held = opened(ws)
+        if document_id not in held:
+            ws.put(OPENED, [*held, document_id], Actor.agent)
 
 
 def _flat(text: str) -> str:

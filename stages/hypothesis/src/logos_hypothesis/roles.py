@@ -263,15 +263,16 @@ def settle(ws: Workspace) -> None:
 def _challenge(ws: Workspace, subject: str, cid: str, issue: str) -> None:
     """Attach an open challenge to the role in force on ``subject``, once; not to the
     researcher's, which only the researcher changes."""
-    held = ledger.held(ws)
-    target = ledger.in_force(held, COVARIATE_ROLE, subject)
-    if target is None or target.by == "researcher":
-        return
-    found = Challenge(id=cid, stage=ledger.STAGE, severity="major", issue=issue)
-    changed = decisions.challenge(held, target.id, found)
-    if any(c.id == cid for r in held for c in r.challenges) or changed == held:
-        return
-    ws.put(decisions.OBJECT, [r.model_dump(mode="json") for r in changed], Actor.code)
+    with ws.exclusive():
+        held = ledger.held(ws)
+        target = ledger.in_force(held, COVARIATE_ROLE, subject)
+        if target is None or target.by == "researcher":
+            return
+        found = Challenge(id=cid, stage=ledger.STAGE, severity="major", issue=issue)
+        changed = decisions.challenge(held, target.id, found)
+        if any(c.id == cid for r in held for c in r.challenges) or changed == held:
+            return
+        ws.put(decisions.OBJECT, [r.model_dump(mode="json") for r in changed], Actor.code)
 
 
 def challenge_by_rivals(ws: Workspace, rivals_of: dict[str, Any]) -> None:
