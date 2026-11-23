@@ -28,10 +28,12 @@ from management.research.case import (
 from management.research.case import load as load_case
 from management.research.cost_ledger import record_consultation_usage
 from management.research.explorations import DATASET_ENGINE_KEY
+from management.research.jobs.envelope import LOCK_SCHEMA
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import (
     PiConsultation,
     ResearchRun,
+    RunArtifact,
     StageDecision,
     StageRun,
 )
@@ -421,14 +423,49 @@ _STAGE_WORDS = {
 }
 
 
-def proposal_words(language: str, result: ConsultationResult) -> str:
+#: What a send-back after the researcher's lock drops and what it keeps: the lock and the plan are
+#: made again; the answers the Platform carries (``SETTLED_KINDS``) stay.
+_LOCK_DROPPED = {
+    "vi": (
+        " Bạn đã khóa kế hoạch: quay lại sẽ bỏ khóa và kế hoạch hiện tại, và bạn sẽ khóa lại "
+        "sau khi làm lại. Những gì bạn đã trả lời được giữ: ngưỡng, dự đoán, thứ tự thời điểm của "
+        "các cột và bộ điều chỉnh bạn đã duyệt."
+    ),
+    "en": (
+        " You locked the plan: going back drops the lock and the current plan, and you lock "
+        "again after the rework. What you answered stays: the margin, the forecast, the order "
+        "in time of the columns and the adjustment set you approved."
+    ),
+}
+
+
+async def locked_by_researcher(db, run) -> bool:
+    """Whether a stage run of ``run`` that still stands published a lock the researcher made."""
+    return (
+        await db.scalar(
+            select(RunArtifact.id)
+            .join(StageRun, StageRun.id == RunArtifact.stage_run_id)
+            .where(
+                RunArtifact.run_id == run.id,
+                RunArtifact.schema_id == LOCK_SCHEMA,
+                StageRun.status != "SUPERSEDED",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def proposal_words(language: str, result: ConsultationResult, locked: bool = False) -> str:
     """What the PI proposes, why and on what, and what the researcher may choose instead, in
-    plain words for the researcher (Vietnamese for `vi`, English otherwise)."""
+    plain words for the researcher (Vietnamese for `vi`, English otherwise). A send-back after
+    the researcher's lock (``locked``) also says what it drops and what it keeps."""
     decision = result.decision
     lang = "vi" if language == "vi" else "en"
     stage = _STAGE_WORDS[lang].get(decision.target_stage_key or "", decision.target_stage_key)
     basis = "; ".join(p.point for p in result.evidence[:2] if p.point)
     why = result.rationale or result.brief
+    drops = _LOCK_DROPPED[lang] if locked and decision.action == "send_back" else ""
     if lang == "vi":
         want = (
             f"quay lại bước {stage}"
@@ -438,6 +475,7 @@ def proposal_words(language: str, result: ConsultationResult) -> str:
         return (
             f"Trợ lý nghiên cứu đề xuất {want}. Lý do: {why}"
             + (f" Dựa trên: {basis}." if basis else "")
+            + drops
             + " Bạn có thể đồng ý bằng một lần bấm, hoặc tự chọn đi tiếp, hoặc quay lại bước khác."
         )
     want = (
@@ -448,6 +486,7 @@ def proposal_words(language: str, result: ConsultationResult) -> str:
     return (
         f"The research assistant proposes to {want}. Why: {why}"
         + (f" Based on: {basis}." if basis else "")
+        + drops
         + " You can agree with one click, or choose to go on, or to go back to another stage."
     )
 
@@ -821,7 +860,9 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
                 "explore",
             )
             body = (
-                proposal_words(await run_language(db, run), result)
+                proposal_words(
+                    await run_language(db, run), result, await locked_by_researcher(db, run)
+                )
                 if proposes
                 else result.brief or result.rationale
             )
