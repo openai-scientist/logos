@@ -17,6 +17,9 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from logos_contract.handoff_decisions import CLAIM_PART
+from logos_contract.words import DECISION_KIND_WORDS
+
 from logos_engine import typed_words
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import requests, stage_review
@@ -126,6 +129,12 @@ _TIME_REASONS_VI = {
 }
 
 
+#: The parts of the claim the researcher stated, as a record's words name them.
+_CLAIM_PARTS_VI = {
+    "question": "câu hỏi trong khẳng định của bạn",
+    "exposure": "yếu tố nghiên cứu trong khẳng định của bạn",
+    "outcome": "kết quả trong khẳng định của bạn",
+}
 #: The stages as a researcher calls them, in a line about what an earlier stage left.
 _STEP_VI = {
     "dataset": "dữ liệu",
@@ -176,6 +185,10 @@ def _vietnamese() -> Catalog:
             "Việc này đã được làm và được giữ nguyên. Muốn đổi, hãy gửi stage lại kèm ghi chú ở "
             "cuối stage."
         ),
+        **{
+            DECISION_KIND_WORDS[CLAIM_PART].format(subject=part): said
+            for part, said in _CLAIM_PARTS_VI.items()
+        },
         WHY: "Đây là quyết định của bạn, nên hệ thống không quyết thay.",
         WHY[0].lower() + WHY[1:]: "đây là quyết định của bạn, nên hệ thống không quyết thay.",
         accept.label: "Chấp nhận stage như hiện tại (khuyến nghị)",
