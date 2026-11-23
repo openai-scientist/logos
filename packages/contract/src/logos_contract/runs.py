@@ -15,6 +15,7 @@ from .base import (
 )
 from .language import DEFAULT_LANGUAGE, Language
 from .review import Finding, GateSelection, PipelineFeedback, ResearchProfile
+from .tree import ChosenFinding
 
 
 class ModelConfig(ContractModel):
@@ -201,6 +202,9 @@ class Inputs(ContractModel):
     # Filled for every stage the research lead is active at: the requests and risks an earlier
     # stage left open for this one, each with its full text. Empty on a first stage.
     open_requests: list[OpenRequestInput] = Field(default_factory=list)
+    # Filled for the stage that follows an exploration round: the nodes the search chose, to be
+    # locked and tested on rows no try has touched. Empty otherwise.
+    chosen_findings: list[ChosenFinding] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.

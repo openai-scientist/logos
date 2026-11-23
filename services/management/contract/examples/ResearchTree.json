@@ -1,0 +1,36 @@
+{
+  "counts": {
+    "buggy": 1,
+    "chosen": 0,
+    "dropped": 0,
+    "good": 0,
+    "open": 0,
+    "tried": 1
+  },
+  "multiplicity": {
+    "method": "BH",
+    "tests": 1
+  },
+  "nodes": [
+    {
+      "diagnostics": {},
+      "error": "KeyError in analyze",
+      "estimate": null,
+      "hypothesis_id": null,
+      "kind": "draft",
+      "line": "The first draft failed on a missing column.",
+      "node_id": "n1",
+      "p_bh": null,
+      "p_raw": null,
+      "parent_id": null,
+      "reason_code": "KeyError",
+      "stage": "initial",
+      "status": "buggy"
+    }
+  ],
+  "rows": {
+    "n": 36,
+    "part": "exploration"
+  },
+  "schema": "logos.research_tree/v1"
+}
