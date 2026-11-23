@@ -10,8 +10,21 @@ import re
 from typing import Any
 
 from logos_engine.harness import Workspace
+from logos_engine.i18n import add_words
 
-from logos_hypothesis.evidence.search import build_prisma, failed_sources, unsent_sources
+from logos_hypothesis.evidence.search import (
+    CAUSE_NOT_CONFIGURED,
+    CAUSE_QUOTA,
+    CAUSE_RATE,
+    CAUSE_TIMEOUT,
+    CAUSE_UNKNOWN,
+    CAUSE_UNREACHABLE,
+    build_prisma,
+    coverage_line,
+    failed_sources,
+    source_causes,
+    unsent_sources,
+)
 
 #: The most papers the question lists; the others are counted.
 _PAPERS = 20
@@ -49,18 +62,52 @@ def _source_lines(log: list[dict[str, Any]]) -> list[str]:
     """Each source that failed for a query, with its last error: shown, so a missing source is not
     mistaken for a source with nothing to say."""
     unsent = unsent_sources(log)
+    causes = source_causes(log)
     failed = []
     for source, queries in sorted(failed_sources(log).items()):
-        error = next(e["error"] for e in reversed(log) if e["source"] == source and e["error"])
-        # the query is in the log, not in the question, and the source is named already
-        error = re.sub(rf"^'[^']*': (?:{re.escape(source)}: )?", "", error)
         sent = len(queries) - len(unsent.get(source, []))
-        failed.append((source, len(queries), sent, len(unsent.get(source, [])), error))
+        failed.append((source, len(queries), sent, len(unsent.get(source, [])), causes[source]))
     if not failed:
         return []
-    errors = dict.fromkeys(e for *_, e in failed)
-    cases = "; ".join(f"{s} ({n} queries: {a} asked, {u} not sent)" for s, n, a, u, _ in failed)
-    return [f"Sources that failed, so what they hold is missing: {cases}: {'; '.join(errors)}."]
+    # one line for every failed source, each with its first real cause, not the breaker's last error
+    cases = "; ".join(
+        f"{s} ({n} queries: {a} asked, {u} not sent): {c}" for s, n, a, u, c in failed
+    )
+    return [f"Sources that failed, so what they hold is missing: {cases}."]
+
+
+_COVERAGE = re.compile(
+    r"^Coverage: (\d+) of (\d+) sources answered every query(?: \(([^)]*)\))?\."
+    r"(?: Not answered in full: (.*)\.)?$",
+    re.M,
+)
+_CAUSES_VI = {
+    CAUSE_QUOTA: "hết hạn mức",
+    CAUSE_RATE: "bị giới hạn tốc độ",
+    CAUSE_TIMEOUT: "quá thời gian chờ",
+    CAUSE_UNREACHABLE: "không kết nối được",
+    CAUSE_NOT_CONFIGURED: "chưa cấu hình",
+    CAUSE_UNKNOWN: "dừng sau các lỗi trước đó",
+    "no API key configured": "chưa cấu hình khóa API",
+    "refused": "bị từ chối",
+}
+
+
+def _cause_vi(cause: str) -> str:
+    for english, shown in sorted(_CAUSES_VI.items(), key=lambda kv: -len(kv[0])):
+        cause = cause.replace(english, shown)
+    return cause
+
+
+def _coverage_vi(found: re.Match[str]) -> str:
+    answered, total, names, failed = found.groups()
+    line = f"Phạm vi tìm: tìm được ở {answered}/{total} nguồn" + (f" ({names})" if names else "")
+    if failed:
+        line += "; " + "; ".join(_cause_vi(part) for part in failed.split("; "))
+    return line + "."
+
+
+add_words("vi", anchored=[(_COVERAGE, _coverage_vi)])
 
 
 def review_lines(ws: Workspace) -> list[str]:
@@ -78,6 +125,7 @@ def review_lines(ws: Workspace) -> list[str]:
         f"Searched {prisma.identified} records in {sources} source{'s' if sources != 1 else ''} "
         f"over {rounds} round{'s' if rounds != 1 else ''}; included {prisma.included}."
     ]
+    lines.append(coverage_line(log))
     lines += _source_lines(log)
     if prisma.not_screened:
         lines.append(f"{prisma.not_screened} records the search found were never screened.")

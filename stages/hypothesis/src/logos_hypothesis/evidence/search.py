@@ -4,6 +4,7 @@ records found, and the PRISMA flow counted from them."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -108,6 +109,59 @@ def _unsent(error: str) -> bool:
     """The client never sent the query. An error that also holds the rate limit was answered by
     the source, and that answer is what stopped the client."""
     return _BREAKER in error and RATE_LIMIT not in error
+
+
+#: Why a source did not answer, by the words of its first error that is not the breaker's.
+CAUSE_QUOTA = "quota used up"
+CAUSE_RATE = "rate limited"
+CAUSE_TIMEOUT = "timed out"
+CAUSE_UNREACHABLE = "unreachable"
+CAUSE_NOT_CONFIGURED = "not configured"
+CAUSE_UNKNOWN = "stopped after earlier failures"
+
+
+def failure_cause(error: str) -> str:
+    """The reason in one phrase of CAUSE_* (or ``refused (HTTP n)``), read from a provider's error.
+    A breaker error says only that the client stopped asking, so it is a cause when nothing
+    earlier says more."""
+    if "not configured" in error:
+        return CAUSE_NOT_CONFIGURED
+    if "too long" in error:
+        return CAUSE_QUOTA
+    if RATE_LIMIT in error:
+        return CAUSE_RATE + (", no API key configured" if "no API key configured" in error else "")
+    if "timeout" in error:
+        return CAUSE_TIMEOUT
+    if "transport error" in error:
+        return CAUSE_UNREACHABLE
+    if found := re.search(r"HTTP (\d{3})", error):
+        return f"refused (HTTP {found[1]})"
+    return CAUSE_UNKNOWN
+
+
+def source_causes(search_log: list[dict[str, Any]]) -> dict[str, str]:
+    """For each source that failed for a query, the cause of its first error that is not the
+    breaker's (the breaker opens because of that one), or that it was stopped."""
+    causes: dict[str, str] = {}
+    for source in failed_sources(search_log):
+        errors = [e["error"] for e in search_log if e["source"] == source and e.get("error")]
+        root = next((e for e in errors if _BREAKER not in e or RATE_LIMIT in e), errors[0])
+        causes[source] = failure_cause(root)
+    return causes
+
+
+def coverage_line(search_log: list[dict[str, Any]]) -> str:
+    """How many sources answered every query, and why each of the others did not: a source that
+    did not answer is never read as a source with no papers."""
+    sources = sorted({e["source"] for e in search_log})
+    causes = source_causes(search_log)
+    answered = [s for s in sources if s not in causes]
+    line = f"Coverage: {len(answered)} of {len(sources)} sources answered every query"
+    line += f" ({', '.join(answered)})" if answered else ""
+    line += "."
+    if causes:
+        line += " Not answered in full: " + "; ".join(f"{s} ({c})" for s, c in causes.items()) + "."
+    return line
 
 
 def _latest(search_log: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
