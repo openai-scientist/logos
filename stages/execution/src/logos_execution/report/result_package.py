@@ -1523,6 +1523,11 @@ def result_package(
                     for k, v in parts.items()
                     if isinstance(v, int) and source.get("role") == "primary"
                 },
+                **(
+                    {"ida_summary": snapshot.ida_summary}
+                    if snapshot.ida_summary and source.get("role") == "primary"
+                    else {}
+                ),
             }
         )
     try:
