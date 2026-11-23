@@ -288,6 +288,7 @@ async def ask_stage_review(
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
     while not review.closed:
+        requests.settle(ws)
         lines = done_lines(state.inbox, checkpoints)
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
@@ -337,6 +338,8 @@ async def ask_stage_review(
             # still open is carried as a blocking known risk and the stage goes on.
             note, forced = _OPEN_REQUESTS, True
         else:
+            # a request the note names by its id is reopened by the researcher's own words
+            requests.reopen(ws, note)
             # kept whole as a request even at the last round: with no revision left it is
             # carried as a blocking known risk instead of a plain gap
             requests.add(ws, [note], getattr(ctx, "engine_key", ""))
@@ -362,6 +365,7 @@ async def ask_stage_review(
         done = done or "- the tools did nothing"
         review.reply = f"{done}\nThe agent says: {revision.reply}" if revision.reply else done
         journal.save()
+    requests.settle(ws)
     if requests.open_of(ws):
         # what the researcher asked and the stage did not close is a blocking finding of the
         # stage: the Platform carries it forward as an obligation

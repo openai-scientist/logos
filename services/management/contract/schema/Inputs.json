@@ -488,6 +488,58 @@
       "title": "FindingKind",
       "type": "string"
     },
+    "OpenRequestInput": {
+      "description": "One request or risk the researcher's earlier stage left open for the stage that starts: its\nfull text (never cut) and its identity. ``params.guidance`` carries only a pointer to it.",
+      "properties": {
+        "finding_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finding Id"
+        },
+        "request_id": {
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source_stage_key": {
+          "title": "Source Stage Key",
+          "type": "string"
+        },
+        "status": {
+          "default": "open",
+          "enum": [
+            "open",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target_stage_key": {
+          "title": "Target Stage Key",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "source_stage_key",
+        "target_stage_key",
+        "text"
+      ],
+      "title": "OpenRequestInput",
+      "type": "object"
+    },
     "PipelineFeedback": {
       "description": "What a later stage (or the researcher, or the PI) asks the target stage to change. In a\nrevision (``Inputs.revision``) each finding is anchored to the target's accepted artifact.",
       "properties": {
@@ -667,6 +719,13 @@
         "$ref": "#/$defs/ArtifactRef"
       },
       "title": "History",
+      "type": "array"
+    },
+    "open_requests": {
+      "items": {
+        "$ref": "#/$defs/OpenRequestInput"
+      },
+      "title": "Open Requests",
       "type": "array"
     },
     "params": {

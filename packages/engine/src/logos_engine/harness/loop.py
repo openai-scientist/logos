@@ -127,6 +127,7 @@ BUILTIN_TOOLS = (
     "contract_status",
     "cannot_repair",
     "answer_request",
+    "bind_request",
     *PROJECT_TOOL_NAMES,
 )
 _LOOKS = ("read_object", "contract_status")  # the builtins that change nothing and need no item
@@ -227,6 +228,7 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
             ),
             *looks,
             request_tool(pipeline.entries),
+            bind_tool(),
             *project_tools(),
         ]
     )
@@ -263,6 +265,36 @@ def request_tool(entries: Callable[[], Sequence[Any]]) -> Tool[Any]:
         "changed the work, or declined, with the reason the researcher will read. Every open "
         "request must be closed before the stage is accepted.",
         _AnswerRequestArgs,
+        run,
+        mutates=True,
+    )
+
+
+class _BoundItem(BaseModel):
+    kind: str = Field(description="The kind of the record, as the ledger of decisions names it.")
+    subject: str = Field(description="What the record is about, as the ledger names it.")
+
+
+class _BindRequestArgs(BaseModel):
+    id: str = Field(description="The id of the researcher's request, from the request list.")
+    items: list[_BoundItem] = Field(
+        description="Every record the request asks for; one note may ask for several."
+    )
+
+
+def bind_tool() -> Tool[Any]:
+    """The tool that says which records a request of the researcher asks for (``requests.bind``)."""
+
+    def run(ctx: Any, args: _BindRequestArgs) -> dict[str, Any]:
+        return requests.bind(current_workspace(), args.id, [i.model_dump() for i in args.items])
+
+    return Tool(
+        "bind_request",
+        "Say which records of the ledger a request of the researcher asks for, each as a kind and "
+        "a subject. The researcher reads your reading and can correct it. Code closes the request "
+        "only when the researcher has made every one of those records themselves after it; a "
+        "request you cannot bind stays open.",
+        _BindRequestArgs,
         run,
         mutates=True,
     )
@@ -799,9 +831,14 @@ def _earlier_attempts(notes: Sequence[AttemptNote], noun: str = "item") -> str:
 def _guidance(ctx: RunContext) -> list[str]:
     """The research lead's lines of this run (hand-off, directives, known risks to control)."""
     lines = ctx.params.get("guidance")
-    if not isinstance(lines, list):
-        return []
-    return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+    kept = lines if isinstance(lines, list) else []
+    seen = [x.strip() for x in kept if isinstance(x, str) and x.strip()]
+    # the pointer lines name a request; its full text comes whole, after them
+    inputs = getattr(getattr(ctx, "request", None), "inputs", None)
+    return seen + [
+        f"Open request {r.request_id} (from {r.source_stage_key}), in full: {r.text}"
+        for r in getattr(inputs, "open_requests", ())
+    ]
 
 
 def _sent_back(ctx: RunContext) -> str:

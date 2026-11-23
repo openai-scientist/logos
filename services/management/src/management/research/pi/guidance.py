@@ -1,12 +1,14 @@
 """`inputs.params.guidance`: the research lead brief for an engine, rebuilt at each stage start."""
 
+from logos_contract import OpenRequestInput
+from logos_contract.runs import GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, validate_guidance
 from sqlalchemy import select
 
 from management.research.models import PiConsultation, PiNote
-from management.research.pi.obligations import guidance_line, targeted_at
+from management.research.pi.obligations import guidance_line, open_request, targeted_at
 
-MAX_LINES = 20
-MAX_CHARS = 500
+MAX_LINES = GUIDANCE_MAX_LINES
+MAX_CHARS = GUIDANCE_MAX_CHARS
 HANDOFF_STATUSES = ("decided", "applied", "endorsed")
 
 
@@ -42,16 +44,25 @@ async def build_guidance(db, run, stage_key) -> list[str]:
         if handoff:
             lines += [_clip("Handoff: ", text) for text in handoff[:5]]
             break
-    # An obligation is never dropped: its lines come after the capped ones.
-    risks = [
-        guidance_line(item) for item in targeted_at(run, stage_key) if item.status != "controlled"
-    ]
-    return lines[:MAX_LINES] + risks
+    # A risk is a pointer line; its full text travels in `inputs.open_requests`, so the pointers
+    # come first and the other lines fill what is left of the limit.
+    risks = [guidance_line(item) for item in open_items(run, stage_key)]
+    return (lines[: max(0, MAX_LINES - len(risks))] + risks)[:MAX_LINES]
 
 
-def with_guidance(inputs, lines: list[str]):
-    """Replace, never append: a send-back copies the earlier stage's params."""
+def open_items(run, stage_key) -> list:
+    return [item for item in targeted_at(run, stage_key) if item.status != "controlled"]
+
+
+def open_requests(run, stage_key) -> list[OpenRequestInput]:
+    """Every obligation of the stage that is not controlled, as the typed record it reads whole."""
+    return [open_request(item) for item in open_items(run, stage_key)]
+
+
+def with_guidance(inputs, lines: list[str], requests: list[OpenRequestInput] | None = None):
+    """Replace, never append: a send-back copies the earlier stage's params. The lines are checked
+    against the contract here, so a bad shape fails at the Platform and never inside a stage."""
     params = {key: value for key, value in inputs.params.items() if key != "guidance"}
     if lines:
-        params["guidance"] = lines
-    return inputs.model_copy(update={"params": params})
+        params["guidance"] = validate_guidance(lines)
+    return inputs.model_copy(update={"params": params, "open_requests": requests or []})

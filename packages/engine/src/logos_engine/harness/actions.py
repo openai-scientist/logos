@@ -638,6 +638,7 @@ class ActionPipeline:
         """The researcher's requests with their state, or nothing when they made none."""
         from . import requests  # noqa: PLC0415 - requests imports this module
 
+        requests.settle(self._ws)
         found = requests.lines(self._ws)
         return "\n".join([requests.LABEL, *found]) if found else ""
 

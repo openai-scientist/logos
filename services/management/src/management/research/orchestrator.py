@@ -123,7 +123,7 @@ from management.research.models import (
 )
 from management.research.pi.authority import authority_for, engine_mode, run_mode
 from management.research.pi.findings import ReviewUnreadable, latest_review
-from management.research.pi.guidance import build_guidance, with_guidance
+from management.research.pi.guidance import build_guidance, open_requests, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
     add_note,
@@ -676,7 +676,11 @@ async def start_stage(
         )
     pi = pi_active(app_state, run)
     if pi:
-        inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
+        inputs = with_guidance(
+            inputs,
+            await build_guidance(db, run, stage.stage_key),
+            open_requests(run, stage.stage_key),
+        )
     models, integrations = await _engine_keys(db, app_state, caps)
     if stage.engine == "execution":
         if blind_reason := await accepted_blind_end_reason(db, run):

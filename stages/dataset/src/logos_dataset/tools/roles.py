@@ -18,6 +18,7 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
 )
+from logos_engine.harness.stage_review import RESEARCHER_NOTES
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
@@ -157,11 +158,14 @@ def _record_typed_roles(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if found := violations(RULES, ws):
         return observation(found)
     revision = getattr(ctx, "revision", None)
-    words = [*(getattr(revision, "notes", None) or ()), answer_text()]
+    earlier = (ws.get(RESEARCHER_NOTES) or {}).get("notes") or ()
+    words = [*(getattr(revision, "notes", None) or ()), *earlier, answer_text()]
     if not any(w and _squeezed(args.said) in _squeezed(w) for w in words):
+        searched = "\n".join(f"- {w}" for w in dict.fromkeys(words) if w)
         return refuse(
             "that sentence is not in what the researcher wrote; only their own words confirm the "
-            "exposure and the outcome, so copy the sentence exactly or ask with confirm_roles"
+            "exposure and the outcome, so copy the sentence exactly or ask with confirm_roles. "
+            f"The words searched:\n{searched}"
         )
     said = _squeezed(args.said)
     rows = [r for r in question_rows(ws) if role_row(r)]

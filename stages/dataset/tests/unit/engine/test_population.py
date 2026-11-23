@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.actions import Level, PermissionPolicy, Presence, Preset
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 from logos_engine.harness.permissions import effective_level
 
 from logos_dataset import handoff
@@ -98,8 +98,12 @@ def _covariate():
 NOTE = "Yes: RemoteWork is the exposure and JobSat is the outcome, that is right."
 
 
+EARLIER = "Confirmed: RemoteWork is the exposure, JobSat the outcome."
+
+
 def _typed(ctx, ws, said):
     ctx.revision = SimpleNamespace(notes=[NOTE])
+    ws.put("researcher_notes", {"notes": [EARLIER, NOTE]}, Actor.user)
     return call(ctx, ws, "record_typed_roles", said=said)
 
 
@@ -107,6 +111,7 @@ def _typed(ctx, ws, said):
     ("said", "stored"),
     [
         ("RemoteWork is the exposure and JobSat is the outcome", True),
+        ("RemoteWork is the exposure, JobSat the outcome", True),  # in an earlier note only
         ("RemoteWork is the exposure and JobSat is the outcome, I swear", False),  # not in the note
         ("RemoteWork is the exposure", False),  # control: in the note, names only one of the pair
         ("JobSat is the outcome", False),  # control: the other half alone
