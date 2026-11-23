@@ -307,11 +307,21 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid} ({statement}) is set aside: {reason}",
         "{hid} ({statement}) bị gác lại: {reason}",
     ),
-    "aside_primary": (
-        " It was the primary; the new primary is {new}.",
-        " Nó từng là giả thuyết chính; giả thuyết chính mới là {new}.",
+    "aside_line_primary": (
+        "{hid} ({statement}) is set aside: {reason} It was the primary; the new primary is {new}.",
+        "{hid} ({statement}) bị gác lại: {reason} Nó từng là giả thuyết chính; giả thuyết chính "
+        "mới là {new}.",
     ),
-    "aside_gap": ("hypothesis {line}", "giả thuyết {line}"),
+    "aside_gap": (
+        "hypothesis {hid} ({statement}) is set aside: {reason}",
+        "giả thuyết {hid} ({statement}) bị gác lại: {reason}",
+    ),
+    "aside_gap_primary": (
+        "hypothesis {hid} ({statement}) is set aside: {reason} It was the primary; the new "
+        "primary is {new}.",
+        "giả thuyết {hid} ({statement}) bị gác lại: {reason} Nó từng là giả thuyết chính; giả "
+        "thuyết chính mới là {new}.",
+    ),
     # ``ground_words`` of the contract package writes these; the contract cannot reach the catalog
     "ground_researcher": ('you said so: "{reason}"', 'bạn đã nói vậy: "{reason}"'),
     "ground_researcher_bare": ("you said so", "bạn đã nói vậy"),

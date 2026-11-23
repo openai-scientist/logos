@@ -16,6 +16,7 @@ from logos_analysis.finding import DIAGRAM_GAPS
 from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.words import PLAIN_WORDS
 from logos_engine import StepError
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
@@ -739,7 +740,9 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
     if "reason" in stored:
         empty = stored.pop("no_rows", False)
         kind = state.NO_EXPLORATION_ROWS if empty else state.FIRST_ANSWER_NOT_COMPUTED
-        text = say("no_first_answer", hid=hid, reason=stored["reason"])
+        text = say(
+            "no_first_answer", hid=hid, reason=PLAIN_WORDS.get(stored["reason"], stored["reason"])
+        )
         if not empty:
             # the confirmation rows are read once: a design that fails on real rows now is likely
             # to fail on them too, and the test is then spent with no result
