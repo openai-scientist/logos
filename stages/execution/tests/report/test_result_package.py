@@ -221,7 +221,6 @@ def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_reco
         columns=["source_col"],
         counts={"n_rows": 649, "n_at_end": 15},
         statistic={"name": "floor_share", "value": 0.023},
-        levels=["0"],
     )
     renamed = [
         {
@@ -236,14 +235,30 @@ def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_reco
         }
         for h in plan.hypotheses
     ]
-    via = built(
-        ws,
-        plan=plan.model_copy(update={"hypotheses": renamed}),
-        snapshot=snapshot.model_copy(update={"findings": [*snapshot.findings, source]}),
-    )
-    floors = [d for d in via.results.descriptives if d.descriptive_id.endswith("floor_share")]
-    assert floors
-    assert all((d.value, d.n) == (0.023, 649) for d in floors)
+    range_check = {
+        "id": "range:source_col",
+        "kind": "range",
+        "columns": ["source_col"],
+        "params": {"min": 7, "max": 20},
+        "source_mark": "researcher",
+    }
+
+    def floors_of(checks):
+        snap = snapshot.model_copy(
+            update={"findings": [*snapshot.findings, source], "data_checks": checks}
+        )
+        package = built(ws, plan=plan.model_copy(update={"hypotheses": renamed}), snapshot=snap)
+        return [d for d in package.results.descriptives if d.descriptive_id.endswith("floor_share")]
+
+    documented, observed = floors_of([range_check]), floors_of([])
+    assert documented and observed
+    assert all((d.value, d.n) == (0.023, 649) for d in [*documented, *observed])
+    # the number is the documented end of the scale, never a value of the rows (S3)
+    assert all("7" in d.label for d in documented)
+    assert not any("7" in d.label for d in observed)
+    # a range the model proposed and the researcher did not confirm names no end
+    proposed = floors_of([{**range_check, "source_mark": "model"}])
+    assert not any("7" in d.label for d in proposed)
 
 
 def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
