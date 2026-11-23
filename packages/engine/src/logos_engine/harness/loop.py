@@ -804,6 +804,8 @@ def _builtins(
         refusal = target.give_up_refusal(ws) if target and target.give_up_refusal else ""
         if refusal:
             return {"error": refusal}
+        if target is not None and target.check(ws).ok:
+            return {"error": f"{target.key} is met, so there is nothing to give up; call finish"}
         gave_up.append((target.key if target else "", args.reason))
         if target is not None:
             add_signal(ws, gap_signal(ctx.engine_key, target, ws))
