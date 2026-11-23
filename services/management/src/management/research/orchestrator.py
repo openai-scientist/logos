@@ -846,10 +846,19 @@ async def _attention(db, run, stage_run) -> None:
 #: What a gate may be named for the writing stage when the researcher alone decides it: the
 #: claims and their wording, the outcome of an axis or debate question, the sign-off, the export.
 WRITING_KEPT_ACTIONS = frozenset(
-    {"lock_claims", "claim_wording", "axis_outcome", "debate_claim", "signoff", "export"}
+    {
+        "lock_claims",
+        "claim_wording",
+        "axis_outcome",
+        "debate_claim",
+        "desk_decision",
+        "signoff",
+        "export",
+    }
 )
-#: A gate without an action is matched by its step and by its options, apart from "other".
-_WRITING_KEPT_STEPS = frozenset({"evaluate", "draft_discussion", "signoff", "export"})
+#: A gate without an action is matched by its step and by its options, apart from "other". The
+#: `review` step asks only the editor's stop-or-send question.
+_WRITING_KEPT_STEPS = frozenset({"evaluate", "draft_discussion", "review", "signoff", "export"})
 _WRITING_KEPT_OPTIONS = (
     frozenset({"allowed", "weaker"}),
     frozenset({"finding", "limitation"}),
