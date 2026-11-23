@@ -37,7 +37,7 @@ from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff, search
+from logos_execution import handoff, investigation, search
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.artifact_records import artifact_records
@@ -57,7 +57,7 @@ from logos_execution.report.figure_rows import estimate_figures, outcome_figures
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
 from logos_execution.report.references import METHODS, methods_used
-from logos_execution.report.replication_code import replication_code
+from logos_execution.report.replication_code import independence_words, replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
@@ -1849,7 +1849,10 @@ def result_package(
             "target": target,
             "achieved": assurance_level(plan, bundle),
             "unmet": [],
-            "conditions": _conditions(plan, snapshot),
+            "conditions": [
+                *_conditions(plan, snapshot),
+                *([independence_words()] if any("second_path" in v for v in verdicts) else []),
+            ],
         },
         "validation": {
             "missing_items": missing.items,
@@ -2225,8 +2228,14 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
         return None
-    if built is None:
-        return None
+    return None if built is None else published(built, ws)
+
+
+def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
+    """The package as the engine publishes it: with its next steps listed, the limit that no blind
+    check ran before the unseal when none did, and each quoted fact printed."""
     package = built.model_dump(mode="json", by_alias=True)
     package["results"]["next_steps"] = _next_steps(package)
+    if not investigation.report(ws)["checks"]:
+        package["quality"]["assurance"]["conditions"].append("0 blind checks ran before unseal")
     return resolve_marks(package)
