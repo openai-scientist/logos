@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from logos_connectors.licence import classify
 from logos_contract import DatasetImport
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
@@ -33,8 +34,9 @@ from logos_contract.artifacts.discovery import (
 )
 from logos_contract.runs import ArtifactRef
 from logos_discovery.own import is_own_dataset
-from logos_discovery.pipeline import DiscoveryError, discover
+from logos_discovery.pipeline import DiscoveryError, discover, public_client
 from logos_discovery.render import render, render_candidates
+from logos_discovery.sources.datacite import Record, lookup
 from logos_engine import ProviderError, ProviderUnavailable, StageCapReached, StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
@@ -61,6 +63,7 @@ from logos_dataset import names
 from logos_dataset.case import read_case
 from logos_dataset.plain import CONFIRMS_TERMS
 from logos_dataset.prelude import Planned, read_sources
+from logos_dataset.tools import data_source
 from logos_dataset.tools.common import enum_of, on, refuse
 from logos_dataset.workspace import (
     PRIMARY,
@@ -372,6 +375,11 @@ def _concepts(ws: Any, args: SearchArgs) -> list[str] | None:
 
 
 def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
+    if not candidate.doi:
+        return (
+            f"{candidate.candidate_id} has no DOI, so it cannot be cited; it is listed as a "
+            "suggestion and never imported"
+        )
     if candidate.access != "open":
         why = candidate.access_note or "it needs an account, a registration or an agreement"
         return f"{candidate.candidate_id} is not open access ({why}); it is never downloaded"
@@ -673,6 +681,17 @@ def citation_of(candidate: Candidate) -> str | None:
     return f"{candidate.title.rstrip('.')}. {candidate.repository}. {doi}"
 
 
+def _doi_record(candidate: Candidate) -> Record | None:
+    """What DataCite states of the candidate's DOI (only the DOI is sent), or None when it cannot
+    be read or holds no dataset record; the citation then falls back to the repository's record."""
+    try:
+        with public_client() as client:
+            found = lookup(client, data_source.normal_doi(candidate.doi or ""))
+    except (httpx.HTTPError, OSError, ValueError, KeyError):
+        return None
+    return found if found is not None and found.kind == "Dataset" else None
+
+
 def _stored_name(filename: str) -> str:
     """The name of the file the Platform serves, made safe: it stores an Excel workbook as the
     CSV of its first sheet, and the extension picks the reader."""
@@ -691,7 +710,8 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
     candidate = call.candidate
     assert candidate is not None
     assert candidate.file is not None  # an importable candidate has a file
-    citation = citation_of(candidate)
+    found = _doi_record(candidate)
+    citation = data_source.citation_of(found) if found else citation_of(candidate)
     cid = candidate.candidate_id
     state = public_data(ws)
     pending = state.get("pending")
@@ -779,6 +799,7 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "title": candidate.title,
         "license": candidate.license,
         "citation": citation,
+        **({"creators": list(found.creators), "year": found.year} if found else {}),
     }
     put(ws, "public_data", {**state, "imported": imported}, Actor.agent)
     (source,) = [s for s in sources_of(ws) if s["id"] == PRIMARY]

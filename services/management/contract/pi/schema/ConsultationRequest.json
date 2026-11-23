@@ -1103,6 +1103,22 @@
     },
     "Reference": {
       "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "researcher",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
         "citation": {
           "maxLength": 500,
           "minLength": 3,

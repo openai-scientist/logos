@@ -60,6 +60,10 @@ class Reference(ContractModel):
     #: ``literature``: a source the question builds on; ``data``: the record of the dataset the run
     #: analyses, which Writing cites and the literature stages do not screen.
     role: Literal["literature", "data"] = "literature"
+    #: Who stands behind the reference. ``agent``: a data reference the agent proposed from a
+    #: catalogue search that the researcher has not confirmed; ``researcher``: they confirmed it;
+    #: None: not stated (every reference before this field).
+    by: Literal["researcher", "agent"] | None = None
 
     @property
     def doi(self) -> str | None:
