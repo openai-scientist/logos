@@ -944,30 +944,43 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
     read; the main program reads without those rows and the Execution stage's doubt fork reads
     with them."""
     known = variables_of(ws)
-    rules = [
-        {
-            "variable": f["column"],
+    typed = ws.get("floor_choices") or {}
+    rules = []
+    for f in ws.get("outcome_floors") or []:
+        column = f["column"]
+        if column not in row["outcome"] or column not in known:
+            continue
+        # the columns the researcher typed replace the ones of the question they answered
+        said = typed.get(column)
+        named = [c for c in (said["earlier"] if said else f["earlier"]) if c in known]
+        rule = {
+            "variable": column,
             "value": 0.0,
-            "when_above": [c for c in f["earlier"] if c in known],
-            "source": f"outcome_floor:{f['column']}",
+            "when_above": named,
+            "source": f"outcome_floor:{column}",
         }
-        for f in ws.get("outcome_floors") or []
-        if f["column"] in row["outcome"] and f["column"] in known
-    ]
-    rules = [r for r in rules if r["when_above"]]
-    for rule in rules:
+        words = f"; they wrote {said['words']!r}" if said else ""
+        if named:
+            rules.append(rule)
+            reason = (
+                f"the researcher read the 0s of {column} where {' or '.join(named)} is above 0 as "
+                f"missing (their answer to the question that named {' and '.join(named)}{words}), "
+                "so the main program leaves those rows out"
+            )
+        elif said:
+            reason = (
+                f"the researcher wrote {said['words']!r}: no column, so the 0s of {column} stay "
+                "real values in the main program and the doubt fork leaves them out"
+            )
+        else:
+            continue
         ledger.write(
             ws,
             kind=ROWS_KEPT,
-            subject=ledger.left_out_subject(h["id"], f"floor:{rule['variable']}"),
-            value={"drop_rows": [rule]},
+            subject=ledger.left_out_subject(h["id"], f"floor:{column}"),
+            value={"drop_rows": [rule] if named else []},
             by="researcher",
-            reason=(
-                f"the researcher read the 0s of {rule['variable']} where "
-                f"{' or '.join(rule['when_above'])} is above 0 as missing (their answer to the "
-                f"question that named {' and '.join(rule['when_above'])}), so the main program "
-                "leaves those rows out"
-            ),
+            reason=reason,
             evidence_refs=[rule["source"], *ledger.pair_ref(h)],
         )
     return {**row, "drop_rows": rules} if rules else row
@@ -981,16 +994,17 @@ def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -
     if not row.get("drop_rows") or split is None or "n_used" not in first:
         return
     without = explore_row(ctx, ws, hid, {**row, "drop_rows": []}, split)
-    if "n_used" not in without or without["n_used"] <= first["n_used"]:
+    if "n_used" not in without:
         return
-    left = without["n_used"] - first["n_used"]
-    names = ", ".join(r["variable"] for r in row["drop_rows"])
-    ws.note_decided(
-        f"{hid}: the main program leaves out {left} exploration rows where {names} is 0 and an "
-        "earlier column is above 0, as the researcher read them (missing); it reads "
-        f"{first['n_used']} of {without['n_used']} complete rows, and the doubt fork reads them "
-        "all. The count of the confirmation rows is shown after the unseal."
-    )
+    for rule in row["drop_rows"]:
+        column = rule["variable"]
+        ws.note_decided(
+            f"{hid}: drops the rows where {column} = 0 when {' or '.join(rule['when_above'])} > 0 "
+            f"(your 'exclude' answer at the data step): {without['n_used'] - first['n_used']} of "
+            f"{without['n_used']} exploration rows, so n={first['n_used']}; the doubt fork reads "
+            f"them. To change the columns, write 'floor {column}: G1' in the lock note, or "
+            f"'floor {column}: none'. The confirmation count is shown after the unseal."
+        )
 
 
 def build_hypothesis(
@@ -1258,6 +1272,20 @@ add_words(
                 f"{m[1]}: đặc tả rộng dùng n={m[2]} dòng "
                 "(ít hơn chính vì thiếu dữ liệu ở các cột thêm)"
             ),
-        )
+        ),
+        (
+            re.compile(
+                r"^(H\d+): drops the rows where (\w+) = 0 when ([^\n]+?) > 0 \(your 'exclude' "
+                r"answer at the data step\): (\d+) of (\d+) exploration rows, so n=(\d+); [^\n]*$",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}: Loại các dòng {m[2]} = 0 khi {m[3].replace(' or ', ' hoặc ')} > 0 "
+                f"(theo câu trả lời 'loại' ở bước dữ liệu): {m[4]} trên {m[5]} dòng khám phá, "
+                f"còn n={m[6]}; nhánh nghi ngờ đọc cả các dòng đó. Muốn đổi cột, hãy gõ "
+                f"`cột sàn {m[2]}: G1` hoặc `cột sàn {m[2]}: không` trong ghi chú khóa. Số dòng "
+                "của phần xác nhận được hiện sau khi mở niêm phong."
+            ),
+        ),
     ],
 )

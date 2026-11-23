@@ -16,11 +16,15 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import ledger, plan, timing
 from logos_experiment_design.tools import margin, prior, split_choice, student_forecast
+from logos_experiment_design.workbench import build
 from logos_experiment_design.workspace import (
+    dated_before,
     hypotheses_of,
     mapping,
     prior_knowledge_of,
     put,
+    timeline_of,
+    variables_of,
 )
 
 #: Set when a light run decided a question for the agent: only then does the lock list the parts.
@@ -30,8 +34,14 @@ HEAD = (
     "note, for example 'margin H1: 0.3':"
 )
 _CANDIDATE = re.compile(
-    r"^\s*(margin|forecast|split|assignment|prior_look)\b[^\n]*:", re.IGNORECASE | re.MULTILINE
+    r"^\s*(margin|forecast|split|assignment|prior_look|floor)\b[^\n]*:",
+    re.IGNORECASE | re.MULTILINE,
 )
+#: ``floor G3: G1 G2`` (typed in Vietnamese as ``cột sàn G3: G1 G2``): the columns, measured
+#: before the outcome, where a 0 of the outcome is read as missing; ``none`` reads every 0 as real.
+_FLOOR = re.compile(r"^\s*floor\s+(\w+)\s*:\s*(.*?)\s*$", re.IGNORECASE)
+_NO_COLUMNS = ("none", "no", "nothing", "khong", "khong co")
+_JOINERS = ("and", "or", "va", "hoac")
 #: A short ``words: value`` line, the shape of a typed line, whether or not its key is one.
 _SHAPED = re.compile(r"^\s*\w+(?:\s+\w+){0,2}\s*:\s*\S.{0,40}$")
 _PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORECASE)
@@ -145,14 +155,39 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
                     f"{typed_words.NOT_A_LOCK_LINE}."
                 )
             continue
-        if (reason := _one(ctx, ws, line)) is not None:
+        if (reason := _one(ctx, ws, line, typed)) is not None:
             return f"not applied, so nothing is locked: {line!r} {reason}; the researcher fixes it"
         ws.note_decided(f"{typed_words.ECHO_HEAD}{said}{typed_words.ECHO_APPLIED}")
     return None
 
 
-def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
+def _floor(ctx: RunContext, ws: Workspace, column: str, value: str, typed: str) -> str | None:
+    """The researcher's columns for the floor rule of ``column``: each must be a column of the
+    table recorded before it. None or an empty list removes the rule, so the doubt fork reads both
+    readings; the rule and the quote are recorded when the design is built again."""
+    if column not in {f["column"] for f in ws.get("outcome_floors") or []}:
+        return f"has nothing to change: {column} has no 'exclude' answer at the data step"
+    said = [w for w in re.findall(r"[\w.]+", value) if typed_words.plain(w) not in _JOINERS]
+    if typed_words.plain(value) in _NO_COLUMNS:
+        said = []
+    known = variables_of(ws)
+    for name in said:
+        if name == column or name not in known:
+            return f"names {name}, which is not another column of the table"
+        if not dated_before(timeline_of(ws), name, [column]):
+            return f"names {name}, which is not recorded before {column}"
+    held = ws.get("floor_choices") or {}
+    put(ws, "floor_choices", {**held, column: {"earlier": said, "words": typed}}, Actor.user)
+    for h in hypotheses_of(ws):
+        if column in h["outcome"]:
+            build.rebuild(ctx, ws, h)
+    return None
+
+
+def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | None:
     ids = {h["id"] for h in hypotheses_of(ws)}
+    if (floor := _FLOOR.match(line)) is not None:
+        return _floor(ctx, ws, floor.group(1), floor.group(2), typed or line)
     if (assignment := _ASSIGNMENT.match(line)) is not None:
         return _by_measured(ws, assignment.group(1), line)
     if (looked := _PRIOR_LOOK.match(line)) is not None:

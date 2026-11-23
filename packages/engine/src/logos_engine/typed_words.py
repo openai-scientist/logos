@@ -50,10 +50,11 @@ KEYS: Mapping[str, tuple[str, ...]] = {
     "split": ("split", "chia"),
     "assignment": ("assignment", "gan"),
     "prior_look": ("prior_look", "prior look", "da xem du lieu ket qua"),
+    "floor": ("floor", "cot san"),
 }
 #: The key of a typed line as the researcher is shown it in Vietnamese (accents kept), for the
 #: rewrite that must leave such a line as it is.
-SHOWN_KEYS = ("đã xem dữ liệu kết quả",)
+SHOWN_KEYS = ("đã xem dữ liệu kết quả", "cột sàn")
 #: What a ``prior_look`` line may say: whether the researcher looked at the outcome data.
 PRIOR_LOOK_VALUES: Mapping[str, tuple[str, ...]] = {
     "yes": ("yes", "co"),
