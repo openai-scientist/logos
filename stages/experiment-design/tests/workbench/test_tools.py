@@ -206,3 +206,127 @@ def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
         assert lock_refusal(ws) != "the plan is locked already"
         # and no other tool may change the plan meanwhile
         assert locked_guard(CHANGE_FAMILY, {}) == LOCKED
+
+
+def _said(tmp_path, role, placed):
+    """A workbench run in which the researcher said, in the hypothesis stage, the ``role`` of
+    Country for the pair of H1, and placed it before the exposure in the stage ``placed``, in the
+    shapes stored in run2a."""
+    from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, Decision, role_subject
+    from logos_engine.decisions import OBJECT
+
+    from logos_experiment_design.workspace import hypothesis_of
+
+    ctx, ws, _ = _built(tmp_path)
+    world.open_timeline(ws, "Country")
+    world.judge_unplaced(ws, "Country")
+    h1 = hypothesis_of(ws, "H1")
+    pair = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
+    said = {"by": "researcher", "evidence_refs": ["said:said:8806eccac99c"], "status": "confirmed"}
+    said |= {"stage": "hypothesis", "at": "2026-11-22", "reason": "các cột này có trước"}
+    held = []
+    if role:
+        rid = f"covariate_role:{pair}#9"
+        held.append(Decision(id=rid, kind=COVARIATE_ROLE, subject=pair, value=role, **said))
+    if placed:
+        oid, said["stage"] = "column_time:Country#9", placed
+        held.append(Decision(id=oid, kind=COLUMN_TIME, subject="Country", value="before", **said))
+    records = [*(ws.get(OBJECT) or []), *(d.model_dump(mode="json") for d in held)]
+    ws.put(OBJECT, records, state.Actor.code)
+    return ctx, ws
+
+
+WHY = "the student says Country is fixed by the sampling frame"
+
+
+@pytest.mark.parametrize(
+    ("role", "placed", "reply", "refused", "left"),
+    [
+        # run2a: a common cause the researcher placed before the exposure, left out of the set,
+        # and nobody answered the question: the set is refused
+        ("common_cause", "hypothesis", ("agent", "adjust", ""), True, None),
+        # leaving it out with no reason is no decision of theirs: picked alone, or other with
+        # nothing typed
+        ("common_cause", "hypothesis", ("researcher", "leave_out", ""), True, None),
+        ("common_cause", "hypothesis", ("researcher", "other", "  "), True, None),
+        # the researcher leaves it out with the reason they typed under other: the set stands,
+        # the lock shows the reason
+        ("common_cause", "hypothesis", ("researcher", "other", WHY), False, WHY),
+        # the researcher keeps it: the set holds it
+        ("common_cause", "hypothesis", ("researcher", "adjust", ""), False, None),
+        # controls: no role of theirs, or no order of theirs, owes nothing
+        (None, "hypothesis", ("agent", "adjust", ""), False, ""),
+        ("common_cause", None, ("agent", "adjust", ""), False, None),
+        # run2a's Fedu: placed before at this stage's timing question, no role of theirs, left out
+        # of the set: ruled at the lock, never open
+        (None, "experiment_design", ("agent", "adjust", ""), False, ""),
+    ],
+)
+def test_a_common_cause_the_researcher_placed_before_leaves_the_set_only_by_their_reason(
+    tmp_path, role, placed, reply, refused, left
+):
+    from logos_experiment_design.tools.lock import left_out, open_columns
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, role, placed)
+    ctx.reply = reply
+    before = len(ctx.questions)
+    others = [c for c in mapping(ws, "programs")["H1"]["covariates"] if c != "Country"]
+    send = {"hypothesis_id": "H1", "covariates": others, "reason": "The set the agent argues for."}
+
+    result = world.call(ctx, ws, "set_adjustment", **send)
+
+    assert ("error" in result) is refused
+    assert (len(ctx.questions) > before) is (role is not None and placed is not None)
+    with bound_workspace(ws):
+        assert left_out(ws, "H1").get("Country") == left
+        # an order of theirs is ruled at the lock, never open
+        assert ("Country" in open_columns(ws, "H1")) is (placed is None)
+
+
+def test_a_researchers_leaving_out_is_a_record_of_its_own_and_the_set_stays_the_agents(tmp_path):
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.tools.lock import left_out
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    ctx.reply = ("researcher", "other", WHY)
+    others = [c for c in mapping(ws, "programs")["H1"]["covariates"] if c != "Country"]
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for."}
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others, **send)
+
+    held = ledger.records(ws)
+    drop = in_force(held, ADJUSTMENT_SET, "H1:Country")
+    assert (drop.by, drop.status, drop.value, drop.reason) == (
+        "researcher",
+        "confirmed",
+        "left_out",
+        WHY,
+    )
+    assert in_force(held, ADJUSTMENT_SET, "H1").by == "agent"
+    # the agent revises its set afterwards: its record, no question, the drop still holds
+    asked = len(ctx.questions)
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others[1:], **send)
+    revised = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
+    assert (revised.by, revised.value) == ("agent", sorted(others[1:]))
+    assert len(ctx.questions) == asked
+    with bound_workspace(ws):
+        assert left_out(ws, "H1")["Country"] == WHY
+
+
+@pytest.mark.parametrize(("unit", "repair"), [("repair-lock-1", "lock"), (None, None)])
+def test_a_set_a_repair_pass_chose_is_shown_as_the_repairs(tmp_path, unit, repair):
+    from logos_engine.harness.contract import current_unit
+
+    from logos_experiment_design.workbench.choices import repaired_by
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    send = {"hypothesis_id": "H1", "covariates": ["Country"], "reason": "The set the repair chose."}
+    token = current_unit.set(unit)
+    try:
+        assert "error" not in world.call(ctx, ws, "set_adjustment", **send)
+    finally:
+        current_unit.reset(token)
+    assert repaired_by(ws, "H1") == repair

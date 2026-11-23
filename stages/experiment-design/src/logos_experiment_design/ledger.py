@@ -444,6 +444,51 @@ def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
     return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
 
 
+def owed_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns the researcher named a common cause of a pair of ``hid`` and placed before the
+    exposure: the plan of ``hid`` adjusts for each unless the researcher left it out
+    (``left_out_by_researcher``). An agent's role or order owes nothing."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    columns = dict.fromkeys(r.subject for r in records(ws) if r.kind == COLUMN_TIME)
+    return [
+        c
+        for c in columns
+        if c not in ends
+        and researcher_tier(ws, c) == "before"
+        and any((r.by, r.value) == ("researcher", "common_cause") for r in _roles(ws, hid, c))
+    ]
+
+
+#: The value of the researcher's record that leaves one column out of the set of a hypothesis.
+LEFT_OUT = "left_out"
+
+
+def left_out_subject(hid: str, column: str) -> str:
+    """The subject of a decision on one column of the set of ``hid``; the set's own is ``hid``."""
+    return f"{hid}:{column}"
+
+
+def leave_out(ws: Workspace, hid: str, column: str, reason: str) -> None:
+    """The researcher leaves ``column`` out of the set of ``hid``, for their ``reason``: a record
+    of its own, so the set stays whoever chose it."""
+    subject = left_out_subject(hid, column)
+    write(ws, kind=ADJUSTMENT_SET, subject=subject, value=LEFT_OUT, by="researcher", reason=reason)
+
+
+def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
+    """Each column of ``owed_columns`` that the researcher left out of the set of ``hid``, with
+    their record, whose reason is theirs. A later record of theirs on the column with another
+    value takes the leaving out back."""
+    held = records(ws)
+    found = {}
+    for column in owed_columns(ws, hid):
+        r = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        if r is not None and (r.by, r.value) == ("researcher", LEFT_OUT) and r.reason.strip():
+            found[column] = r
+    return found
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
