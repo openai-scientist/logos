@@ -331,12 +331,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "ground_check_bare": ("an automatic check said so", "một phép kiểm tự động nói vậy"),
 }
 
-#: Codes a check gives for a result it could not compute, as they stand in a reason text.
+#: The words the contract gives a state in a reason text (``PLAIN_WORDS``), as they stand there.
 _CODES = {
-    "too_few_rows": "quá ít dòng",
-    "many_levels": "một cột có quá nhiều mức để so sánh",
-    "check_failed": "không chạy được phép kiểm",
-    "not_finite": "không tính được một con số",
+    "no covariates to adjust for": "không có biến điều chỉnh",
+    "usable, with limits": "dùng được, có giới hạn",
+    "a column has too many levels to compare": "một cột có quá nhiều mức để so sánh",
+    "too few rows": "quá ít dòng",
+    "the check could not run": "phép kiểm không chạy được",
+    "a number could not be computed": "không tính được một con số",
 }
 
 
