@@ -541,13 +541,28 @@ def build_records(ws: Workspace) -> dict[str, Any]:
             "records": [r.model_copy(update={"round": ws.ctx.request.round}) for r in built.records]
         }
     )
-    return rounded.model_dump(mode="json", by_alias=True)
+    wire = rounded.model_dump(mode="json", by_alias=True)
+    chosen = list(mapping(ws, "finding_choice").get("chosen") or [])
+    if chosen:
+        # the researcher chose findings to confirm: the stage asks to go back to the design stage
+        # with them, and the Platform puts them on that stage's next request
+        wire["next_step"] = {
+            "suggestion": "refine",
+            "action": "send_back",
+            "target_stage_key": "experiment_design",
+            "rule": "researcher_chose_findings",
+            "record_ids": [],
+        }
+        wire["chosen_findings"] = chosen
+    return wire
 
 
 def build_results_md(ws: Workspace) -> str:
-    return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
+    return results_md(
+        build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws), ws.ctx.language
+    )
 
 
 def build_finding_md(ws: Workspace) -> str | None:
     """The finding of each hypothesis as one page a researcher reads (``report.finding_md``)."""
-    return finding_markdown(build_bundle(ws).model_dump(mode="json"))
+    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language)

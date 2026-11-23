@@ -9,10 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_analysis.finding import bound_from
-from logos_analysis.verdict import direction_of, rules_out
 from logos_contract.actions import ActionGroup, ActionType
-from logos_contract.handoff_finding import CLAIM_WORDS, PLACE_WORDS, bound_words
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
@@ -27,8 +24,7 @@ from logos_engine.harness.tool_rules import ToolRule, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff
-from logos_execution.report.judge import REPORTED_ONLY, metric_mismatch
-from logos_execution.report.render import _method_words
+from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
@@ -122,80 +118,98 @@ def _main_verdict(ws: Workspace, hid: str) -> dict[str, Any] | None:
     )
 
 
-def _bound_line(ws: Workspace, hypothesis: dict[str, Any], found: dict[str, Any]) -> str:
-    """What the interval of the main program rules out against the margin (``rules_out``); empty
-    when the result has no interval or its scale is not the margin's."""
-    rule = hypothesis.get("decision_rule") or {}
-    estimate = (handoff.all_results(ws).get(found["experiment_id"]) or {}).get("estimate")
-    if estimate is None or metric_mismatch(estimate, rule) is not None:
-        return ""
-    ruled = rules_out(
-        direction_of(rule), rule.get("sesoi"), (estimate.get("ci90_low"), estimate.get("ci90_high"))
-    )
-    return bound_words(bound_from(ruled)) if ruled is not None else ""
+#: The longest statement of a hypothesis the question quotes; the whole one is in the report.
+_STATEMENT_MAX = 160
 
-
-#: How the program ran, in plain words; the states stay apart from the verdict and the assessment.
-_RUN_WORDS = {
-    "computed": "computed",
-    "not_computed": "no estimate was computed",
-    "blind_end": "the run ended before the results were unsealed",
-    "deviated": "computed, with a deviation from the lock",
-    "control_failed": "the released result did not match its receipt, so it was not used",
+_RUN_KEYS = {
+    "computed": "run_computed",
+    "not_computed": "run_not_computed",
+    "blind_end": "run_blind_end",
+    "deviated": "run_deviated",
+    "control_failed": "run_control_failed",
 }
 
 
-def _three_states(found: dict[str, Any], assessment: dict[str, Any]) -> str:
+def _short(value: Any) -> str:
+    """A number as the question prints it: three significant digits, never the raw float."""
+    if value is None:
+        return "-"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return str(value)
+    return str(value) if isinstance(value, int) else f"{value:.3g}"
+
+
+def _cut(text: str, width: int) -> str:
+    line = " ".join(str(text).split())
+    return line if len(line) <= width else line[: width - 3].rsplit(" ", 1)[0] + "..."
+
+
+def _three_states(found: dict[str, Any], assessment: dict[str, Any], lang: str) -> str:
     """The run state, the place of the estimate against the margin (the verdict) and the claim
     assessment, each in the words a researcher reads and each kept apart."""
     state = (found.get("execution_status") or {}).get("state")
     value = assessment.get("value")
-    return (
-        f"How the program ran: {_RUN_WORDS.get(state, state or 'not given')}; where the estimate "
-        f"falls against the margin: {PLACE_WORDS.get(found['verdict'], found['verdict'])}; "
-        f"claim assessment: {CLAIM_WORDS.get(value, value or 'not given')}."
+    verdict = found["verdict"]
+    place = f"place_{verdict}"
+    assess = f"assess_{value}"
+    return say(
+        "claim_states",
+        lang,
+        ran=say(_RUN_KEYS[state], lang)
+        if state in _RUN_KEYS
+        else (state or say("not_given", lang)),
+        place=say(place, lang) if place in TEMPLATES else verdict,
+        assessment=say(assess, lang) if assess in TEMPLATES else (value or say("not_given", lang)),
     )
 
 
-def _reported_check_line(ws: Workspace, found: dict[str, Any]) -> str:
-    """The checks of the main program that found a problem and bear on no claim, each with its p
-    and the standard errors the interval uses, read from the same result row the package reads;
-    empty when there is none."""
-    result = handoff.all_results(ws).get(found["experiment_id"]) or {}
-    lines = []
-    for d in result.get("diagnostics") or []:
-        if d.get("bad") and d.get("check") in REPORTED_ONLY:
-            p = "" if d.get("value") is None else f", p {d['value']}"
-            used = _method_words(result) or "as the result states"
-            lines.append(
-                f"Check reported, bears on no claim: {str(d['check']).replace('_', ' ')}{p}; the "
-                f"interval uses standard errors {used}."
-            )
-    return " ".join(lines)
+def second_path_line(result: dict[str, Any], lang: str) -> str:
+    """What the second, independent computation of the main result found, as the state it is in
+    (S5): the same result, another number, or no second computation."""
+    status = (result.get("second_path") or {}).get("status")
+    key = {"equal": "claim_s5_equal", "differs": "claim_s5_differs"}.get(status, "claim_s5_once")
+    return say(key, lang)
+
+
+def _estimate_line(result: dict[str, Any], lang: str) -> str:
+    """The main result: the estimate, its 95% interval and the rows it used (``n_used`` of the
+    estimate itself, not the rows the plan started from)."""
+    e = result.get("estimate")
+    if not e:
+        return say("claim_no_estimate", lang)
+    return say(
+        "claim_estimate",
+        lang,
+        value=_short(e.get("value")),
+        low=_short(e.get("ci_low")),
+        high=_short(e.get("ci_high")),
+        n=_short(e.get("n_used")),
+    )
 
 
 def _claim_words(ws: Workspace, hid: str) -> str:
-    """The claim in plain words for the question: the statement of the hypothesis, the headline
-    (the estimate, its interval, the size against the margin and the single strongest reason to
-    distrust it), one line of what the interval rules out, and the three states that stay apart:
-    how the program ran, the verdict and the assessment. Every word is from the plan or from
-    code."""
+    """The claim in a few lines for the question: the statement of the hypothesis, the main
+    result with its rows, the three states that stay apart (how the program ran, the verdict and
+    the assessment) and whether two independent computations agreed. The 90% interval, the checks
+    and the review points are in the stage report. Every word is from the plan or from code."""
+    lang = ws.ctx.language
     hypothesis = hypothesis_of(plan_of(ws), hid) or {}
     found = _main_verdict(ws, hid)
-    head = f"Accept the final claim of {hid}: {hypothesis.get('statement', hid)}"
+    statement = _cut(hypothesis.get("statement", hid), _STATEMENT_MAX)
+    head = say("claim_head", lang, hid=hid, statement=statement)
     if found is None:
         return head
     assessment = found.get("assessment") or {}
-    read = (found.get("headline") or {}).get("text")
-    bound = _bound_line(ws, hypothesis, found)
-    reported = _reported_check_line(ws, found)
-    return (
-        f"{head} "
-        + (f"What the data show: {read} " if read else "")
-        + (f"{bound} " if bound else "")
-        + (f"{reported} " if reported else "")
-        + f"({_three_states(found, assessment)}) "
-        "Say in your own words what this claim means and what it does not mean."
+    result = handoff.all_results(ws).get(found["experiment_id"]) or {}
+    return " ".join(
+        [
+            head,
+            _estimate_line(result, lang),
+            _three_states(found, assessment, lang),
+            second_path_line(result, lang),
+            say("claim_more", lang),
+            say("claim_ask", lang),
+        ]
     )
 
 
