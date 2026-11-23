@@ -546,6 +546,12 @@ async def selection_gate(
 async def run_light(h: EngineHarness, picked: list[str] | None = None) -> None:
     run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
     gate = await selection_gate(h, run, picked)
+    if [o["option_id"] for o in gate["options"]][:2] == ["leave", "confirm"]:
+        # the roles question comes first when the agent proposed a role for a third column; the
+        # roles stay proposals, as these runs assert
+        left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
+        assert left.status_code == 200, left.text
+        gate = await next_gate(h, run, gate)
     answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
     assert answered.status_code == 200, answered.text
     await h.wait_phase(run, "published", timeout=60)
