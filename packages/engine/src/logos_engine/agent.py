@@ -186,6 +186,8 @@ class Trace:
     #: Set by the harness while a check runs: no turn or rejection is left after this answer.
     #: A check that is more lenient on the last try reads it, so it keeps no state of its own.
     final: bool = False
+    #: What a lenient check left out of an answer it accepted, and why: the log of the call says it.
+    dropped: list[str] = field(default_factory=list)
     #: The text of the agent's latest reply that had any, for a task that goes on from this one.
     last_words: str = ""
 
