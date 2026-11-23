@@ -24,6 +24,7 @@ __all__ = [
     "NOT_A_TIME_WORD",
     "INTENTS",
     "intent_of",
+    "prior_look_of",
     "KEYS",
     "NO_MARGIN_WORDS",
     "PRIOR_LOOK_VALUES",
@@ -141,6 +142,34 @@ def intent_of(text: str) -> str | None:
             continue
         found |= {k for k, names in INTENTS.items() if any(f" {n} " in said for n in names)}
     return next(iter(found)) if len(found) == 1 else None
+
+
+#: Phrases (plain) that say the researcher has looked at the data: ``da xem du lieu``, or a looking
+#: verb with a first-person subject. Each is read in one sentence, with the negation check below.
+_LOOKED = re.compile(
+    r"\bda (?:xem|nhin|chay thu)\b.{0,30}\b(?:du lieu|bang|ket qua|outcome)\b"
+    r"|\b(?:em|toi|minh|con) da (?:xem|nhin)\b"
+)
+#: "I have not looked at all of it" still says some looking: read as looked, the cautious side.
+_LOOKED_PART = re.compile(r"\bchua (?:xem|nhin) het\b")
+_NOT_LOOKED = re.compile(r"\b(?:chua|khong|chang)(?: (?:tung|he))? (?:xem|nhin)\b")
+
+
+def prior_look_of(text: str) -> str | None:
+    """``yes`` when the researcher's ``text`` says they looked at the data, by code; None when it
+    says nothing of it or says they did not look. A part of the data seen counts as looked. Each
+    sentence is read alone; a summary of the data (``mo ta``) is no look at the outcome."""
+    for unit in re.split(r"[\n.;!?]+", text):
+        said = f" {_squeeze(unit)} "
+        if "mo ta" in said:
+            continue
+        if _LOOKED_PART.search(said):
+            return "yes"
+        if _NOT_LOOKED.search(said):
+            continue
+        if _LOOKED.search(said):
+            return "yes"
+    return None
 
 
 def canonical(table: Mapping[str, tuple[str, ...]], word: str) -> str | None:
