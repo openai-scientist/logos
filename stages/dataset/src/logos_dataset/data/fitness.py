@@ -304,13 +304,14 @@ def fitness(
             f"the rows kept for checking your claim are fewer than the {split.required_n} that "
             "the comparison needs, at the sizes of its groups, to find a small difference (0.2 "
             "standard deviations, the default), so it may miss a real difference of that size"
-            + (
-                ""
-                if split.mde is None
-                else f"; the smallest difference they detect is {split.mde:.2f} standard "
+        )
+        if split.mde is not None:
+            # a line of its own: a reader who sees the sentence above cut short still finds it
+            rules.append("underpowered_mde")
+            reasons.append(
+                f"the smallest difference those rows detect is {split.mde:.2f} standard "
                 "deviations (approximate, before the method is chosen)"
             )
-        )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))
