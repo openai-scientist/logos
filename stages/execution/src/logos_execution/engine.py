@@ -169,6 +169,18 @@ Order of work:
   one sentence of their own words that says what the result shows and what it does not. You never
   write that sentence or accept for them. Without a researcher the claim stays open and the run
   ends with it as a gap. It changes no verdict, grade or assessment.
+- Before the unseal you may also search for a better approach to a hypothesis: try_approach runs
+  analysis code you write in the sandbox on the exploration rows only and returns the held-out
+  diagnostics (outcome loss, exposure loss, overlap, balance), never an estimate; an error comes
+  back as its type, line and phase and you debug it with parent_id. The settings cap the
+  approaches. Try approaches that differ in kind (the model class of the outcome or exposure
+  model, the handling of the covariates), read the object "search" to compare them, then
+  commit_approach: code picks the best approach under the rule (inside the overlap and balance
+  bounds, then the lowest held-out outcome loss), the Platform records the commit and the code
+  runs once on the confirmation rows. Its result is released with the others at the unseal and is
+  reported as computed once, in the table of the approaches tried; it never replaces a locked
+  result and never changes a verdict. The search is optional: skip it when the locked programs
+  leave nothing to compare.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.

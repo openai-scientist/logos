@@ -13,18 +13,22 @@ from logos_execution.tools.interpret import INTERPRET, interpret_tools
 from logos_execution.tools.investigation import ACTIONS as INVESTIGATION_ACTIONS
 from logos_execution.tools.investigation import investigation_tools
 from logos_execution.tools.redesign import redesign_tools
+from logos_execution.tools.search import ACTIONS as SEARCH_ACTIONS
+from logos_execution.tools.search import search_tools
 from logos_execution.tools.unseal import unseal_tools
 
 ACTIONS: dict[str, ActionType] = {
     INTERPRET.name: INTERPRET,
     **INVESTIGATION_ACTIONS,
     **ACCEPTANCE_ACTIONS,
+    **SEARCH_ACTIONS,
 }
 
 
 def engineer_tools() -> list[HarnessTool]:
     return [
         *investigation_tools(),
+        *search_tools(),
         *unseal_tools(),
         *exploration_tools(),
         *analysis_tools(),

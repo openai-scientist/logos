@@ -28,7 +28,7 @@ from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, screening, shape, table_one
+from logos_execution import names, programs, screening, search, shape, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -88,9 +88,16 @@ def package_of(ws: Workspace) -> dict[str, Any]:
         {"entry_id": entry_id, "result_sha256": receipt["result_sha256"]}
         for entry_id, receipt in programs.receipts(ws).items()
     ]
-    return replication_package(
+    package = replication_package(
         plan_of(ws), lock, snapshot_of(ws), files, lock.split_digest, entries, seeds_of(ws)
     )
+    tried = search.multiverse(ws)
+    if tried:
+        # the approaches the search ran, each from a run result, with the code of each so a third
+        # party can run it; the committed one's confirm run is computed once
+        code = {n["node_id"]: n["code"] for n in search.nodes_of(ws)}
+        package["search"] = [{**row, "code": code[row["node_id"]]} for row in tried]
+    return package
 
 
 def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:

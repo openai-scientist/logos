@@ -20,7 +20,7 @@ from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, investigation, names, programs, rivals
+from logos_execution import branches, handoff, investigation, names, programs, rivals, search
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import (
     incomplete_rows_notes,
@@ -100,7 +100,12 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
     computed."""
     receipts = programs.receipts(ws)
     results: dict[str, Any] = {}
+    # a commit and the confirm result of a committed approach belong to the search, not to a
+    # program: it keeps the confirm estimate, and no program is judged by either
+    search.keep_released(ws, released.entries)
     for entry in released.entries:
+        if search.is_search_entry(entry.entry_id):
+            continue
         if (
             entry.entry_id in receipts
             and receipts[entry.entry_id]["result_sha256"] == entry.result_sha256

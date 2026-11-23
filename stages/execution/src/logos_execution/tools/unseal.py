@@ -12,7 +12,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.loop import peek
 from pydantic import BaseModel, Field
 
-from logos_execution import investigation, items, judging, programs
+from logos_execution import investigation, items, judging, programs, search
 from logos_execution.names import ENGINE_KEY
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
@@ -48,7 +48,9 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         request = UnsealRequest(
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
-            entry_ids=sorted(programs.receipts(ws)),
+            # the confirm results of the committed approaches are held by the Platform too, and
+            # every result of the lock is named
+            entry_ids=sorted({*programs.receipts(ws), *search.confirm_entry_ids(ws)}),
             # no click: the Platform holds the order (every result posted and named), the lock was
             # the researcher's decision
             approved_by="auto",
@@ -59,7 +61,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         except EnvelopeRefused as refused:
             return refuse(f"the Platform refused the unseal ({refused.code}): {refused.message}")
         judging.store_results(ws, released)
-        posted = set(request.entry_ids)
+        posted = {e for e in request.entry_ids if not search.is_search_entry(e)}
         sealed_count = sum(
             s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
             for s in programs.slots(plan_of(ws))
