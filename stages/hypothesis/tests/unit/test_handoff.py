@@ -292,6 +292,18 @@ def test_the_evidence_states_each_gap_on_cards_it_holds():
     assert [c.card_id for c in artifact.cards] == ["card-p-1", "card-p-2"]
 
 
+def test_a_card_carries_the_records_url_and_an_arxiv_doi_only_from_a_stated_arxiv_id():
+    ws = workspace()
+    records = ws.get("records")
+    records[0].update(doi="", url="https://arxiv.org/abs/2301.01234v2")
+    records[1].update(doi="", url="")
+    ws.put("records", records, Actor.code)
+    first, neither = build_evidence(ws).cards
+    assert first.doi == "10.48550/arXiv.2301.01234"
+    assert first.url == "https://arxiv.org/abs/2301.01234v2"
+    assert (neither.doi, neither.url) == (None, None)
+
+
 def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
     artifact = build_evidence(workspace())
     EvidenceArtifact.model_validate(artifact.model_dump(mode="json"))

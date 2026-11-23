@@ -265,6 +265,25 @@ def _sentences(quotes: list[str]) -> str | None:
     return " ".join(q if q[-1] in ".!?" else f"{q}." for q in kept) or None
 
 
+#: An arXiv abstract address, new-style (2301.01234) or old-style (math/0601001), version optional.
+_ARXIV_ABS = re.compile(
+    r"^https?://(?:www\.)?arxiv\.org/abs/"
+    r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?/?$",
+    re.IGNORECASE,
+)
+
+
+def _card_doi(record: Record | None) -> str | None:
+    """The record's DOI; for a preprint without one, the DOI arXiv registers for every paper,
+    built only from an arXiv id the record's own address states."""
+    if record is None:
+        return None
+    if record.doi:
+        return record.doi
+    found = _ARXIV_ABS.match(record.url or "")
+    return f"10.48550/arXiv.{found.group(1)}" if found else None
+
+
 def build_evidence(ws: Workspace) -> EvidenceArtifact:
     """One card per stored card, as the writing stage reads it: ``findings`` and ``data`` are the
     card's quotes from the abstract, so a sentence that rests on a card can be traced to a sentence
@@ -291,7 +310,8 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 title=record.title if record else "",
                 paper_id=card.record_id,
                 year=(record.year or None) if record else None,
-                doi=(record.doi or None) if record else None,
+                doi=_card_doi(record),
+                url=(record.url or None) if record else None,
                 # the contract's source every quote is checked against: for a card read from a
                 # full text it also holds the methods and results the quotes came from
                 abstract=findings.source_of(card, record, ws.get("fulltext")) if record else None,
