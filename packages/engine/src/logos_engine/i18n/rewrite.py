@@ -324,16 +324,29 @@ def _timeout(ctx: Any, question: str) -> float:
     return min(base + more, max(base, _seconds(ctx, "localize_timeout_max_s")))
 
 
+def _terms(catalog: Catalog) -> str:
+    """The fixed terms of the language, as a block of the prompt; empty when it has none."""
+    if not catalog.glossary:
+        return ""
+    pairs = "\n".join(f'- "{term}": {said}' for term, said in catalog.glossary.items())
+    name = NAMES[catalog.language]
+    return (
+        f"\n\nWrite these terms in {name} always as given, never with another word, in every "
+        f"question:\n{pairs}"
+    )
+
+
 class Rewriting:
     """A ``Presenter`` that rewrites every question in the catalog's language."""
 
     def __init__(self, catalog: Catalog) -> None:
         self.catalog = catalog
         self.rules = _rules(catalog)
+        terms = _terms(catalog)
         prose = _PROSE.format(name=NAMES[catalog.language], address=catalog.address)
-        self.system = f"{describe(prose, self.rules)}\n\n{OUTSIDE}"
+        self.system = f"{describe(prose, self.rules)}{terms}\n\n{OUTSIDE}"
         frame = _FRAME_PROSE.format(name=NAMES[catalog.language], address=catalog.address)
-        self.frame_system = f"{describe(frame, self.rules)}\n\n{OUTSIDE}"
+        self.frame_system = f"{describe(frame, self.rules)}{terms}\n\n{OUTSIDE}"
 
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str

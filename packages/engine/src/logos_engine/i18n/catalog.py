@@ -54,6 +54,9 @@ class Catalog:
     line_labels: dict[str, str]  # a label that opens a line of a framed question
     headers: dict[str, str]  # topic labels, at most 12 characters
     binding: dict[str, str] = field(default_factory=dict)  # see ``bind_sentence``
+    #: the one term of ``language`` for each core term of the gates, so a word does not drift from
+    #: one question to the next; the rewrite prompt carries it
+    glossary: dict[str, str] = field(default_factory=dict)
     #: words that are translated only where code writes them (the start of a line, the end of a
     #: request line), so a stage's own sentence with the same words is left as written
     anchored: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] = field(
@@ -311,9 +314,27 @@ def _vietnamese() -> Catalog:
         "Plan": "Kế hoạch",
         "Lock": "Khóa",
     }
+    glossary = {
+        "exploration part": "phần khám phá",
+        "confirmation part": "phần xác nhận",
+        "reserve part": "phần dự trữ",
+        "exposure": "yếu tố nghiên cứu",
+        "outcome": "kết quả",
+        "split": "chia dữ liệu",
+        "covariate": "biến điều chỉnh",
+        "hypothesis": "giả thuyết",
+        "row": "hàng",
+        "column": "cột",
+        "missing value": "giá trị thiếu",
+        "lock": "khóa",
+        "sealed": "niêm phong",
+        "claim": "kết luận",
+        "confounder": "yếu tố gây nhiễu",
+        "sample": "mẫu",
+    }
     return Catalog(
         "vi", "bạn", "Vì sao hỏi bạn", " (khuyến nghị)", phrases, line_labels, headers,
-        anchored=anchored,
+        glossary=glossary, anchored=anchored,
     )  # fmt: skip
 
 
