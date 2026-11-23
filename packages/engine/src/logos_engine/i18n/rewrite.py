@@ -180,18 +180,32 @@ def _columns(ctx: Any) -> list[str]:
     return list(dict.fromkeys(n for n in names if len(n) > 1))
 
 
+def _fix(text: str, held: list[str], fixed: dict[str, str]) -> str:
+    """``text`` with each fixed phrase replaced by a marker that holds its words in the language."""
+    for source in sorted(fixed, key=len, reverse=True):
+        while source in text:
+            held.append(fixed[source])
+            text = text.replace(source, f"[[key{len(held) - 1}]]", 1)
+    return text
+
+
 def _protect(
-    question: str, columns: tuple[str, ...] | list[str] = (), held: list[str] | None = None
+    question: str,
+    columns: tuple[str, ...] | list[str] = (),
+    held: list[str] | None = None,
+    fixed: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
-    """``question`` with each typed line, and each whole-word occurrence of a column name,
-    replaced by a marker, and the held texts in marker order. ``held`` carries the markers of the
-    other texts of the same question, so the numbers stay unique."""
+    """``question`` with each typed line, each whole-word occurrence of a column name and each
+    fixed phrase of the catalog (``fixed``: its words in the language) replaced by a marker, and
+    the held texts in marker order. ``held`` carries the markers of the other texts of the same
+    question, so the numbers stay unique."""
     held = [] if held is None else held
 
     def mark(found: re.Match[str]) -> str:
         held.append(found.group(1))
         return f"[[key{len(held) - 1}]]"
 
+    question = _fix(question, held, fixed or {})
     text = _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question))
     present = sorted((c for c in columns if c in text), key=len, reverse=True)
     if present:
@@ -259,7 +273,8 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
         ToolRule('Keep word for word each sentence given in "binding".', _binding,
                  "copy the binding sentence exactly"),
         ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
-                 "student types or a column of the data, so never translate, move or drop it.",
+                 "student types, a column of the data or a phrase fixed in the language, so never "
+                 "translate, move or drop it.",
                  _markers, "copy each marker exactly, once"),
     )  # fmt: skip
 
@@ -362,14 +377,15 @@ class Rewriting:
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
         columns = _columns(ctx)
-        protected, held = _protect(question, columns)
-        why_text, _ = _protect(why, columns, held)
+        fixed = self.catalog.fixed
+        protected, held = _protect(question, columns, fixed=fixed)
+        why_text, _ = _protect(why, columns, held, fixed)
         words = [
             {
                 "id": o.id,
                 # the recommended mark is code's: the model never sees it or places it
-                "label": _protect(o.label.removesuffix(RECOMMENDED_MARK), columns, held)[0],
-                "description": _protect(o.description, columns, held)[0],
+                "label": _protect(o.label.removesuffix(RECOMMENDED_MARK), columns, held, fixed)[0],
+                "description": _protect(o.description, columns, held, fixed)[0],
             }
             for o in options
         ]
