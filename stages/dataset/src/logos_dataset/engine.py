@@ -606,6 +606,7 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     confirmations.ask_timing(ctx, ws)
+    confirmations.ask_floor(ctx, ws)
     provenance_words.read_documents(ctx, ws)
     ask_provenance(ctx, ws)
     consequences.phrase(ctx, ws)
