@@ -23,6 +23,7 @@ from logos_experiment_design.families import (
     metric_of,
     producing,
 )
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.workspace import (
     hypotheses_of,
     hypothesis_of,
@@ -185,26 +186,16 @@ def _level_fields(
         and not reads_per_step(program)
     ):
         use = (
-            f"set reference_level to {contrast[0]!r}, the estimand's reference level"
+            say("reference_use_contrast", level=repr(contrast[0]))
             if isinstance(contrast, list)
-            else "name the reference level"
+            else say("reference_use_name")
         )
-        found.append(
-            f"{hid}: family {family} compares the levels of a categorical exposure and needs "
-            f"reference_level; {use}"
-        )
+        found.append(say("reference_needed", hid=hid, family=family, use=use))
     if family in {"logistic_regression", "fisher_exact"} and program.get("event_level") is None:
-        use = (
-            'the outcome is binarized, so set event_level to "1"'
-            if binarizes_outcome(program)
-            else "set event_level to the outcome label that counts as the event"
-        )
-        found.append(f"{hid}: family {family} needs event_level; {use}")
+        use = say("event_use_binarized" if binarizes_outcome(program) else "event_use_label")
+        found.append(say("event_needed", hid=hid, family=family, use=use))
     if program.get("event_level") not in (None, "1") and binarizes_outcome(program):
-        found.append(
-            f'{hid}: the binarize transform makes the outcome labels "0" and "1", so event_level '
-            f'must be "1", not {program["event_level"]!r}'
-        )
+        found.append(say("event_binarized_one", hid=hid, got=repr(program["event_level"])))
     return found
 
 
@@ -219,10 +210,14 @@ def _relabelled(hid: str, program: dict[str, Any], exposure: str, contrast: list
             t["kind"] == "collapse" and set(contrast) & set(t.get("levels") or [])
         ):
             return [
-                f"{hid}: the {t['kind']} transform rewrites the labels of {exposure}, so the "
-                f"estimand's contrast ({contrast[0]}, {contrast[1]}) is no longer a level of it; "
-                f"remove the transform and keep the two contrast levels with a population filter "
-                f"on {exposure}"
+                say(
+                    "relabelled",
+                    hid=hid,
+                    kind=t["kind"],
+                    exposure=exposure,
+                    reference=contrast[0],
+                    compared=contrast[1],
+                )
             ]
     return []
 
@@ -241,10 +236,14 @@ def _word_scales(
             words = word_labels(ws, name) if name in known and name not in made else []
             if words:
                 found.append(
-                    f"{hid}: {name} has word labels ({', '.join(words[:4])}"
-                    f"{', ...' if len(words) > 4 else ''}); {t['kind']} needs labels that are "
-                    "numbers; use a family that takes an ordinal outcome (ordinal_regression, "
-                    "log_odds_ratio) and define the estimand with that measure"
+                    say(
+                        "word_scales",
+                        hid=hid,
+                        name=name,
+                        words=", ".join(words[:4]),
+                        more=", ..." if len(words) > 4 else "",
+                        kind=t["kind"],
+                    )
                 )
     return found
 
@@ -295,12 +294,13 @@ def unit_problems(
     program unless its population filters those rows away by the context column, or the researcher
     typed a refusal that keeps them. A covariate on the context column does not fix a slope."""
     return [
-        f"{hid}: {u['column']} looks recorded in another unit where {u['by']} is "
-        f"{', '.join(u['levels'])}, so its values are not comparable across rows. Add a population "
-        f"filter on {u['by']} with levels that leave those rows out (show_levels lists them); "
-        f"a covariate on {u['by']} does not fix a slope. If the researcher typed a refusal in "
-        f"this stage that asks to keep those rows, pass waived_units with {{name: "
-        f'"{u["column"]}", reason}} quoting their words'
+        say(
+            "unit_mixed",
+            hid=hid,
+            column=u["column"],
+            by=u["by"],
+            levels=", ".join(u["levels"]),
+        )
         for u in unit_limitations(ws, hid, program, waived)
         if u["how"] == "open"
     ]
@@ -348,8 +348,14 @@ def cluster_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[s
         *(("fallback", f.get("use")) for f in program.get("fallbacks") or []),
     ]
     return [
-        f"{hid}: the rows repeat the units of {column}, and the {role} {name} does not cluster its "
-        f"standard errors by them; use one of {', '.join(clustering)}"
+        say(
+            "cluster_needed",
+            hid=hid,
+            column=column,
+            role=role,
+            name=name,
+            clustering=", ".join(clustering),
+        )
         for role, name in used
         if name not in clustering
     ]
@@ -389,24 +395,30 @@ def problems(
         hint = ""
         if family in NUMERIC_OUTCOME_FAMILIES and outcome.get("measure") == "ordinal":
             name = outcome["column"]
-            hint = (
-                f"; {name} has measure {outcome['measure']}: to analyse it as a score add the "
-                f'transform {{"kind": "scale_mean", "variables": ["{name}"], "into": '
-                f'"{name}_score"}} and use {name}_score as outcome'
+            hint = say(
+                "family_misfit_score",
+                name=name,
+                measure=outcome["measure"],
+                transform=(
+                    f'{{"kind": "scale_mean", "variables": ["{name}"], "into": "{name}_score"}}'
+                ),
             )
         found.append(
-            f"{hid}: family {family} does not fit the measurement level of its outcome and "
-            f"exposure; the families that fit are {', '.join(allowed) or 'none'}{hint}"
+            say(
+                "family_misfit",
+                hid=hid,
+                family=family,
+                allowed=", ".join(allowed) or "none",
+                hint=hint,
+            )
         )
     found += _word_scales(hid, program, known, ws)
     unknown = [n for n in read_columns(program, known) if n not in known]
     if unknown:
-        found.append(f"{hid}: these variables are not in the dictionary: {', '.join(unknown)}")
+        found.append(say("variables_unknown", hid=hid, names=", ".join(unknown)))
     repeated = set(program.get("covariates") or []) & set(ends)
     if repeated:
-        found.append(
-            f"{hid}: covariates repeat the outcome or exposure: {', '.join(sorted(repeated))}"
-        )
+        found.append(say("covariates_repeat", hid=hid, names=", ".join(sorted(repeated))))
     # a transform that renames a column into the outcome or exposure leaves the source under its
     # own name, and as a covariate it is the outcome or exposure itself
     sources = {
@@ -418,31 +430,20 @@ def problems(
     }
     renamed = set(program.get("covariates") or []) & sources
     if renamed:
-        found.append(
-            f"{hid}: covariates include {', '.join(sorted(renamed))}, which a transform renames "
-            "into the outcome or exposure; it is that column under its own name, so it cannot "
-            "adjust the estimate: take it out of covariates"
-        )
+        found.append(say("covariates_renamed", hid=hid, names=", ".join(sorted(renamed))))
     adjusting = sorted(f.value for f in ADJUSTING)
     if program.get("covariates") and family not in adjusting:
-        found.append(
-            f"{hid}: family {family} ignores covariates; use a family that adjusts "
-            f"({', '.join(adjusting)}) or leave covariates empty"
-        )
+        found.append(say("family_ignores", hid=hid, family=family, adjusting=", ".join(adjusting)))
     selected = outcome_names(ws, program) & {f["variable"] for f in program.get("population") or []}
     if selected:
-        found.append(
-            f"{hid}: a population filter on {', '.join(sorted(selected))} selects rows by the "
-            "outcome; remove it. The program needs no filter on its outcome: the plan states "
-            "a snapshot requirement on an outcome as a limitation by itself"
-        )
+        found.append(say("filter_on_outcome", hid=hid, names=", ".join(sorted(selected))))
     estimand = mapping(ws, "estimands").get(hid)
     if estimand:
         contrast = estimand["exposure"].get("contrast")
         reference = program.get("reference_level")
         if isinstance(contrast, list) and reference is not None and reference != contrast[0]:
             found.append(
-                f"{hid}: reference_level {reference} is not the estimand's reference {contrast[0]}"
+                say("reference_mismatch", hid=hid, reference=reference, expected=contrast[0])
             )
         found += _level_fields(
             hid, program, known.get(estimand["exposure"]["variable"]) or {}, contrast
@@ -450,14 +451,14 @@ def problems(
         if isinstance(contrast, list):
             found += _relabelled(hid, program, estimand["exposure"]["variable"], contrast)
         if program.get("exposure") != [estimand["exposure"]["variable"]]:
-            found.append(f"{hid}: the program's exposure is not the estimand's exposure")
+            found.append(say("exposure_mismatch", hid=hid))
         if not _is_outcome(program, estimand["outcome"]["variable"]):
-            found.append(f"{hid}: the program's outcome is not the estimand's outcome")
+            found.append(say("outcome_mismatch", hid=hid))
         if estimand["outcome"].get("transform") == "log" and not any(
             t["kind"] == "log" and set(program.get("outcome") or []) <= set(t["variables"])
             for t in program.get("transforms") or []
         ):
-            found.append(f"{hid}: the estimand takes the log of the outcome; add a log transform")
+            found.append(say("log_missing", hid=hid))
     filtered = {f["variable"] for f in program.get("population") or []}
     for requirement in ws.get("plan_requirements") or []:
         column = requirement["column"]
@@ -466,34 +467,28 @@ def problems(
             and column not in filtered
             and column not in outcome_names(ws, program)
         ):
-            found.append(
-                f"{hid}: the snapshot requires for {column}: {requirement['what']}; "
-                f"add a population filter on {column}"
-            )
+            found.append(say("snapshot_requires", hid=hid, column=column, what=requirement["what"]))
     for requirement in ws.get("population_requirements") or []:
         column = requirement["column"]
         if column not in filtered:
             found.append(
-                f"{hid}: the question map of the snapshot sets the population "
-                f"({requirement['requirement']}) through {column}; add a population filter on "
-                f"{column} that keeps the levels the population names (show_levels lists them)"
+                say(
+                    "population_requires",
+                    hid=hid,
+                    requirement=requirement["requirement"],
+                    column=column,
+                )
             )
     found += unit_problems(ws, hid, program, unit_waived)
     found += cluster_problems(ws, hid, program)
     if any(f.get("use") == family for f in program.get("fallbacks") or []):
-        found.append(
-            f"{hid}: a fallback names the program's own family {family}, which would fit the same "
-            "model again; name another family or leave the fallback out"
-        )
+        found.append(say("fallback_same", hid=hid, family=family))
     if (
         family in {f.value for f in CONVERGENCE_FAMILIES}
         and not any(f.get("when") == "not_converged" for f in program.get("fallbacks") or [])
         and (others := _other_families(ws, hid, program))
     ):
-        found.append(
-            f"{hid}: {family} can fail to converge; declare a not_converged fallback using one of "
-            f"{', '.join(others)}"
-        )
+        found.append(say("fallback_missing", hid=hid, family=family, others=", ".join(others)))
     return found
 
 
@@ -520,11 +515,16 @@ def measure_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[s
         for o in options
     ]
     return [
-        f"{hid}: family {family} estimates {got} ({METRIC[AnalysisFamily(family)][1]}), but the "
-        f"estimand's effect_measure is {wanted}; the families that produce {wanted} are "
-        f"{', '.join(producing(wanted)) or 'none'} (for this hypothesis: "
-        f"{'; '.join(ways) or 'none'}); use one of them, or define the estimand again with "
-        f"the effect measure of {family}"
+        say(
+            "measure_mismatch",
+            hid=hid,
+            family=family,
+            got=got,
+            unit=METRIC[AnalysisFamily(family)][1],
+            wanted=wanted,
+            producing=", ".join(producing(wanted)) or "none",
+            ways="; ".join(ways) or "none",
+        )
     ]
 
 

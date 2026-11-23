@@ -14,6 +14,7 @@ from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import programs
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
     aside_of,
@@ -103,16 +104,16 @@ def set_aside_words(ws: Workspace) -> list[str]:
     lines = []
     for hid, record in aside_of(ws).items():
         statement = next((h["statement"] for h in ws.get("hypotheses") or [] if h["id"] == hid), "")
-        line = f"{hid} ({statement}) is set aside: {record['reason']}"
+        line = say("aside_line", hid=hid, statement=statement, reason=record["reason"])
         if record.get("was_primary"):
-            line += f" It was the primary; the new primary is {record['new_primary']}."
+            line += say("aside_primary", new=record["new_primary"])
         lines.append(line)
     return lines
 
 
 def aside_gaps(ws: Workspace) -> list[str]:
     """One gap for each hypothesis set aside, so the hand-off says it is not in the plan."""
-    return [f"hypothesis {line}" for line in set_aside_words(ws)]
+    return [say("aside_gap", line=line) for line in set_aside_words(ws)]
 
 
 def aside_tools() -> list[HarnessTool]:

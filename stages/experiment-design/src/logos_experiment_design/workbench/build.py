@@ -35,6 +35,7 @@ from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
     label_reason,
 )
+from logos_experiment_design.problem_words import say as say_problem
 from logos_experiment_design.science.diagnosis import DiagnosisError
 from logos_experiment_design.tools.dag import (
     NOT_PLACED,
@@ -496,7 +497,7 @@ def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:
     """Which single adjustment column, left out, lets the program compute on the twin: code fits
     each and says so, and the agent chooses."""
     if not program.covariates:
-        return "It adjusts for no column, so the adjustment is not the cause."
+        return say_problem("without_none")
     helps = []
     for name in program.covariates:
         rest = [c for c in program.covariates if c != name]
@@ -507,14 +508,8 @@ def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:
         if "not_computed" not in fit["estimate"]:
             helps.append(name)
     if not helps:
-        return (
-            "Leaving out any one adjustment column does not make it compute; set_adjustment "
-            "can try a smaller set."
-        )
-    return (
-        f"It computes when the adjustment leaves out {' or '.join(helps)} (one at a time); "
-        "set_adjustment changes the adjustment, and a rival whose column is left out stays open."
-    )
+        return say_problem("without_no_help")
+    return say_problem("without_helps", helps=" or ".join(helps))
 
 
 def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any] | None:
@@ -761,7 +756,7 @@ def _computes_without_one(
     """Which single adjustment column, left out, lets the program compute on the exploration rows:
     code fits each, keeps no estimate, and the agent chooses."""
     if not program.covariates:
-        return "It adjusts for no column, so the adjustment is not the cause."
+        return say_problem("without_none")
     helps = []
     for name in program.covariates:
         rest = [c for c in program.covariates if c != name]
@@ -774,14 +769,8 @@ def _computes_without_one(
         if "reason" not in found:
             helps.append(name)
     if not helps:
-        return (
-            "Leaving out any one adjustment column does not make it compute; set_adjustment "
-            "can try a smaller set."
-        )
-    return (
-        f"It computes when the adjustment leaves out {' or '.join(helps)} (one at a time); "
-        "set_adjustment changes the adjustment, and a rival whose column is left out stays open."
-    )
+        return say_problem("without_no_help")
+    return say_problem("without_helps", helps=" or ".join(helps))
 
 
 def _exploration_estimate(

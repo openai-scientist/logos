@@ -312,6 +312,23 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         " Nó từng là giả thuyết chính; giả thuyết chính mới là {new}.",
     ),
     "aside_gap": ("hypothesis {line}", "giả thuyết {line}"),
+    # ``ground_words`` of the contract package writes these; the contract cannot reach the catalog
+    "ground_researcher": ('you said so: "{reason}"', 'bạn đã nói vậy: "{reason}"'),
+    "ground_researcher_bare": ("you said so", "bạn đã nói vậy"),
+    "ground_document": (
+        'a document of this run says "{sentence}"; an independent reading agrees',
+        'một tài liệu của lượt chạy này nói "{sentence}"; một lần đọc độc lập đồng ý',
+    ),
+    "ground_agent": (
+        "the assistant said so, based on: {reason}",
+        "trợ lý nói vậy, dựa trên: {reason}",
+    ),
+    "ground_agent_bare": ("the assistant said so", "trợ lý nói vậy"),
+    "ground_check": (
+        "an automatic check said so, based on: {reason}",
+        "một phép kiểm tự động nói vậy, dựa trên: {reason}",
+    ),
+    "ground_check_bare": ("an automatic check said so", "một phép kiểm tự động nói vậy"),
 }
 
 #: Codes a check gives for a result it could not compute, as they stand in a reason text.
