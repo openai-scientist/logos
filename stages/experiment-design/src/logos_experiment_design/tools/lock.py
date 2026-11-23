@@ -591,6 +591,7 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)
     risks.record_gaps(ws)
     risks.record_missing(ws)
+    ledger.approve_adjustments(ws)
     ledger.sync_all(ws)
     plan = assemble(ws)
     lock = lock_for(ws, plan, LOCKED_BY, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))

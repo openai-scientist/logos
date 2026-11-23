@@ -26,6 +26,7 @@ from logos_contract.artifacts import (
     carried_ref,
 )
 from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
     ASSIGNMENT,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -80,6 +81,7 @@ SETTLED_KINDS = (
     COVARIATE_ROLE,
     ASSIGNMENT,
     UNMEASURED_CAUSE,
+    ADJUSTMENT_SET,
 )
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
