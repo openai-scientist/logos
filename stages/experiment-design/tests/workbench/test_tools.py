@@ -391,3 +391,58 @@ def test_a_set_a_repair_pass_chose_is_shown_as_the_repairs(tmp_path, unit, repai
     finally:
         current_unit.reset(token)
     assert repaired_by(ws, "H1") == repair
+
+
+def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_rerun(tmp_path):
+    """The same recorded decision gives the same ``program.covariates``: the Platform's views carry
+    the set the researcher approved, this run takes it for the hypothesis with the same pair, and
+    the design is built on it with no call of the agent."""
+    from logos_contract.artifacts import PROJECT_VIEWS
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET
+    from logos_engine.harness import Actor
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping
+
+    ctx, ws, _ = _built(tmp_path)
+    default = list(mapping(ws, "programs")["H1"]["covariates"])
+    approved = default[1:]
+    record = {
+        "id": "adjustment_set:H9#sel@run-earlier-0001",
+        "kind": ADJUSTMENT_SET,
+        "subject": "H9",
+        "value": approved,
+        "by": "researcher",
+        "status": "confirmed",
+        "stage": "experiment_design",
+        "at": "2026-11-18T10:00:00",
+        "evidence_refs": [
+            "carried:run-earlier-0001:rec-adj",
+            *ledger.pair_ref(hypothesis_of(ws, "H1")),
+        ],
+    }
+    views = {
+        "schema": PROJECT_VIEWS,
+        "run_id": ctx.run_id,
+        "premises": [
+            {
+                "record": record,
+                "run_id": "run-earlier-0001",
+                "record_id": "rec-adj",
+                "question": "",
+                "settled_at": "2026-11-18T10:00:00",
+                "exposure": [],
+            }
+        ],
+    }
+    ctx.inputs = [*ctx.inputs, world.input_file(tmp_path, PROJECT_VIEWS, "views.json", views)]
+    with bound_workspace(ws):
+        taken = ledger.earlier_answers(ctx, hypotheses_of(ws))
+        assert [(r.subject, r.value) for r in taken] == [("H1", approved)]
+        held = [*ws.get(ledger.OBJECT), *(r.model_dump(mode="json") for r in taken)]
+        ws.put(ledger.OBJECT, held, Actor.code)
+        from logos_experiment_design.workbench import build
+
+        build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
+    assert mapping(ws, "programs")["H1"]["covariates"] == approved
+    assert ws.get(state.ADJUSTMENT) is None

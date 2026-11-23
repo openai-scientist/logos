@@ -14,10 +14,10 @@ from logos_engine import AskOption
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Ask, QuestionRefused, Workspace
 
-from logos_experiment_design import premises, timing
+from logos_experiment_design import adjustment, covariates, premises, timing
 from logos_experiment_design.tools.common import ask_researcher
 from logos_experiment_design.workbench import state
-from logos_experiment_design.workspace import hypotheses_of, mapping, put
+from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
 
 #: The differences the researcher let stand: ``{hypothesis: [column, ...]}``, the columns that
 #: differed when they answered.
@@ -102,12 +102,42 @@ def refusal(ctx: RunContext, ws: Workspace) -> str | None:
     return None
 
 
+def reference_lines(ws: Workspace, hid: str) -> list[str]:
+    """The columns the reference comparison (every column the timeline places before the exposure)
+    adds to the main set or leaves out of it, each with the role and the reason the agent gave
+    it."""
+    hypothesis = hypothesis_of(ws, hid)
+    program = mapping(ws, "programs").get(hid)
+    if hypothesis is None or program is None:
+        return []
+    main = list(program.get("covariates") or [])
+    pre = covariates.candidates_of(ws, hypothesis)
+    roles = (mapping(ws, state.ADJUSTMENT).get(hid) or {}).get("roles") or {}
+    name = adjustment.PRE_EXPOSURE
+    found = []
+    for column in (c for c in pre if c not in main):
+        said = roles.get(column)
+        why = f"{said['role']}: {said['reason']}" if said else "the agent gave it no role"
+        found.append(
+            f"{hid}: the comparison {name} adjusts for {column}, which the main set leaves out "
+            f"({why})"
+        )
+    found += [
+        f"{hid}: the main set adjusts for {column}, which the comparison {name} does not: the "
+        "timeline does not place it before the exposure"
+        for column in main
+        if column not in pre
+    ]
+    return found
+
+
 def lines(ws: Workspace) -> list[str]:
     """What the lock question states about the two sets: each difference, and the reason of the
     agent for leaving out a column the researcher placed before the exposure."""
     out = []
     for h in hypotheses_of(ws):
         hid = h["id"]
+        out += reference_lines(ws, hid)
         missing, extra = differences(ws, hid)
         if missing or extra:
             kept = " (you let it stand)" if mapping(ws, ANSWERED).get(hid) else ""

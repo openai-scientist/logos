@@ -26,6 +26,7 @@ from logos_contract.artifacts import (
     carried_ref,
 )
 from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
     ASSIGNMENT,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -36,6 +37,7 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    STUDENT_FORECAST,
     UNMEASURED_CAUSE,
     Decision,
 )
@@ -67,11 +69,11 @@ EXPOSURE_SCREEN = "exposure_screen"
 TIMING = "timing"
 #: The kinds of a researcher's record a later run on the same file takes as its own: the facts of
 #: the file (when a column was recorded, what it means, its unit and its measure) and the answers
-#: to the questions of a design (the margin, whom to compare, the role of a column, the way the
-#: exposure was assigned, a cause no column measures). A later run asks none of them again; the
-#: researcher can still change one. Where the data came from (each part with the quote of their
-#: words) and the columns they confirmed for the question (the exposure, the outcome, who the
-#: question is about) are theirs too.
+#: to the questions of a design (the margin, the student's forecast, whom to compare, the role of
+#: a column, the way the exposure was assigned, a cause no column measures). A later run asks none
+#: of them again; the researcher can still change one. Where the data came from (each part with
+#: the quote of their words) and the columns they confirmed for the question (the exposure, the
+#: outcome, who the question is about) are theirs too.
 SETTLED_KINDS = (
     COLUMN_TIME,
     COLUMN_MEANING,
@@ -80,10 +82,12 @@ SETTLED_KINDS = (
     ORIGIN_PART,
     QUESTION_COLUMN,
     MARGIN,
+    STUDENT_FORECAST,
     EXPOSURE_FORM,
     COVARIATE_ROLE,
     ASSIGNMENT,
     UNMEASURED_CAUSE,
+    ADJUSTMENT_SET,
 )
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")

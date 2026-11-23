@@ -21,7 +21,12 @@ what the researcher answered, and the researcher may decline any of it. What is 
 - the family of a hypothesis (change_family): "family_menu" gives each family's effect measure and
   its second path; covered means an independent recomputation checks the result, computed_once
   means nobody does and the plan says so;
-- the adjustment (set_adjustment): which columns the design holds fixed. try_adjustment shows on
+- the adjustment (set_adjustment): which columns the design holds fixed, with a role (confounder,
+  precision, instrument-excluded, mediator-excluded or not-related) and a one-line reason for
+  every candidate column, in the set or out; code refuses the call without them. A researcher
+  who approved a set at an earlier lock keeps it: do not choose again unless they ask.
+  Code adds the comparison of every column placed before the exposure and lists the differences
+  at the lock. try_adjustment shows on
   the exploration rows what a set changes, never changes the plan, and every design you try is
   listed in the plan; use it to explain, not to pick the answer you like. The hypotheses carry
   the common causes the earlier stage argued. When the researcher cannot place a column you judge

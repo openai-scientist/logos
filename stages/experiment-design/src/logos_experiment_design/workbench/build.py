@@ -21,6 +21,8 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import (
+    adjustment,
+    collinearity,
     covariates,
     families,
     ledger,
@@ -868,6 +870,43 @@ def try_adjustment(
     return entry
 
 
+def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """What the main set reads of the rows, as decided lines: the complete-case rows of the main
+    set and of each design tried beside it (a covariate with a missing value takes its row out of
+    that design alone), and the limit when the smaller arm has too few rows for each parameter."""
+    first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
+    if "n_used" in first:
+        reads = {
+            ", ".join(e["covariates"]) or "no adjustment": e["n_used"]
+            for e in (ws.get(state.TRIED) or {}).get(hid, [])
+            if "n_used" in e
+        }
+        beside = "; ".join(f"{k}: {n}" for k, n in reads.items())
+        differ = any(n != first["n_used"] for n in reads.values())
+        ws.note_decided(
+            f"{hid}: complete cases on the exploration rows: the main set reads {first['n_used']} "
+            f"of {first.get('n_rows')} rows"
+            + (f"; the designs beside it read {beside}" if beside else "")
+            + (
+                ". They do not read the same rows: a row missing a covariate leaves that design "
+                "alone, so a difference between them may come from the rows."
+                if differ
+                else "."
+            )
+        )
+    thin = adjustment.rows_per_parameter(ws, hid, row)
+    if thin is not None and thin < adjustment.MIN_ROWS_PER_PARAMETER:
+        state.add_gap(
+            ws,
+            "few_rows_per_parameter",
+            f"{hid}.rows",
+            f"{hid}: the smaller arm of the exposure has about {thin:.1f} complete rows for each "
+            f"parameter of the main program, fewer than {adjustment.MIN_ROWS_PER_PARAMETER}; the "
+            "set is kept, the estimate is imprecise, and the plan adds the comparison "
+            f"{adjustment.MINIMAL_SET}",
+        )
+
+
 def build_hypothesis(
     ctx: RunContext,
     ws: Workspace,
@@ -917,10 +956,28 @@ def build_hypothesis(
         if ledger.barred_by_role(ws, hid, c) is None
     ]
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
-    if chosen_set is not None:
-        # the researcher's later answer outranks the agent's order: a column the exposure could have
-        # changed leaves the set
-        covs = [c for c in chosen_set["covariates"] if barred_reason(ws, hid, c, outcome) is None]
+    # the set the researcher approved at the lock of an earlier run is the start of this one, so a
+    # re-run does not choose again; the agent's own call of set_adjustment still replaces it
+    approved = None if chosen_set is not None else ledger.approved_set(ws, hid)
+    if chosen_set is not None or approved is not None:
+        proposed = chosen_set["covariates"] if chosen_set is not None else approved
+        covs = []
+        for c in proposed or []:
+            # a column the exposure could have changed (confirmed after it) is never in main
+            if (why := barred_reason(ws, hid, c, outcome)) is None:
+                covs.append(c)
+            else:
+                ws.note_decided(
+                    f"{hid}: {c} is left out of the main set: {why}. A column the exposure could "
+                    "have changed biases the total effect; to reverse, place it before the "
+                    "exposure in the timing question."
+                )
+        if approved is not None:
+            ws.note_decided(
+                f"{hid}: the main set is the one you approved at the lock of an earlier run "
+                f"({', '.join(covs) or 'no column'}); the agent was not asked to choose again."
+            )
+    covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):
         state.add_gap(ws, "design_not_built", hid, found[0])
@@ -998,6 +1055,7 @@ def build_hypothesis(
             # plan states the estimate under each
             for columns in outlook.needed(ws, hid):
                 try_adjustment(ctx, ws, hid, columns, "code")
+            _sample_lines(ws, hid, row)
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power

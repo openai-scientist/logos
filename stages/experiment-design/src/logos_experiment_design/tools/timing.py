@@ -49,6 +49,7 @@ from pydantic import BaseModel
 
 from logos_experiment_design import covariates, ledger
 from logos_experiment_design.earlier import (
+    OTHER_QUESTION,
     earlier_timing,
     offered,
     settled_for,
@@ -374,6 +375,26 @@ def options_for(proposed: dict[str, tuple[str, str]]) -> list[AskOption]:
     return [accept, *OPTIONS]
 
 
+#: The option, listed first in the question over columns the researcher already placed for another
+#: exposure, that repeats each earlier word; a column sent with its own word keeps that word.
+REPEAT = "same_as_before"
+
+
+def _repeat_option(ctx: RunContext, repeat: dict[str, EarlierAnswer]) -> AskOption:
+    """The pre-filled option that gives every column of ``repeat`` the word of the researcher's
+    earlier answer, with the exposure it was given for."""
+    said = {p.record.subject: ", ".join(p.exposure) for p in settled_orders(ctx)}
+    shown = ", ".join(f"{c} {a.word}" for c, a in repeat.items())
+    for_what = " or ".join(dict.fromkeys(said[c] for c in repeat if c in said))
+    for_what = for_what or "another exposure"
+    return AskOption(
+        id=REPEAT,
+        label=f"Same as I answered for {for_what}: {shown}",
+        description="Each column takes your earlier word; a column you send with its own word "
+        "keeps that word.",
+    )
+
+
 def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str]:
     """The word of every listed column in ``params`` and, when code cannot read them, the plain
     reason. A listed column left out reads ``unknown``."""
@@ -428,6 +449,7 @@ def _ask(
     ws: Workspace,
     listed: list[Ranked],
     carried: dict[str, EarlierAnswer] | None = None,
+    repeat: dict[str, EarlierAnswer] | None = None,
 ) -> tuple[str, dict[str, str], str, str, set[str]]:
     """Who answered, the word of every listed column, what the researcher typed, the reason of a
     refusal that still stands, and the columns the researcher themselves said they cannot tell
@@ -441,11 +463,22 @@ def _ask(
     kept = carried or {}
     refusal = ""
     found = earlier_timing(ctx)
+    repeat = repeat or {}
     earlier = {
-        item.column: offered(ctx, answer)
+        item.column: offered(
+            ctx,
+            answer,
+            "Take the first option to keep it, or send this column with a new word."
+            if item.column in repeat
+            else OTHER_QUESTION,
+        )
         for item in listed
         if (answer := found.get(item.column)) is not None
     }
+    # one question for each exposure: its own key, so a second batch is no repeat of the first
+    key = "timing"
+    if repeat:
+        key += ":" + _exposures(ws, listed)
     used = [
         f"- {c}: {a.word}, your answer {where_answered(ctx, a)}" for c, a in sorted(kept.items())
     ]
@@ -454,17 +487,29 @@ def _ask(
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         # sealed: the recommendation (I don't know any, as in an auto run) stays hidden; each
         # label is compared afterwards with the agent's mark, the code default for the column
+        options = options_for(proposed)
+        if repeat:
+            options = [_repeat_option(ctx, repeat), *options]
         ask = Ask(
             header="Timing",
             text=question_words(ws, listed, refusal, earlier, used),
-            options=tuple(options_for(proposed)),
+            options=tuple(options),
             recommended=DECLINE,
             why=WHY,
             sealed=True,
         )
-        answer = ask_researcher(ctx, "timing", lambda _, ask=ask: ask, ("timing",))
+        answer = ask_researcher(ctx, key, lambda _, ask=ask: ask, ("timing",))
         if answer.by != "researcher":
             return answer.by, {}, "", "", set()
+        if answer.option_id == REPEAT and repeat:
+            words, refusal = _read(answer.params, [*names, *kept])
+            if refusal:
+                continue
+            # the researcher's own word for a column wins over the earlier word they repeat
+            own = {c: w for c, w in words.items() if c in answer.params}
+            taken = {c: _word(a.word) for c, a in repeat.items() if c not in own}
+            said = {c for c, w in own.items() if w == UNKNOWN}
+            return "researcher", {c: words[c] for c in names} | taken | own, "", "", said
         if answer.option_id == ACCEPT_PROPOSED and proposed:
             words, refusal = _read(answer.params, [*names, *kept])
             if refusal:
@@ -731,27 +776,54 @@ def _record(
     # stage is not asked again (an order settled against another exposure is), and nothing new
     # is recorded for it.
     covered = (
-        {c for c in earlier_timing(ctx) if c not in carried and c not in order_names}
+        {c: a for c, a in earlier_timing(ctx).items() if c not in carried and c not in order_names}
         if asks_only_owed(ctx) and not again
-        else set()
+        else {}
     )
+    # a listed column the researcher placed for another exposure is asked once, in one question
+    # for each exposure, with their earlier word offered; it is not taken as their word unasked
+    repeats = {i.column: covered.pop(i.column) for i in listed if i.column in covered}
     asked = [c for c in asked if c not in covered]
     # only the columns without an earlier answer of the researcher are put to them
     rest = [item for item in listed if item.column not in carried and item.column not in covered]
     if only_carried and (not carried or rest):
         return {"ok": True, "carried": False}
+    batches: list[tuple[list[Ranked], dict[str, EarlierAnswer]]] = []
+    if plain := [item for item in rest if item.column not in repeats]:
+        batches.append((plain, {}))
+    for group in dict.fromkeys(_exposures(ws, [i]) for i in rest if i.column in repeats):
+        items = [i for i in rest if i.column in repeats and _exposures(ws, [i]) == group]
+        batches.append((items, {i.column: repeats[i.column] for i in items}))
+    by, words, text, refusal, unsure = ("researcher" if carried else "agent"), {}, "", "", set()
+    by_column: dict[str, str] = {}
     try:
-        if rest:
-            by, words, text, refusal, unsure = _ask(ctx, ws, rest, carried)
-        else:
-            by, words, text, refusal = ("researcher" if carried else "agent"), {}, "", ""
-            unsure = set()
+        for index, (items, repeat) in enumerate(batches):
+            who, said_words, said_text, why_not, said_unsure = _ask(
+                ctx, ws, items, carried if index == 0 else None, repeat
+            )
+            if index == 0:
+                by, text, refusal = who, said_text, why_not
+            words |= said_words
+            unsure |= said_unsure
+            by_column |= {i.column: who for i in items}
+            if who != "researcher":
+                for i in items:
+                    if i.column in repeats:
+                        ws.note_decided(
+                            f"{i.column}: nobody answered when it was recorded relative to "
+                            f"{_exposures(ws, [i])}, so its timing is unconfirmed and the plan "
+                            "adds it to the comparison of columns of unknown timing; your "
+                            "earlier answer for another exposure is not taken for this one. "
+                            "To reverse: answer the timing question for it."
+                        )
     except QuestionRefused as exc:
         return refuse(str(exc))
     # a carried column the researcher answered again in this question takes the new word
     carried = {c: a for c, a in carried.items() if c not in words}
-    answered_now = by == "researcher" and bool(rest)
-    whose = {item.column: by for item in listed} | dict.fromkeys(carried, "researcher")
+    answered_now = "researcher" in by_column.values()
+    whose = {item.column: by_column.get(item.column, by) for item in listed} | dict.fromkeys(
+        carried, "researcher"
+    )
     words = {c: _word(a.word) for c, a in carried.items()} | words
     # an earlier answer of "unknown" was the researcher's own: they could not tell then either
     unsure |= {c for c, a in carried.items() if _word(a.word) == UNKNOWN}
@@ -802,7 +874,7 @@ def _record(
             )
             continue
         if whose[item.column] != "researcher":
-            answers[item.column] = {"by": by, "choice": "no_researcher"}
+            answers[item.column] = {"by": whose[item.column], "choice": "no_researcher"}
             keep(item, "no_answer", "No researcher answered the question.")
             continue
         by_researcher = True

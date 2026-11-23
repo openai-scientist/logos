@@ -159,6 +159,38 @@ def prelude_exposure_copies(ctx: RunContext, ws: Workspace) -> None:
     put(ws, adjustment.EXPOSURE_COPIES, records, Actor.code)
 
 
+def without_copies(
+    ctx: RunContext, ws: Workspace, hid: str, exposure: str, columns: list[str]
+) -> list[str]:
+    """``columns`` less each one that is exactly or almost a linear function of the others and the
+    exposure (a factor at ``VIF_CAP``): the later column in the card order goes first, the factors
+    are read again on the rest, and each column dropped is a decided line with its factor. A check
+    that cannot run drops nothing."""
+    kept = list(columns)
+    order = list(variables_of(ws))
+    while kept:
+        try:
+            _, answers = releases.ask(ctx, ws, [collinearity_args(ws, exposure, kept)], op=CHECK)
+        except StepError:
+            break
+        answer = answers[0] if answers else {}
+        if not answer or "error" in answer:
+            break
+        factors = {i["column"]: i["vif"] for i in answer[CHECK]["vif"] if i["column"] in kept}
+        flagged = [c for c, v in factors.items() if v >= VIF_CAP]
+        if not flagged:
+            break
+        drop = max(flagged, key=lambda c: order.index(c) if c in order else -1)
+        kept.remove(drop)
+        ws.note_decided(
+            f"{hid}: {drop} is left out of the main set: it is exactly or almost a linear "
+            f"function of {exposure} and the other columns of the set (variance inflation factor "
+            f"{factors[drop]:.3g}, at the cap {VIF_CAP:g}), and it comes later in the data card "
+            "than the columns it copies. To reverse, leave out a column it copies instead."
+        )
+    return kept
+
+
 def plan_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     """What the plan of ``hid`` says of the factors: the limit and the columns above it with their
     factors, or why the check could not run. Empty when the check found nothing to list."""

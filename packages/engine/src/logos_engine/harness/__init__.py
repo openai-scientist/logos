@@ -39,6 +39,7 @@ from .permissions import effective_level, floor_note, policy_for
 from .project import (
     PROJECT_TOOL_NAMES,
     earlier_answers_of,
+    earlier_orders,
     keep_answer,
     load_views,
     project_tools,
@@ -110,6 +111,7 @@ __all__ = [
     "evaluate",
     "load_views",
     "earlier_answers_of",
+    "earlier_orders",
     "keep_answer",
     "same_question",
     "where_answered",
