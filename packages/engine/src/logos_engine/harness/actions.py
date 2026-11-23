@@ -13,6 +13,7 @@ from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
@@ -631,11 +632,15 @@ class ActionPipeline:
         notes: str = "",
         options: Sequence[AskOption] = _OPTIONS,
     ) -> str:
-        if asking and (history := self._history(action)):
-            notes = f"{notes}\n{history}" if notes else history
         if asking and (asked := self._requests()):
             # what the researcher asked in the words that refused it, and where each stands
             notes = f"{notes}\n{asked}" if notes else asked
+        if asking and (history := self._history(action)):
+            # after the requests, so a sentence they quote is not quoted a second time here
+            notes = f"{notes}\n{history}" if notes else history
+        # the researcher's paragraph is quoted once in a question; a line that only points to
+        # words quoted above says nothing more
+        notes = quoted_once(notes).removesuffix(f"\nYou wrote earlier: {QUOTED_ABOVE}")
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args, self._content_limit)

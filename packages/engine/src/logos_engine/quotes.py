@@ -16,6 +16,34 @@ _QUOTE_FOLD = str.maketrans(
 )  # fmt: skip
 
 
+#: A quoted passage of at least this many characters, on one line, is shown once in a question.
+_REPEATABLE = re.compile(r'"([^"\n]{30,})"')
+QUOTED_ABOVE = "the words quoted above"
+QUOTED_REST = " (the rest is quoted above)"
+#: A sentence of the researcher's words ends at a full stop, "!" or "?", or where a numbered part
+#: "(2)" begins.
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\s+(?=\(\d+\)\s)")
+
+
+def quoted_once(text: str) -> str:
+    """``text`` with each sentence of a long quoted passage of the researcher's words shown once.
+    A passage whose sentences were all shown before reads ``QUOTED_ABOVE``; one with some new
+    sentences keeps those, whole, and says the rest is quoted above. A sentence is never cut."""
+    shown = ""
+
+    def once(m: re.Match[str]) -> str:
+        nonlocal shown
+        passage = " ".join(m[1].split())
+        new = [s for s in _SENTENCE.split(passage) if s and s not in shown]
+        if not new:
+            return QUOTED_ABOVE
+        shown += f" {passage}"
+        kept = " ".join(new)
+        return f'"{kept}"' if kept == passage else f'"{kept}"{QUOTED_REST}'
+
+    return _REPEATABLE.sub(once, text)
+
+
 def normalise_quote(text: str) -> str:
     """The form a quote and its abstract are compared in.
 

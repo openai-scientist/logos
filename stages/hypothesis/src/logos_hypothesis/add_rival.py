@@ -13,13 +13,15 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff import RivalKind
+from logos_contract.handoff_dataset import Timeline
 from logos_engine import Tool, rival_records
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import ledger, snapshot_view
-from logos_hypothesis.hypotheses import _hypotheses
+from logos_hypothesis.evidence import rivals
+from logos_hypothesis.hypotheses import SAME_PAIR, _hypotheses
 
 ADD_RIVAL = ActionType(name="hypothesis.add_rival", group=ActionGroup.object_drafting)
 TOOL = "add_rival"
@@ -41,6 +43,11 @@ class RivalArgs(BaseModel):
         description="The id of the researcher's open request this rival answers; the request is "
         "closed with it.",
     )
+    observable: str = Field(
+        "",
+        description="What this rival predicts we would see in the data that the hypothesis does "
+        "not, in one plain sentence.",
+    )
 
 
 def _write(ws: Workspace, **fields: Any) -> Any:
@@ -48,6 +55,25 @@ def _write(ws: Workspace, **fields: Any) -> Any:
     if ledger.note(ws, **fields) is not None:
         return None
     return ledger.in_force(ledger.held(ws), fields["kind"], fields["subject"])
+
+
+def _tell_same_pair(ctx: RunContext, ws: Workspace, args: RivalArgs) -> None:
+    """When the request asked for a hypothesis that was refused for sharing the pair of
+    ``args.hypothesis_id``, say in one decided line that it is kept as that hypothesis's rival,
+    and how the table tells the two apart (code's own word)."""
+    same = (ws.get(SAME_PAIR) or {}).get(args.request_id)
+    if not same or same["hypothesis"] != args.hypothesis_id:
+        return
+    h = next(h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id)
+    snapshot = ws.get("snapshot") or {}
+    rival = {"kind": args.kind, "columns": list(dict.fromkeys(args.columns)), "card_ids": []}
+    _, how = rivals.distinguish(
+        rival,
+        h,
+        Timeline.of_snapshot(snapshot),
+        snapshot_view.dictionary(snapshot),
+    )
+    ws.note_decided(rival_records.same_pair_line(same["label"], same["pair"], h["id"], how))
 
 
 def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
@@ -64,10 +90,12 @@ def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
         columns=args.columns,
         dictionary=snapshot_view.dictionary(ws.get("snapshot") or {}),
         request_id=args.request_id,
+        observable=args.observable,
         entry=ADD_RIVAL.name,
     )
     if "error" in done:
         return {"error": done["error"]}
+    _tell_same_pair(ctx, ws, args)
     return {"ok": True, "hypothesis_id": args.hypothesis_id, **done}
 
 
@@ -79,6 +107,8 @@ def tools() -> list[HarnessTool]:
                 "Add a rival explanation of one hypothesis: its kind, its words and the columns "
                 "of the dictionary it names. When the researcher asked for it, pass the request's "
                 "id and their words exactly: it is recorded as theirs and the request is closed. "
+                "Say what the rival predicts we would see in the data. A hypothesis they asked "
+                "for on the same columns as an earlier one of theirs is added here too. "
                 "Without a request it is recorded as yours.",
                 RivalArgs,
                 _add,

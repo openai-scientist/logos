@@ -39,6 +39,7 @@ from logos_contract.handoff_decisions import (
 from logos_engine import decisions, statements
 from logos_engine.decisions import COLUMN_KINDS
 from logos_engine.harness import Workspace
+from logos_engine.i18n import add_words
 from logos_engine.quotes import normalise_quote
 
 STAGE = "hypothesis"
@@ -96,6 +97,37 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
 #: What a column the researcher placed after the exposure is, in words.
 MEDIATOR_NOT_ADJUSTED = "possible mediator, not adjusted"
 
+_MEDIATOR = ("Mediator: you placed ", " after ", ", so it is read as a possible mediator, not ")
+_MEDIATOR_TAIL = (
+    "adjusted for, and never as a cause of both ",
+    " and ",
+    ". To change it, say so in your note at this review.",
+)
+#: The line of what the stage decided for a column the researcher placed after the exposure.
+MEDIATOR_LINE = (
+    f"{_MEDIATOR[0]}{{column}}{_MEDIATOR[1]}{{exposure}}{_MEDIATOR[2]}{_MEDIATOR_TAIL[0]}"
+    f"{{exposure}}{_MEDIATOR_TAIL[1]}{{outcome}}{_MEDIATOR_TAIL[2]}"
+)
+
+add_words(
+    "vi",
+    anchored=[
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(_MEDIATOR[0])}(\S+){re.escape(_MEDIATOR[1])}(\S+)"
+                rf"{re.escape(_MEDIATOR[2] + _MEDIATOR_TAIL[0])}(\S+){re.escape(_MEDIATOR_TAIL[1])}"
+                rf"(\S+){re.escape(_MEDIATOR_TAIL[2])}$",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}Biến trung gian: bạn xếp {m[2]} sau {m[3]}, nên {m[2]} được coi là biến "
+                f"trung gian có thể có, không được điều chỉnh, và không bao giờ là nguyên nhân "
+                f"chung của {m[4]} và {m[5]}. Muốn đổi, hãy nói trong ghi chú ở bước duyệt này."
+            ),
+        )
+    ],
+)
+
 
 def after_exposure(ws: Workspace) -> dict[str, Decision]:
     """The columns the researcher said were recorded after the exposure, each with their record:
@@ -132,7 +164,12 @@ def record_after_roles(ws: Workspace) -> list[str]:
                     reason=f"{MEDIATOR_NOT_ADJUSTED}: you placed {column} after {exposure}",
                     evidence_refs=list(said.evidence_refs),
                 )
-                refused += [found] if found else []
+                if found:
+                    refused.append(found)
+                else:
+                    ws.note_decided(
+                        MEDIATOR_LINE.format(column=column, exposure=exposure, outcome=outcome)
+                    )
     return refused
 
 

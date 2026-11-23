@@ -4,7 +4,8 @@ the ``add_rival`` tool of each stage calls, so the kind, column and quote rules 
 The researcher's own rival is the words of an open request of theirs: with a ``request_id`` the
 statement must be words of that request, copied as typed; it is recorded as the researcher's and
 the request is closed. Without one the rival is the agent's. The record is a decision of kind
-``rival`` (``logos_contract.handoff_decisions.RIVAL``)."""
+``rival`` (``logos_contract.handoff_decisions.RIVAL``); what the rival predicts we would see
+(``observable``) is kept in its reason."""
 
 from __future__ import annotations
 
@@ -23,6 +24,23 @@ KINDS = tuple(k.value for k in RivalKind)
 Write = Callable[..., Any]
 
 
+#: The line that tells the student a hypothesis of theirs on the pair of an earlier one is kept
+#: as a rival of that one. The words between the parts are what the language catalog matches.
+SAME_PAIR_OF = " of yours uses the same pair "
+SAME_PAIR_AS = " as "
+SAME_PAIR_SO = ", so it is recorded as a rival of "
+SAME_PAIR_BY = "; it is checked by: "
+
+
+def same_pair_line(label: str, pair: str, hid: str, how: str) -> str:
+    """The decided line for ``label``, the student's hypothesis on ``pair`` (``a -> b``) of
+    ``hid``, recorded as a rival of ``hid`` and told apart from it by ``how``."""
+    return (
+        f"{label}{SAME_PAIR_OF}{pair}{SAME_PAIR_AS}{hid}{SAME_PAIR_SO}{hid}{SAME_PAIR_BY}"
+        f"{how.rstrip('.')}."
+    )
+
+
 def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
@@ -37,6 +55,7 @@ def add(
     columns: Collection[str],
     dictionary: Collection[str],
     request_id: str = "",
+    observable: str = "",
     entry: str,
 ) -> dict[str, Any]:
     """Check and record one rival of ``hid``; ``{"error": why}`` when nothing was written, else
@@ -64,12 +83,13 @@ def add(
                 "typed them"
             }
         by, refs = "researcher", [f"request:{request['id']}"]
+    predicts = " ".join(observable.split())
     found = write(
         kind=RIVAL,
         subject=rival_subject(hid, words),
         value={"kind": kind, "statement": words, "columns": named, "card_ids": []},
         by=by,
-        reason=words,
+        reason=f"{words} (predicts: {predicts})" if predicts else words,
         evidence_refs=refs,
     )
     if found is None:

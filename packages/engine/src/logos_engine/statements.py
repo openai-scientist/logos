@@ -51,6 +51,7 @@ from logos_engine.decisions import DecisionRefused, note, of_workspace, value_wo
 from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question, owed
 from logos_engine.harness import frame as framed
 from logos_engine.harness import requests as asked
+from logos_engine.quotes import quoted_once
 
 logger = logging.getLogger("logos_engine.statements")
 
@@ -498,7 +499,7 @@ def question_words(reading: Reading) -> str:
         decision = "Nothing from your words is recorded. Leave it so?"
     return framed(
         decision,
-        "\n".join(lines),
+        quoted_once("\n".join(lines)),
         'Choose "Record these as mine" if every line says what you meant.'
         if reading.statements
         else "Type the words again with the column they are about.",

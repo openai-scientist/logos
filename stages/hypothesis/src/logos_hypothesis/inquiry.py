@@ -347,6 +347,9 @@ def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
     """Write the rivals when the selection is about to be made, by code or by the agent: the
     question that puts the set to the researcher then shows them."""
     if "selected_set" in keys:
+        # the intent the student stated is code's reading of their own words: it is said in the
+        # question that offers the set, where they can reverse it
+        study_intent.note(ws)
         write_rivals(ctx, ws)
         roles.challenge(ctx, ws)
         refutation.check(ctx, ws)
