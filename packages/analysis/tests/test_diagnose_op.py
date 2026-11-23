@@ -11,7 +11,7 @@ import statsmodels.api as sm
 from logos_contract.artifacts import DataCard
 from logos_tables.relations import Rows, _part_rows
 from statsmodels.stats.diagnostic import het_breuschpagan, linear_reset
-from statsmodels.stats.outliers_influence import OLSInfluence
+from statsmodels.stats.outliers_influence import GLMInfluence, OLSInfluence
 
 from logos_analysis.diagnose_op import form, influence, leverage, residuals, spread
 from tests.helpers import _variable, experiment
@@ -139,6 +139,44 @@ def test_the_outcome_reading_operations_refuse_any_part_but_the_exploration_rows
     assert "reason" not in residuals(frame, _args(["exploration"]))["residuals"]
     # leverage reads no outcome value, so it answers on the confirmation rows
     assert "reason" not in leverage(frame, _args(["confirmation"]))["leverage"]
+
+
+def test_a_logistic_regression_gives_deviance_residuals_and_glm_influence_like_statsmodels():
+    frame = _table()
+    rng = np.random.default_rng(3)
+    event = rng.random(len(frame)) < 1 / (1 + np.exp(-(frame["x"] - 2 + 0.5 * frame["w"])))
+    frame["b"] = np.where(event, "yes", "no")
+    card = _args(["exploration"])["card"]
+    card["variables"].append(_variable("b", 4, "nominal", ["no", "yes"]).model_dump(mode="json"))
+    card["n_columns"] = 5
+    program = experiment(
+        family="logistic_regression",
+        outcome=["b"],
+        exposure=["x"],
+        covariates=["w"],
+        event_level="yes",
+    )
+    args = _args(
+        ["exploration"], program=program.model_dump(mode="json"), card=card, outcomes=["b"]
+    )
+    part = _part_rows(frame, Rows(**ROWS, parts=["exploration"]))
+    exog = sm.add_constant(part[["x", "w"]].to_numpy())
+    glm = sm.GLM((part["b"] == "yes").to_numpy().astype(float), exog, family=sm.families.Binomial())
+    glm = glm.fit()
+    infl = GLMInfluence(glm)
+    student = glm.resid_deviance / np.sqrt(1 - infl.hat_matrix_diag)
+
+    res = residuals(frame, args)["residuals"]
+    assert _signed(res["quantiles"]["p75"]) == pytest.approx(np.quantile(student, 0.75), rel=1e-5)
+    assert res["n_beyond"] == int((np.abs(student) > 3).sum()) and "normality" not in res
+    inf = influence(frame, args)["influence"]
+    cooks = infl.cooks_distance[0]
+    assert inf["quantiles"]["p95"] == pytest.approx(np.quantile(cooks, 0.95), rel=1e-5)
+    assert inf["n_above"] == int((cooks > 4 / len(cooks)).sum())
+    # the design hat values of leverage do not depend on the outcome
+    assert leverage(frame, args)["leverage"]["p"] == 3
+    for op in (spread, form):
+        assert op(frame, args).popitem()[1]["reason"] == "unsupported"
 
 
 def test_a_family_that_is_not_a_regression_has_the_fixed_reason_unsupported(reference):

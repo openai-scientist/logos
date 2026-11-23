@@ -11,8 +11,10 @@ no negative number: a signed value is a size and a sign.
 ``leverage`` reads the design alone and the outcome only through its empty cells, so it is
 outcome-blind and may read the confirmation rows while the results are sealed. The other four read
 the outcome with the design and answer only on the exploration rows: a call that names another
-part gets the fixed reason ``exploration_rows_only``. A family that is not a regression gets the
-fixed reason ``unsupported``. A diagnostic is computed once and is never a confirmatory result."""
+part gets the fixed reason ``exploration_rows_only``. The families are the linear and the logistic
+regression; ``spread`` and ``form`` read the linear one only. Any other family, and a test the
+family has no form of, gets the fixed reason ``unsupported``. A diagnostic is computed once and is
+never a confirmatory result."""
 
 from __future__ import annotations
 
@@ -25,13 +27,16 @@ from logos_tables.blind_review import OUTCOME_JOINT
 from logos_tables.relations import UNKNOWN_COLUMN, Rows, _part_rows
 from pydantic import BaseModel
 from scipy import stats
+from statsmodels.discrete.discrete_model import Logit
+from statsmodels.genmod.families import Binomial
+from statsmodels.genmod.generalized_linear_model import GLM
 from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.diagnostic import het_breuschpagan, linear_reset
-from statsmodels.stats.outliers_influence import OLSInfluence
+from statsmodels.stats.outliers_influence import GLMInfluence, OLSInfluence
 
 from logos_analysis.program import prepare
 from logos_analysis.registry.core import CI_LEVEL, Analysis, NotComputedError
-from logos_analysis.registry.regression import _column, _design, _is_numeric, _ols
+from logos_analysis.registry.regression import _column, _design, _is_numeric, _logit, _ols
 
 EXPLORATION_ONLY = "exploration_rows_only"
 EXPLORATION_PART = "exploration"
@@ -39,6 +44,7 @@ UNSUPPORTED = "unsupported"
 TOO_FEW_ROWS = "too_few_rows"
 #: The families a diagnostic can read.
 LINEAR = AnalysisFamily.linear_regression
+LOGISTIC = AnalysisFamily.logistic_regression
 #: The studentized residuals the count of ``residuals`` goes beyond.
 BEYOND = 3.0
 _TERCILES = ("low", "middle", "high")
@@ -65,19 +71,28 @@ def _quantiles(values: np.ndarray, at: dict[str, float], signed: bool) -> dict[s
 
 
 class _Fit:
-    """A fitted linear regression of the program on its rows: the design, the fit and what the
-    influence of each row says. Nothing of it leaves but through the functions below."""
+    """A fitted regression of the program on its rows: the design, the fit and what the influence
+    of each row says. A linear fit gives studentized residuals and Cook's distances of the least
+    squares fit; a logistic fit gives studentized deviance residuals and the Cook's distances of
+    the binomial fit. Nothing of it leaves but through the functions below."""
 
     def __init__(self, analysis: Analysis) -> None:
         self.analysis = analysis
-        self.design, self.exog, self.result = _ols(analysis)
-        self.outcome = self.result.model.endog
-        self.influence = OLSInfluence(self.result)
+        self.logistic = analysis.row.family == LOGISTIC
+        if self.logistic:
+            self.design, self.result = _logit(analysis)
+            self.exog = np.column_stack([np.ones(len(self.design.x)), self.design.x.to_numpy()])
+            self.outcome = np.asarray(self.result.model.endog)
+            glm = GLM(self.outcome, self.exog, family=Binomial()).fit()
+            self.influence = GLMInfluence(glm)
+            hat = np.asarray(self.influence.hat_matrix_diag)
+            self.student = np.asarray(glm.resid_deviance) / np.sqrt(1 - hat)
+        else:
+            self.design, self.exog, self.result = _ols(analysis)
+            self.outcome = self.result.model.endog
+            self.influence = OLSInfluence(self.result)
+            self.student = np.asarray(self.influence.resid_studentized_external)
         self.n, self.p = self.exog.shape
-
-    @property
-    def student(self) -> np.ndarray:
-        return np.asarray(self.influence.resid_studentized_external)
 
     @property
     def cooks(self) -> np.ndarray:
@@ -92,11 +107,22 @@ class _Fit:
         return np.asarray(self.result.resid)
 
     def exposure(self, keep: np.ndarray) -> tuple[float, bool]:
-        """The exposure coefficient on the rows ``keep`` selects, and whether its interval (HC3,
-        t reference) excludes zero."""
-        fit = OLS(self.outcome[keep], self.exog[keep]).fit(cov_type="HC3", use_t=True)
+        """The exposure coefficient on the rows ``keep`` selects (a log odds ratio for a logistic
+        fit), and whether its interval excludes zero: HC3 with a t reference for a linear fit,
+        the Wald interval for a logistic one."""
+        if self.logistic:
+            fit = Logit(self.outcome[keep], self.exog[keep], check_rank=False).fit(
+                method="newton", maxiter=200, disp=0
+            )
+        else:
+            fit = OLS(self.outcome[keep], self.exog[keep]).fit(cov_type="HC3", use_t=True)
         low, high = np.asarray(fit.conf_int(alpha=1 - CI_LEVEL))[1]
         return float(fit.params[1]), bool(low > 0 or high < 0)
+
+    def linear(self) -> None:
+        """Only a linear fit has a fitted value, a raw residual and a functional form to test."""
+        if self.logistic:
+            raise NotComputedError(UNSUPPORTED)
 
 
 def _scope(frame: pd.DataFrame, a: DiagnoseArgs, program: IndexedExperiment) -> Any:
@@ -127,7 +153,7 @@ def _analysis(
     n_rows = len(scoped)
     if n_rows == 0:
         return {key: {"reason": TOO_FEW_ROWS, "n_rows": 0}}
-    if program.family != LINEAR:
+    if program.family not in (LINEAR, LOGISTIC):
         return {key: {"reason": UNSUPPORTED, "n_rows": n_rows}}
     unit = None if a.rows is None else a.rows.unit_column
     analysis = prepare(program, DataCard.model_validate(a.card), scoped, a.seed, unit_column=unit)
@@ -177,7 +203,7 @@ def leverage(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, Any]:
 def _residuals(analysis: Analysis, a: DiagnoseArgs) -> dict[str, Any]:
     fit = _Fit(analysis)
     r = fit.student
-    return {
+    out: dict[str, Any] = {
         "n": fit.n,
         "p": fit.p,
         "quantiles": _quantiles(r, _QUANTILES, True),
@@ -185,8 +211,10 @@ def _residuals(analysis: Analysis, a: DiagnoseArgs) -> dict[str, Any]:
         "beyond": BEYOND,
         "skew": _signed(stats.skew(r)),
         "kurtosis": _signed(stats.kurtosis(r)),
-        "normality": {"method": "jarque_bera", "p_value": float(stats.jarque_bera(r).pvalue)},
     }
+    if not fit.logistic:  # the deviance residuals of a binary outcome are not meant to be normal
+        out["normality"] = {"method": "jarque_bera", "p_value": float(stats.jarque_bera(r).pvalue)}
+    return out
 
 
 def residuals(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, Any]:
@@ -238,6 +266,7 @@ def _groups(values: np.ndarray, min_cell: int) -> dict[str, np.ndarray]:
 
 def _spread(analysis: Analysis, a: DiagnoseArgs) -> dict[str, Any]:
     fit = _Fit(analysis)
+    fit.linear()
     r = fit.resid
     by_fitted = {w: float(np.std(r[m], ddof=1)) for w, m in _groups(fit.fitted, a.min_cell).items()}
     by_level: dict[str, dict[str, float]] = {}
@@ -276,6 +305,7 @@ def spread(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, Any]:
 
 def _form(analysis: Analysis, a: DiagnoseArgs) -> dict[str, Any]:
     fit = _Fit(analysis)
+    fit.linear()
     reset = linear_reset(fit.result, power=3, test_type="fitted", use_f=True)
     out: dict[str, Any] = {
         "n": fit.n,
