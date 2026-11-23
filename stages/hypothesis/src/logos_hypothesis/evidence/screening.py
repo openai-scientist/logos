@@ -131,9 +131,12 @@ _RULES = (
     "person alone. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
-    "record whose abstract is empty is judged from its title alone: answer include true only when "
-    "the title alone fits the criteria; code keeps such a record as not read in full and never "
-    "includes it. " + RULE
+    "record whose abstract is empty is judged from its title alone, and you exclude only on what "
+    "the record itself shows: when a criterion (the study design above all) cannot be judged "
+    "from the title, the record is unclear, never excluded for that criterion. Answer include "
+    "true with a low score (below 0.5) for an unclear record, and false only when the title "
+    "itself shows a criterion is not met; code keeps such a record as not read in full and "
+    "never includes it. " + RULE
 )
 FIRST_SYSTEM = (
     "You are the first screener of a rapid review. You decide, record by record, whether a paper "
