@@ -160,6 +160,11 @@ TABLE_WORDS = frozenset(
         "design_unsupported", "unsupported",
         "partial_association", "anchor", "partial_r2", "df_resid", "no_numeric_side",
         "implied_r2", "perfect_fit",
+        "leverage", "residuals", "influence", "form", "convention", "2p/n", "4/n", "n_above",
+        "p5", "p90", "p95", "beyond", "kurtosis", "normality", "jarque_bera",
+        "estimate_after", "same_sign", "excludes_zero", "excludes_zero_after", "n_dropped",
+        "heteroscedasticity", "breusch_pagan", "by_fitted", "by_level",
+        "reset", "ramsey_reset", "by_exposure", "p",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

@@ -144,6 +144,11 @@ TableOp = Literal[
     "reliability",
     "estimate",
     "partial_association",
+    "leverage",
+    "residuals",
+    "influence",
+    "spread",
+    "form",
 ]
 
 

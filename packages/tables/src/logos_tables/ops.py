@@ -777,6 +777,44 @@ def _estimate(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     return estimate_exploration(frame, args)
 
 
+def _leverage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``leverage``: hat values of a program's design, outcome-blind."""
+    from logos_analysis.diagnose_op import leverage
+
+    return leverage(frame, args)
+
+
+def _residuals(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``residuals``: studentized residuals of a program, exploration rows only."""
+    from logos_analysis.diagnose_op import residuals
+
+    return residuals(frame, args)
+
+
+def _influence(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``influence``: Cook's distances and the estimate without the most influential
+    rows, exploration rows only."""
+    from logos_analysis.diagnose_op import influence
+
+    return influence(frame, args)
+
+
+def _spread(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``spread``: Breusch-Pagan and the spread of residuals by group, exploration
+    rows only."""
+    from logos_analysis.diagnose_op import spread
+
+    return spread(frame, args)
+
+
+def _form(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``form``: RESET and the mean residual by bin of the exposure, exploration rows
+    only."""
+    from logos_analysis.diagnose_op import form
+
+    return form(frame, args)
+
+
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Overlap.model_validate(args)
     series = frame[a.column]
@@ -814,6 +852,11 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "reliability": reliability,
     "estimate": _estimate,
     "partial_association": partial_association,
+    "leverage": _leverage,
+    "residuals": _residuals,
+    "influence": _influence,
+    "spread": _spread,
+    "form": _form,
 }
 
 #: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its
@@ -833,6 +876,7 @@ OUTCOME_BLIND: dict[str, bool] = {
             "missing_by",
             "reliability",
             "collinearity",
+            "leverage",
         ),
         True,
     ),
