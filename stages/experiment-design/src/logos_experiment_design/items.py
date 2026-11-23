@@ -10,6 +10,7 @@ none blocks the lock. A check never reads a table or a setting; a reason names t
 from __future__ import annotations
 
 from logos_engine.harness import CheckResult, ContractItem, ContractOutcome, Workspace
+from logos_engine.i18n.catalog import NOT_LOCKED
 
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.report.render import render_hash, render_sap
@@ -120,12 +121,17 @@ def lock_give_up_refusal(ws: Workspace) -> str:
     """Why the agent may not give the lock up: the plan is ready and the researcher has not been
     asked to lock it in this stage. A gap that stays open is a limit the plan states, and the
     researcher decides on it at the lock; it is no reason to end without asking them. Empty once
-    the researcher was asked: lock_plan was called, or they answered a question the agent put in
-    its own words (they may have said the design should not be locked), or while the plan is not
-    ready."""
-    if check_lock(ws).reason != READY:
-        return ""
-    if any(entry.action == LOCK_ACTION for entry in ws.decision_entries()):
+    they answered a question the agent put in its own words (they may have said the design should
+    not be locked), or while the plan is not ready.
+
+    A lock that no longer matches the plan is not given up either: the stage would end with no
+    lock to hand on. The refusal names why it is stale and the two ways on, lock_plan (asks the
+    researcher to lock the plan as it stands) or reopen_lock. A decline of the researcher does
+    not lift it: they may refuse the lock, and the stage stays at the lock question."""
+    found = check_lock(ws)
+    if ws.get("lock") is not None and not found.ok:
+        return found.reason
+    if found.reason != READY:
         return ""
     if any(e.get("status") == "answered" for e in ws.get(OWN_QUESTIONS) or []):
         return ""
@@ -160,6 +166,18 @@ def check_lock(ws: Workspace) -> CheckResult:
     if mapping(ws, "lock_renders") != render_hashes(ws):
         return CheckResult(False, _stale("a render differs"))
     return CheckResult(True)
+
+
+def lock_at_task_end(ws: Workspace):
+    """The lock question, put by code when the task of the lock ends with no valid lock: the
+    plan is ready to lock, or a lock is stored that no longer matches it. Nothing is asked while
+    the plan waits for another item."""
+    from logos_experiment_design.tools.lock import LockArgs
+
+    found = check_lock(ws)
+    if found.ok or (ws.get("lock") is None and found.reason != READY):
+        return None
+    return "lock_plan", LockArgs()
 
 
 def _stale(what: str) -> str:
@@ -219,6 +237,8 @@ CONTRACT = [
         ("split", "estimands", "programs"),
         boundary="S4",  # the lock of a plan is the researcher's decision: it never becomes a gap
         give_up_refusal=lock_give_up_refusal,
+        at_task_end=lock_at_task_end,
+        if_stuck=NOT_LOCKED,
         task=lock_task,
         budget_share=LOCK_BUDGET_SHARE,
         turns=LOCK_TURNS,

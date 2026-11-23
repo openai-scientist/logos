@@ -12,12 +12,13 @@ from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import APPROVE
+from logos_engine.i18n.catalog import NO_CHANGE, NOT_LOCKED
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
-from logos_experiment_design.tools import folded, mediated
+from logos_experiment_design.tools import described, folded, mediated
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -37,6 +38,8 @@ from logos_experiment_design.workspace import (
 )
 
 LOCK_PLAN = "experiment_design.lock_plan"
+#: The records of the plan at each ask of the lock question, by the number of asks before it.
+LOCK_ASKS = "lock_asks"
 #: Pinned: only the researcher reopens a lock (S4); the call runs once they approve it.
 REOPEN = ActionType(name="experiment_design.reopen_lock", group=ActionGroup.pinned)
 REOPEN_LOCK = REOPEN.name
@@ -495,6 +498,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         # the open decision leads: the foreseen claim, then each premise it rests on
         "\n".join(["What this plan is likely to conclude:", *foreseen]) if foreseen else "",
         premise_words(ws),
+        "\n".join(f"- {line}" for line in described.lines(ws)),
         plan_words(ws),
         "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
         "\n".join(considered_lines(ws)),
@@ -515,8 +519,32 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
 
 
 def lock_question_words(ws: Workspace, explanation: str = "") -> str:
-    """The question of the lock (``workbench_question_words``)."""
-    return workbench_question_words(ws, explanation)
+    """The question of the lock (``workbench_question_words``). Asked again after the researcher
+    did not lock, it opens with that and with what changed in the records of the plan since the
+    last ask, so no ask shows the screen of the one before."""
+    body = workbench_question_words(ws, explanation)
+    return f"{again}\n\n{body}" if (again := _asked_again(ws)) else body
+
+
+def _asked_again(ws: Workspace) -> str:
+    """The opening of a lock question that follows an ask the researcher did not approve; empty
+    for the first. The records of each ask are kept under its number, so describing one ask twice
+    says the same."""
+    earlier = sum(1 for e in ws.decision_entries() if e.action == LOCK_PLAN)
+    now = {r["id"]: r for r in ledger.plan_records(ws, order_columns(ws)[0])}
+    held = dict(ws.get(LOCK_ASKS) or {})
+    held.setdefault(str(earlier), now)
+    if held != ws.get(LOCK_ASKS):
+        put(ws, LOCK_ASKS, held, Actor.code)
+    if earlier == 0:
+        return ""
+    before = held.get(str(earlier - 1))
+    if before is None:
+        changed = []
+    else:
+        changed = sorted(i for i in {*before, *now} if before.get(i) != now.get(i))
+    seen = f"Changed since your last answer: {', '.join(changed)}" if changed else NO_CHANGE
+    return f"{NOT_LOCKED}\n{seen} (ask {earlier + 1})"
 
 
 def change_asked(named: list[str]) -> str:
@@ -547,7 +575,7 @@ def mediated_refusal(ctx: RunContext, ws: Workspace) -> str | None:
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if reason := lock_refusal(ws) or mediated_refusal(ctx, ws):
+    if reason := lock_refusal(ws) or mediated_refusal(ctx, ws) or described.refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
     if reason := folded.apply(ctx, ws, said):

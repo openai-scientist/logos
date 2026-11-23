@@ -101,6 +101,14 @@ def _tail(pattern: str, shown: str) -> tuple[re.Pattern[str], Callable[[re.Match
     return re.compile(pattern, re.M), lambda m: shown
 
 
+#: The line shown while the researcher has not locked the plan and the stage stays at the lock.
+NOT_LOCKED = "You have not locked: the plan stays as it is; lock it when you are ready"
+
+
+#: What the lock question says when nothing in the plan changed since the last ask.
+NO_CHANGE = "No change since your last answer"
+
+
 def _vietnamese() -> Catalog:
     approve, reject = FRAMED_OPTIONS
     accept, send_back = stage_review._options(last=False, framed=True)
@@ -134,6 +142,8 @@ def _vietnamese() -> Catalog:
         keep_gap.description: "Ghi chú của bạn được giữ như một khoảng trống còn mở của stage.",
         stage_review.REPLY_LABEL: "Agent trả lời ghi chú của bạn:",
         DECIDED_LABEL: "Agent đã quyết:",
+        NO_CHANGE: "không có thay đổi",
+        NOT_LOCKED: "Bạn chưa khóa — kế hoạch giữ nguyên; khóa khi bạn sẵn sàng",
         # whole constants; the reply is cut to one line, so they do not start a line there
         stage_review.NOTHING_DONE: "- các công cụ chưa làm gì",
         stage_review.AGENT_SAYS: "Agent nói:",

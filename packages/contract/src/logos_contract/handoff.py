@@ -112,6 +112,10 @@ def content_hash(obj: ContractModel) -> str:
     if isinstance(obj, AnalysisPlan) and not obj.set_aside:
         # a plan that set nothing aside keeps the hash it had before the field existed
         data.pop("set_aside")
+    if isinstance(obj, AnalysisPlan):
+        # the ledger is context the plan carries, not a decision it pins; a journal entry written
+        # after the lock must not make the lock stale
+        data.pop("ledger", None)
     if isinstance(obj, DatasetSnapshot) and not obj.sensitive_columns:
         # a snapshot with no sensitive column keeps the hash it had before the field existed
         data.pop("sensitive_columns")

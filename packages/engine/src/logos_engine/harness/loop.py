@@ -1364,6 +1364,111 @@ async def _repairs(
     questions: Questions,
     stable: _Stable,
 ) -> dict[str, ItemStatus]:
+    """The repairs, then the question of each item that names one (``ContractItem.at_task_end``)
+    put again until it is met. A question the researcher answers with a change gives the agent a
+    task to make it, and then the question is put again; a question they decline is put again
+    at once. Each is a gate for the researcher, so there is no cap. An away researcher's
+    unanswered question leaves the item waiting."""
+    state = journal.state
+    while True:
+        status = await _repairs_once(
+            ctx,
+            spec,
+            ws,
+            pipeline,
+            journal,
+            concurrency,
+            budgets,
+            clock,
+            derivations,
+            questions,
+            stable,
+        )
+        asked = await _ask_until_met(ctx, spec, ws, pipeline, journal, status)
+        if asked is None:
+            return status
+        with journal.changing():
+            state.status = asked[0]
+        if not asked[1]:
+            continue
+        # the researcher typed a change: it gets its task before the question comes again
+        with journal.changing():
+            state.limited.pop(asked[1], None)
+            state.attempts[asked[1]] = 0
+
+
+async def _ask_until_met(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    pipeline: ActionPipeline,
+    journal: Journal,
+    status: dict[str, ItemStatus],
+) -> tuple[dict[str, ItemStatus], str] | None:
+    """Put the question of one red item that names one (``at_task_end``) and return the status
+    judged again with the key of the item when the researcher typed a change (empty when they
+    declined it without words). ``None`` when no item is asked: none is red with a question
+    ready, or the item waits for an away researcher."""
+    state = journal.state
+    item = next(
+        (
+            i
+            for i in spec.contract
+            if i.at_task_end is not None
+            and i.key in status
+            and status[i.key].state is ItemState.red
+            and i.key not in state.waiting
+            and i.at_task_end(ws) is not None
+        ),
+        None,
+    )
+    if item is None or not _setting(ctx, "repair_enabled", True):
+        return None
+    tools = [
+        _wrapped(
+            ht,
+            action_of(spec, ht.action),
+            pipeline,
+            spec.settle,
+            ws,
+            spec.contract,
+            statements=spec.statements,
+        )
+        for ht in spec.tools
+    ]
+    before = len(pipeline.entries())
+    with bound_workspace(ws):
+        queued = await _call_by_code(
+            ctx, item, status[item.key], ws, tools, pipeline, {}, at_end=True
+        )
+        status = await settled_refresh(ctx, spec, ws, dict(status), state.limited)
+    if queued:
+        with journal.changing():
+            state.waiting[item.key] = queued
+        return None
+    if status[item.key].state is not ItemState.red:
+        with journal.changing():
+            state.limited.pop(item.key, None)
+        return status, ""
+    made = pipeline.entries()[before:]
+    if not made:
+        return None  # the call made no gate (it failed): the item goes on as stuck
+    return status, item.key if any(e.typed for e in made) else ""
+
+
+async def _repairs_once(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    pipeline: ActionPipeline,
+    journal: Journal,
+    concurrency: int,
+    budgets: Any,
+    clock: StageClock,
+    derivations: Derivations,
+    questions: Questions,
+    stable: _Stable,
+) -> dict[str, ItemStatus]:
     state = journal.state
     with bound_workspace(ws):
         if not state.prelude_done:
@@ -1646,6 +1751,12 @@ async def _repairs(
                     pipeline.leave_gap(m.key, ended)
                     _record_limit(ws, m, ended)
                     continue
+                if m.at_task_end is not None and m.at_task_end(ws) is not None:
+                    # the question only the researcher can answer is put by code, again until it
+                    # is met, once the repair has ended (``_ask_until_met``): no agent task
+                    # starts for this item meanwhile, and the stage is not left as stuck
+                    state.limited[m.key] = reasons[-1] if reasons else now.reason
+                    continue
                 why = reasons[-1] if reasons else ""
                 if not m.boundary:
                     # evidence only: no boundary rests on it, so it is a stated limit and the
@@ -1923,18 +2034,21 @@ async def _call_by_code(
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
     at_limit: bool = False,
+    at_end: bool = False,
 ) -> list[str] | None:
     """Make the call the item names for itself (``ContractItem.by_code``, or with ``at_limit`` its
     ``at_time_limit``) instead of starting an agent task. ``None`` when no call was made; else the
     actions this call queued for the away researcher: only those of entries this call made, so a
     call that runs beside another of the same action never takes that one's question for its own.
     A call that fails leaves the item red, and the item gets its agent task."""
-    build = item.at_time_limit if at_limit else item.by_code
+    build = item.at_task_end if at_end else item.at_time_limit if at_limit else item.by_code
     if build is None:
         return None
     # the call at the limit keeps its own count: a refused call by code earlier never stops it
-    earlier = coded.setdefault(f"{item.key}@limit" if at_limit else item.key, [])
-    if len(earlier) >= _CODE_CALLS or red.reason in earlier:
+    tag = "@end" if at_end else "@limit" if at_limit else ""
+    earlier = coded.setdefault(f"{item.key}{tag}", [])
+    # a call at the end of a task is made for each ending, so the reason does not stop it
+    if len(earlier) >= _CODE_CALLS or (red.reason in earlier and not at_end):
         return None
     call = build(ws)
     if call is None:
