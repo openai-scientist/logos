@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from logos_experiment_design import ledger, releases
 from logos_experiment_design.earlier import where_of
-from logos_experiment_design.tools.common import ask_researcher, refuse
+from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.tools.decision import (
     MARGIN_MATTERS,
     NUMBER,
@@ -234,7 +234,16 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         sealed=True,
     )
     try:
-        answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("decision_rules",))
+        answer = decide_or_ask(
+            ctx,
+            f"margin:{hid}",
+            lambda _: ask,
+            ("decision_rules",),
+            why="No smallest effect that matters is set, because the agent does not make that "
+            "number: the plan says the result reads a direction only. The lock question lists "
+            f"it; to set one, write 'margin {hid}: <number>' in the lock note.",
+            fact=(MARGIN, hid),
+        )
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
     typed = _typed_margin(ctx, ws, hid, answer)

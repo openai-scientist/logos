@@ -74,7 +74,7 @@ def record_missing(ws: Workspace) -> None:
                 ws,
                 STUDENT_FORECAST_MISSING,
                 hid,
-                f"{hid}: you gave no forecast of the result before the lock",
+                f"{hid}: no forecast from the student before the lock",
             )
     asked = (
         (

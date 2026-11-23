@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
-from logos_experiment_design.tools import mediated
+from logos_experiment_design.tools import folded, mediated
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -507,6 +507,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join(capped_lines(ws)),
         "\n".join(risks.risk_lines(ws)),
         "\n".join([asked_head, *asked.lines(ws)]) if asked.held(ws) else "",
+        "\n".join(folded.lines(ws)),
         LOCK_NOTE,
         TEACH_BACK_ASK,
     ]
@@ -549,6 +550,10 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     if reason := lock_refusal(ws) or mediated_refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
+    if reason := folded.apply(ctx, ws, said):
+        return refuse(reason)
+    # the lines that changed a part are not an objection and not the teach-back sentence
+    said = folded.without_lines(said)
     if said and (named := ledger.object_to(ws, said)):
         # a reply that approves and names a record to change is a change request, not a lock
         return refuse(change_asked(named))

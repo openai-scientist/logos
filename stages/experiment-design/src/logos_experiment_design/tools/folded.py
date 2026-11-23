@@ -1,0 +1,113 @@
+"""What a light run puts on the lock question instead of asking it apart: the margin, the forecast
+and the split the agent decided. The lock question lists each, and the researcher changes one by
+writing ``margin H1: 0.3``, ``forecast H1: 0.7`` or ``split: every row`` (or ``split: keep``) in
+the lock note. Code reads those lines with fixed patterns, checks each value by the rule of the
+question it replaces, and records it as the researcher's. A line that does not hold is refused
+with its reason, so the lock waits and none is dropped unseen."""
+
+from __future__ import annotations
+
+import re
+
+from logos_contract.handoff_decisions import MARGIN
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, Workspace
+
+from logos_experiment_design import ledger
+from logos_experiment_design.tools import margin, split_choice, student_forecast
+from logos_experiment_design.workspace import hypotheses_of, put
+
+#: Set when a light run decided a question for the agent: only then does the lock list the parts.
+DECIDED = "light_decided"
+HEAD = (
+    "Proposed by the agent and not yet your answers. To change one, write its line in the lock "
+    "note, for example 'margin H1: 0.3':"
+)
+_CANDIDATE = re.compile(r"^\s*(margin|forecast|split)\b[^\n]*:", re.IGNORECASE | re.MULTILINE)
+_KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
+_SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def lines(ws: Workspace) -> list[str]:
+    """One line for each part the researcher has not given and the agent settled."""
+    if not ws.get(DECIDED):
+        return []
+    found = []
+    given = ws.get(student_forecast.KEY) or {}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        answer = ledger.researcher_margin(ws, hid)
+        if answer is None or answer.value is None:
+            found.append(
+                f"margin {hid}: not set. The agent sets no number: the result reads a direction "
+                f"only. Change: write 'margin {hid}: <number>'."
+            )
+        if hid not in given:
+            found.append(
+                f"forecast {hid}: no forecast from the student. The agent sets none for you. "
+                f"Change: write 'forecast {hid}: <0.01 to 0.99>'."
+            )
+    choice = ws.get(split_choice.KEY) or {}
+    if choice.get("by") == "agent":
+        found.append(
+            f"split: {choice.get('option')} (decided by the agent). "
+            f"{choice.get('limit') or 'The split stands.'} Change: write 'split: every row' or "
+            "'split: keep'."
+        )
+    return [HEAD, *found] if found else []
+
+
+def without_lines(text: str) -> str:
+    """``text`` without its ``key: value`` lines."""
+    return "\n".join(
+        line for line in text.splitlines() if _CANDIDATE.match(line.strip()) is None
+    ).strip()
+
+
+def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
+    """Record each line of ``text`` as the researcher's; the reason the first one fails, or None."""
+    for line in (raw.strip() for raw in text.splitlines()):
+        if _CANDIDATE.match(line) is None:
+            continue
+        if (reason := _one(ctx, ws, line)) is not None:
+            return f"not applied, so nothing is locked: {line!r} {reason}; the researcher fixes it"
+    return None
+
+
+def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
+    ids = {h["id"] for h in hypotheses_of(ws)}
+    if (split := _SPLIT.match(line)) is not None:
+        return _split(ws, split.group(1).lower())
+    keyed = _KEYED.match(line)
+    if keyed is None:
+        return "is not 'margin H1: <number>', 'forecast H1: <number>' or 'split: every row|keep'"
+    key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
+    if hid not in ids:
+        return f"names {hid}, which is not a hypothesis ({', '.join(sorted(ids))})"
+    if key == "forecast":
+        probability = student_forecast.probability_of(value)
+        if probability is None:
+            return "is not a number from 0.01 to 0.99, or a percentage"
+        held = ws.get(student_forecast.KEY) or {}
+        put(ws, student_forecast.KEY, {**held, hid: probability}, Actor.user)
+        return None
+    if _NUMBER.fullmatch(value) is None:
+        return "is not a positive number"
+    typed = float(value)
+    if margin.as_test_reads(ws, hid, typed, margin.event_share(ctx, ws, hid)) is None:
+        return "states no margin the test can read (it must be above zero and leave room)"
+    margin._write(ws, hid, typed, value)  # noqa: SLF001
+    ledger.settle_objection(ws, MARGIN, hid)
+    margin._rebuild(ctx, ws, hid)  # noqa: SLF001
+    return None
+
+
+def _split(ws: Workspace, word: str) -> str | None:
+    if str(split_choice.split_of(ws).get("kind") or "none") == "none":
+        return "has nothing to change: the table has no split"
+    if reason := split_choice.confirmation_read(ws):
+        return f"cannot apply: {reason}"
+    option = split_choice.EVERY_ROW if word.startswith("every") else split_choice.KEEP_SPLIT
+    split_choice._store(ws, option, split_choice.confirmation_power(ws), Actor.user)  # noqa: SLF001
+    return None
