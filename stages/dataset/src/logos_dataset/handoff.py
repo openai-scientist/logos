@@ -32,6 +32,7 @@ from logos_tables.split import split_seed
 from logos_dataset import (
     confirmations,
     consequences,
+    ida_summary,
     impact,
     kinds,
     label_groups,
@@ -584,6 +585,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         for r in (_covered(r, records) for r in question_rows(ws))
     ]
     pairs = pair_fitness_of(ws)
+    profile = table_profile.published(ws, split_inputs(ws))
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
@@ -619,7 +621,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
         "origin": origin,
-        "table_profile": table_profile.published(ws, split_inputs(ws)),
+        "table_profile": profile,
+        "ida_summary": ida_summary.build(ws, profile),
         "fitness_verdict": _verdict_of(computed, accepted),
         "sensitive_assumed": ledger.sensitive_assumed(records),
         "public_search": search_record(ws),

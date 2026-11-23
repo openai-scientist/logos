@@ -18,7 +18,7 @@ complete. Every model allows extra fields, so a producer may add fields without 
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, ConfigDict, Field
 
@@ -754,6 +754,9 @@ class DataProvenance(_Open):
     states: dict[str, Literal["confirmed", "proposed", "none_by_nature", "unknown"]] | None = None
     availability: str | None = None  # where unpublished data can be obtained, or why it cannot
     ethics: str | None = None  # the ethics approval or consent basis of unpublished data
+    #: The data checks that ran, found nothing or did not apply, as the dataset snapshot states
+    #: them; counts only. Set on the primary source; left out when empty.
+    ida_summary: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: not value)
 
 
 class CodeProvenance(_Open):
