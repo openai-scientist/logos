@@ -89,6 +89,7 @@ AssessmentCode = Literal[
     "no_margin",
     "no_diagram",
     "exploratory_all",
+    "weak_confirmation",
 ]
 
 

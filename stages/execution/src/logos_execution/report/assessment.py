@@ -15,7 +15,7 @@ from itertools import product
 from typing import Any
 
 from logos_analysis.rivals import unclosed
-from logos_analysis.verdict import judge_claim
+from logos_analysis.verdict import judge_claim, weak_confirmation
 from logos_contract.handoff import AnalysisPlan, SplitKind
 from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
@@ -134,6 +134,7 @@ def assess(
     all_rows: bool = False,
     exposure_outcome: Sequence[tuple[str, str]] = (),
     evalue_computed: bool = False,
+    weak: str | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -176,6 +177,7 @@ def assess(
             )
         ],
         all_rows=all_rows,
+        weak=weak,
     )
     return {
         key: found[key]
@@ -233,6 +235,7 @@ def with_layers(
                     )
                 ),
                 evalue_computed=bool(evalue) and "gap" not in evalue,
+                weak=weak_confirmation(hypothesis),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
                 # the researcher chose every row with no confirmation part: the claim is exploratory

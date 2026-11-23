@@ -80,6 +80,7 @@ from logos_analysis.verdict import (
     direction_of,
     rules_out,
     same_margin_claim,
+    weak_confirmation,
 )
 
 #: The verdicts of a leading answer whose interval says what the data rule out.
@@ -1291,27 +1292,6 @@ def question_kind(records: Sequence[Decision], hypothesis: Mapping[str, Any]) ->
     if record is not None and record.value in QUESTION_KINDS:
         return str(record.value), record
     return ("effect" if hypothesis.get("claim_type") == "causal" else "associate"), None
-
-
-#: The confirmation power under which a confirmation part cannot carry an effect claim.
-POWER_FLOOR = 0.5
-
-
-def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
-    """Why the confirmation part cannot carry an effect claim, or None. The researcher looked at
-    the data before the lock (the plan's ``prior_knowledge`` is recorded), chose every row with no
-    confirmation part, or the measured confirmation power (``split_choice.power``) is under
-    ``POWER_FLOOR``. The finding's claim kind then goes no higher than an association."""
-    prior = _dict(hypothesis.get("prior_knowledge"))
-    choice = _dict(hypothesis.get("split_choice"))
-    power = _number(choice.get("power"))
-    if choice.get("kind") == "exploratory_all":
-        return "The researcher used every row with no confirmation part"
-    if prior.get("status") == "recorded":
-        return "The researcher looked at this data before the lock"
-    if power is not None and power < POWER_FLOOR:
-        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
-    return None
 
 
 def sensitivity_of(bundle: Mapping[str, Any], hid: str) -> dict[str, Any] | None:

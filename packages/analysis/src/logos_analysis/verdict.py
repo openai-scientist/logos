@@ -271,6 +271,33 @@ RULE_ID = "assessment/9"
 #: The value and the code of a supported verdict read on every row with no part held back to test
 #: it: the claim is consistent with the hypothesis and not confirmed.
 EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
+#: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
+#: carry it (``weak_confirmation``).
+WEAK_CONFIRMATION = "weak_confirmation"
+#: The confirmation power under which a confirmation part cannot carry a claim.
+POWER_FLOOR = 0.5
+
+
+def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
+    """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
+    or effect claim, or None: the researcher used every row with no confirmation part, looked at
+    the data before the lock (``prior_knowledge`` recorded), or the measured confirmation power
+    (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
+    assessment's value both read this one rule."""
+    prior = hypothesis.get("prior_knowledge")
+    choice = hypothesis.get("split_choice")
+    prior = prior if isinstance(prior, Mapping) else {}
+    choice = choice if isinstance(choice, Mapping) else {}
+    power = choice.get("power")
+    if choice.get("kind") == "exploratory_all":
+        return "The researcher used every row with no confirmation part"
+    if prior.get("status") == "recorded":
+        return "The researcher looked at this data before the lock"
+    if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
+        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
+    return None
+
+
 #: The codes of the two ceilings on a supported verdict: no margin was stated, and a causal claim
 #: has no diagram that holds (an exposure the records hold as assigned at random needs none:
 #: ``logos_analysis.finding.diagram_holds``).
@@ -358,6 +385,7 @@ def judge_claim(
     margin: bool = True,
     diagram: bool = True,
     all_rows: bool = False,
+    weak: str | None = None,
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -389,7 +417,10 @@ def judge_claim(
     claim whose diagram is missing or does not hold. ``all_rows`` is True when the researcher chose
     every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
     (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
-    verdict keeps its own value.
+    verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
+    at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
+    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
+    statistical verdict is never changed.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -596,6 +627,13 @@ def judge_claim(
                 "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
                 "was held back to test it"
                 + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
+            )
+        elif weak:
+            value = EXPLORATORY
+            codes.insert(0, WEAK_CONFIRMATION)
+            parts[0] = (
+                f"exploratory: consistent with the hypothesis, not confirmed; {weak[:1].lower()}"
+                f"{weak[1:]}" + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
     elif verdict == "trivial":
         codes = ["trivial"]
