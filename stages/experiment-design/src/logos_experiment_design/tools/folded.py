@@ -32,6 +32,8 @@ HEAD = (
 _CANDIDATE = re.compile(
     r"^\s*(margin|forecast|split|assignment|prior_look)\b[^\n]*:", re.IGNORECASE | re.MULTILINE
 )
+#: A short ``words: value`` line, the shape of a typed line, whether or not its key is one.
+_SHAPED = re.compile(r"^\s*\w+(?:\s+\w+){0,2}\s*:\s*\S.{0,40}$")
 _PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORECASE)
 #: The line the lock shows for what the researcher said of having looked at the outcome, by what
 #: the plan holds: not stated, looked, or did not look.
@@ -129,12 +131,20 @@ def without_lines(text: str) -> str:
 
 
 def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
-    """Record each line of ``text`` as the researcher's; the reason the first one fails, or None."""
+    """Record each line of ``text`` as the researcher's; the reason the first one fails, or None.
+    Each line applied, and each ``word: word`` line that is no key, is kept as a decided line the
+    researcher reads at the next screen."""
     for line in (typed_words.canonical_line(raw.strip()) for raw in text.splitlines()):
         if _CANDIDATE.match(line) is None:
+            if _SHAPED.match(line) is not None:
+                ws.note_decided(
+                    f"{typed_words.ECHO_HEAD}{line}{typed_words.ECHO_NOT_READ}"
+                    f"{typed_words.NOT_A_LOCK_LINE}."
+                )
             continue
         if (reason := _one(ctx, ws, line)) is not None:
             return f"not applied, so nothing is locked: {line!r} {reason}; the researcher fixes it"
+        ws.note_decided(f"{typed_words.ECHO_HEAD}{line}{typed_words.ECHO_APPLIED}")
     return None
 
 
