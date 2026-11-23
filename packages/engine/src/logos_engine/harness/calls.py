@@ -114,6 +114,9 @@ def _event(
         "timeout": timeout,
         "ms": ms,
     }
+    if not answered and result is not None and result.problems:
+        # why the words of code stood in place: the rules the last try broke
+        payload["problems"] = [p[:300] for p in result.problems[:6]]
     summary = f"{spec.name}: {payload['check']}{' (timeout)' if timeout else ''}"
     try:
         _emit_quietly(ctx, f"{ctx.engine_key}.agent.call", payload, summary)

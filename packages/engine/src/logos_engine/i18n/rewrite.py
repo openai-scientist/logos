@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import replace
 from typing import Any
 
@@ -209,9 +210,28 @@ def _markers(p: _Pair) -> str | None:
     return None
 
 
+def _foreign(text: str) -> set[str]:
+    """The letters of ``text`` outside the Latin script (Cyrillic, CJK, Thai, Arabic...)."""
+    return {c for c in text if c.isalpha() and not unicodedata.name(c, "LATIN").startswith("LATIN")}
+
+
+def _script(p: _Pair) -> str | None:
+    """The languages here are written in Latin letters: a letter of another script that the
+    original does not hold (a column name, a title) is a word that slipped into the rewrite."""
+    before, after = p.texts()
+    strange = _foreign("\n".join(after)) - _foreign("\n".join(before))
+    if not strange:
+        return None
+    shown = "".join(sorted(strange)[:8])
+    return f"write only in {NAMES[p.catalog.language]}, with no letters of another script ({shown})"
+
+
 def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
     mark = catalog.recommended_mark
     return (
+        ToolRule("Write only in the student's language, in Latin letters: no Cyrillic, Chinese, "
+                 "Thai, Arabic or other script, unless the original holds it.", _script,
+                 "rewrite the foreign words in the student's language"),
         ToolRule("Keep the ids of the options and their order exactly as given.", _ids,
                  "copy the ids in the order given"),
         ToolRule("Keep every number exactly as written, with the same decimal point; add none and "
