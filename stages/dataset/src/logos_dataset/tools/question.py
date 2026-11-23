@@ -50,6 +50,8 @@ from logos_dataset.tools.common import (
     refuse,
     unknown_columns,
 )
+from logos_dataset.tools.fitness import role_row
+from logos_dataset.tools.roles import own_roles
 from logos_dataset.workspace import (
     PRIMARY,
     card_shown,
@@ -887,6 +889,8 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 for r, mine in zip(mapped, ours, strict=True)
             ]
             put(ws, "question_map", owned, Actor.user)
+        # the gate showed the exposure with the outcome, so the same approval confirms it
+        own_roles(ws, ("exposure",))
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column
@@ -937,7 +941,25 @@ def _describe_outcome(args: OutcomeArgs) -> str:
         if filled is None or empty is None
         else f"Filled in {filled} of {filled + empty} rows."
     )
+    if exposure := _exposure_shown(ws):
+        parts.append(
+            f"{exposure} Approving confirms both the outcome and the exposure; type a line to "
+            "change either one."
+        )
     return " ".join(parts)
+
+
+def _exposure_shown(ws: Workspace) -> str:
+    """The exposure of the question map with what its column is said to mean, or nothing when no
+    column covers it: the gate that fixes the outcome fixes the pair."""
+    row = next((r for r in question_rows(ws) if role_row(r) and r["kind"] == "exposure"), None)
+    if row is None or not row.get("column"):
+        return ""
+    named = next((r for r in dictionary_of(ws) if r["column"] == row["column"]), {})
+    meaning = str(named.get("meaning") or "").strip()
+    return f"The exposure is {row['column']} ({row['coverage']})" + (
+        f": {meaning}." if meaning else "."
+    )
 
 
 def question_tools() -> list[HarnessTool]:

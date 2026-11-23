@@ -181,16 +181,16 @@ def test_the_roles_are_asked_at_co_work_and_reviewed_at_milestones(preset, asked
     assert effective_level(CONFIRM_ROLES, policy, "dataset") is asked
 
 
-def test_approving_the_outcome_confirms_the_outcome_row_of_the_map(state):
+def test_approving_the_outcome_confirms_the_outcome_and_the_exposure_of_the_map(state):
     ctx, ws = state
     _map(ctx, ws)
     call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
-    assert by_kind["outcome"] == "agent"  # control: the agent's own call confirms nothing
+    assert (by_kind["outcome"], by_kind["exposure"]) == ("agent", "agent")  # control
     with as_researcher():
         call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
-    assert (by_kind["outcome"], by_kind["exposure"]) == ("researcher", "agent")
+    assert (by_kind["outcome"], by_kind["exposure"]) == ("researcher", "researcher")
 
 
 def test_an_answer_that_is_not_the_researchers_leaves_the_exposure_unconfirmed(state):
