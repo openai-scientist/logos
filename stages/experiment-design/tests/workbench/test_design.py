@@ -142,10 +142,10 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     jobs = [j for j in ctx.sent if j.table.calls[0].op == "estimate"]
-    # one first answer per hypothesis, and one more for each design that adjusts: the same
-    # design tried with no adjustment
+    # one first answer per hypothesis, and two more for each design that adjusts: the same
+    # design with no adjustment, and with the wide set
     adjusting = sum(1 for p in ws.get("programs").values() if p["covariates"])
-    assert len(jobs) == 3 + adjusting
+    assert len(jobs) == 3 + 2 * adjusting
     for job in jobs:
         call = job.table.calls[0]
         assert "parts" not in call.args["split"] and "rows" not in call.args
