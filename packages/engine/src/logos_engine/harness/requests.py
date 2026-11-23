@@ -13,13 +13,14 @@ request; the researcher sees the binding and can reopen the request by naming it
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract.base import Severity
 
 from .actions import DecisionEntry, Outcome
+from .checkpoint import Checkpoint
 from .contract import Actor, Workspace
 from .review import HarnessFinding, Verification
 
@@ -111,6 +112,19 @@ def plain(entry: str, words: Callable[[str], str] | None = None) -> str:
     if "." not in entry:
         return entry
     return (words(entry) if words is not None else "") or entry.partition(".")[2].replace("_", " ")
+
+
+def checkpoint_words(checkpoints: Mapping[str, Checkpoint]) -> Callable[[str], str]:
+    """``words`` for ``plain``: what the checkpoint of the action says it decides, cut at its
+    first clause and written as a phrase after "done by"; empty for an action with no
+    checkpoint."""
+
+    def words(action: str) -> str:
+        found = checkpoints.get(action)
+        said = re.split(r"[.:;]", found.decides, maxsplit=1)[0].strip() if found else ""
+        return said[:1].lower() + said[1:]
+
+    return words
 
 
 def unfinished(ws: Workspace) -> list[dict[str, Any]]:

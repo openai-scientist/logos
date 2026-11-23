@@ -334,7 +334,13 @@ async def ask_stage_review(
         # the one round ends here, so the student reads what changed at the next screen
         if split_note and len(from_note) > 1:
             # each request shows where it stands; a declined one has its own line already
-            shown = requests.reply_lines(ws, from_note, CHANGED_FROM_NOTE, CHANGED_UNDO)
+            shown = requests.reply_lines(
+                ws,
+                from_note,
+                CHANGED_FROM_NOTE,
+                CHANGED_UNDO,
+                requests.checkpoint_words(checkpoints),
+            )
         else:
             shown = [f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}']
         kept = list(ws.get(AGENT_CHANGES) or [])
@@ -372,7 +378,7 @@ async def ask_stage_review(
                 decided,
                 reads,
                 review.reply,
-                requests.lines(ws),
+                requests.lines(ws, words=requests.checkpoint_words(checkpoints)),
                 state.decided,
             ),
             _options(last, framed=bool(header)),
