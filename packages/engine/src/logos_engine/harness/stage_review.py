@@ -30,6 +30,15 @@ REQUESTS_LABEL = requests.LABEL
 #: What the answer to a note says when no tool did anything, and what opens the agent's own words.
 NOTHING_DONE = "- the tools did nothing"
 AGENT_SAYS = "The agent says:"
+#: The workspace object that keeps what the agent changed from a note when the review closed with
+#: no second question; the research ledger carries each line to the next stage's first screen.
+AGENT_CHANGES = "agent_changes"
+#: The ids of the carried lines the first screen of this stage already showed.
+AGENT_CHANGES_SHOWN = "agent_changes_shown"
+#: The ledger subject of such a line.
+NOTE_REPLY = "note_reply"
+CHANGED_FROM_NOTE = 'From your note "'
+CHANGED_UNDO = " To change it, answer at the next question or in the next stage's review note."
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -393,6 +402,11 @@ async def ask_stage_review(
         if once:
             review.gaps.append(f"the agent's answer to the note {note!r}: {review.reply}")
             review.closed = True
+            # the one round ends here, so the student reads what changed at the next screen
+            line = f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}'
+            ws.note_decided(line)
+            kept = list(ws.get(AGENT_CHANGES) or [])
+            ws.put(AGENT_CHANGES, [*kept, line], Actor.code)
         journal.save()
     requests.settle(ws)
     if requests.open_of(ws):

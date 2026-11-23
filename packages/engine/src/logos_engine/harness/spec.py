@@ -63,10 +63,18 @@ from .review import (
 )
 from .schedule import Unit, chain
 from .signals import SIGNALS, add_signal, drop_signal
-from .stage_review import ask_stage_review, asks_at_the_end
+from .stage_review import (
+    AGENT_CHANGES_SHOWN,
+    NOTE_REPLY,
+    ask_stage_review,
+    asks_at_the_end,
+)
 from .timing import span
 
 logger = logging.getLogger("logos_engine.harness")
+
+#: The workspace object an upstream hand-off's ledger lines are kept in (``research_ledger``).
+RESEARCH_LEDGER = "research_ledger"
 
 WORK = "work"
 REVIEW = "review"
@@ -726,8 +734,19 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
         from .questions import DECIDED_LABEL
 
-        decided = [DECIDED_LABEL, *(f"- {x}" for x in journal.state.decided)]
-        lines = [*(decided if journal.state.decided else []), *summary]
+        # what the agent changed from the student's note in an earlier stage comes first, once
+        shown = list(ws.get(AGENT_CHANGES_SHOWN) or [])
+        carried = [
+            e
+            for e in ws.get(RESEARCH_LEDGER) or []
+            if e.get("subject") == NOTE_REPLY and e.get("id") not in shown
+        ]
+        if carried:
+            ws.put(AGENT_CHANGES_SHOWN, [*shown, *(e["id"] for e in carried)], Actor.code)
+        kept = [x for x in journal.state.decided if x not in {e["value"] for e in carried}]
+        decided_lines = [*(e["value"] for e in carried), *kept]
+        decided = [DECIDED_LABEL, *(f"- {x}" for x in decided_lines)]
+        lines = [*(decided if decided_lines else []), *summary]
         return "\n".join(x for x in ("\n".join(lines), words) if x)
 
     async def reviewed_words(
