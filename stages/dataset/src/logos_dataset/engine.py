@@ -353,8 +353,10 @@ withheld too.
 - Requests of a send-back note: a request that asks the card to state a limit or a note no tool
   computes (a causal question, data taken once, how the zeros are read) is done with
   add_card_line, quoting the researcher's words. A request about a fact a record already holds
-  (look in the ledger first with read_object) is declined with a reason that says it is already
-  recorded and gives the record's value, in the researcher's language, never with "no tool".
+  (look in the ledger first with read_object) is closed with answer_request outcome recorded,
+  citing the id of that record and its value in the researcher's language, never with "no tool";
+  code refuses an id the ledger lacks. Close all open requests in one answer_request call with
+  `answers`.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
 - Sources and joins: a validation source is never joined. Code already paired each column of the

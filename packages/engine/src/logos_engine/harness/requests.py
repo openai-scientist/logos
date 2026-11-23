@@ -39,6 +39,10 @@ BIND_LABEL = "I understood your request as these records (tell me if that is wro
 #: The words that say where a request stands, after its quote.
 STILL_OPEN = "still open"
 DONE_BY = "done by "
+#: The outcome that says the ledger already holds what a request asks for, and the words that open
+#: its reply (the id of the record follows).
+RECORDED = "recorded"
+ALREADY_RECORDED = "already recorded ("
 DECLINED_WORDS = "declined: "
 PARTLY_DONE = "partly done ("
 CONFIRMED_BY_YOU = " confirmed by you)"
@@ -340,14 +344,26 @@ def answer(
     outcome: str,
     done_by: str = "",
     reason: str = "",
+    record: str = "",
 ) -> dict[str, Any]:
     """Close the request ``request_id``. ``done`` needs ``done_by``, an action of the decision log
     that ended done and wrote an object after the request was made, and is never allowed for a
-    bound request (``close_by_records`` closes that); ``declined`` needs a reason."""
+    bound request (``close_by_records`` closes that); ``declined`` needs a reason; ``recorded``
+    says the ledger already holds what the request asks for and needs the id of that record, which
+    must exist."""
     found = held(ws)
     request = next((r for r in found if r["id"] == request_id), None)
     if request is None:
         return {"error": f"no request {request_id!r}", "open": [r["id"] for r in open_of(ws)]}
+    if outcome == RECORDED:
+        cited = record.strip()
+        if not cited or cited not in {r.id for r in _records(ws)}:
+            return {
+                "error": f"the ledger has no record {cited!r}: cite the id of a record that "
+                "holds what the request asks for, or decline with a reason",
+            }
+        outcome = DECLINED
+        reason = f"{ALREADY_RECORDED}{cited}): {reason.strip()}"
     if outcome == DECLINED:
         if len(reason.strip()) < MIN_REASON:
             return {"error": "declining a request needs the reason the researcher will read"}
