@@ -362,8 +362,10 @@ def _stored(parts: dict[str, str]) -> dict[str, str]:
     states = {
         name: "unknown" if text == NOT_STATED else "confirmed" for name, text in stored.items()
     }
+    # an unknown kind is the researcher's only when they said so; a kind nobody gave is a gap
+    typed = stored["data_kind"] in DATA_KINDS
     stored["data_kind"] = kind
-    states["data_kind"] = "unknown" if kind == "unknown" else "confirmed"
+    states["data_kind"] = "confirmed" if typed else "unknown"
     if kind in NONE_BY_NATURE:
         cannot = NO_VALUE_UNPUBLISHED + (NO_VALUE_OWN if kind == "own_unpublished" else ())
         for name in cannot:

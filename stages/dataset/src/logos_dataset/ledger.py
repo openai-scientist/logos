@@ -43,6 +43,8 @@ from logos_contract.handoff_decisions import (
 from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace
 
+from logos_dataset.record import NOT_STATED, STATE_PREFIX
+
 STAGE = "dataset"
 #: The dictionary attribute behind each kind, and back.
 ROW_KINDS = {
@@ -235,8 +237,27 @@ def _fitness(ws: Workspace, new: Mapping[str, Any]) -> None:
 
 
 def _provenance(ws: Workspace, new: Mapping[str, Any]) -> None:
+    """A part is the researcher's only when they stated it: its record carries their quote when
+    code read it from their words. A part nobody stated (a placeholder, an unknown kind of data) is
+    a gap and has no record; a part that cannot exist for the kind of data is code's."""
+    from logos_dataset.tools.provenance import PROPOSED  # noqa: PLC0415 - it imports the workspace
+
+    read = ws.get(PROPOSED) or {}
+    quotes = {**(read.get("read") or {}), **(read.get("parts") or {})}
     for part, text in new.items():
-        _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="researcher")
+        if part.startswith(STATE_PREFIX):
+            if text == "none_by_nature":
+                _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="code")
+            continue
+        state = new.get(STATE_PREFIX + part)
+        if text == NOT_STATED or state == "unknown":
+            continue
+        if state == "none_by_nature":
+            _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="code")
+            continue
+        said = quotes.get(part) or {}
+        quote = said.get("quote", "") if said.get("value") == text else ""
+        _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="researcher", reason=quote)
 
 
 #: Who stands behind a write of the workspace.
