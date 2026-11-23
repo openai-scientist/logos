@@ -41,6 +41,12 @@ def add(
 ) -> dict[str, Any]:
     """Check and record one rival of ``hid``; ``{"error": why}`` when nothing was written, else
     ``{"record", "by", "request_closed"}``. ``entry`` names the tool that closes the request."""
+    if ws.get("lock") is not None:
+        # S2/S4: after the Lock the confirmatory set is fixed; a new rival is an exploratory one
+        return {
+            "error": "the Lock exists, so a new rival cannot join the confirmatory set; it stays "
+            "in the research ledger as an exploratory one"
+        }
     if kind not in KINDS:
         return {"error": f"the kind is one of {', '.join(KINDS)}"}
     named = list(dict.fromkeys(columns))
