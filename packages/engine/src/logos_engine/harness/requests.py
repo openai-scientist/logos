@@ -39,6 +39,11 @@ DONE_BY = "done by "
 DECLINED_WORDS = "declined: "
 PARTLY_DONE = "partly done ("
 CONFIRMED_BY_YOU = " confirmed by you)"
+#: The line of what the agent decided when it declines a request: the request, the reason, and
+#: how to have it done after all.
+DECLINED_HEAD = 'Declined your request "'
+DECLINED_MID = '": '
+DECLINED_UNDO = " To have it done, say so in your note at this review."
 
 
 def _plain(text: str) -> str:
@@ -247,6 +252,10 @@ def answer(
         if len(reason.strip()) < MIN_REASON:
             return {"error": "declining a request needs the reason the researcher will read"}
         request.update(state=DECLINED, reason=" ".join(reason.split()))
+        # the researcher reads the refusal and its reason among what the agent decided
+        ws.note_decided(
+            f"{DECLINED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{DECLINED_UNDO}"
+        )
     elif outcome == DONE:
         if request.get("binds"):
             return {

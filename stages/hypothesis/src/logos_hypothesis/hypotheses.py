@@ -24,6 +24,7 @@ from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
@@ -1636,6 +1637,20 @@ def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str
     return [d for d in dropped if d.get("id") not in held]
 
 
+def requests_open(ws: Workspace) -> str | None:
+    """Why the set is not offered while the researcher has an open request: what they asked for,
+    a hypothesis or a rival of their own among it, is answered before they approve (S4)."""
+    if not (waiting := asked.open_of(ws)):
+        return None
+    return (
+        f"the set is not offered: {len(waiting)} request(s) of the researcher are open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request: a rival or "
+        "hypothesis they asked for is stored as theirs with add_rival and the request's id, "
+        "anything else is done by a tool that changed the work, or declined with a reason they "
+        "read. Then call select_set again"
+    )
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -1644,6 +1659,8 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name != SELECT_SET:
         return None
     ws = current_workspace()
+    if refusal := requests_open(ws):
+        return refusal
     ids, dropped, _ = with_pairs(
         ws,
         with_student(ws, list(args.get("ids") or [])),
