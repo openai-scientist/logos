@@ -119,12 +119,6 @@ def content_hash(obj: ContractModel) -> str:
     if isinstance(obj, DatasetSnapshot) and not obj.sensitive_columns:
         # a snapshot with no sensitive column keeps the hash it had before the field existed
         data.pop("sensitive_columns")
-    if isinstance(obj, DatasetSnapshot):
-        # a pair with no minimum detectable effect keeps the hash it had before the fields existed
-        for pair in data.get("pair_fitness") or []:
-            if pair.get("mde") is None:
-                pair.pop("mde", None)
-                pair.pop("mde_unit", None)
     canonical = json.dumps(as_sent(data), sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
