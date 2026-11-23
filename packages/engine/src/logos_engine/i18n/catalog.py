@@ -29,7 +29,14 @@ from logos_engine.harness.checkpoint import (
     REVIEWED_OTHERWISE,
     RISK_LABEL,
 )
-from logos_engine.harness.questions import WHY
+from logos_engine.harness.questions import (
+    DECIDED_LABEL,
+    DECIDED_TOOK,
+    DECIDED_TOPIC,
+    DECIDED_UNDO,
+    DECIDED_WHY,
+    WHY,
+)
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
 
 __all__ = ["CATALOGS", "Catalog", "bind_sentence"]
@@ -125,6 +132,7 @@ def _vietnamese() -> Catalog:
         keep_gap.label: "Giữ ghi chú của tôi như một khoảng trống còn mở",
         keep_gap.description: "Ghi chú của bạn được giữ như một khoảng trống còn mở của stage.",
         stage_review.REPLY_LABEL: "Agent trả lời ghi chú của bạn:",
+        DECIDED_LABEL: "Agent đã quyết:",
         # whole constants; the reply is cut to one line, so they do not start a line there
         stage_review.NOTHING_DONE: "- các công cụ chưa làm gì",
         stage_review.AGENT_SAYS: "Agent nói:",
@@ -142,7 +150,23 @@ def _vietnamese() -> Catalog:
         return pattern, lambda m: f'{m[1] or ""}Chọn "{m[2]}{said}'
 
     state = r'(?<=": )'
+
+    def decided(m: re.Match[str]) -> str:
+        what = f" ({m[4]})" if m[4] else ""
+        return (
+            f'{m[1]}Với "{m[2]}", agent đã chọn "{m[3]}"{what}. Vì sao quan trọng cho kết luận: '
+            f"{m[5]} Muốn đổi, hãy nói trong ghi chú ở bước duyệt này."
+        )
+
     anchored = [
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(DECIDED_TOPIC)}(.*?){re.escape(DECIDED_TOOK)}(.*?)\""
+                rf"(?: \((.*?)\))?{re.escape(DECIDED_WHY)}(.*?){re.escape(DECIDED_UNDO)}$",
+                re.M,
+            ),
+            decided,
+        ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
         choose(CHOOSE_TAIL, '".'),
         _line(requests.LABEL, "Các yêu cầu của bạn và tình trạng từng yêu cầu:"),

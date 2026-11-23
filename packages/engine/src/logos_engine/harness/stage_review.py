@@ -15,6 +15,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
+from .questions import DECIDED_LABEL
 from .review import CHECK_THE_FINDINGS, HarnessFinding, Revision, short_text
 
 SEND_BACK = "send_back"
@@ -121,11 +122,13 @@ def question_words(
     reads: Sequence[str] = (),
     reply: str = "",
     asked: Sequence[str] = (),
+    decided: Sequence[str] = (),
 ) -> str:
     """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
     count; the full findings stay in the review record. ``summary`` is what the stage's own code
     decided: its first line stays, and the lines after it shrink with the problems. ``asked`` is
-    each request of the researcher with its state; it is never cut."""
+    each request of the researcher with its state; it is never cut. ``decided`` is what the agent
+    took in place of a question: it opens the question and is never cut."""
     for shown_lines, shown_risks, width in _SHRINKS:
         shown_summary = shown_risks + 1
         text = _question(
@@ -141,8 +144,9 @@ def question_words(
             reads,
             short_text(reply, width * 2) if reply else "",
             asked,
+            decided,
         )
-        if len(text) <= _QUESTION_BUDGET + sum(len(a) for a in asked):
+        if len(text) <= _QUESTION_BUDGET + sum(len(a) for a in (*asked, *decided)):
             return text
     return text
 
@@ -167,8 +171,11 @@ def _question(
     reads: Sequence[str] = (),
     reply: str = "",
     asked: Sequence[str] = (),
+    decided: Sequence[str] = (),
 ) -> str:
     parts = []
+    if decided:
+        parts += [DECIDED_LABEL, *(f"- {x}" for x in decided)]
     if reply:
         parts.append(f"{REPLY_LABEL} {reply}")
     if asked:
@@ -302,6 +309,7 @@ async def ask_stage_review(
         requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
         lines = [*did, *state.decided]
+        # what the agent decided opens the question, apart from what it did
         unmet = _unmet(journal, review)
         decided = summary(ws) if summary is not None else []
         # a line of what the agent decided is no reason to ask: it joins the next owed question
@@ -313,7 +321,7 @@ async def ask_stage_review(
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
             question_words(
-                lines,
+                did,
                 risks,
                 review.rounds,
                 last,
@@ -322,6 +330,7 @@ async def ask_stage_review(
                 reads,
                 review.reply,
                 requests.lines(ws),
+                state.decided,
             ),
             _options(last, framed=bool(header)),
             APPROVE,

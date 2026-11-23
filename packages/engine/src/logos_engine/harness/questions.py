@@ -564,14 +564,24 @@ def owed(ctx: Any) -> bool:
     return request is not None and owed_request(request)
 
 
+#: The heading of the block that opens a stage review, and the words of each line in it. The
+#: Vietnamese catalog translates both, so a line reads in the run's language without a model.
+DECIDED_LABEL = "What the agent decided:"
+DECIDED_TOPIC = 'For "'
+DECIDED_TOOK = '" the agent chose "'
+DECIDED_WHY = ". Why it matters for the conclusion: "
+DECIDED_UNDO = " To change it, say so in your note at this review."
+
+
 def decided_line(ask: Ask, why: str) -> str:
-    """One line for a stage review: what the agent took, why, and how to undo it."""
+    """One plain sentence for a stage review, built from its parts: what the agent took, why it
+    matters for the conclusion, and how to change it. No id or code is shown."""
     taken = next((o for o in ask.options if o.id == ask.recommended), ask.options[0])
-    return (
-        f"{ask.header or 'Decided'}: the agent took \"{taken.label}\" ({taken.description}). "
-        f"Why: {why} To reverse it, say so in your note at the stage review or at the next "
-        "question."
-    )
+    what = f"{DECIDED_TOPIC}{ask.header or 'this step'}{DECIDED_TOOK}{taken.label}\""
+    if taken.description:
+        what += f" ({taken.description})"
+    reason = why.strip() if why.strip().endswith((".", "!", "?")) else f"{why.strip()}."
+    return f"{what}{DECIDED_WHY}{reason}{DECIDED_UNDO}"
 
 
 async def ask_or_decide(
@@ -614,6 +624,11 @@ async def ask_or_decide(
 
 
 __all__ = [
+    "DECIDED_LABEL",
+    "DECIDED_TOOK",
+    "DECIDED_TOPIC",
+    "DECIDED_UNDO",
+    "DECIDED_WHY",
     "FRAME",
     "HEADER_MAX",
     "Ask",
