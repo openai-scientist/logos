@@ -1,10 +1,15 @@
 from uuid import UUID
 
+import httpx
 import pytest
 from sqlalchemy import select
 
-from management.research.models import StageDecision
+from management.core.engine_settings import EngineSettings
+from management.research.engines.client import EngineClient
+from management.research.engines.registry import EngineRegistry
+from management.research.models import StageDecision, StageRun
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
+from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -127,6 +132,55 @@ async def test_client_cannot_set_actor_system(api):
     async with harness.factory() as db:
         decision = (await db.scalars(select(StageDecision))).one()
     assert decision.actor == "user" and decision.decided_by_user_id == UUID(session["user"]["id"])
+
+
+@pytest.mark.parametrize(
+    ("auto", "step", "actors"),
+    [
+        # the default: a light question of the writing stage waits for the researcher
+        (False, "scope", []),
+        (True, "scope", ["system"]),  # control: the Writing policy answers it as `system`
+        # a question of the step that locks the claims stays the researcher's under the policy
+        (True, "evaluate", []),
+    ],
+)
+async def test_a_light_writing_question_is_closed_by_system_only_under_the_writing_policy(
+    tmp_path, auto, step, actors
+):
+    writing = {"base_url": "http://writing.test", "service_key": "test-service-key"}
+    async with open_harness(
+        tmp_path,
+        default_pipeline="default",
+        dataset_pipeline="default",
+        engines={"writing": writing},
+        pipelines={"default": [{"stage_key": "writing", "engine": "writing"}]},
+        writing_auto_ordinary_gates=auto,
+    ) as harness:
+        fake = FakeEngine(
+            engine_key="writing",
+            stage_keys=["writing"],
+            output_schema="writing.manuscript/v1",
+            callback_transport=harness.transport,
+        )
+        transport = httpx.ASGITransport(app=fake.app)
+        client_of = EngineClient("writing", EngineSettings(**writing), transport=transport)
+        harness.app.state.engines = harness.engines = EngineRegistry({"writing": client_of})
+        async with harness.client() as client:
+            session = await login(harness, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(harness, session["user"]["id"])
+            run = await begin(client, session, project)
+            stage_id = UUID(run["current_stage"]["stage_run_id"])
+            async with harness.factory() as db:
+                engine_run_id = (await db.get(StageRun, stage_id)).engine_run_id
+            await fake.open_question_gate(
+                engine_run_id, step_key=step, options=["a", "b"], default="a"
+            )
+            async with harness.factory() as db:
+                decided = (await db.scalars(select(StageDecision))).all()
+                left_open = (await db.get(StageRun, stage_id)).open_gate
+    assert [d.actor for d in decided] == actors
+    assert (left_open is None) is bool(actors)
 
 
 async def test_the_final_selection_is_checked_even_when_no_gate_offered_one(api):
