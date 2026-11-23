@@ -42,6 +42,8 @@ from logos_engine.harness import Workspace
 from logos_engine.i18n import add_words
 from logos_engine.quotes import normalise_quote
 
+from logos_hypothesis import study_intent
+
 STAGE = "hypothesis"
 
 
@@ -91,6 +93,7 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
             if len(h["variables"]["exposure"]) == len(h["variables"]["outcome"]) == 1
         },
         upstream=upstream,
+        took=study_intent.took,
     )
 
 

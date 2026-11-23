@@ -262,20 +262,33 @@ def _vietnamese() -> Catalog:
 
     def left_of_step(m: re.Match[str]) -> str:
         step = _STEP_VI.get(m[3], m[3])
-        extra = f", {m[6]} đã trả lời bằng lời của agent" if m[6] else ""
-        return f"{m[1]}{m[2]} yêu cầu ở bước {step}: {m[4]} đã xong, {m[5]} chưa làm{extra}"
+        said = m[4]
+        for source, vi in step_parts:
+            said = source.sub(vi, said)
+        return f"{m[1]}{m[2]} yêu cầu ở bước {step}: {said}"
 
+    def part(template: str) -> re.Pattern[str]:
+        return re.compile(re.escape(template).replace(r"\{n\}", r"(\d+)"))
+
+    why = re.escape(stage_review.STEP_WHY).replace(r"\{why\}", r"([^)]*)")
+    step_parts = [
+        (part(stage_review.STEP_DONE), r"\1 đã xong"),
+        (re.compile(part(stage_review.STEP_DECLINED).pattern + why), r"\1 đã từ chối (\2)"),
+        (part(stage_review.STEP_DECLINED), r"\1 đã từ chối"),
+        (part(stage_review.STEP_RECORDED), r"\1 đã có sẵn"),
+        (part(stage_review.STEP_LEFT), r"\1 chưa làm"),
+        (part(stage_review.STEP_WORDS), r"\1 đã trả lời bằng lời của agent"),
+        (part(stage_review.STEP_OTHER), r"\1 khác"),
+    ]
     step_line = (
         re.escape(stage_review.STEP_LINE)
         .replace(r"\{n\}", r"(\d+)")
         .replace(r"\{stage\}", r"(\S+)")
-        .replace(r"\{done\}", r"(\d+)")
-        .replace(r"\{left\}", r"(\d+)")
+        .replace(r"\{parts\}", r"(.+)")
     )
-    step_words = re.escape(stage_review.STEP_LINE_WORDS).replace(r"\{words\}", r"(\d+)")
 
     anchored = [
-        (re.compile(rf"^((?:- )?){step_line}(?:{step_words})?$", re.M), left_of_step),
+        (re.compile(rf"^((?:- )?){step_line}$", re.M), left_of_step),
         (
             re.compile(
                 rf"^((?:- )?){re.escape(DECIDED_TOPIC)}(.*?){re.escape(DECIDED_TOOK)}(.*?)\""
