@@ -59,10 +59,14 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         except EnvelopeRefused as refused:
             return refuse(f"the Platform refused the unseal ({refused.code}): {refused.message}")
         judging.store_results(ws, released)
-        sealed_count = len(request.entry_ids)
+        posted = set(request.entry_ids)
+        sealed_count = sum(
+            s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
+            for s in programs.slots(plan_of(ws))
+        )
         ctx.emit(
             f"{ENGINE_KEY}.unsealed",
-            {"sealed_results": sealed_count},
+            {"sealed_results": sealed_count, "posted_results": len(posted)},
             f"results opened after {sealed_count} confirmatory results were sealed",
             check=False,
         )
