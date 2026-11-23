@@ -51,6 +51,7 @@ class RecordingBudget(TokenBudget):
 
 class StubCtx:
     engine_key = "demo"
+    language = "en"
 
     def __init__(self, logs, replies, pause_on_ask=None, pause_on_emit=None):
         self.logs = logs  # what survives a pause: the agent logs

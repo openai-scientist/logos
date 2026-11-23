@@ -23,6 +23,7 @@ FRACTIONS = {"exploration": 0.3, "confirmation": 0.55, "reserve": 0.15}
 
 class _Ctx:
     engine_key = "hypothesis"
+    language = "en"
     settings = HypothesisSettings()
 
     def __init__(self, path: Path | None = None) -> None:

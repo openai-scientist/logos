@@ -113,6 +113,7 @@ class _Ctx:
     """The parts of a run context a tool and a model call use."""
 
     engine_key = "hypothesis"
+    language = "en"
 
     def __init__(self, replies: list[Reply] | None = None):
         self.llm = _Model(replies or [])
