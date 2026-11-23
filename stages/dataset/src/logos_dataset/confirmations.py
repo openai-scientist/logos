@@ -25,6 +25,7 @@ from logos_contract.actions import Presence
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
 from logos_contract.handoff_decisions import COLUMN_TIME
+from logos_engine import typed_words
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
@@ -628,10 +629,10 @@ def _typed_times(text: str, columns: set[str]) -> dict[str, str] | None:
         name, sep, word = part.partition(":")
         if not sep:
             name, sep, word = part.partition("=")
-        name, word = name.strip(), word.strip().lower()
-        if not sep or name not in columns or word not in TIME_WORDS:
+        name, said = name.strip(), typed_words.canonical(typed_words.TIMES, word)
+        if not sep or name not in columns or said is None:
             return None
-        found[name] = word
+        found[name] = said
     return found or None
 
 

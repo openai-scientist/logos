@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from logos_contract.handoff_decisions import MARGIN
+from logos_engine import typed_words
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
@@ -30,8 +31,6 @@ _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", r
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
-#: The words that state no margin: the result then reads a direction only.
-_NO_MARGIN = ("not set", "none", "unknown", "direction only", "direction_only")
 
 
 def lines(ws: Workspace) -> list[str]:
@@ -99,13 +98,15 @@ def _by_measured_ready(ws: Workspace) -> list[str]:
 def without_lines(text: str) -> str:
     """``text`` without its ``key: value`` lines."""
     return "\n".join(
-        line for line in text.splitlines() if _CANDIDATE.match(line.strip()) is None
+        line
+        for line in text.splitlines()
+        if _CANDIDATE.match(typed_words.canonical_line(line.strip())) is None
     ).strip()
 
 
 def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     """Record each line of ``text`` as the researcher's; the reason the first one fails, or None."""
-    for line in (raw.strip() for raw in text.splitlines()):
+    for line in (typed_words.canonical_line(raw.strip()) for raw in text.splitlines()):
         if _CANDIDATE.match(line) is None:
             continue
         if (reason := _one(ctx, ws, line)) is not None:
@@ -138,7 +139,7 @@ def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
     event = margin.event_share(ctx, ws, hid)
     word = value.strip().lower()
     reason = value
-    if word in _NO_MARGIN:
+    if typed_words.plain(" ".join(word.split())) in typed_words.NO_MARGIN_WORDS:
         margin._write(ws, hid, None, "")  # noqa: SLF001
         ledger.settle_objection(ws, MARGIN, hid)
         margin._rebuild(ctx, ws, hid)  # noqa: SLF001

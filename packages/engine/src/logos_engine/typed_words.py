@@ -1,0 +1,103 @@
+"""The words a researcher types in a line that code reads, in English and Vietnamese, in one table.
+
+Every stage that reads a typed line (``margin H1: 0.3``, ``G3: after``, ``split: keep``) reads it
+through this table, so the words the researcher is shown and the words code accepts are the same
+list in each language. A word matches without its accents and without regard to case.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Mapping
+
+__all__ = [
+    "ASSIGNMENT_VALUES",
+    "KEYS",
+    "NO_MARGIN_WORDS",
+    "SPLIT_VALUES",
+    "TIMES",
+    "canonical",
+    "canonical_line",
+    "plain",
+]
+
+
+def plain(text: str) -> str:
+    """``text`` without accents (``đ`` is ``d``), in lower case."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    stripped = unicodedata.normalize("NFD", text)
+    return "".join(c for c in stripped if not unicodedata.combining(c)).casefold()
+
+
+#: The key of a line, to the words that name it (plain).
+KEYS: Mapping[str, tuple[str, ...]] = {
+    "margin": ("margin", "nguong"),
+    "forecast": ("forecast", "du doan"),
+    "split": ("split", "chia"),
+    "assignment": ("assignment", "gan"),
+}
+#: What a ``split`` line may say.
+SPLIT_VALUES: Mapping[str, tuple[str, ...]] = {
+    "every row": ("every row", "moi dong", "tat ca cac dong"),
+    "keep": ("keep", "giu"),
+}
+#: What an ``assignment`` line may say.
+ASSIGNMENT_VALUES: Mapping[str, tuple[str, ...]] = {
+    "by_measured": ("by_measured", "by measured", "theo do"),
+}
+#: The words that state no margin: the result then reads a direction only.
+NO_MARGIN_WORDS = (
+    "not set",
+    "none",
+    "unknown",
+    "direction only",
+    "direction_only",
+    "khong co",
+    "chua dat",
+    "chua ro",
+    "chi huong",
+)
+#: When a column was recorded against the exposure, and the words that say it.
+TIMES: Mapping[str, tuple[str, ...]] = {
+    "before": ("before", "truoc"),
+    "concurrent": ("concurrent", "dong thoi"),
+    "after": ("after", "sau"),
+    "unknown": ("unknown", "chua ro"),
+}
+
+
+def _squeeze(word: str) -> str:
+    return " ".join(plain(word).split())
+
+
+def canonical(table: Mapping[str, tuple[str, ...]], word: str) -> str | None:
+    """The key of ``table`` that ``word`` names, or None."""
+    said = _squeeze(word)
+    for key, names in table.items():
+        if said in names:
+            return key
+    return None
+
+
+def canonical_line(line: str) -> str:
+    """``line`` with the key and the value of a typed ``key[ H1]: value`` line in English, as the
+    readers of such lines expect them; any other line is returned as it is."""
+    head, colon, rest = line.partition(":")
+    words = head.split()
+    if not colon:
+        return line
+    for size in (2, 1):
+        key = canonical(KEYS, " ".join(words[:size]))
+        if key is not None and len(words) - size <= 1:
+            ids = words[size:]
+            break
+    else:
+        return line
+    value = rest.strip()
+    if key == "margin" and _squeeze(value) in NO_MARGIN_WORDS:
+        value = "not set"
+    elif key == "split" and (found := canonical(SPLIT_VALUES, value)) is not None:
+        value = found
+    elif key == "assignment" and (found := canonical(ASSIGNMENT_VALUES, value)) is not None:
+        value = found
+    return f"{' '.join([key, *ids])}: {value}"

@@ -509,7 +509,9 @@ def _wrapped(
             if ht.on_words is not None:
                 # the researcher's own words may name a record by its id
                 told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
-            if statements is not None:
+                # what the stage already applied from the words is not read again
+                typed = str(told.pop(WORDS_LEFT, typed)).strip()
+            if statements is not None and typed:
                 # what the words state of the study becomes the researcher's on their yes
                 told = {**told, **await asyncio.to_thread(_take_words, ctx, statements, typed)}
         return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
@@ -530,6 +532,10 @@ def _take_words(ctx: Any, statements: Callable[[Workspace], Any], typed: str) ->
     key = "said:" + hashlib.sha256(" ".join(typed.split()).encode()).hexdigest()[:12]
     return take(ctx, ws, typed, found, key)
 
+
+#: The key under which ``on_words`` gives back the words it did not apply, for the reader of the
+#: words; the loop takes it out before the agent sees the result.
+WORDS_LEFT = "words_left"
 
 #: The topic label of the question about a call answered later whose checkpoint has none.
 LATER_HEADER = "Approval"
