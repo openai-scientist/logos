@@ -398,7 +398,12 @@ def fitness(
             f"plan requirement: {', '.join(needing)}"
         )
     lowering = [rule for rule in rules if rule not in _STATED_ONLY]
-    ranked = sorted(zip(rules, reasons, strict=True), key=lambda limit: limit[0] in _OF_THE_DESIGN)
+    # the smallest difference the confirming rows detect is the number a reader needs first, so it
+    # leads the limits of the question and never falls into "and N more"
+    ranked = sorted(
+        zip(rules, reasons, strict=True),
+        key=lambda limit: (limit[0] in _OF_THE_DESIGN, limit[0] != "underpowered_mde"),
+    )
     return (
         Fitness.fit_with_limits if lowering else Fitness.fit,
         [reason for _, reason in ranked],

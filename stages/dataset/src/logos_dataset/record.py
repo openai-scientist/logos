@@ -212,14 +212,14 @@ def recipe_lines(recipe: Mapping[str, Any]) -> list[str]:
 
 def open_items(card: DataCard) -> list[str]:
     """What the run could not settle. The columns with no place on the timeline are one sentence:
-    the time order of a pair is asked once there are hypotheses."""
+    the time order of a pair stays a limit until the researcher confirms it."""
     unplaced = [g for g in card.gaps if g.endswith(_UNPLACED)]
     others = [g for g in card.gaps if not g.endswith(_UNPLACED)]
     lines = []
     if unplaced:
         lines.append(
             f"- {len(unplaced)} columns have no place on the timeline yet; the time order of a "
-            "pair is asked once there are hypotheses"
+            "pair stays a limit until you confirm it"
         )
     lines += [f"- {plain(gap)}" for gap in others[:_OPEN_ITEMS_SHOWN]]
     if len(others) > _OPEN_ITEMS_SHOWN:
