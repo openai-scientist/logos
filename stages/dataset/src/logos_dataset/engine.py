@@ -299,7 +299,13 @@ withheld too.
   the documents and note what they say with quote_method, and state the source attributes with
   set_source_attributes (give measurement_groups when columns were made in different ways, for
   example grades from school records and the other columns from a questionnaire; sampling is
-  convenience when the people were those within reach). Then ask once with set_provenance: code
+  convenience when the people were those within reach). When the documents name a DOI of the
+  data, propose_data_source with the passage: code looks it up and puts the proposal, with its
+  source, in the question. Then ask once with set_provenance: state data_kind (published,
+  own_unpublished, third_party_unpublished, or unknown when the researcher cannot say where the
+  data came from); for unpublished data the researcher gives the availability and the ethics or
+  consent basis. Never type "not stated" or "unknown" into a part: leave it out. Ask once with
+  set_provenance: code
   prefills from your quoted notes, the attributes and the confirmed key who collected the data,
   when, where and how, how the people were sampled, what one row is and how each group of columns
   was measured, and the researcher approves or corrects it. Their approval also confirms the
@@ -518,6 +524,7 @@ _NOT_WAITING = frozenset(
         "group_labels",
         "encode_order",
         "set_provenance",
+        "propose_data_source",
         "read_sample",
         "propose_join",
         "harmonise_pair",

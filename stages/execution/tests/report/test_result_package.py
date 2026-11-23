@@ -125,17 +125,30 @@ def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bou
 
 
 @pytest.mark.parametrize("stated", [None, "CC BY 4.0"])
-def test_an_unknown_licence_citation_and_version_are_none_never_a_placeholder(done, stated):
+def test_the_package_gives_the_release_not_the_upload_id_and_never_a_null_citation(done, stated):
     _, ws = done
     snapshot = snapshot_of(ws)
+    states = {k: "confirmed" for k in ("licence", "citation", "release")} if stated else {}
     sources = [
-        {**s, "licence": stated, "citation": stated, "dataset_version_id": stated}
+        {
+            **s,
+            "licence": stated,
+            "citation": stated,
+            "release": stated,
+            "dataset_version_id": "upload-1",
+            "data_kind": "published",
+            "states": states,
+        }
         for s in snapshot.sources
     ]
     package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
     kept = package.provenance.data
     assert kept
-    assert all((d.license, d.citation, d.version) == (stated,) * 3 for d in kept)
+    said = stated or "not established"  # a stated value in every case, never null
+    assert all((d.license, d.citation, d.version) == (said,) * 3 for d in kept)
+    assert all(d.upload_id == "upload-1" and d.data_kind == "published" for d in kept)
+    state = "confirmed" if stated else "unknown"
+    assert all((d.states["license"], d.states["version"]) == (state, state) for d in kept)
     shown = [d.model_dump(mode="json") for d in kept]
     assert "not provided" not in set(leaves(shown))
     # positive control: the scan sees the placeholder when one is there

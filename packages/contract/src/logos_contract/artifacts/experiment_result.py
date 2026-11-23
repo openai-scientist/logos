@@ -729,16 +729,26 @@ class FigureData(_Open):
 class DataProvenance(_Open):
     data_id: str = Field(min_length=1)
     name: str
-    version: str | None = None  # None when the source states none
+    version: str | None = None  # the release of the source; the upload id is `upload_id`
     uri: str
-    sha256: Sha256 = _SHA
-    license: str | None = None  # None when the documentation states none
-    citation: str | None = None  # None when the documentation states none
+    sha256: Sha256 = _SHA  # the researcher's copy
+    license: str | None = None  # a stated value; a package of this version may send None
+    citation: str | None = None  # a stated value; a package of this version may send None
     personal_data: bool
     rows: int = Field(ge=0)
     columns: int = Field(ge=0)
     classes: dict[str, int]
     facts: dict[str, Number]  # study-specific counts of the data
+    doi: str | None = None
+    upload_id: str | None = None  # the Platform's id of the uploaded copy; a paper never prints it
+    data_kind: (
+        Literal["published", "own_unpublished", "third_party_unpublished", "unknown"] | None
+    ) = None
+    #: Per field (`version`, `license`, `citation`, `doi`, `uri`, `data_kind`): who stands behind
+    #: it.
+    states: dict[str, Literal["confirmed", "proposed", "none_by_nature", "unknown"]] | None = None
+    availability: str | None = None  # where unpublished data can be obtained, or why it cannot
+    ethics: str | None = None  # the ethics approval or consent basis of unpublished data
 
 
 class CodeProvenance(_Open):

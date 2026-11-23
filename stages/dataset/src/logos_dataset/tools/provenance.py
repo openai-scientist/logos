@@ -22,10 +22,19 @@ from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observ
 from pydantic import BaseModel, Field
 
 from logos_dataset import method_notes, record
-from logos_dataset.record import FIELDS, NOT_STATED
+from logos_dataset.record import (
+    DATA_KINDS,
+    FIELDS,
+    NO_VALUE_OWN,
+    NO_VALUE_UNPUBLISHED,
+    NONE_BY_NATURE,
+    NOT_STATED,
+    STATE_PREFIX,
+)
 from logos_dataset.tools.common import on
+from logos_dataset.tools.data_source import DATA_SOURCE
 from logos_dataset.tools.dictionary import attributes_question, confirm_attributes
-from logos_dataset.workspace import dictionary_of, put
+from logos_dataset.workspace import PRIMARY, dictionary_of, put, sources_of
 
 SET_PROVENANCE = ActionType(
     name="dataset.set_provenance", group=ActionGroup.content_judgment, floor=Level.must_ask
@@ -91,6 +100,30 @@ class ProvenanceArgs(BaseModel):
         description="The web address where the data is published, if it has one, as the "
         "documentation gives it.",
     )
+    doi: str = Field(
+        NOT_STATED,
+        description="The DOI of the published data, if it has one, as the documents give it.",
+    )
+    release: str = Field(
+        NOT_STATED,
+        description="The release or version of the published data that was used, if it has one.",
+    )
+    data_kind: str = Field(
+        NOT_STATED,
+        description="published, own_unpublished (the researcher's own, not published), "
+        "third_party_unpublished (held by someone else, not published), or unknown when the "
+        "researcher cannot say where the data came from.",
+    )
+    availability: str = Field(
+        NOT_STATED,
+        description="Unpublished data only: where it can be obtained, or why it cannot be shared, "
+        "in the researcher's words.",
+    )
+    ethics: str = Field(
+        NOT_STATED,
+        description="Unpublished data only: the ethics approval or the consent basis, in the "
+        "researcher's words.",
+    )
     measured_how: str = Field(
         NOT_STATED,
         description="How each group of columns was measured (for example grades from school "
@@ -115,11 +148,39 @@ def _short(call: _Call) -> str | None:
     return f"{', '.join(long)} longer than {_FIELD_MAX} characters"
 
 
+def _placeholder(call: _Call) -> str | None:
+    said = [
+        name
+        for name, text in call.parts.items()
+        if name != "data_kind" and record.is_placeholder(text)  # its words are a fixed list
+    ]
+    return f"{', '.join(said)} say nothing was said" if said else None
+
+
+def _kind(call: _Call) -> str | None:
+    kind = call.parts["data_kind"]
+    if kind == NOT_STATED or kind in DATA_KINDS:
+        return None
+    return f"data_kind '{kind}' is none of {', '.join(DATA_KINDS)}"
+
+
 RULES = (
     ToolRule(
         f"Each part is at most {_FIELD_MAX} characters.",
         _short,
         "state the part in fewer characters, in the researcher's words",
+    ),
+    ToolRule(
+        "A part that nobody said is left out; text such as 'not stated' or 'unknown' is not an "
+        "answer.",
+        _placeholder,
+        "leave the part out, and for a researcher who cannot say where the data came from set "
+        "data_kind to unknown",
+    ),
+    ToolRule(
+        f"data_kind is one of {', '.join(DATA_KINDS)}.",
+        _kind,
+        "choose one of the kinds, or leave it out",
     ),
 )
 
@@ -174,13 +235,33 @@ def _unit(ws: Any) -> str:
     return ""
 
 
+def proposals(ws: Any) -> dict[str, tuple[str, str]]:
+    """What a catalogue or the documentation states of who published the data: per part its text
+    and where it came from. The import record of the file first, then a DOI the documentation
+    names with what DataCite holds of it, which wins where both say a part."""
+    primary = next((s for s in sources_of(ws) if s["id"] == PRIMARY), {})
+    found = {
+        part: (text, "the import record of the file")
+        for part in ("licence", "citation", "source_url", "doi")
+        if (text := primary.get(part))
+    }
+    if primary.get("origin") == "public" or primary.get("doi"):
+        found["data_kind"] = ("published", "the file came from a public repository")
+    held = ws.get(DATA_SOURCE) or {}
+    for part, text in (held.get("fields") or {}).items():
+        found[part] = (text, held["sources"][part])
+    return found
+
+
 def prefill(ws: Any) -> dict[str, str]:
     """What the run read of where the data came from, for the parts the researcher has not said:
     the quoted method notes (recruitment, period, the scale of each column), the source attributes
-    the agent stated, and the key the researcher confirmed. A proposal until they approve it."""
+    the agent stated, the key the researcher confirmed, and what a catalogue or the documentation
+    states of who published the data. A proposal until they approve it."""
     notes = method_notes.notes(ws)
     attributes = ws.get("source_attributes") or {}
     found = {
+        **{part: text for part, (text, _) in proposals(ws).items()},
         "collected_how": _statement(notes.get(method_notes.RECRUITMENT)),
         "collected_when": _statement(notes.get(method_notes.PERIOD)),
         "sampling": _sampling(attributes),
@@ -213,10 +294,39 @@ def _describe(args: ProvenanceArgs) -> str:
         if _statement(note):
             found = note["evidence"]
             lines.append(f'Documentation, {method_notes.label(topic)}: "{found["quote"]}"')
+    lines += [
+        f"Proposed, not yet yours: {record.label(part)}: {text} (from {source})"
+        for part, (text, source) in proposals(ws).items()
+    ]
+    lines.append(
+        "How to answer about the source: approve it as shown; or say the data is your own "
+        "unpublished data, or held by someone else (then give where it can be obtained and the "
+        "ethics or consent basis); or say you do not know where it came from (the report then "
+        "states that as a limit)."
+    )
     if ws.get("source_attributes"):
         lines += ["", "Your approval also confirms what is stated of the source:", ""]
         lines.append(attributes_question())
     return "\n".join(lines)
+
+
+def _stored(parts: dict[str, str]) -> dict[str, str]:
+    """The researcher's answer as it stands: each part with who stands behind it. A part they left
+    out is unknown, never a confirmed absence; a part that cannot exist for unpublished data says
+    so in words and is none by nature, never empty."""
+    stored = {name: text.strip() or NOT_STATED for name, text in parts.items()}
+    kind = stored["data_kind"] if stored["data_kind"] in DATA_KINDS else "unknown"
+    states = {
+        name: "unknown" if text == NOT_STATED else "confirmed" for name, text in stored.items()
+    }
+    stored["data_kind"] = kind
+    states["data_kind"] = "unknown" if kind == "unknown" else "confirmed"
+    if kind in NONE_BY_NATURE:
+        cannot = NO_VALUE_UNPUBLISHED + (NO_VALUE_OWN if kind == "own_unpublished" else ())
+        for name in cannot:
+            if stored[name] == NOT_STATED:
+                stored[name], states[name] = NONE_BY_NATURE[kind], "none_by_nature"
+    return {**stored, **{STATE_PREFIX + name: state for name, state in states.items()}}
 
 
 def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
@@ -232,14 +342,14 @@ def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
             "note": "the researcher did not answer, so nothing is recorded and the data card "
             "says not stated by the researcher",
         }
-    stored = {name: text.strip() or NOT_STATED for name, text in parts.items()}
+    stored = _stored(parts)
     put(ws, "provenance", stored, Actor.user)
     # The same approval confirms the statements about the source the question showed.
     attributes = ws.get("source_attributes")
     open_ = confirm_attributes(ws, attributes)[1] if attributes else set()
     return accepted(
         recorded=True,
-        **stored,
+        **{name: stored[name] for name in FIELDS},
         **({"attributes_not_known": sorted(open_)} if open_ else {}),
     )
 

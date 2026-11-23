@@ -1285,7 +1285,13 @@ async def test_a_reference_with_a_doi_is_the_first_record_of_the_search_from_the
     await h.start()
     seed, gone = paper(TITLES[1]).doi, "10.1000/not.there"
     async with h:
-        refs = [{"citation": f"Doe 2020, doi:{seed}."}, {"citation": gone}, {"citation": "A title"}]
+        refs = [
+            {"citation": f"Doe 2020, doi:{seed}."},
+            {"citation": gone},
+            {"citation": "A title"},
+            # the record of the run's own dataset: Writing cites it, the literature search skips it
+            {"citation": "10.1000/the.dataset", "role": "data"},
+        ]
         run = await h.create(
             "light", inputs=entry_inputs(h, references=refs), permission_policy=POLICY
         )

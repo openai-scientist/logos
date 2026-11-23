@@ -61,7 +61,7 @@ def _case_lines(req: ConsultationRequest) -> list[str]:
     if case.context:
         lines.append(f"Context: {case.context}")
     lines += [f"case:constraints[{i}]: {value}" for i, value in enumerate(case.constraints)]
-    for reference in case.references:
+    for reference in (r for r in case.references if r.role == "literature"):
         note = f" ({reference.note})" if reference.note else ""
         lines.append(f"Reference: {reference.citation}{note}")
     if case.domains:

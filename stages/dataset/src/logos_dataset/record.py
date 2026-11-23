@@ -259,16 +259,61 @@ _ORIGIN_LABELS = {
     "licence": "Licence",
     "citation": "How to cite it",
     "source_url": "Where it can be found",
+    "doi": "Persistent identifier (DOI)",
+    "release": "Release of the data that was used",
+    "data_kind": "Kind of data",
+    "availability": "Where the data can be obtained",
+    "ethics": "Ethics approval or consent basis",
     "measured_how": "How each group of columns was measured",
     "measured_period": "Over what period they were measured",
 }
 FIELDS = tuple(_ORIGIN_LABELS)
 NOT_STATED = "not stated by the researcher"
+#: The kinds of data the researcher names; ``unknown`` when they cannot say.
+DATA_KINDS = ("published", "own_unpublished", "third_party_unpublished", "unknown")
+#: The key that holds who stands behind a part: ``state:<part>`` in the stored answer.
+STATE_PREFIX = "state:"
+#: A part with no value of its own for this kind of data says so in these words, in this state.
+NONE_BY_NATURE = {
+    "own_unpublished": "none: own unpublished data",
+    "third_party_unpublished": "none: unpublished data held by a third party",
+}
+#: Parts that cannot exist for unpublished data; ``licence`` and ``release`` only for the
+#: researcher's own data, which has no licence or release of anyone else's.
+NO_VALUE_UNPUBLISHED = ("citation", "doi", "source_url")
+NO_VALUE_OWN = ("licence", "release")
+#: Text that says nothing was said, typed as if it were an answer.
+_PLACEHOLDER = re.compile(
+    r"^\W*(not\s+(stated|specified|provided|given|available|known|mentioned|applicable)\b"
+    r"|unknown\b|unspecified\b|n/?a\b|no\s+(information|answer|data)\b|tbd\b)",
+    re.IGNORECASE,
+)
+
+
+def label(part: str) -> str:
+    return _ORIGIN_LABELS[part]
+
+
+def is_placeholder(text: str) -> bool:
+    """True for text such as "Not stated in the supplied response": it is no answer."""
+    return bool(_PLACEHOLDER.match(text.strip())) and text.strip() != NOT_STATED
 
 
 def _stated(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     said = provenance or {}
     return {k: str(said.get(k) or NOT_STATED) for k in FIELDS}
+
+
+def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
+    """Who stands behind each part: its stored state, else ``confirmed`` for a part the researcher
+    said and ``unknown`` for one nobody said. An absence is never confirmed."""
+    said = provenance or {}
+    return {
+        k: str(
+            said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed")
+        )
+        for k, text in _stated(provenance).items()
+    }
 
 
 def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
@@ -282,17 +327,26 @@ def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:
     stated by the researcher", and one limit for the parts they left out. The limit is a statement
     of what a methods section cannot report; it blocks nothing."""
     parts = _stated(provenance)
-    left = [_ORIGIN_LABELS[k].lower() for k, text in parts.items() if text == NOT_STATED]
-    return {
-        "answered": bool(provenance),
-        "parts": parts,
-        "limits": [
+    states = states_of(provenance)
+    # a part that fits one kind of data only is a gap for that kind: the availability and the
+    # ethics basis of unpublished data; the DOI and the release are never one
+    skipped = {"doi", "release", "data_kind"}
+    if parts["data_kind"] not in NONE_BY_NATURE:
+        skipped |= {"availability", "ethics"}
+    left = [
+        _ORIGIN_LABELS[k].lower()
+        for k, text in parts.items()
+        if text == NOT_STATED and k not in skipped
+    ]
+    limits = []
+    if left:
+        limits.append(
             "origin of the data: the researcher did not state " + "; ".join(left) + ", so a report "
             "cannot say them"
-        ]
-        if left
-        else [],
-    }
+        )
+    if parts["data_kind"] == "unknown":
+        limits.append("origin of the data: the researcher could not say where it came from")
+    return {"answered": bool(provenance), "parts": parts, "states": states, "limits": limits}
 
 
 def attribute_words(value: str | None) -> str:

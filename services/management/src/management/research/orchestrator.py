@@ -67,14 +67,17 @@ from management.research.admission import (
     run_settings,
 )
 from management.research.case import (
+    add_snapshot_reference,
     connection_provenance,
     explores_dataset,
     problem_from_brief,
+    public_provenance,
     restate_problem,
     set_dataset,
     set_problem,
     settle,
     settled_from_start,
+    snapshot_source,
     with_case,
     with_seal,
 )
@@ -367,6 +370,7 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "storage": version.storage,
             "disclosure": version.disclosure,
             **connection_provenance(version.source_type, version.source_details),
+            **public_provenance(version.source_type, version.source_details),
         },
     }
     validation = (
@@ -1323,6 +1327,7 @@ async def accept_stage(
                 **connection_provenance(version.source_type, version.source_details),
             ),
         )
+        add_snapshot_reference(run, await snapshot_source(db, app_state, stage_run))
     await write_seal(
         db,
         app_state,
