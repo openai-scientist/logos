@@ -38,7 +38,7 @@ from management.projects.models import Project, ProjectFile
 from management.projects.settings_service import get_snapshot
 from management.research import gateway
 from management.research.admission import resolve
-from management.research.case import CONFIRMATORY_INTENTS, new_case
+from management.research.case import CONFIRMATORY_INTENTS, new_case, with_data_reference
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
@@ -284,6 +284,9 @@ async def _admit(
         if found is None:
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
         dataset_version, dataset = found
+        case = with_data_reference(
+            case, dataset_version.source_type, dataset_version.source_details
+        )
 
     validation_version = None
     if body.validation_dataset_version_id is not None:

@@ -22,7 +22,7 @@ from logos_contract import (
     Seal,
 )
 from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
-from logos_contract.case import TEXT_MIN
+from logos_contract.case import MAX_REFERENCES, TEXT_MIN
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -168,6 +168,27 @@ def connection_provenance(source_type: str, details: dict | None) -> dict[str, s
         "selection": (details.get("source") or {}).get("type"),
     }
     return {key: value for key, value in found.items() if value}
+
+
+def public_provenance(source_type: str, details: dict | None) -> dict[str, str]:
+    """What a public import states of itself: licence, citation, DOI and address. Public
+    metadata of a repository record; a dataset of another kind has none to send."""
+    if source_type != "public" or not details:
+        return {}
+    found = {key: details.get(key) for key in ("license", "citation", "doi", "source_url")}
+    return {key: value for key, value in found.items() if isinstance(value, str) and value.strip()}
+
+
+def with_data_reference(case: ResearchCase, source_type: str, details: dict | None) -> ResearchCase:
+    """The case with the DOI of a public dataset as a data reference, which Writing cites and the
+    literature stages skip. Unchanged when the dataset has no DOI or the list is full."""
+    doi = public_provenance(source_type, details).get("doi")
+    if not doi or len(case.references) >= MAX_REFERENCES:
+        return case
+    reference = Reference(citation=doi, note="the dataset the run analyses", role="data")
+    if any(r.doi == reference.doi for r in case.references):
+        return case
+    return case.model_copy(update={"references": [*case.references, reference]})
 
 
 def set_dataset(run, dataset: CaseDataset) -> None:

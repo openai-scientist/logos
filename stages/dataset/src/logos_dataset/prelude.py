@@ -83,6 +83,7 @@ class Planned:
     citation: str | None = None
     source_url: str | None = None
     title: str | None = None  # the dataset's name on the data card, when the run names none
+    doi: str | None = None
 
 
 @dataclass
@@ -164,13 +165,21 @@ def _plan(ctx: RunContext) -> list[tuple[Planned, Path | None]]:
     own = [i for i in files if i.ref.artifact_id not in named]
     version = info.get("dataset_version_id")
     planned: list[tuple[Planned, Path | None]] = []
+    # what a public import states of itself; a local file has none and the Platform sends none
+    stated = {
+        "citation": info.get("citation"),
+        "source_url": info.get("source_url"),
+        "doi": info.get("doi"),
+    }
     if local.is_local(ctx):
         name = info.get("original_filename") or "dataset"
         primary = Planned(PRIMARY, "primary", name, info.get("license"), "local", version)
         planned.append((primary, None))
     elif own:
         name = info.get("original_filename") or own[0].path.name
-        primary = Planned(PRIMARY, "primary", name, info.get("license"), "platform", version)
+        primary = Planned(
+            PRIMARY, "primary", name, info.get("license"), "platform", version, **stated
+        )
         planned.append((primary, own[0].path))
     if extras and not planned:
         raise StepError("VALIDATION_ERROR", "The run has extra sources but no primary dataset")
@@ -231,6 +240,7 @@ def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
         tentative=public,
         citation=planned.citation,
         source_url=planned.source_url,
+        doi=planned.doi,
     )
     return _Read(info, report, variables, raw)
 

@@ -70,6 +70,7 @@ from management.research.case import (
     connection_provenance,
     explores_dataset,
     problem_from_brief,
+    public_provenance,
     restate_problem,
     set_dataset,
     set_problem,
@@ -367,6 +368,7 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "storage": version.storage,
             "disclosure": version.disclosure,
             **connection_provenance(version.source_type, version.source_details),
+            **public_provenance(version.source_type, version.source_details),
         },
     }
     validation = (

@@ -417,14 +417,41 @@ def _origin(records: list[Decision]) -> dict[str, Any]:
     return record.origin_of({p: r.value for p, r in found.items() if r is not None} or None)
 
 
-def _documented(source: dict[str, Any], parts: dict[str, str]) -> dict[str, str]:
-    """The licence, the citation and the address of a source that records none, as the researcher
-    stated them from the documentation. A part not stated adds nothing: the field stays None."""
-    return {
-        field: parts[field]
-        for field in ("licence", "citation", "source_url")
-        if not source.get(field) and parts.get(field, record.NOT_STATED) != record.NOT_STATED
-    }
+#: The parts of the origin that describe the source itself and go into its entry.
+_OF_THE_SOURCE = (
+    "licence",
+    "citation",
+    "source_url",
+    "doi",
+    "release",
+    "data_kind",
+    "availability",
+    "ethics",
+)
+
+
+def _documented(source: dict[str, Any], origin: dict[str, Any]) -> dict[str, Any]:
+    """What the source states of itself, from what the researcher confirmed of it and what its
+    record holds, with who stands behind each: a part the researcher said wins over the record; a
+    value only the record holds is proposed; a part nobody said is unknown and carries no value."""
+    parts, said = origin["parts"], origin["states"]
+    found: dict[str, Any] = {}
+    states: dict[str, str] = {}
+    for field in _OF_THE_SOURCE:
+        text = parts[field]
+        if text != record.NOT_STATED and said[field] != "unknown":
+            found[field], states[field] = text, said[field]
+        elif source.get(field):
+            states[field] = "proposed"
+        else:
+            states[field] = "unknown"
+    if "data_kind" not in found:
+        published = bool(source.get("doi")) or source.get("origin") == "public"
+        found["data_kind"] = "published" if published else "unknown"
+        states["data_kind"] = "proposed" if published else "unknown"
+    if found["data_kind"] not in record.NONE_BY_NATURE:  # these two are for unpublished data
+        states = {k: v for k, v in states.items() if k not in ("availability", "ethics")}
+    return {**found, "states": states}
 
 
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
@@ -446,7 +473,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     sources = [
         {
             **s,
-            **(_documented(s, origin["parts"]) if s["id"] == PRIMARY else {}),
+            **(_documented(s, origin) if s["id"] == PRIMARY else {}),
             **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),

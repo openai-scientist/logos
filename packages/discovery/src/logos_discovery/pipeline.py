@@ -111,6 +111,11 @@ def discover(
     return Candidates(purpose=purpose, brief=brief, candidates=kept, gaps=gaps)
 
 
+def public_client() -> httpx.Client:
+    """The client for any request to a public service; see ``_public_client``."""
+    return _public_client()
+
+
 def _public_client() -> httpx.Client:
     """The client of a search: every request, each redirect included, goes over https to a host
     whose every address is a public one. A repository's file link may redirect anywhere. A name

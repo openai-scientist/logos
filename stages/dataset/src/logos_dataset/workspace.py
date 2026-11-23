@@ -341,6 +341,7 @@ _AS_STORED = (
     "sensitive",
     "survey_design",
     "provenance",
+    "data_source",
     "outcome",
     "leakage",
     "harmonisation",

@@ -275,6 +275,15 @@
           "maxLength": 500,
           "title": "Note",
           "type": "string"
+        },
+        "role": {
+          "default": "literature",
+          "enum": [
+            "literature",
+            "data"
+          ],
+          "title": "Role",
+          "type": "string"
         }
       },
       "required": [

@@ -57,6 +57,9 @@ class Reference(ContractModel):
     #: A DOI, a URL or a title.
     citation: str = Field(min_length=3, max_length=ITEM_MAX)
     note: str = Field("", max_length=ITEM_MAX)
+    #: ``literature``: a source the question builds on; ``data``: the record of the dataset the run
+    #: analyses, which Writing cites and the literature stages do not screen.
+    role: Literal["literature", "data"] = "literature"
 
     @property
     def doi(self) -> str | None:

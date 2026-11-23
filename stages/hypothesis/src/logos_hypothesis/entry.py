@@ -56,14 +56,15 @@ def prelude_entry(ctx: RunContext, ws: Workspace) -> None:
     except ValueError:
         return  # ``read_job`` has refused the case already
     kind = case.intent.kind
+    literature = [r for r in case.references if r.role == "literature"]
     ws.put(
         ENTRY,
         {
             "kind": kind.value,
             "problem": case.problem.text.strip() if case.problem else "",
             "intent": case.intent.text.strip(),
-            "dois": list(dict.fromkeys(d for r in case.references if (d := r.doi) is not None)),
-            "citations": [r.citation for r in case.references if r.doi is None],
+            "dois": list(dict.fromkeys(d for r in literature if (d := r.doi) is not None)),
+            "citations": [r.citation for r in literature if r.doi is None],
         },
         Actor.code,
     )

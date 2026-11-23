@@ -76,6 +76,18 @@ PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
 _SPLIT_ID = "confirmation"
 _NOT_PROVIDED = "not provided"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+#: What a field of a source's provenance says when nobody has established it: a stated value, with
+#: the state ``unknown``, never an empty field.
+NOT_ESTABLISHED = "not established"
+#: The fields of a source's entry that carry a state, by the name the snapshot gives them.
+_PACKAGE_FIELDS = {
+    "release": "version",
+    "licence": "license",
+    "citation": "citation",
+    "doi": "doi",
+    "source_url": "uri",
+    "data_kind": "data_kind",
+}
 #: The verdict field holding the judge's note on one result, for the flags that have one.
 _NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
@@ -1430,17 +1442,41 @@ def result_package(
                 "hash the file of the source",
             )
             continue
+        states = source.get("states") or {}
+        kind = source.get("data_kind") or "unknown"
         for key, label in (
             ("licence", "licence"),
             ("citation", "citation"),
             ("source_url", "address"),
         ):
+            if states.get(key) == "none_by_nature":
+                continue  # the field cannot exist for this data; its words say so
             if not source.get(key):
                 missing.add(
                     f"{label} of source {source.get('id')}",
                     "provenance.data",
                     f"record the {label} of the source",
                 )
+            elif states.get(key) == "proposed":
+                missing.add(
+                    f"confirmation of the {label} of source {source.get('id')}",
+                    "provenance.data",
+                    f"the researcher confirms the proposed {label} of the source",
+                )
+        if kind in ("own_unpublished", "third_party_unpublished"):
+            for key, label in (("availability", "availability"), ("ethics", "ethics basis")):
+                if not source.get(key):
+                    missing.add(
+                        f"{label} of source {source.get('id')}",
+                        "provenance.data",
+                        f"the researcher states the {label} of the unpublished data",
+                    )
+        elif kind == "unknown" and states:
+            missing.add(
+                f"kind of data of source {source.get('id')}",
+                "provenance.data",
+                "the researcher says whether the data is published, their own or a third party's",
+            )
         if not pii:
             missing.add(
                 f"personal-data review of source {source.get('id')}",
@@ -1451,11 +1487,20 @@ def result_package(
             {
                 "data_id": str(source["id"]),
                 "name": str(source.get("filename") or source["id"]),
-                "version": _or_none(source.get("dataset_version_id")),
+                "version": _or_none(source.get("release")) or NOT_ESTABLISHED,
                 "uri": str(source.get("source_url") or source.get("filename") or source["id"]),
                 "sha256": sha,
-                "license": _or_none(source.get("licence")),
-                "citation": _or_none(source.get("citation")),
+                "license": _or_none(source.get("licence")) or NOT_ESTABLISHED,
+                "citation": _or_none(source.get("citation")) or NOT_ESTABLISHED,
+                "doi": _or_none(source.get("doi")),
+                "upload_id": _or_none(source.get("dataset_version_id")),
+                "data_kind": kind,
+                "states": {
+                    package_key: states.get(key) or "unknown"
+                    for key, package_key in _PACKAGE_FIELDS.items()
+                },
+                "availability": _or_none(source.get("availability")),
+                "ethics": _or_none(source.get("ethics")),
                 "personal_data": pii,
                 "rows": int(source.get("rows") or 0),
                 "columns": int(source.get("columns") or 0),
