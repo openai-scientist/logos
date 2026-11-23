@@ -39,7 +39,12 @@ from logos_contract.handoff_decisions import (
 
 from logos_engine import decisions, researcher_additions
 from logos_engine.harness import Actor, Workspace, requests
-from logos_engine.harness.stage_review import RESEARCHER_NOTES
+from logos_engine.harness.stage_review import (
+    AGENT_CHANGES,
+    AGENT_CHANGES_SHOWN,
+    NOTE_REPLY,
+    RESEARCHER_NOTES,
+)
 
 __all__ = [
     "OBJECT",
@@ -170,6 +175,30 @@ def _answers(ws: Workspace) -> list[LedgerEntry]:
             )
         )
     return found
+
+
+def _agent_changes(ws: Workspace) -> list[LedgerEntry]:
+    """What the agent changed from a note and the student has not read yet is "suggested"; a line
+    the next stage's first screen showed (``AGENT_CHANGES_SHOWN``) is "confirmed" there."""
+    stage = str(getattr(ws.ctx, "engine_key", "") or "")
+    shown = set(ws.get(AGENT_CHANGES_SHOWN) or [])
+    lines = [(f"{NOTE_REPLY}:{_digest(t)}", t, stage) for t in ws.get(AGENT_CHANGES) or []]
+    for e in ws.get(OBJECT) or []:
+        if e.get("subject") == NOTE_REPLY and e.get("id") in shown:
+            lines.append((e["id"], e["value"], e.get("stage") or stage))
+    return [
+        LedgerEntry(
+            id=i,
+            kind="decision",
+            subject=NOTE_REPLY,
+            value=text,
+            source="agent",
+            state="confirmed" if i in shown else "suggested",
+            by="agent",
+            stage=s,
+        )
+        for i, text, s in lines
+    ]
 
 
 def _open_questions(ws: Workspace) -> list[LedgerEntry]:
@@ -318,6 +347,7 @@ def entries(
         *_words(ws),
         *researcher_additions.entries(ws),
         *_answers(ws),
+        *_agent_changes(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
         *case,
