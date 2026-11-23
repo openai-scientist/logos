@@ -16,6 +16,8 @@ import re
 from dataclasses import replace
 from typing import Any
 
+from logos_contract.artifacts import DATASET_DATA_CARD
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 from logos_contract.language import NAMES, difference, numbers
 from pydantic import BaseModel
 
@@ -142,15 +144,40 @@ _TYPED_ALONE = re.compile(
 _MARK = re.compile(r"\[\[key\d+\]\]")
 
 
-def _protect(question: str) -> tuple[str, list[str]]:
-    """``question`` with each typed line replaced by a marker, and the lines in marker order."""
+def _columns(ctx: Any) -> list[str]:
+    """The column names of the run's data, from the data card and the snapshot the run holds as
+    inputs; empty when it holds neither (a stage before the data is described)."""
+    names: list[str] = []
+    for schema, read in (
+        (DATASET_DATA_CARD, lambda d: [v.get("name") for v in d.get("variables") or []]),
+        (HANDOFF_SCHEMAS[DatasetSnapshot], lambda d: [r.get("column") for r in d["dictionary"]]),
+    ):
+        file = getattr(ctx, "input", lambda _: None)(schema)
+        if file is None:
+            continue
+        try:
+            names += [n for n in read(json.loads(file.path.read_bytes())) if isinstance(n, str)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return list(dict.fromkeys(n for n in names if len(n) > 1))
+
+
+def _protect(question: str, columns: tuple[str, ...] | list[str] = ()) -> tuple[str, list[str]]:
+    """``question`` with each typed line, and each whole-word occurrence of a column name,
+    replaced by a marker, and the held texts in marker order."""
     held: list[str] = []
 
     def mark(found: re.Match[str]) -> str:
         held.append(found.group(1))
         return f"[[key{len(held) - 1}]]"
 
-    return _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question)), held
+    text = _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question))
+    present = sorted((c for c in columns if c in text), key=len, reverse=True)
+    if present:
+        names = "|".join(map(re.escape, present))
+        word = re.compile(rf"{_MARK.pattern}|(?<!\w)({names})(?!\w)")
+        text = word.sub(lambda m: mark(m) if m.group(1) else m.group(0), text)
+    return text, held
 
 
 def _restore(text: str, held: list[str]) -> str:
@@ -178,8 +205,8 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
         ToolRule('Keep word for word each sentence given in "binding".', _binding,
                  "copy the binding sentence exactly"),
         ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
-                 "student types, so never translate, move or drop it.", _markers,
-                 "copy each marker exactly, once"),
+                 "student types or a column of the data, so never translate, move or drop it.",
+                 _markers, "copy each marker exactly, once"),
         ToolRule(f'The label of the recommended option, and only that one, ends with "{mark}".',
                  _marked, "mark only the recommended option"),
     )  # fmt: skip
@@ -268,7 +295,7 @@ class Rewriting:
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
-        protected, held = _protect(question)
+        protected, held = _protect(question, _columns(ctx))
         source: dict[str, Any] = {
             "header": header,
             "question": protected,
