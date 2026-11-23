@@ -400,7 +400,7 @@ def _template_rule(
     out = [r"(?:(?:(?<![^\n])|(?<=- ))(?P<hid>\w+): )?"] if lead else []
     for index, part in enumerate(parts):
         if index % 2 == 0:
-            out.append(re.escape(part))
+            out.append(re.escape(part.replace("{{", "{").replace("}}", "}")))
         elif part in seen:
             out.append(f"(?P={part})")
         else:

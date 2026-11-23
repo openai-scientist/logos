@@ -7,24 +7,25 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.workspace import PROTOCOL_FIELDS, hypothesis_of, mapping, timeline_of
 
 
 def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) -> list[str]:
     hypothesis = hypothesis_of(ws, hid)
     if hypothesis is None:
-        return [f"{hid}: it is not a hypothesis of the set"]
+        return [say("not_a_hypothesis", hid=hid)]
     if fields is None:
-        return [f"{hid}: it has no protocol"]
+        return [say("protocol_none", hid=hid)]
     claim = hypothesis["claim_type"]
     wanted = PROTOCOL_FIELDS[claim]
     found = [
-        f"{hid}: protocol.{name} is empty ({claim} claims need {name})"
+        say("protocol_empty", hid=hid, name=name, claim=claim)
         for name in wanted
         if not str(fields.get(name) or "").strip()
     ]
     found += [
-        f"{hid}: protocol.{name} is not a field of a {claim} protocol"
+        say("protocol_field", hid=hid, name=name, claim=claim)
         for name in fields
         if name not in wanted
     ]
@@ -38,8 +39,5 @@ def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) ->
             if timeline.after_any(v, hypothesis["outcome"])
         ]
         if after:
-            found.append(
-                f"{hid}: {', '.join(after)} is measured after the outcome and cannot be an "
-                "exposure or covariate of a causal claim"
-            )
+            found.append(say("protocol_after", hid=hid, columns=", ".join(after)))
     return found
