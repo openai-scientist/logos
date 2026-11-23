@@ -380,15 +380,30 @@ _LIMITS: Templates = [
         "giữ dữ liệu, nên không thể hiển thị gì về câu hỏi",
     ),
     (
-        "{s} of {n_n} rows are complete on the question's columns; a split pays from {m_n} rows, "
-        "and an exploration part here would hold about {p_n} rows and take them from the "
-        "confirmation part, so the whole table confirms and no rows are kept for exploration: "
-        "the method is chosen from the question and the dictionary before any outcome is read, a "
-        "limitation",
-        "{s} trong {n_n} dòng đầy đủ ở các cột của câu hỏi; việc chia dữ liệu chỉ đáng từ {m_n} "
-        "dòng, và một phần khám phá ở đây sẽ có khoảng {p_n} dòng lấy từ phần xác nhận, nên cả "
-        "bảng dùng để xác nhận và không dòng nào được giữ lại để khám phá: phương pháp được chọn "
-        "từ câu hỏi và từ điển dữ liệu trước khi đọc bất kỳ kết quả nào, đây là một hạn chế",
+        "{s} of {n_n} rows are complete on the question's columns, under the {m_n} from which a "
+        "split with a reserve pays: the exploration part of {e_n} is kept and the confirmation "
+        "part of about {k_n} rows detects a standardised difference of {d_n} or more ({g}, alpha "
+        "{a_n}, power {p_n}), so a confirmation here is weak",
+        "{s} trong {n_n} dòng đầy đủ ở các cột của câu hỏi, dưới {m_n} dòng mà từ đó việc chia có "
+        "phần dự trữ mới đáng: phần khám phá {e_n} được giữ lại và phần xác nhận khoảng {k_n} dòng "
+        "chỉ phát hiện được chênh lệch chuẩn hóa từ {d_n} trở lên ({g}, alpha {a_n}, power "
+        "{p_n}), nên việc xác nhận ở đây yếu",
+    ),
+    (
+        "Row use: on all complete rows the weakest comparison detects a standardised difference "
+        "of {a_n} or more; on the confirmation share ({s_n}% of them) only {d_n} or more. The "
+        "table is small: explore, and say plainly that a confirmation here is weak.",
+        "Cách dùng các dòng: trên mọi dòng đầy đủ, phép so sánh yếu nhất phát hiện được chênh "
+        "lệch chuẩn hóa từ {a_n} trở lên; trên phần xác nhận ({s_n}% số dòng) chỉ từ {d_n} trở "
+        "lên. Bảng nhỏ: hãy khám phá, và nói thẳng rằng việc xác nhận ở đây yếu.",
+    ),
+    (
+        "Row use: on all complete rows the weakest comparison detects a standardised difference "
+        "of {a_n} or more; on the confirmation share ({s_n}% of them) {d_n} or more. Keep the "
+        "holdout: a confirmation stays possible.",
+        "Cách dùng các dòng: trên mọi dòng đầy đủ, phép so sánh yếu nhất phát hiện được chênh "
+        "lệch chuẩn hóa từ {a_n} trở lên; trên phần xác nhận ({s_n}% số dòng) từ {d_n} trở lên. "
+        "Giữ phần đối chứng: vẫn có thể xác nhận.",
     ),
     (
         "the confirmation part keeps at least {n_n} rows, the rows one comparison of two equal "

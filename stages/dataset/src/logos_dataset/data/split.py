@@ -16,6 +16,18 @@ SplitCode = Literal[
 ]
 
 
+class RowUse(BaseModel):
+    """What the rows buy for the weakest comparison of the question: the smallest standardised
+    difference all complete rows detect, the one the confirmation share detects, and what to do
+    with them. Both come from group sizes only, never from an outcome value."""
+
+    mde_all: float
+    mde_confirmation: float
+    confirmation_share: float
+    recommendation: Literal["explore_only", "keep_holdout"]
+    text: str
+
+
 class SplitDecision(BaseModel):
     kind: SplitKind
     fractions: dict[str, float]
@@ -27,6 +39,7 @@ class SplitDecision(BaseModel):
     # the exploration share the settings give, set only when the split took a smaller one so the
     # confirmation part keeps the rows the wanted effect needs
     exploration_default: float | None = None
+    row_use: RowUse | None = None  # set when the split keeps exploration rows
     reason: str
     code: SplitCode | None = None
     method: Literal["random_rows", "by_unit"] = "random_rows"
@@ -66,6 +79,19 @@ def confirming_share_needed(
     return (_z(alpha, power) / effect) ** 2 / (n * share * (1 - share))
 
 
+def _row_use_text(everything: float, confirming: float, share: float, small: bool) -> str:
+    head = (
+        f"Row use: on all complete rows the weakest comparison detects a standardised difference "
+        f"of {everything:.2f} or more; on the confirmation share ({share * 100:.0f}% of them) "
+    )
+    if small:
+        return (
+            head + f"only {confirming:.2f} or more. The table is small: explore, and say plainly "
+            "that a confirmation here is weak."
+        )
+    return head + f"{confirming:.2f} or more. Keep the holdout: a confirmation stays possible."
+
+
 def _sizes(n: int, fractions: dict[str, float]) -> dict[str, int]:
     return {name: round(n * share) for name, share in fractions.items()}
 
@@ -87,11 +113,15 @@ def decide_split(
     arms: tuple[float, float] | None = None,
     target_effect: float | None = None,
     min_exploration: float = 0.2,
+    small_exploration: float | None = None,
 ) -> SplitDecision:
     """The split of the rows. ``exploring`` is a run whose question comes from the data: it always
     has an exploration part. With ``keep_exploration`` any other run has one too, from
     ``min_rows`` complete rows: the power check only decides the reserve, and a confirmation part
     under the rows it needs is flagged ``underpowered`` with the detectable effect it costs.
+    Under ``min_rows`` complete rows every run keeps an exploration part of ``small_exploration``
+    of the rows (``exploration_fraction`` without it), no reserve, flagged ``too_few_rows``: the
+    confirmation part is what is left, and its ``row_use`` recommends exploring only.
     ``units`` lists the columns whose values repeat across rows
     (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
     leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
@@ -104,8 +134,17 @@ def decide_split(
     share = 0.5 if arms is None else min(arms) / sum(arms)
     need = required_n(effect_size, alpha, power, share)
     e, r = exploration_fraction, reserve_fraction
+    small = n_complete >= 2 * min_cell and n_complete < min_rows
+    if small and small_exploration is not None:
+        e = small_exploration
     default_e: float | None = None
-    if target_effect is not None and keep_exploration and not exploring and n_complete > 0:
+    if (
+        target_effect is not None
+        and keep_exploration
+        and not exploring
+        and not small
+        and n_complete > 0
+    ):
         # the exploration share keeps the confirmation part at the rows whose weakest comparison
         # detects ``target_effect``; it reads the group sizes only, never an outcome value
         wanted = confirming_share_needed(n_complete, share, target_effect, alpha, power)
@@ -128,6 +167,18 @@ def decide_split(
             if confirming > 0
             else None
         )
+        use: RowUse | None = None
+        if found is not None and "exploration" in fractions:
+            everything = detectable_effect(
+                n_complete * share, n_complete * (1 - share), alpha, power
+            )
+            use = RowUse(
+                mde_all=everything,
+                mde_confirmation=found,
+                confirmation_share=fractions["confirmation"],
+                recommendation="explore_only" if small else "keep_holdout",
+                text=_row_use_text(everything, found, fractions["confirmation"], small),
+            )
         if by_unit:
             reason += (
                 f"; the parts are drawn once per unit of {unit}, so no unit has rows in two "
@@ -140,6 +191,7 @@ def decide_split(
             required_n=need,
             mde=found,
             exploration_default=default_e if "exploration" in fractions else None,
+            row_use=use,
             reason=reason,
             code=code,
             method="by_unit" if by_unit else "random_rows",
@@ -162,18 +214,6 @@ def decide_split(
             "can be shown",
             "too_few_to_show",
         )
-    if n_complete < min_rows:
-        part = round(n_complete * exploration_fraction)
-        return decision(
-            SplitKind.none,
-            {"confirmation": 1.0},
-            f"{shown} of {n_rows} rows are complete on the question's columns; a split pays from "
-            f"{min_rows} rows, and an exploration part here would hold about {part} rows and "
-            f"take them from the confirmation part, so the whole table confirms and no rows are "
-            "kept for exploration: the method is chosen from the question and the dictionary "
-            "before any outcome is read, a limitation",
-            "too_few_rows",
-        )
     groups = "two equal groups" if arms is None else f"groups of {arms[0]:g} and {arms[1]:g} rows"
     for_one = f"the rows one comparison of {groups} needs"
 
@@ -192,7 +232,18 @@ def decide_split(
     with_exploration = {"exploration": e, "confirmation": 1 - e}
     with_reserve = {"confirmation": 1 - r, "reserve": r}
     reserve_enough = (1 - r) * n_complete >= need
-    if exploring:
+    if small:
+        # a small table keeps its exploration part and no reserve; what is left confirms, weakly
+        kept = max(1, round((1 - e) * n_complete))
+        small_said = (
+            f"{shown} of {n_rows} rows are complete on the question's columns, under the "
+            f"{min_rows} from which a split with a reserve pays: the exploration part of {e:g} "
+            f"is kept and the confirmation part of about {kept} rows detects a standardised "
+            f"difference of {effect_of(kept):.2f} or more ({groups}, alpha {alpha:g}, power "
+            f"{power:g}), so a confirmation here is weak"
+        )
+        options = [(SplitKind.two_way, with_exploration, True, small_said, "")]
+    elif exploring:
         # the question comes from the exploration part, so the run keeps it whatever the rows
         options = [three_way, (SplitKind.two_way, with_exploration, True, no_reserve, "")]
     elif keep_exploration:
@@ -217,7 +268,9 @@ def decide_split(
             continue
         # the exploration part is kept at the price of a confirmation part under ``need`` rows
         lost: SplitCode | None = (
-            "underpowered"
+            "too_few_rows"
+            if small
+            else "underpowered"
             if keep_exploration and not exploring and (1 - e) * n_complete < need
             else None
         )
