@@ -957,7 +957,8 @@ def build_hypothesis(
     ]
     chosen_set = (ws.get(state.ADJUSTMENT) or {}).get(hid)
     # the set the researcher approved at the lock of an earlier run is the start of this one, so a
-    # re-run does not choose again; the agent's own call of set_adjustment still replaces it
+    # re-run does not choose again; the agent's own call of set_adjustment replaces it only when
+    # the researcher asked for that, else its set is a fork (``family._beside_approved``)
     approved = None if chosen_set is not None else ledger.approved_set(ws, hid)
     if chosen_set is not None or approved is not None:
         proposed = chosen_set["covariates"] if chosen_set is not None else approved

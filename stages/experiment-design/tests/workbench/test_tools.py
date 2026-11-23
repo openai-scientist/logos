@@ -446,3 +446,10 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
         build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
     assert mapping(ws, "programs")["H1"]["covariates"] == approved
     assert ws.get(state.ADJUSTMENT) is None
+    # the agent's own call of another set does not replace it: main stays, a fork holds the set
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for in this run."}
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=default, **send)
+    assert mapping(ws, "programs")["H1"]["covariates"] == approved
+    assert ws.get(state.ADJUSTMENT) is None
+    forks = {f["name"]: f for f in mapping(ws, "robustness")["H1"]["forks"]}
+    assert forks["agent_adjustment"]["program"]["covariates"] == default

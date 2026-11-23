@@ -32,7 +32,7 @@ from logos_experiment_design.tools.workbench_rules import (
     TRY_RULES,
     call_of,
 )
-from logos_experiment_design.workbench import build, outlook, state
+from logos_experiment_design.workbench import build, choices, outlook, state
 from logos_experiment_design.workspace import hypothesis_of, mapping
 
 CHANGE_FAMILY = ActionType(
@@ -264,6 +264,40 @@ def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
     return (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
 
 
+#: The name of the comparison design that holds the agent's set when the main set is the one the
+#: researcher approved at an earlier lock.
+AGENT_SET_FORK = "agent_adjustment"
+
+
+def _beside_approved(
+    ctx: RunContext, ws: Any, hid: str, columns: list[str], who: dict[str, Any], reason: str
+) -> dict[str, Any] | None:
+    """S4: the main set the researcher approved at an earlier lock is replaced only when they ask
+    for another (their gate approval or their objection at the lock question). The agent's own
+    set is then a comparison design with the agent's reason; None when the call goes on as a
+    choice of the main set."""
+    approved = ledger.approved_set(ws, hid)
+    if who["by"] == "researcher" or approved is None or sorted(approved) == sorted(columns):
+        return None
+    change = f"adjusts for {', '.join(columns) or 'no column'} instead of the approved set"
+    held = choices.fork_choices(ws, hid)
+    overrides = {"covariates": columns}
+    row = choices.fork_row(ws, hid, 1, overrides)
+    if why := choices.fork_problem(ws, hid, AGENT_SET_FORK, row):
+        return refuse(why)
+    held[AGENT_SET_FORK] = {"change": change, "reason": reason.strip(), "overrides": overrides}
+    ws.put(state.FORKS, {**(ws.get(state.FORKS) or {}), hid: held}, Actor.code)
+    choices.apply_robustness(ws, hid)
+    return accepted(
+        hypothesis_id=hid,
+        covariates=(mapping(ws, "programs").get(hid) or {}).get("covariates"),
+        fork=AGENT_SET_FORK,
+        note="the main set stays the one the researcher approved at the lock of an earlier run; "
+        "your set is a comparison design beside it, with your reason, and the lock question "
+        "lists it. The researcher replaces the main set by objecting to it at the lock",
+    )
+
+
 def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     ws = current_workspace()
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
@@ -292,6 +326,8 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     columns, refusal = mediated.settle(ctx, ws, hid, columns)
     if refusal:
         return refuse(refusal)
+    if (kept := _beside_approved(ctx, ws, hid, columns, who, args.reason)) is not None:
+        return kept
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
