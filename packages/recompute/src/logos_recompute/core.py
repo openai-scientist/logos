@@ -578,10 +578,13 @@ def analysed_frame(
         kept = kept.loc[_in_population(kept, [rule]).to_numpy()]
     names = list(dict.fromkeys([*program["outcome"], *program["exposure"], *program["covariates"]]))
     transforms = program.get("transforms") or []
+    # columns the program does not use but every design of its hypothesis must have a value in, so
+    # that a design and its forks read the same rows
+    shared = [n for n in program.get("complete_on") or [] if n not in names]
     # a transform that writes a column of the table in place (an ordered scale read as numbers)
     # reads that column first: only a name the release does not describe is made by a transform
     produced = {t["into"] for t in transforms if t.get("into")} - set(release.kind)
-    needed = {n for n in names if n not in produced} | {
+    needed = {n for n in [*names, *shared] if n not in produced} | {
         n for t in transforms for n in t["variables"] if n not in produced
     }
     roles = {
@@ -589,7 +592,7 @@ def analysed_frame(
         *program["exposure"],
         *(n for t in transforms for n in t["variables"]),
     }
-    adjusting = set(program["covariates"]) - roles
+    adjusting = {*program["covariates"], *shared} - roles
     # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
     # release never showed is still a score
     scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean")]
@@ -625,7 +628,11 @@ def analysed_frame(
     none = pd.Series(False, index=kept.index)
     missing = pd.DataFrame({n: cols[n].isna() & ~unseen.get(n, none) for n in names}).any(axis=1)
     held = pd.DataFrame({n: unseen.get(n, none) for n in names}).any(axis=1)
-    return frame.dropna(how="any"), program, int((held & ~missing).sum())
+    frame = frame.dropna(how="any")
+    if shared:
+        absent = pd.DataFrame({n: cols[n].isna() for n in shared}).any(axis=1)
+        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
+    return frame, program, int((held & ~missing).sum())
 
 
 # -- estimators --------------------------------------------------------------------------------

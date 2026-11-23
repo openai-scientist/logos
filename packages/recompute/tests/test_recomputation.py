@@ -85,6 +85,27 @@ def test_a_score_or_level_the_exploration_release_never_showed_is_kept_or_counte
     assert (len(frame), dropped) == (20, 1)
 
 
+def test_a_program_reads_the_rows_complete_on_the_columns_its_forks_use():
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, Release, analysed_frame
+
+    table = pd.DataFrame(
+        {"y": np.arange(1.0, 21.0), "x": ["a", "b"] * 10, "c": [np.nan] * 4 + list(range(16))}
+    )
+    labels = np.full(len(table), CONFIRMATION)
+    columns = [{"name": "y", "kind": "numeric"}, {"name": "x", "kind": "categorical"}]
+    columns.append({"name": "c", "kind": "numeric"})
+    release = Release(table, {"columns": columns, "min_cell": 1, "max_levels": 10})
+    main = {"outcome": ["y"], "exposure": ["x"], "covariates": []}
+    fork = {**main, "covariates": ["c"]}
+    assert len(analysed_frame(main, table, labels, release)[0]) == 20
+    shared = {**main, "complete_on": ["c"]}
+    same = analysed_frame(shared, table, labels, release)[0]
+    assert same.index.equals(analysed_frame(fork, table, labels, release)[0].index)
+
+
 def recompute(tmp_path, sha=None, rows=None):
     path = tmp_path / "t.csv"
     path.write_bytes(CSV)
