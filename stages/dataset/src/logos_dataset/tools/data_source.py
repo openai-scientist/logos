@@ -20,7 +20,7 @@ from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observ
 from pydantic import BaseModel
 
 from logos_dataset import documents, local
-from logos_dataset.workspace import put
+from logos_dataset.workspace import PRIMARY, put, sources_of
 
 DATA_SOURCE = "data_source"
 PROPOSE_DATA_SOURCE = ActionType(
@@ -51,6 +51,16 @@ class ProposeArgs(BaseModel):
 
 def _normal(doi: str) -> str:
     return _PREFIX.sub("", doi.strip()).rstrip(".,;)")
+
+
+normal_doi = _normal
+
+
+def uploaded(ws: Any) -> bool:
+    """True when the primary source is a file the researcher brought: not found by the agent in a
+    repository and not carrying a DOI of its own."""
+    primary = next((s for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    return primary is not None and primary.get("origin") != "public" and not primary.get("doi")
 
 
 class _Call:

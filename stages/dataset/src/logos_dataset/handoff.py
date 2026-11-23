@@ -56,8 +56,9 @@ from logos_dataset.derived import (
 from logos_dataset.figure import flow_svg
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
-from logos_dataset.tools.data_source import DATA_SOURCE
+from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
 from logos_dataset.tools.fitness import signal_not_fit
+from logos_dataset.tools.provenance import DOCS_READ
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
@@ -299,6 +300,7 @@ def build_data_card_markdown(ws: Workspace) -> str:
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
         provenance=snapshot.origin.get("parts"),
+        provided_by_author=snapshot.origin.get("provided_by") == "author",
         key_points=impact.key_points(
             snapshot.findings,
             record.question_columns(snapshot),
@@ -412,11 +414,58 @@ def _covered(row: dict[str, Any], records: list[Decision]) -> dict[str, Any]:
     return {**row, **found.value, "coverage_by": found.by}
 
 
-def _origin(records: list[Decision]) -> dict[str, Any]:
-    """Where the data came from, each part as the researcher's record in force states it."""
+#: The limits of data the author provided: how the package says where it came from, and the one
+#: statement it cannot make for the author. Neither is a question.
+_BY_AUTHOR = "source: the data were provided by the author"
+_ETHICS_TO_COME = "ethics/consent statement: to be provided by the author"
+
+
+def _read_for_upload(ws: Workspace) -> tuple[dict[str, str], dict[str, str]]:
+    """What code read of an upload's documentation: each part's value, and the quote it rests on
+    (a part a DOI record states has the record as its source and no quote)."""
+    read = (ws.get(DOCS_READ) or {}).get("parts") or {}
+    values = {part: said["value"] for part, said in read.items()}
+    quotes = {part: said["quote"] for part, said in read.items()}
+    held = ws.get(DATA_SOURCE) or {}
+    values.update(held.get("fields") or {})
+    return values, quotes
+
+
+def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
+    """Where the data came from, each part as the researcher's record in force states it. Data
+    the researcher uploaded is their own by origin: nothing is asked about its source; what the
+    documentation states of it is a proposal with its quote; the parts a published dataset has
+    (citation, DOI, address, licence, release) that nothing states are none by nature; and
+    whatever the researcher said of the source in their own words stands over all of that."""
     parts = dict.fromkeys(r.subject for r in records if r.kind == ORIGIN_PART)
     found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
-    return record.origin_of({p: r.value for p, r in found.items() if r is not None} or None)
+    given = {p: r.value for p, r in found.items() if r is not None}
+    if "data_kind" in given or not uploaded(ws):
+        return record.origin_of(given or None)
+    kind = "own_unpublished"
+    read, quotes = _read_for_upload(ws)
+    proposed = {p: v for p, v in read.items() if p not in given and p in record.FIELDS}
+    stated = {*given, *proposed}
+    nothing = [
+        name for name in (*record.NO_VALUE_UNPUBLISHED, *record.NO_VALUE_OWN) if name not in stated
+    ]
+    own = {
+        **given,
+        **proposed,
+        "data_kind": kind,
+        record.STATE_PREFIX + "data_kind": "proposed",
+        **{record.STATE_PREFIX + p: "proposed" for p in proposed},
+        **{name: record.NONE_BY_NATURE[kind] for name in nothing},
+        **{record.STATE_PREFIX + name: "none_by_nature" for name in nothing},
+    }
+    origin = record.origin_of(own)
+    extra = [_BY_AUTHOR] + ([] if "ethics" in stated else [_ETHICS_TO_COME])
+    return {
+        **origin,
+        "provided_by": "author",
+        "quotes": {p: q for p, q in quotes.items() if p in proposed},
+        "limits": [*origin["limits"], *extra],
+    }
 
 
 #: The parts of the origin that describe the source itself and go into its entry.
@@ -470,6 +519,28 @@ def _datacite(ws: Workspace, origin: dict[str, Any]) -> dict[str, Any]:
     return {"creators": held["creators"], "year": held["year"]}
 
 
+def _found_by_agent(
+    ws: Workspace, source: dict[str, Any], origin: dict[str, Any]
+) -> dict[str, Any]:
+    """The source says the agent, not the researcher, stands behind its citation. A dataset the
+    agent imported by its DOI takes its citation from the record of that DOI, with the creators
+    and the year that record states."""
+    if uploaded(ws):  # a citation its documentation gives is the agent's proposal, with its quote
+        return {"by": "agent"} if origin["states"]["citation"] == "proposed" else {}
+    if source.get("origin") != "public" or not source.get("doi"):
+        return {}
+    if origin["states"]["doi"] == "confirmed":
+        return {}
+    imported = (ws.get("public_data") or {}).get("imported") or {}
+    held = {k: imported[k] for k in ("creators", "year") if imported.get(k)}
+    if not held:  # the record of the DOI could not be read: the citation stays a proposal
+        return {"by": "agent"}
+    # what the DOI record states stands as confirmed from that record
+    states = {**_documented(source, origin)["states"]}
+    states.update({k: "confirmed" for k in ("doi", "citation", "source_url") if source.get(k)})
+    return {"by": "agent", **held, "created_by": "; ".join(held["creators"]), "states": states}
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -485,12 +556,13 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
-    origin = _origin(records)
+    origin = _origin(records, ws)
     sources = [
         {
             **s,
             **(_documented(s, origin) if s["id"] == PRIMARY else {}),
             **(_datacite(ws, origin) if s["id"] == PRIMARY else {}),
+            **(_found_by_agent(ws, s, origin) if s["id"] == PRIMARY else {}),
             **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
