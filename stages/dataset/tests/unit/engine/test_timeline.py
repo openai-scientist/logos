@@ -2,7 +2,7 @@
 
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_decisions import COLUMN_TIME
+from logos_contract.handoff_decisions import COLUMN_TIME, TimeReading
 from logos_engine.context import Answer
 
 from logos_dataset import confirmations, documents, ledger
@@ -175,6 +175,17 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
         claim = snapshot.timeline.columns[column]
         assert (claim.source, claim.status, claim.value) == ("researcher", "confirmed", tier)
     assert snapshot.timeline.precedes("RemoteWork", "JobSat") is (remote_work == "before")
+
+
+@pytest.mark.parametrize(("agrees", "shown"), [(True, "before"), (False, "unknown")])
+def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, shown):
+    ctx, ws = state
+    _dated(ctx, ws)
+    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "RemoteWork")
+    reading = TimeReading(ref="passage", tier="before" if agrees else "unknown", agrees=agrees)
+    ledger.reread(ws, record, reading)
+    tiers = {i["column"]: i["tier"] for i in confirmations.time_items(ws)}
+    assert tiers["RemoteWork"] == shown
 
 
 @pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again

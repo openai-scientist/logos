@@ -552,10 +552,13 @@ def time_items(ws: Workspace) -> list[dict[str, Any]]:
         record = ledger.in_force(records, COLUMN_TIME, column)
         reading = record.time_reading if record is not None else None
         evidence = claim.evidence
+        # a second reading that disagreed leaves the proposal unknown: "accept all" must not
+        # confirm a tier the independent reading did not allow
+        allowed = claim.value in TIME_TIERS and (reading is None or reading.agrees)
         found.append(
             {
                 "column": column,
-                "tier": str(claim.value) if claim.value in TIME_TIERS else "unknown",
+                "tier": str(claim.value) if allowed else "unknown",
                 "quote": evidence.quote if evidence is not None else "",
                 "locator": evidence.locator if evidence is not None else "",
                 "agrees": reading is not None and reading.agrees,

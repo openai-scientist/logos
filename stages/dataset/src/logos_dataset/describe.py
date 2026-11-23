@@ -43,8 +43,9 @@ from logos_dataset.workspace import TIME_AXES, variable_shown
 #: reason, which the card then holds as the model's reading.
 MEASURES: tuple[str, ...] = get_args(Measure)
 #: What a column of whole numbers can be: an ordered scale of labels (a 1 to 5 item), a count or
-#: amount (sessions, visits, children) or codes with no order.
-WHOLE_NUMBER_MEASURES = ("ordinal", "count", "nominal")
+#: amount (sessions, visits, children), a bounded score in points (a 0 to 20 grade) or codes
+#: with no order.
+WHOLE_NUMBER_MEASURES = ("ordinal", "count", "scale", "nominal")
 MAX_MEASURE_REASON = 200
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
@@ -192,8 +193,8 @@ def _measure(s: Item) -> str | None:
     if measure != "ordinal" or not can_become_ordinal(s.v):
         return (
             "measure can change only to ordinal, for a text variable that is nominal, "
-            "single and has no many_levels flag, or between ordinal, count and nominal for a "
-            "column of whole numbers"
+            "single and has no many_levels flag, or between ordinal, count, scale and nominal "
+            "for a column of whole numbers"
         )
     return None
 
@@ -261,7 +262,8 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
             "Propose measure ordinal only for a text variable that is nominal, single, and has no "
             "many_levels flag. For a numeric column of whole numbers whose measure code read "
             "(ordinal or count), send the measure its meaning gives: ordinal for an ordered "
-            "scale of labels, count for a count or amount, nominal for codes with no order, "
+            "scale of labels, count for a count or amount, scale for a score in points within "
+            "bounds (a 0 to 20 grade), nominal for codes with no order, "
             f"with measure_reason (at most {MAX_MEASURE_REASON} characters) when it differs.",
             _measure,
             "leave measure out unless the variable can become ordinal, or give measure_reason",

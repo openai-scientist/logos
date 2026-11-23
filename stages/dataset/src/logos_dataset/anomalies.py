@@ -59,6 +59,8 @@ _MEASURE_MEANS = {
     "ordinal": "an ordered scale of labels: the analysis compares its levels with each other, "
     "and reads one step per level only when the plan says so",
     "count": "a count or amount: the analysis uses it as a number, so an effect reads per one more",
+    "scale": "a score in points within bounds: the analysis uses it as a number, so an effect "
+    "reads per point, and the bounds can limit what it shows",
     "nominal": "codes with no order: the analysis compares its groups, and no order counts",
 }
 
