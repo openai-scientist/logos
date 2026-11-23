@@ -149,6 +149,7 @@ async def start(
     *,
     tampered: bool = False,
     masked: bool = False,
+    investigation_on: bool = False,
 ) -> tuple[EngineHarness, ScriptedModel, world.World]:
     made = world.build(tmp_path / "world", masked=masked)
     if tampered:
@@ -158,7 +159,7 @@ async def start(
         build_spec(),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        settings=world.FAST,
+        settings={**world.FAST, "investigation_on": investigation_on},
     )
     return await h.start(), model, made
 
@@ -226,7 +227,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             ]
         ],
     }
-    h, model, made = await start(tmp_path, ScriptedModel(looked))
+    h, model, made = await start(tmp_path, ScriptedModel(looked), investigation_on=True)
     asked: list[str] = []
     async with h:
         state = await drive(h, made, asked=asked)
@@ -625,7 +626,7 @@ async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estima
             ]
         ],
     }
-    h, model, made = await start(tmp_path, ScriptedModel(script))
+    h, model, made = await start(tmp_path, ScriptedModel(script), investigation_on=True)
     async with h:
         state = await drive(h, made)
         assert state["phase"] == "published", state

@@ -47,11 +47,11 @@ from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
 from logos_execution.tools.acceptance import ACCEPT_CLAIM
 from logos_execution.tools.interpret import CALL as INTERPRET_CALL
-from logos_execution.workspace import AGENT_VIEWS
+from logos_execution.workspace import AGENT_VIEWS, limits_of
 
 ENGINE_KEY = names.ENGINE_KEY
 
-SYSTEM_PROMPT = """\
+_HEAD = """\
 You are the Engineer. You run a locked analysis plan on the data and you never change it. Code
 checks the lock, rehearses the design, computes every program and posts each result to the
 Platform's envelope; you see only the receipts until the results are unsealed. Numbers, verdicts,
@@ -69,7 +69,10 @@ blind checks and the findings before the unseal), and after the unseal
 "claim_acceptances". Read with
 read_object only what the item at hand needs; contract_status tells what is missing.
 
-Order of work: the first step is the investigation, before the results open.
+Order of work:"""
+_FIRST_STEP = " the first step is the investigation, before the results open."
+#: The part of the order of work that holds only when the run's settings turn the investigation on.
+_INVESTIGATION = """
 - Before the unseal, investigate the data blind, as a blind review does. Look at each main
   hypothesis at least once, or say why one cannot be looked at: a hypothesis with no check is a
   limit the results carry. investigate runs one
@@ -91,7 +94,8 @@ Order of work: the first step is the investigation, before the results open.
   analysis and seals it beside the locked result, which is never overwritten. After the unseal the
   amended result leads and the locked one is a sensitivity analysis. You never change the plan
   yourself or run a confirmatory analysis. request_unseal closes the investigation with a hash; the
-  investigation never holds the run back.
+  investigation never holds the run back."""
+_REST = """
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A plan that is not the locked plan ends the run in code before any post
   ("blind_end"). An unclean rehearsal, an if-then tree that sends back or a program that does not
@@ -202,6 +206,14 @@ the outcome you were given is met: an outcome is met when each of its items is g
 applicable. In a task for an outcome, finish also when code has a call ready for a red item
 of it: code makes that call next, not you."""
 
+SYSTEM_PROMPT = _HEAD + _FIRST_STEP + _INVESTIGATION + _REST
+SYSTEM_PROMPT_NO_INVESTIGATION = _HEAD + _REST
+
+
+def system_prompt_for(ws: Workspace) -> str:
+    """The prompt of this run: the investigation is part of it only when the settings turn it on."""
+    return SYSTEM_PROMPT if limits_of(ws).investigation_on else SYSTEM_PROMPT_NO_INVESTIGATION
+
 
 def _version() -> str:
     try:
@@ -255,6 +267,7 @@ def build_spec() -> EngineSpec:
         answer_with_tools=False,
         activity_types=[programs.PROGRESS, search.DROPPED],
         system_prompt=SYSTEM_PROMPT,
+        system_prompt_for=system_prompt_for,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
         input_schemas=[

@@ -32,6 +32,13 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
+    # Whether the blind investigation of the confirmation rows is part of the run: off, the item is
+    # not applicable, no coverage line is written and the Engineer is not told to investigate.
+    investigation_on: bool = Field(
+        False,
+        description="Off by default: the investigation item is not applicable and the Engineer is "
+        "not asked to run blind checks. On, each main hypothesis is looked at before the unseal.",
+    )
     # blind checks the Engineer may run on the confirmation rows before the unseal; once spent, no
     # new check runs, the findings of the checks that ran are still recorded and the unseal goes on
     investigation_max_checks: int = Field(12, ge=0)
