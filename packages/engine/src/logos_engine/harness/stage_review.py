@@ -296,8 +296,12 @@ async def ask_stage_review(
     header: str = "",
     reads: Sequence[str] = (),
     once: bool = False,
+    split_note: bool = False,
 ) -> None:
-    """With ``once`` (only owed gates are asked) the stage is asked one round: a note is revised
+    """With ``split_note`` a note is one request for each numbered part or line of it, and its
+    reply under ``once`` is one line for each of them.
+
+    With ``once`` (only owed gates are asked) the stage is asked one round: a note is revised
     once and the agent's answer to it goes to the gaps, with no second question. The lines of what
     the agent decided in place of a question (``HarnessState.decided``) join the lines it did.
 
@@ -314,6 +318,7 @@ async def ask_stage_review(
     review = state.stage_review or StageReview()
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
+    from_note: list[str] = []  # the ids of the requests the last note made
     while not review.closed:
         requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
@@ -373,7 +378,10 @@ async def ask_stage_review(
             requests.reopen(ws, note)
             # kept whole as a request even at the last round: with no revision left it is
             # carried as a blocking known risk instead of a plain gap
-            requests.add(ws, [note], getattr(ctx, "engine_key", ""))
+            made = requests.add(
+                ws, requests.split(note) if split_note else [note], getattr(ctx, "engine_key", "")
+            )
+            from_note = [r["id"] for r in made]
         review.rounds += 1
         review.notes.append(note)
         ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
@@ -403,10 +411,17 @@ async def ask_stage_review(
             review.gaps.append(f"the agent's answer to the note {note!r}: {review.reply}")
             review.closed = True
             # the one round ends here, so the student reads what changed at the next screen
-            line = f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}'
-            ws.note_decided(line)
+            if split_note and len(from_note) > 1:
+                # each request shows where it stands; a declined one has its own line already
+                shown = requests.reply_lines(ws, from_note, CHANGED_FROM_NOTE, CHANGED_UNDO)
+            else:
+                shown = [
+                    f'{CHANGED_FROM_NOTE}{short_text(note, 160)}": {review.reply}{CHANGED_UNDO}'
+                ]
             kept = list(ws.get(AGENT_CHANGES) or [])
-            ws.put(AGENT_CHANGES, [*kept, line], Actor.code)
+            for line in shown:
+                ws.note_decided(line)
+            ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
         journal.save()
     requests.settle(ws)
     if requests.open_of(ws):

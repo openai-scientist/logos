@@ -29,6 +29,8 @@ OPEN, DONE, DECLINED = "open", "done", "declined"
 CATEGORY = "researcher_request"
 #: The shortest reason that declines a request, in characters.
 MIN_REASON = 12
+#: The most characters of a request's words shown in its reply line.
+SHOWN_CHARS = 160
 #: What opens the list of the researcher's requests with the state of each.
 LABEL = "Your requests and where each stands:"
 #: What opens the agent's reading of a request: the records it understood the request to ask for.
@@ -79,6 +81,43 @@ def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]
     if added:
         ws.put(REQUESTS, {"requests": found}, Actor.user)
     return added
+
+
+def split(note: str) -> list[str]:
+    """The requests a note makes: one for each numbered part or line of it, as typed."""
+    from ..statements import parts  # noqa: PLC0415 - the statements module imports the harness
+
+    return parts(note) or [note]
+
+
+def unanswered(ws: Workspace) -> list[str]:
+    """The refusal of a stage's finish while a request of the researcher is open, one problem
+    that names each: empty when every request is closed."""
+    if not (waiting := open_of(ws)):
+        return []
+    return [
+        f"{len(waiting)} request(s) of the researcher are still open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request, done by a tool "
+        "that changed the work or declined with a reason they read, then call finish again"
+    ]
+
+
+def reply_lines(ws: Workspace, ids: Sequence[str], head: str, tail: str) -> list[str]:
+    """One line for each of the requests ``ids`` that is done or still open, in the order of the
+    ids, as the researcher reads it on the next screen: ``head`` and the request's words, then
+    where it stands, then ``tail``. A declined request has its own line (``answer``)."""
+    asked = {r["id"]: r for r in held(ws)}
+    out = []
+    for i in ids:
+        r = asked.get(i)
+        if r is None or r["state"] == DECLINED:
+            continue
+        said = f"{DONE_BY}{r['entry']}." if r["state"] == DONE else f"{STILL_OPEN}."
+        quote = " ".join(r["quote"].split())
+        if len(quote) > SHOWN_CHARS:
+            quote = quote[:SHOWN_CHARS].rsplit(" ", 1)[0] + "..."
+        out.append(f'{head}{quote}": {said}{tail}')
+    return out
 
 
 def open_objections(ws: Workspace, typed: str, stage: str) -> list[dict[str, Any]]:
