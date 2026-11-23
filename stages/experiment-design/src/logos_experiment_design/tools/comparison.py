@@ -39,7 +39,7 @@ from pydantic import BaseModel
 
 from logos_experiment_design import ledger
 from logos_experiment_design.programs import ordered_numbers
-from logos_experiment_design.tools.common import ask_researcher, refuse
+from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.tools.estimands import PER_UNIT, reapply_replies
 from logos_experiment_design.tools.workbench_rules import PER_STEP
 from logos_experiment_design.workbench import build
@@ -223,11 +223,14 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         variable = _exposure_of(h)
         # The lock waits for this question, so the limit on an agent's own questions never applies.
         try:
-            said = ask_researcher(
+            said = decide_or_ask(
                 ctx,
                 f"{EXPOSURE_FORM}:{h['id']}",
                 lambda ws, h=h, variable=variable: _comparison_ask(ws, h, variable),
                 ("estimands",),
+                why="The agent's own comparison stands and the plan states it at the lock; type "
+                "another pair, such as 'A compared with B', at the lock note to change it.",
+                fact=(EXPOSURE_FORM, h["id"]),
             )
         except QuestionRefused as exc:
             return refuse(str(exc))
