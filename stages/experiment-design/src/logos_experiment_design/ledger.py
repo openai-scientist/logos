@@ -460,19 +460,32 @@ def owed_columns(ws: Workspace, hid: str) -> list[str]:
     ]
 
 
+#: The value of the researcher's record that leaves one column out of the set of a hypothesis.
+LEFT_OUT = "left_out"
+
+
+def left_out_subject(hid: str, column: str) -> str:
+    """The subject of a decision on one column of the set of ``hid``; the set's own is ``hid``."""
+    return f"{hid}:{column}"
+
+
+def leave_out(ws: Workspace, hid: str, column: str, reason: str) -> None:
+    """The researcher leaves ``column`` out of the set of ``hid``, for their ``reason``: a record
+    of its own, so the set stays whoever chose it."""
+    subject = left_out_subject(hid, column)
+    write(ws, kind=ADJUSTMENT_SET, subject=subject, value=LEFT_OUT, by="researcher", reason=reason)
+
+
 def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
     """Each column of ``owed_columns`` that the researcher left out of the set of ``hid``, with
-    the set they chose: its reason is theirs. A later set of theirs that holds the column takes
-    the leaving out back."""
-    owed, found = owed_columns(ws, hid), {}
-    for r in records(ws):
-        if (r.kind, r.subject, r.by) != (ADJUSTMENT_SET, hid, "researcher"):
-            continue
-        for column in owed:
-            if column in (r.value or []):
-                found.pop(column, None)
-            elif r.reason.strip():
-                found[column] = r
+    their record, whose reason is theirs. A later record of theirs on the column with another
+    value takes the leaving out back."""
+    held = records(ws)
+    found = {}
+    for column in owed_columns(ws, hid):
+        r = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        if r is not None and (r.by, r.value) == ("researcher", LEFT_OUT) and r.reason.strip():
+            found[column] = r
     return found
 
 

@@ -245,10 +245,13 @@ WHY = "the student says Country is fixed by the sampling frame"
         # run2a: a common cause the researcher placed before the exposure, left out of the set,
         # and nobody answered the question: the set is refused
         ("common_cause", "hypothesis", ("agent", "adjust", ""), True, None),
-        # leaving it out with no reason is no decision of theirs
+        # leaving it out with no reason is no decision of theirs: picked alone, or other with
+        # nothing typed
         ("common_cause", "hypothesis", ("researcher", "leave_out", ""), True, None),
-        # the researcher leaves it out with a reason: the set stands, the lock shows the reason
-        ("common_cause", "hypothesis", ("researcher", "leave_out", WHY), False, WHY),
+        ("common_cause", "hypothesis", ("researcher", "other", "  "), True, None),
+        # the researcher leaves it out with the reason they typed under other: the set stands,
+        # the lock shows the reason
+        ("common_cause", "hypothesis", ("researcher", "other", WHY), False, WHY),
         # the researcher keeps it: the set holds it
         ("common_cause", "hypothesis", ("researcher", "adjust", ""), False, None),
         # controls: no role of theirs, or no order of theirs, owes nothing
@@ -279,6 +282,38 @@ def test_a_common_cause_the_researcher_placed_before_leaves_the_set_only_by_thei
         assert left_out(ws, "H1").get("Country") == left
         # an order of theirs is ruled at the lock, never open
         assert ("Country" in open_columns(ws, "H1")) is (placed is None)
+
+
+def test_a_researchers_leaving_out_is_a_record_of_its_own_and_the_set_stays_the_agents(tmp_path):
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.tools.lock import left_out
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    ctx.reply = ("researcher", "other", WHY)
+    others = [c for c in mapping(ws, "programs")["H1"]["covariates"] if c != "Country"]
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for."}
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others, **send)
+
+    held = ledger.records(ws)
+    drop = in_force(held, ADJUSTMENT_SET, "H1:Country")
+    assert (drop.by, drop.status, drop.value, drop.reason) == (
+        "researcher",
+        "confirmed",
+        "left_out",
+        WHY,
+    )
+    assert in_force(held, ADJUSTMENT_SET, "H1").by == "agent"
+    # the agent revises its set afterwards: its record, no question, the drop still holds
+    asked = len(ctx.questions)
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others[1:], **send)
+    revised = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
+    assert (revised.by, revised.value) == ("agent", sorted(others[1:]))
+    assert len(ctx.questions) == asked
+    with bound_workspace(ws):
+        assert left_out(ws, "H1")["Country"] == WHY
 
 
 @pytest.mark.parametrize(("unit", "repair"), [("repair-lock-1", "lock"), (None, None)])

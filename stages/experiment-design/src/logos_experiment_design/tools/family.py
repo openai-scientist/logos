@@ -13,7 +13,7 @@ from logos_contract.handoff_decisions import (
     parts_words,
 )
 from logos_engine import AskOption, Tool
-from logos_engine.context import RunContext
+from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace
 from logos_engine.harness.contract import current_unit
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
@@ -206,8 +206,8 @@ def _owed_ask(columns: list[str]) -> Ask:
             ),
             AskOption(
                 id=LEAVE_OUT,
-                label="Leave it out",
-                description="type your reason: the plan states it as yours",
+                label="Leave it out: choose Other and type why",
+                description="your typed reason is what leaves it out; the plan states it as yours",
             ),
         ),
         recommended=ADJUST,
@@ -218,7 +218,8 @@ def _owed_ask(columns: list[str]) -> Ask:
 def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
     """The researcher's decision on the common causes of theirs placed before the exposure that
     the set of ``hid`` leaves out: ``ADJUST``, their reason to leave them out, or None when they
-    gave neither (nobody answered, or no reason)."""
+    gave neither (nobody answered, or no reason). The reason is the text they typed, as typed:
+    only "other" carries text."""
     try:
         said = ask_researcher(ctx, f"owed:{hid}:{','.join(owed)}", lambda _: _owed_ask(owed))
     except QuestionRefused:
@@ -227,7 +228,7 @@ def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
         return None
     if said.option_id == ADJUST:
         return ADJUST
-    return (said.text.strip() or None) if said.option_id == LEAVE_OUT else None
+    return (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
 
 
 def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
@@ -250,7 +251,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         if decided == ADJUST:
             columns += owed
         else:
-            who = {"by": "researcher", "words": decided, "refs": []}
+            # their leaving out is a record of its own on each column: the set stays the agent's
+            for column in owed:
+                ledger.leave_out(ws, hid, column, decided)
     family = mapping(ws, "programs")[hid]["family"]
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
