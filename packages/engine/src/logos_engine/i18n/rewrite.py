@@ -150,8 +150,10 @@ _MARK = re.compile(r"\[\[key\d+\]\]")
 
 def _columns(ctx: Any) -> list[str]:
     """The column names of the run's data, from the data card and the snapshot the run holds as
-    inputs; empty when it holds neither (a stage before the data is described)."""
-    names: list[str] = []
+    inputs, and the ones the stage holds in its own workspace (the stage that describes the data
+    produces them); empty when it holds none."""
+    own = getattr(ctx, "own_columns", None)
+    names: list[str] = own() if callable(own) else []
     for schema, read in (
         (DATASET_DATA_CARD, lambda d: [v.get("name") for v in d.get("variables") or []]),
         (HANDOFF_SCHEMAS[DatasetSnapshot], lambda d: [r.get("column") for r in d["dictionary"]]),
