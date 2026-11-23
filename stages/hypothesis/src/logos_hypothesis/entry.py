@@ -154,6 +154,8 @@ def case_hypothesis(ws: Workspace, entry: dict[str, Any]) -> dict[str, Any]:
             "exposure_contrast": "set when the columns are named",
             "outcome": "",
             "summary_measure": "set in the design stage",
+            # what the student wrote, kept as typed: the design stage reads the question from it
+            "student_quote": str(entry["problem"]),
         },
         "prediction": "!= 0",
         "falsify": falsification("!= 0", [], []),

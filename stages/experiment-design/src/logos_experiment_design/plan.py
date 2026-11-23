@@ -253,6 +253,25 @@ def floor_ceiling_limitations(ws: Workspace, outcomes: list[str]) -> list[dict[s
     ]
 
 
+#: The checks of the snapshot's screening that say the values of a column are not what a model of
+#: the outcome assumes: zeros beyond its fit, zeros that stand for missing, answers outside its
+#: scale, and values that are missing.
+OUTCOME_ISSUE_CHECKS = ("zero_inflation", "outcome_zero_missing", "scale_outside", "missing")
+
+
+def outcome_data_issues(ws: Workspace, outcomes: list[str]) -> list[dict[str, Any]]:
+    """Each finding of the snapshot's screening about an outcome column of the hypothesis that
+    its values are zero-heavy, outside the scale or missing, with the sentence code wrote for it.
+    The plan carries them so that execution reads the same limit the dataset stage found."""
+    return [
+        {"column": column, "check": f.check_id, "text": f.text}
+        for f in findings_of(ws)
+        if f.check_id in OUTCOME_ISSUE_CHECKS and f.text
+        for column in f.columns
+        if column in outcomes
+    ]
+
+
 def sensitivity_requests_for(ws: Workspace, program: dict[str, Any]) -> list[dict[str, Any]]:
     """The snapshot's requests to analyse a column both ways, for the columns ``program`` reads."""
     read = set(programs.read_columns(program, variables_of(ws)))
@@ -416,6 +435,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         h,
     )
     piled = floor_ceiling_limitations(ws, h["outcome"])
+    issues = outcome_data_issues(ws, h["outcome"])
     doubts = sensitivity_requests_for(ws, program.model_dump(mode="json")) if program else []
     return {
         "id": hid,
@@ -469,6 +489,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         **({"break_limitations": breaks} if breaks else {}),
         # both absent when the snapshot has none for this hypothesis, so such a plan keeps its hash
         **({"floor_ceiling_limitations": piled} if piled else {}),
+        **({"outcome_data_issues": issues} if issues else {}),
         **({"sensitivity_requests": doubts} if doubts else {}),
         # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
         **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),

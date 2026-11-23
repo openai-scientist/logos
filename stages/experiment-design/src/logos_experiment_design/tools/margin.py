@@ -25,12 +25,16 @@ from logos_experiment_design import ledger, releases
 from logos_experiment_design.earlier import where_of
 from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.tools.decision import (
+    LOG_ODDS,
     MARGIN_MATTERS,
     NUMBER,
+    _metric,
     _release_spread,
     _sealed_margin_lines,
     _spread_columns,
     _typed_margin,
+    convention_value,
+    literature_value,
 )
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, outlook, state
@@ -40,10 +44,12 @@ ASK_MARGIN = ActionType(name="experiment_design.ask_margin", group=ActionGroup.r
 MEASURE_POWER = ActionType(name="experiment_design.measure_power", group=ActionGroup.read_compute)
 NOT_KNOWN = "unknown"
 DIRECTION_ONLY = "direction_only"
+LITERATURE = "literature"
+CONVENTION = "convention"
 SUGGESTED = (
-    "Type one number, in the units the question names, if you can say why a change of that size "
-    "would matter to a reader. If you cannot, say that you do not know yet. Do not pick a number "
-    "to get a result."
+    "Pick one of the values below if its size would matter to a reader, or type your own number "
+    "in the units the question names. If you cannot say, choose that you do not know yet. Do not "
+    "pick a number to get a result."
 )
 OTHERWISE = (
     "With no value the result says only the direction of the difference, never whether it is "
@@ -96,6 +102,39 @@ def points_to_log_odds(share: float, points: float) -> float | None:
     if share - step > 0.0:
         return logit(share) - logit(share - step)
     return None
+
+
+def _points_of_log_odds(share: float, log_odds: float) -> float | None:
+    """The change of an event share, in percentage points, that a log odds ratio makes."""
+    shifted = 1.0 / (1.0 + math.exp(-(math.log(share / (1.0 - share)) + log_odds)))
+    points = 100.0 * (shifted - share)
+    return float(f"{points:.2g}") if points > 0 else None
+
+
+def choices(
+    ctx: RunContext | None, ws: Any, hid: str, event: tuple[str, float] | None = None
+) -> dict[str, tuple[float, str]]:
+    """The values code can compute for the margin of ``hid``, as an option id and the value in
+    the units of the margin question with the words that say where it comes from: the smallest
+    effect the cited cards report and the conventional small effect. A value that cannot be
+    computed, or that the test could not read, is not offered. Only the researcher picks one."""
+    found: dict[str, tuple[float, str]] = {}
+    pairs = (
+        (LITERATURE, literature_value(ws, hid)[0], "the smallest effect the cited cards report"),
+        (CONVENTION, convention_value(ws, hid)[0], "the conventional small effect"),
+    )
+    for option_id, value, words in pairs:
+        if value is None or value <= 0:
+            continue
+        if event is not None:
+            value = _points_of_log_odds(event[1], value) if _metric(ws, hid) == LOG_ODDS else None
+            if value is None:
+                continue
+        if as_test_reads(ws, hid, float(value), event) is not None:
+            found[option_id] = (float(value), words)
+    if len(found) == 2 and found[LITERATURE][0] == found[CONVENTION][0]:
+        del found[CONVENTION]
+    return found
 
 
 def _points_lines(ws: Any, hid: str, event: str, share: float) -> list[str]:
@@ -214,10 +253,19 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         )
     event = event_share(ctx, ws, hid)
     decision, *data = _question_lines(ctx, ws, hid, event)
+    offered = choices(ctx, ws, hid, event)
     ask = Ask(
         header="Margin",
         text=frame(decision, " ".join(data), SUGGESTED, OTHERWISE, MARGIN_MATTERS),
         options=(
+            *(
+                AskOption(
+                    id=option_id,
+                    label=f"{value:g}" + (f" {POINTS}" if event is not None else ""),
+                    description=f"{words}, computed by code; you decide whether it matters.",
+                )
+                for option_id, (value, words) in offered.items()
+            ),
             AskOption(
                 id=NOT_KNOWN,
                 label="I do not know yet",
@@ -246,11 +294,13 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         )
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
-    typed = _typed_margin(ctx, ws, hid, answer)
+    picked = offered.get(answer.option_id) if answer.by == "researcher" else None
+    typed = picked[0] if picked else _typed_margin(ctx, ws, hid, answer)
     applied = typed is not None and as_test_reads(ws, hid, typed, event) is not None
     if applied:
         assert typed is not None
-        _write(ws, hid, typed, answer.text.strip())
+        said = f"{answer.option_id}: {picked[1]}" if picked else answer.text.strip()
+        _write(ws, hid, typed, said)
         ledger.settle_objection(ws, MARGIN, hid)
         _rebuild(ctx, ws, hid)
     elif held is not None:
