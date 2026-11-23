@@ -12,14 +12,45 @@ import re
 
 from logos_engine import researcher_additions
 from logos_engine.harness import Actor, Workspace
+from logos_engine.i18n import add_words
 from logos_engine.typed_words import intent_of
 
 KEY = "study_intent"
 
+_HEAD = "Intent: your words say this analysis is "
+_SO = ", so the hypotheses are handed on as "
+_WROTE = ' (you wrote: "'
+_TAIL = '"). To change it, say so in your note at this review.'
 #: The line of what the stage decided; ``{intent}`` is the researcher's word as the set carries it.
-DECIDED = (
-    "Intent: your words say this analysis is {intent}, so the hypotheses are handed on as "
-    '{intent} (you wrote: "{quote}"). To change it, say so in your note at this review.'
+DECIDED = f"{_HEAD}{{intent}}{_SO}{{intent}}{_WROTE}{{quote}}{_TAIL}"
+
+_INTENT_VI = {
+    "confirmatory": "phân tích xác nhận",
+    "exploratory": "phân tích khám phá",
+    "descriptive": "phân tích mô tả",
+}
+
+
+def _said_vi(m: re.Match[str]) -> str:
+    first, second = (_INTENT_VI.get(m[n], m[n]) for n in (2, 3))
+    return (
+        f'{m[1]}Mục đích: lời bạn nói cho biết đây là {first}, nên các giả thuyết được chuyển '
+        f'tiếp là {second} (bạn viết: "{m[4]}"). Muốn đổi, hãy nói trong ghi chú ở bước duyệt này.'
+    )
+
+
+add_words(
+    "vi",
+    anchored=[
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(_HEAD)}(\w+){re.escape(_SO)}(\w+){re.escape(_WROTE)}"
+                rf"(.*?){re.escape(_TAIL)}$",
+                re.M | re.S,
+            ),
+            _said_vi,
+        )
+    ],
 )
 
 
