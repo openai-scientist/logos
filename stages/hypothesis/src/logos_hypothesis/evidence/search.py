@@ -24,6 +24,7 @@ from logos_hypothesis.evidence.models import (
     SearchEntry,
 )
 from logos_hypothesis.literature.models import (
+    SKIPPED_NO_KEY,
     LiteraturePort,
     Paper,
     SearchReport,
@@ -124,6 +125,8 @@ def failure_cause(error: str) -> str:
     """The reason in one phrase of CAUSE_* (or ``refused (HTTP n)``), read from a provider's error.
     A breaker error says only that the client stopped asking, so it is a cause when nothing
     earlier says more."""
+    if SKIPPED_NO_KEY in error:
+        return SKIPPED_NO_KEY
     if "not configured" in error:
         return CAUSE_NOT_CONFIGURED
     if "too long" in error:
@@ -196,8 +199,14 @@ def unsent_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
 def retryable(search_log: list[dict[str, Any]], retries: int) -> dict[str, list[str]]:
     """The sources with the queries asking again can still mend: those whose latest answer failed
     for another reason than a rate limit, and those that failed by a rate limit or an open breaker
-    and have been asked at most ``retries`` times since."""
-    found = failed_sources(search_log, rate_limited=False)
+    and have been asked at most ``retries`` times since. A source skipped for want of a key is not
+    asked again: no later round gives it a key."""
+    latest = _latest(search_log)
+    found = {
+        source: kept
+        for source, queries in failed_sources(search_log, rate_limited=False).items()
+        if (kept := [q for q in queries if SKIPPED_NO_KEY not in latest[(source, q)]["error"]])
+    }
     for source, queries in failed_sources(search_log, rate_limited=True).items():
         for query in queries:
             asked = sum(1 for e in search_log if (e["source"], e["query"]) == (source, query))
