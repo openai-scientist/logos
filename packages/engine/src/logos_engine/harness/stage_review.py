@@ -335,8 +335,12 @@ async def ask_stage_review(
     reads: Sequence[str] = (),
     once: bool = False,
     split_note: bool = False,
+    on_approved: Callable[[Workspace, str], None] | None = None,
 ) -> None:
-    """With ``split_note`` a note is one request for each numbered part or line of it, and its
+    """``on_approved`` gets the workspace and the id of the gate when the researcher accepts, before
+    ``on_accepted``: what the stage handed over without an approval is theirs from then on.
+
+    With ``split_note`` a note is one request for each numbered part or line of it, and its
     reply under ``once`` is one line for each of them.
 
     With ``once`` (only owed gates are asked) the stage is asked one round: a note is revised
@@ -481,6 +485,8 @@ async def ask_stage_review(
             review.closed = review.accepted = True
             if asked_again:
                 settle_once()
+            if on_approved is not None:
+                on_approved(ws, answer.gate_id)
             if on_accepted is not None:
                 on_accepted(ws)
             break

@@ -7,6 +7,9 @@ from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis.evidence.models import Concept, Peco, Protocol
 from logos_hypothesis.hypotheses import (
+    approve_handed_set,
+    check_selected_set,
+    handed_set_lines,
     handover_selection,
 )
 from logos_hypothesis.settings import HypothesisSettings
@@ -110,3 +113,13 @@ def test_a_set_handed_over_without_a_selection_still_names_what_it_leaves_out():
     targets = {r["target"] for r in handed["not_studied"]}
     assert {CELL, "tutoring_attended", "coffee_cups"} <= targets
     assert all(r["reason"].strip() for r in handed["not_studied"])
+
+
+def test_the_set_handed_over_is_approved_only_by_the_researchers_accept():
+    ws = workspace()
+    assert not check_selected_set(ws).ok
+    assert "H1, H2, H3" in handed_set_lines(ws)[0]
+    approve_handed_set(ws, "ask_user-3")
+    stored = ws.get("selected_set")
+    assert stored["approved_by"] == "researcher" and stored["gate_id"] == "ask_user-3"
+    assert check_selected_set(ws).ok and handed_set_lines(ws) == []

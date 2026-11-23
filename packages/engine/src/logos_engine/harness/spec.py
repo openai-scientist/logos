@@ -297,6 +297,11 @@ class HarnessSpec:
     #: lines and the lines of what the agent decided join the question of a ``reviewed_actions``
     #: action instead.
     review_in_ask: bool = False
+    #: Lines that open the review question only, never the ask of a reviewed action.
+    stage_review_gate_lines: Callable[[Workspace], list[str]] | None = None
+    #: Called with the workspace and the gate id when the researcher accepts the stage at that
+    #: question: it records what the stage handed over unapproved as the researcher's.
+    on_stage_approved: Callable[[Workspace, str], None] | None = None
     #: The outputs (names of ``outputs``) the researcher can open while that question is open:
     #: each is built and delivered before it is asked, so what they accept can be read first.
     review_reads: tuple[str, ...] = ()
@@ -1016,11 +1021,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         )
         in_ask = h.review_in_ask and owed_request(ctx.request) and not owes_researcher
         if h.stage_review and not in_ask and asks_at_the_end(policy, h.engine_key):
-            summary = h.stage_review_summary
+
+            def summary(ws: Workspace) -> list[str]:
+                own = h.stage_review_gate_lines(ws) if h.stage_review_gate_lines else []
+                lines = h.stage_review_summary(ws) if h.stage_review_summary else []
+                return [*own, *lines]
 
             def with_challenges(ws: Workspace) -> list[str]:
-                lines = summary(ws) if summary is not None else []
-                return [*lines, *filter(None, _challenge_words(ws).split("\n"))]
+                return [*summary(ws), *filter(None, _challenge_words(ws).split("\n"))]
 
             await _deliver_reads(ctx, ws)
             async with agent_tools(h, pipeline, ctx, ws):
@@ -1041,7 +1049,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     reads=h.review_reads,
                     once=owed_request(ctx.request),
                     split_note=h.split_note,
+                    on_approved=h.on_stage_approved,
                 )
+            if h.on_stage_approved is not None:
+                # a set the researcher approved now holds: the items it met are met
+                await _recheck(ctx, journal, ws)
         return await close(ctx, journal, ws)
 
     key = h.engine_key

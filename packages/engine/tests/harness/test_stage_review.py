@@ -493,3 +493,54 @@ async def test_an_item_handed_to_the_researcher_is_asked_in_the_review_gate_only
             assert reply.status_code == 200, reply.text
         await _finish(h, run_id)
         assert len(h.platform.of_type("toy.ask_user")) == int(asked)
+
+
+@pytest.mark.parametrize(
+    ("mode", "option", "text", "approved", "gap_left"),
+    [
+        ("light", "approve", "", ["ask_user-1"], False),
+        ("light", "send_back", "not this one", [], True),
+        ("auto", "", "", [], True),
+    ],
+)
+async def test_only_the_researchers_accept_approves_what_the_stage_handed_over(
+    tmp_path, mode, option, text, approved, gap_left
+):
+    given: list[str] = []
+
+    def approve(ws, gate_id):
+        given.append(gate_id)
+        ws.put("greeting", {"text": "Hello from the researcher"}, Actor.user)
+
+    spec = to_engine_spec(
+        replace(
+            TOY,
+            stage_review=True,
+            review_in_ask=True,
+            review_object="greeting",
+            on_stage_approved=approve,
+        )
+    )
+    factory = FakeLLMFactory(tool_replies={"stage": STUBBORN_REPLIES})
+    async with EngineHarness(spec, tmp_path, client_factory=factory, token_cap=1000) as h:
+        run_id = await h.create(mode=mode, permission_policy=MILESTONES)
+        if mode == "light":
+            gate = await _next_gate(h, run_id)
+            reply = await h.answer(
+                run_id, gate["gate_id"], action="answer", option_id=option, text=text
+            )
+            assert reply.status_code == 200, reply.text
+            if option == "send_back":  # the request the note made is asked once more
+                again = await _next_gate(h, run_id, gate["gate_id"])
+                reply = await h.answer(
+                    run_id, again["gate_id"], action="answer", option_id=option, text=text
+                )
+                assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+        gaps, _ = published(h)
+        # in auto no gate opens and nothing is approved for the researcher
+        assert len(h.platform.of_type("toy.ask_user")) == int(mode == "light") * (
+            1 + int(option == "send_back")
+        )
+    assert given == approved
+    assert bool(gaps) is gap_left

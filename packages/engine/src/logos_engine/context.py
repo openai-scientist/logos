@@ -342,6 +342,8 @@ class Answer(BaseModel):
     #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
     #: edits to what it showed); empty when they only chose.
     params: dict[str, Any] = Field(default_factory=dict)
+    #: The id of the gate the researcher answered; empty for an answer no gate carried.
+    gate_id: str = ""
 
 
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.
@@ -450,6 +452,8 @@ class RunContext:
         self._presenter: Presenter = AsWritten()
         self._own_columns: Callable[[], list[str]] | None = None
         self._ask_close: Callable[[], None] | None = None
+        #: The id of the gate the last answered ask was put through; the runner sets it.
+        self.last_gate_id = ""
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         #: Seconds this process's questions waited for an answer: the stage clock leaves them out.
@@ -1107,6 +1111,7 @@ class RunContext:
             # an answer sent by the system (a reviewing agent) is not the researcher's
             by="researcher" if given.actor == "user" else "agent",
             params=dict(given.params),
+            gate_id=self.last_gate_id,
         )
 
     def _read_asked(self) -> list[dict[str, Any]]:
