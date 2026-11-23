@@ -23,6 +23,7 @@ from logos_contract import InteractionMode
 from logos_engine import AskLimitReached, AskOption, RunContext, StepError
 from pydantic import BaseModel, Field
 
+from logos_writing import gate_words
 from logos_writing.feedback import Feedback
 
 #: The checkpoints in the order the paper is built; a section's is "S:<section_id>".
@@ -349,10 +350,8 @@ def _policy_applies(
 
 def policy_line(key: str) -> str:
     """The decided line of a policy approval: what was decided and how to reverse it."""
-    return (
-        f"{key} ({TITLES.get(key, key)}) was approved by the light-mode policy, not by you: every "
-        "hard rule of it passes. To decide it yourself, run this step again; it will ask you."
-    )
+    name = f"{key} ({TITLES[key]})" if key in TITLES else key
+    return gate_words.POLICY_LINE.format(name=name)
 
 
 def policy_lines(state: dict[str, dict[str, Any]]) -> list[str]:
@@ -393,7 +392,10 @@ def _checkpoint_answer(
     choices = [
         AskOption(
             id=o.option_id,
-            label=f"{o.label} ({o.strategy}; {o.scorecard.summary()})"[:300],
+            label=(
+                f"{o.label} ({o.strategy}; "
+                f"{gate_words.HARD_FAILING.format(n=o.scorecard.h_failed)})"
+            )[:300],
         )
         for o in shown
     ]
@@ -405,7 +407,8 @@ def _checkpoint_answer(
             choices[:3],
             recommended.option_id,
             f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
-            "have it rebuilt with your note.",
+            "have it rebuilt with your note. The rules of each way: "
+            + " | ".join(f"{o.option_id}: {o.scorecard.summary()}" for o in shown),
             # A checkpoint is the researcher's to settle: the step's cap on questions an agent
             # asks must not leave it unapproved with no gate shown. Notes and edits bound it.
             counted=False,

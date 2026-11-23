@@ -1,5 +1,6 @@
-"""The words of the lock gate: code writes each line in English from these templates, and the gate
-shows it through the run's presenter."""
+"""The words of the writing gates (the lock, the sign-off and a checkpoint's ways): code writes each
+line in English from these templates, and the gate shows it through the run's presenter (see
+``words_vi`` for Vietnamese)."""
 
 from __future__ import annotations
 
@@ -19,6 +20,25 @@ UNWRITTEN_LINE = "- {sid} ({type}) not written: {why}"
 MORE = "and {n} more claims; read the claims file for all of them."
 #: The most claims the lock prompt lists; the claims file holds all of them.
 SHOWN = 12
+
+SIGN_ASK = (
+    "Sign the manuscript? It becomes submission-ready only when nothing else is open; "
+    "it is never submitted for you."
+)
+STILL_OPEN = "Still open besides your signature:"
+DECIDE_ISSUES = (
+    "Decide each open major review issue (params.issues: {id: {decision, reason}}), even to "
+    "leave it open; the paper is not signed while one is undecided:"
+)
+EDITOR = "The editor raised, not verified (confirm or dismiss in a comment):"
+BY_POLICY = "Approved by the light-mode policy, not by you:"
+POLICY_LINE = (
+    "{name} was approved by the light-mode policy, not by you: every hard rule of it passes. "
+    "To decide it yourself, run this step again; it will ask you."
+)
+#: A checkpoint's way as an option shows its rules: the count of hard rules failing, the rest in
+#: the reason.
+HARD_FAILING = "{n} hard rules failing"
 
 
 def lock_prompt(labels: dict[str, Any]) -> str:
