@@ -33,6 +33,12 @@ MIN_REASON = 12
 LABEL = "Your requests and where each stands:"
 #: What opens the agent's reading of a request: the records it understood the request to ask for.
 BIND_LABEL = "I understood your request as these records (tell me if that is wrong):"
+#: The words that say where a request stands, after its quote.
+STILL_OPEN = "still open"
+DONE_BY = "done by "
+DECLINED_WORDS = "declined: "
+PARTLY_DONE = "partly done ("
+CONFIRMED_BY_YOU = " confirmed by you)"
 
 
 def _plain(text: str) -> str:
@@ -182,13 +188,13 @@ def lines(ws: Workspace, records: Sequence[Any] | None = None) -> list[str]:
     out = []
     for r in held(ws):
         state = {
-            OPEN: "still open",
-            DONE: f"done by {r['entry']}",
-            DECLINED: f"declined: {r['reason']}",
+            OPEN: STILL_OPEN,
+            DONE: f"{DONE_BY}{r['entry']}",
+            DECLINED: f"{DECLINED_WORDS}{r['reason']}",
         }[r["state"]]
         binds = r.get("binds") or []
         if binds and r["state"] == OPEN and (n := sum(matched(r, records))):
-            state = f"partly done ({n} of {len(binds)} confirmed by you)"
+            state = f"{PARTLY_DONE}{n}/{len(binds)}{CONFIRMED_BY_YOU}"
         line = f'- {r["id"]} "{r["quote"]}": {state}'
         if binds:
             reading = "; ".join(f"{b['kind']} {b['subject']}" for b in binds)

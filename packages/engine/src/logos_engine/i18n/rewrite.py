@@ -2,7 +2,9 @@
 
 Code shows the rewrite only when it keeps the option ids and their order, every number of the
 question (S1), the recommended mark and each sentence the researcher is bound to (S4). Otherwise
-the gate shows the catalog's frame and the stage's words as written. A rerun shows the words shown
+a second, short call translates only the sentences on the lines of the frame and the options, under
+the same rules, and leaves the data block as code wrote it. When that gives nothing either, the gate
+shows the catalog's frame and the stage's words as written. A rerun shows the words shown
 the first time: the call replays by the digest of the question.
 """
 
@@ -10,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from dataclasses import replace
 from typing import Any
 
 from logos_contract.language import NAMES, difference, numbers
@@ -20,6 +24,7 @@ from logos_engine.context import OTHER_OPTION as OTHER
 from logos_engine.context import AskOption, Shown
 from logos_engine.framing import RULE as OUTSIDE
 from logos_engine.harness.calls import CallSpec, call
+from logos_engine.harness.checkpoint import FRAME_LABELS, RISK_LABEL
 from logos_engine.harness.questions import HEADER_MAX
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
 from logos_engine.harness.tool_rules import ToolRule, describe
@@ -42,6 +47,15 @@ class _Said(BaseModel):
     options: list[_Option]
 
 
+class _Frame(BaseModel):
+    """The sentences the stage wrote on the lines of a frame, translated; the data block is not."""
+
+    header: str
+    why: str
+    lines: list[str]
+    options: list[_Option]
+
+
 class _Pair:
     """A rewrite beside the question it rewrites, for the rules to read."""
 
@@ -57,6 +71,12 @@ class _Pair:
 
     def options(self) -> list[tuple[dict[str, Any], _Option]]:
         return list(zip(self.source["options"], self.said.options, strict=False))
+
+
+def _as_said(frame: _Frame) -> _Said:
+    return _Said(
+        header=frame.header, question="\n".join(frame.lines), why=frame.why, options=frame.options
+    )
 
 
 def _ids(p: _Pair) -> str | None:
@@ -147,12 +167,50 @@ place of the column's name.
 A sentence the student is bound to by approving, when the question has one, is in "binding" with \
 its {name}."""
 
+_FRAME_PROSE = """\
+You translate some sentences of a question that a research system puts to a university student \
+who reads {name}. Write each in natural, plain {name}, as a patient supervisor would say it. Call \
+the student "{address}" everywhere, and nothing else.
+- "lines" holds one sentence for each line of the question that states a decision, a suggestion, \
+a consequence, a reason or a risk. Return the same number of lines, in the same order, each \
+translated on its own; never merge, split or add one.
+- Say the same thing: the same facts and consequences, nothing left out. Replace the name of a \
+tool, a field, a status value or an internal id with what it means for their study. Keep as \
+written only the names of the data's columns, citations, licence names and dataset titles.
+- Translate "header" (a topic label of a few words), "why" and each option's label and description \
+too.
+A sentence the student is bound to by approving, when the question has one, is in "binding" with \
+its {name}."""
+
 CALL = CallSpec(
     "localized_question",
     (),  # the rules read the rewrite beside its source, so ``check`` applies them
     "the question goes out with the harness's frame translated, the rest as code wrote it",
-    timeout_s=60,
+    timeout_s=60,  # the base; ``Rewriting`` scales it by the settings ``localize_timeout_*``
 )
+
+CALL_FRAME = CallSpec(
+    "localized_frame",
+    (),
+    "the question goes out with the harness's frame translated, the rest as code wrote it",
+    timeout_s=30,  # half of the settings ``localize_timeout_s``
+)
+
+_FRAME_LINE = re.compile(rf"^({'|'.join(map(re.escape, (*FRAME_LABELS, RISK_LABEL)))}): ?(.*)$")
+
+
+def _seconds(ctx: Any, name: str) -> float:
+    """The setting ``name`` of the run, or its default when the engine has no such setting."""
+    from logos_engine.harness.spec import HarnessSettings  # noqa: PLC0415 - spec imports i18n
+
+    value = getattr(getattr(ctx, "settings", None), name, None)
+    return float(HarnessSettings.model_fields[name].default if value is None else value)
+
+
+def _timeout(ctx: Any, question: str) -> float:
+    base = _seconds(ctx, "localize_timeout_s")
+    more = _seconds(ctx, "localize_timeout_per_kchar_s") * len(question) / 1000
+    return min(base + more, max(base, _seconds(ctx, "localize_timeout_max_s")))
 
 
 class Rewriting:
@@ -163,6 +221,8 @@ class Rewriting:
         self.rules = _rules(catalog)
         prose = _PROSE.format(name=NAMES[catalog.language], address=catalog.address)
         self.system = f"{describe(prose, self.rules)}\n\n{OUTSIDE}"
+        frame = _FRAME_PROSE.format(name=NAMES[catalog.language], address=catalog.address)
+        self.frame_system = f"{describe(frame, self.rules)}\n\n{OUTSIDE}"
 
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
@@ -186,7 +246,7 @@ class Rewriting:
 
         result = await call(
             ctx,
-            CALL,
+            replace(CALL, timeout_s=_timeout(ctx, question)),
             system=self.system,
             role="stage",
             task=source,
@@ -196,6 +256,9 @@ class Rewriting:
         )
         said = None if result is None else result.output
         if said is None:
+            framed = await self._framed(ctx, source, options, digest)
+            if framed is not None:
+                return framed
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
         given = {o.id: o for o in options}
@@ -204,3 +267,51 @@ class Rewriting:
             [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
             said.header.strip(),
         )
+
+    async def _framed(
+        self, ctx: Any, source: dict[str, Any], options: list[AskOption], digest: str
+    ) -> Shown | None:
+        """The second try, when the whole rewrite gave nothing: only the sentences on the lines of
+        the frame, and the options, are translated; the data block stays as code wrote it. The
+        same rules read it (every number, the ids, the binding), so a translation never changes a
+        number. ``None`` when the question has no frame line or this call gives nothing either."""
+        rows = source["question"].split("\n")
+        matches = [(i, _FRAME_LINE.match(row)) for i, row in enumerate(rows)]
+        found = [(i, m.group(1), m.group(2)) for i, m in matches if m]
+        if not found:
+            return None
+        texts = [text for _, _, text in found]
+        task: dict[str, Any] = {
+            "header": source["header"],
+            "lines": texts,
+            "why": source["why"],
+            "options": source["options"],
+            **({"binding": source["binding"]} if "binding" in source else {}),
+        }
+        joined = {**source, "question": "\n".join(texts)}
+
+        def check(said: _Frame, trace: Any) -> list[str]:
+            if len(said.lines) != len(texts) or any("\n" in line for line in said.lines):
+                return ["write each line on its own, the same number of lines as given"]
+            pair = _Pair(joined, _as_said(said), self.catalog)
+            checked = ((rule, rule.check(pair)) for rule in self.rules)
+            return [f"{problem} ({rule.fix})" for rule, problem in checked if problem]
+
+        result = await call(
+            ctx,
+            replace(CALL_FRAME, timeout_s=_seconds(ctx, "localize_timeout_s") / 2),
+            system=self.frame_system,
+            role="stage",
+            task=task,
+            finish=Finish(_Frame, check),
+            repairs=2,
+            key=f"ask-{self.catalog.language}:frame:{digest}",
+        )
+        said = None if result is None else result.output
+        if said is None:
+            return None
+        for (i, label, _), line in zip(found, said.lines, strict=True):
+            rows[i] = f"{label}: {line.strip()}"
+        given = {o.id: o for o in options}
+        shown = [given[o.id].model_copy(update=o.model_dump()) for o in said.options]
+        return self.catalog.shown("\n".join(rows), shown, said.why.strip(), said.header.strip())

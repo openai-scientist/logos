@@ -112,6 +112,13 @@ class HarnessSettings(BaseModel):
     note_limit: int = Field(160, ge=40)
     #: The most characters of the call, in words, that a question shows the researcher.
     content_limit: int = Field(300, ge=100)
+    #: The seconds a question in the researcher's language may take to be rewritten, before the
+    #: question's length adds to it, and the most it may reach. A rewrite that runs out of time
+    #: falls back to a translation of the frame alone, which gets half of the base.
+    localize_timeout_s: float = Field(60, gt=0)
+    #: The seconds added for each 1000 characters of the question.
+    localize_timeout_per_kchar_s: float = Field(20, ge=0)
+    localize_timeout_max_s: float = Field(180, gt=0)
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
     #: task gets the spec's turns of one item for each red item of the group.
     outcome_max_turns: int = Field(36, ge=1)

@@ -26,6 +26,9 @@ _OPEN_REQUESTS = "The researcher accepted while a request of theirs was still op
 #: What opens the agent's answer to the researcher's last note, when the question comes again.
 REPLY_LABEL = "The agent's answer to your note:"
 REQUESTS_LABEL = requests.LABEL
+#: What the answer to a note says when no tool did anything, and what opens the agent's own words.
+NOTHING_DONE = "- the tools did nothing"
+AGENT_SAYS = "The agent says:"
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -369,8 +372,8 @@ async def ask_stage_review(
         # the researcher reads why and decides, at most ``max_rounds`` times
         # code states what the tools did; the agent's words follow, after it, as its own account
         done = pass_words(journal.state.entries[before:], checkpoints)
-        done = done or "- the tools did nothing"
-        review.reply = f"{done}\nThe agent says: {revision.reply}" if revision.reply else done
+        done = done or NOTHING_DONE
+        review.reply = f"{done}\n{AGENT_SAYS} {revision.reply}" if revision.reply else done
         journal.save()
     requests.settle(ws)
     if requests.open_of(ws):
