@@ -142,10 +142,34 @@ def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
     """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
 
     def ask(question, options, recommended, why, **_):
+        assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
         return Answer(option_id=option, label=option, text=typed, by="researcher")
 
     return ask
+
+
+def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
+    ctx, ws = state
+    mapped(ctx, ws)  # no passage dates JobSat: its order against the exposure is owed
+    one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    cards = []
+    answers = iter(["time_say_before", confirmations.TIME_ACCEPT])
+
+    def ask(question, options, recommended, why, **_):
+        assert 2 <= len(options) <= 3
+        cards.append([o.id for o in options])
+        option = next(answers)
+        return Answer(option_id=option, label=option, text="", by="researcher")
+
+    ctx.ask = ask
+    confirmations.ask_timing(ctx, ws)
+
+    assert [len(c) for c in cards] == [3, 2]
+    for column, tier in (("JobSat", "before"), ("WorkExp", "before")):
+        record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
+        assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
 
 
 @pytest.mark.parametrize(

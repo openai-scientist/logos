@@ -776,20 +776,13 @@ def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
     ]
     example = f"{items[0]['column']}: after"
     several = len(items) > 1  # "each column below" only when the card lists more than one
-    owed = _owed_outcome(items)
-    direct = (
-        f"Was {owed['column']} recorded after {exposure}, before it, or is it unknown? Choose "
-        "an answer, or type the time of any column.\n\n"
-        if owed is not None and exposure
-        else ""
-    )
     closing = (
         "Accept them all, or choose to type the answer and write only the columns to change"
         if _proposed_any(items)
         else "Choose an answer, or choose to type it and write only the columns to change"
     )
     return (
-        f"{direct}When was {'each column' if several else 'the column'} recorded, "
+        f"When was {'each column' if several else 'the column'} recorded, "
         f"relative to {reference}? The stage read the documentation of your data and proposes a "
         f"time for {'each column' if several else 'the column'} below, with the passage "
         "it rests on; where a passage dates a column, a second reading of it checked the time. "
@@ -814,41 +807,75 @@ def _proposed_any(items: list[dict[str, Any]]) -> bool:
     return any(i["tier"] != "unknown" for i in items)
 
 
-def _time_options(
-    items: list[dict[str, Any]] | None = None, exposure: str | None = None
-) -> list[AskOption]:
-    owed = _owed_outcome(items or [])
-    options: list[AskOption] = []
-    if owed is not None and exposure:
-        for word in ("after", "before", "unknown"):
-            options.append(
-                AskOption(
-                    id=f"{TIME_SAY}{word}",
-                    label=f"{owed['column']} was recorded {word} {exposure}"
-                    if word != "unknown"
-                    else f"Not known: {owed['column']} stays unplaced",
-                    description=f"Confirms the time of {owed['column']} as yours."
-                    if word != "unknown"
-                    else "Nothing is placed; the time of the outcome stays a limit.",
-                )
-            )
-    if items is None or _proposed_any(items):
-        options.append(
-            AskOption(
-                id=TIME_ACCEPT,
-                label="Accept all (recommended)",
-                description="Every time shown is confirmed as yours at once.",
-            )
-        )
-    options.append(
-        AskOption(
-            id=TIME_LEAVE,
-            label="Leave them as proposals",
-            description="Nothing is confirmed; the design stage asks only the columns its plan "
-            "needs.",
-        )
+_OWED_OPTIONS = {
+    "after": ("After the exposure", "Confirms the time of the outcome as yours."),
+    "before": ("Before the exposure", "Confirms the time of the outcome as yours."),
+    "unknown": (
+        "Not known: it stays unplaced",
+        "Nothing is placed; the time of the outcome stays a limit.",
+    ),
+}
+_OWED_WHY = (
+    "only you know when the outcome was recorded; it decides what the comparison means, and the "
+    "design stage reads your answer instead of asking again"
+)
+_TIME_WHY = (
+    "only you know how and when each column was recorded; the design stage reads your "
+    "answer instead of asking each column again"
+)
+_TIME_ACCEPT_LABEL = "Accept all (recommended)"
+_TIME_ACCEPT_WHAT = "Every time shown is confirmed as yours at once."
+_TIME_LEAVE_LABEL = "Leave them as proposals"
+_TIME_LEAVE_WHAT = "Nothing is confirmed; the design stage asks only the columns its plan needs."
+
+add_words(
+    "vi",
+    phrases={
+        _OWED_OPTIONS["after"][0]: "Sau yếu tố nghiên cứu",
+        _OWED_OPTIONS["before"][0]: "Trước yếu tố nghiên cứu",
+        _OWED_OPTIONS["after"][1]: "Xác nhận thời điểm của kết quả là của bạn.",
+        _OWED_OPTIONS["unknown"][0]: "Chưa rõ: để kết quả chưa xếp thứ tự",
+        _OWED_OPTIONS["unknown"][1]: ("Không xếp gì; thời điểm của kết quả vẫn là một giới hạn."),
+        _OWED_WHY: (
+            "chỉ bạn biết kết quả được ghi lúc nào; điều đó quyết định phép so sánh có nghĩa gì, "
+            "và giai đoạn thiết kế đọc câu trả lời của bạn thay vì hỏi lại"
+        ),
+        _TIME_WHY: (
+            "chỉ bạn biết từng cột được ghi như thế nào và khi nào; giai đoạn thiết kế đọc câu "
+            "trả lời của bạn thay vì hỏi lại từng cột"
+        ),
+        _TIME_ACCEPT_LABEL: "Chấp nhận tất cả (khuyến nghị)",
+        _TIME_ACCEPT_WHAT: "Mọi thời điểm được nêu đều được xác nhận là của bạn cùng một lúc.",
+        _TIME_LEAVE_LABEL: "Giữ làm đề xuất",
+        _TIME_LEAVE_WHAT: (
+            "Không xác nhận gì; giai đoạn thiết kế chỉ hỏi các cột mà kế hoạch của nó cần."
+        ),
+    },
+    headers={TIME_HEADER: "Thời điểm"},
+)
+
+
+def _owed_options() -> list[AskOption]:
+    """The outcome's order against the exposure: three answers, the most ``ctx.ask`` takes."""
+    return [
+        AskOption(id=f"{TIME_SAY}{word}", label=label, description=what)
+        for word, (label, what) in _OWED_OPTIONS.items()
+    ]
+
+
+def _owed_question(owed: dict[str, Any], exposure: str) -> str:
+    return (
+        f"Was {owed['column']} recorded after {exposure}, before it, or is it unknown? Nothing "
+        "is confirmed until you say so. Choose an answer, or type the time of any column."
     )
-    return options
+
+
+def _time_options() -> list[AskOption]:
+    """Accept or leave the proposals of the card: only when some column holds a proposal."""
+    return [
+        AskOption(id=TIME_ACCEPT, label=_TIME_ACCEPT_LABEL, description=_TIME_ACCEPT_WHAT),
+        AskOption(id=TIME_LEAVE, label=_TIME_LEAVE_LABEL, description=_TIME_LEAVE_WHAT),
+    ]
 
 
 def _typed_times(text: str, columns: set[str]) -> tuple[dict[str, str], list[str]]:
@@ -997,19 +1024,48 @@ def _ask_times(
     now: str,
     known: list[dict[str, Any]],
 ) -> None:
-    """Put the grouped card for ``items`` and write what the researcher confirmed. A typed line
-    may name any column of ``known``; each line is echoed as applied or not read."""
-    question = _time_question(items, time_reading.anchors(ws)[0])
-    options = _time_options(items, time_reading.anchors(ws)[0])
-    answer = ctx.ask(
-        question,
-        options,
-        options[0].id,
-        "only you know how and when each column was recorded; the design stage reads your "
-        "answer instead of asking each column again",
-        header=TIME_HEADER,
-        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
-    )
+    """Ask the outcome's order against the exposure first and alone (three answers, the most
+    ``ctx.ask`` takes), then put the grouped card for the other columns when one holds a proposal
+    (accept or leave). A typed line may name any column of ``known``; each line is echoed as
+    applied or not read. Both questions are put before either answer is written, so a rerun of
+    the step sees the same columns and reads both stored answers."""
+    exposure = time_reading.anchors(ws)[0]
+    owed_item = _owed_outcome(items) if exposure else None
+    rest = [i for i in items if i is not owed_item]
+    cards = []
+    if owed_item is not None and exposure:
+        options = _owed_options()
+        question = _owed_question(owed_item, exposure)
+        cards.append((question, options, options[-1], [owed_item], _OWED_WHY))
+    if rest and _proposed_any(rest):
+        options = _time_options()
+        cards.append((_time_question(rest, exposure), options, options[-1], rest, _TIME_WHY))
+    answers = [
+        ctx.ask(
+            question,
+            options,
+            options[0].id,
+            why,
+            header=TIME_HEADER,
+            counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
+        )
+        for question, options, _, _, why in cards
+    ]
+    for (question, options, fallback, members, _), answer in zip(cards, answers, strict=True):
+        _write_time_answer(ctx, ws, question, options, fallback, members, answer, now, known)
+
+
+def _write_time_answer(
+    ctx: Any,
+    ws: Workspace,
+    question: str,
+    options: list[AskOption],
+    fallback: AskOption,
+    items: list[dict[str, Any]],
+    answer: Any,
+    now: str,
+    known: list[dict[str, Any]],
+) -> None:
     given = _time_answer(answer, items, known)
     typed = (
         answer.by == "researcher"
@@ -1024,5 +1080,4 @@ def _ask_times(
         _record(ws, _time_records(given), now, earlier=False)
     elif typed:
         why = "no typed line named a column of the timeline and a time word"
-        leave = next(o for o in options if o.id == TIME_LEAVE)
-        ctx.assume(question, [o.label for o in options], leave.label, why)
+        ctx.assume(question, [o.label for o in options], fallback.label, why)
