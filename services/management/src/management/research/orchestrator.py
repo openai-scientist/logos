@@ -2096,7 +2096,10 @@ def validate_selection(stage_run, selection):
 
 
 async def _relock(db, model, key):
-    """Re-read a row under lock after an engine call, so callbacks that committed are visible."""
+    """Re-read a row under lock after an engine call, so callbacks that committed are visible.
+    Pending rows are flushed first: the refresh would otherwise reset `last_seq` under an
+    unflushed run event and the next event would reuse its seq."""
+    await db.flush()
     return await db.scalar(
         select(model)
         .where(model.id == key)

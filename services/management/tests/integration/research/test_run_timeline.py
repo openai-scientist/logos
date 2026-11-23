@@ -5,6 +5,8 @@ import pytest
 from sqlalchemy import select
 
 from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.orchestrator import _relock
+from management.research.stage_runs import append_run_event
 from tests.helpers.notifications import open_stream
 from tests.helpers.research import open_pipeline_api
 
@@ -82,6 +84,27 @@ async def test_filter_by_stage_run(timeline):
     assert all(item["stage_run_id"] == stage_id for item in body["data"])
     other = await client.get(events_url(timeline), params={"stage_run_id": str(uuid4())})
     assert other.json()["data"] == [] and other.json()["meta"]["pagination"]["total"] == 0
+
+
+async def test_events_around_a_relock_keep_distinct_seqs(timeline):
+    """A row lock taken while an event is still pending must not hand its seq out a second time."""
+    harness, _, _, _, run, _ = timeline
+    async with harness.factory() as db:
+        stored = await db.get(ResearchRun, UUID(run["id"]))
+        before = stored.last_seq
+        append_run_event(db, stored, None, "test.first", {})
+        stored = await _relock(db, ResearchRun, stored.id)
+        append_run_event(db, stored, None, "test.second", {})
+        await db.commit()
+    async with harness.factory() as db:
+        seqs = (
+            await db.scalars(
+                select(RunEvent.seq)
+                .where(RunEvent.run_id == UUID(run["id"]), RunEvent.type.like("test.%"))
+                .order_by(RunEvent.seq)
+            )
+        ).all()
+    assert seqs == [before + 1, before + 2]
 
 
 async def test_live_stream_filters_stage_and_keeps_global_cursor(timeline):
