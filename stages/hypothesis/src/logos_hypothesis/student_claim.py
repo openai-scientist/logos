@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
 from logos_contract.artifacts.evidence import claim_key, pair_key
+from logos_contract.handoff_decisions import CLAIM_PART
 from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
@@ -245,8 +246,7 @@ def _take(
     return refusal
 
 
-#: The decision kind of one part of the student's claim (the question, the exposure, the outcome).
-CLAIM_PART = "claim_part"
+#: The parts of the student's claim that are recorded: the question, the exposure, the outcome.
 RECORDED_PARTS = ("question", "exposure", "outcome")
 
 
