@@ -15,6 +15,41 @@ YOURS_TAG = "(your decision)"
 IN_REPORT = "The rest is in the report of this stage."
 
 
+#: How a typed question opens, in the languages of the gates (lower case, accents kept): a typed
+#: answer that opens with one of these, or ends with a question mark, is a question to the agent.
+_QUESTION_OPENERS = (
+    "sao",
+    "vì sao",
+    "tại sao",
+    "thế nào",
+    "như thế nào",
+    "có nên",
+    "có phải",
+    "là gì",
+    "nghĩa là gì",
+    "bao nhiêu",
+    "why",
+    "how",
+    "what",
+    "which",
+    "should",
+    "does",
+    "is it",
+    "can ",
+)
+
+
+def asks_more(typed: str) -> bool:
+    """Whether the text a researcher typed at a gate is a question to the agent rather than an
+    answer to the decision: it ends with a question mark or opens with a question word."""
+    said = " ".join(typed.lower().split())
+    if not said:
+        return False
+    if said.endswith(("?", "？")):
+        return True
+    return any(said == w.strip() or said.startswith(w.strip() + " ") for w in _QUESTION_OPENERS)
+
+
 def with_background(body: str, background: str) -> str:
     """``body`` for the researcher, and ``background`` kept beside it."""
     background = background.strip()

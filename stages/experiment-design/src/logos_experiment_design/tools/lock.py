@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
@@ -12,6 +12,7 @@ from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import APPROVE
+from logos_engine.harness.alternatives import chosen_key, options_of, plain_words
 from logos_engine.harness.loop import WORDS_LEFT
 from logos_engine.i18n.catalog import NO_CHANGE, NOT_LOCKED
 from pydantic import BaseModel, Field
@@ -62,6 +63,34 @@ class ReopenArgs(BaseModel):
     )
 
 
+#: How far the first round tries directions on the exploration rows. The execution stage reads
+#: the one approved (``explore_scope`` of the plan's diagnosis): ``narrow`` follows no direction
+#: beyond the researcher's question, ``wide`` adds subgroups and modifiers from the columns the plan
+#: names, ``free`` lets the agent try every reasonable direction up to the tree caps.
+SCOPES = ("narrow", "wide", "free")
+_SCOPE_LABELS = {
+    "narrow": "Only my question",
+    "wide": "Add subgroups",
+    "free": "Try every direction",
+}
+_SCOPE_DOES = {
+    "narrow": "Only your question: no subgroup, no extra variable; the fewest tests.",
+    "wide": "Your question plus subgroups and modifiers from the plan's columns; more tests, "
+    "stricter BH correction.",
+    "free": "Every reasonable direction up to the tree caps; the most tests, the strictest BH "
+    "correction.",
+}
+
+
+class ScopeNote(BaseModel):
+    scope: Literal["narrow", "wide", "free"]
+    does: str = Field(
+        max_length=200,
+        description="One line: what this scope would try for this student's question. State no "
+        "number of your own.",
+    )
+
+
 class LockArgs(BaseModel):
     explanation: str = Field(
         default="",
@@ -69,6 +98,19 @@ class LockArgs(BaseModel):
         description="Two or three plain sentences that read the design for the researcher, "
         "with no digits. Shown in the lock question under the plan, as your "
         "reading.",
+    )
+    scope: Literal["narrow", "wide", "free"] = Field(
+        default="wide",
+        description="First round only: how far to try directions on the exploration rows. "
+        "narrow: the student's question only; wide: also subgroups and modifiers from the plan's "
+        "own columns; free: every reasonable direction up to the tree caps. Your pick is shown "
+        "first and recommended; the other two are offered beside it.",
+    )
+    scope_notes: list[ScopeNote] = Field(
+        default_factory=list,
+        description="First round only: for each scope you want to word, one line of what it "
+        "would try for this question. Code keeps a line that holds no number the question does "
+        "not and words the others itself.",
     )
 
 
@@ -755,6 +797,7 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
         # the first round asks nothing but the direction: what the test round refuses or asks
         # is a gap of the plan
         explore_gaps(ws)
+        put(ws, "explore_scope", {"scope": args.scope}, Actor.agent)
     elif reason := mediated_refusal(ctx, ws) or described.refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
@@ -833,20 +876,41 @@ OBJECT = "object"
 OBJECT_WORDS = "The researcher objected to locking the plan and did not say why."
 
 
-def lock_options(_args: Any) -> list[AskOption]:
+def _scope_does(args: Any, held: str) -> dict[str, str]:
+    """What each scope does, in the agent's words when its line holds no number the question
+    lacks, else in the words of code."""
+    said = {n.scope: n.does for n in getattr(args, "scope_notes", [])}
+    return {
+        s: plain_words(said.get(s, ""), [held, *_SCOPE_DOES.values()]) or _SCOPE_DOES[s]
+        for s in SCOPES
+    }
+
+
+def scope_options(args: Any) -> list[AskOption]:
+    """The first round's choices: how far the agent tries directions, its own pick first and
+    recommended. Typed words under other are an objection, so no option objects."""
+    does = _scope_does(args, direction_words(current_workspace(), ""))
+    pick = args.scope
+    rest = [(s, _SCOPE_LABELS[s], does[s]) for s in SCOPES if s != pick]
+    return options_of(_SCOPE_LABELS[pick], does[pick], rest)
+
+
+def scope_taken(args: Any, chosen: str) -> Any | None:
+    """The lock call of the scope the researcher picked: the same call with that scope."""
+    scope = chosen_key(chosen)
+    return args.model_copy(update={"scope": scope}) if scope in SCOPES else None
+
+
+def lock_options(args: Any) -> list[AskOption]:
     """The lock question's own options: approve, or object. Typed words under other are an
-    objection too. The first round approves a direction, the second locks a test."""
-    first_round = exploring(current_workspace())
+    objection too. The first round offers the scopes of the search, the second locks a test."""
+    if exploring(current_workspace()):
+        return scope_options(args)
     return [
         AskOption(
             id=APPROVE,
-            label="Approve the direction (recommended)"
-            if first_round
-            else "Lock the test (recommended)",
-            description="The agent tries these approaches on the exploration rows; nothing is "
-            "confirmed."
-            if first_round
-            else "Type your teach-back sentence with it; the plan and programs are pinned.",
+            label="Lock the test (recommended)",
+            description="Type your teach-back sentence with it; the plan and programs are pinned.",
         ),
         AskOption(
             id=OBJECT,
@@ -891,6 +955,7 @@ def lock_tools() -> list[HarnessTool]:
             data=lock_records,
             on_words=record_objection,
             options=lock_options,
+            take=scope_taken,
             on_option=object_to_lock,
             precheck=lambda _args: requests_open(current_workspace()),
         ),

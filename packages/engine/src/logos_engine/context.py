@@ -46,7 +46,7 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
-from .ask_text import ASK_MAX_CHARS, IN_REPORT, YOURS_TAG, capped, split_background
+from .ask_text import ASK_MAX_CHARS, IN_REPORT, YOURS_TAG, asks_more, capped, split_background
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
@@ -357,15 +357,12 @@ OTHER_OPTION = AskOption(
     description="Write your own answer in your own words.",
 )
 WHY_LABEL = "Why you are asked"
-#: The option every ask carries: the researcher types a question instead of deciding, the agent
-#: answers it and the same decision is asked again.
-ASK_MORE_ID = "ask_more"
-ASK_MORE_LABEL = "Ask more: type your question"
-ASK_MORE_DOES = "Type a question; the agent answers it and asks this decision again."
-#: The engines whose gates carry no such option: their gates are matched by their option ids.
+#: The option that types an answer also asks more: a typed text that is a question goes to the
+#: agent, which answers it, and the same decision is asked again.
+TYPE_OR_ASK_LABEL = "Type your answer or ask more"
+TYPE_OR_ASK_DOES = "Write your answer; a question gets an answer and this decision is asked again."
+#: The engines whose gates do not take a typed question: their gates are matched by option ids.
 NO_ASK_MORE = frozenset({"writing"})
-#: The most options a question gate holds, the one that types an answer included.
-GATE_OPTIONS_MAX = 4
 #: How many times one ask is put again after the researcher's question.
 ASK_MORE_ROUNDS = 3
 ASKED_LABEL = "You asked: "
@@ -1166,11 +1163,8 @@ class RunContext:
         reply = ""
         for round_ in range(ASK_MORE_ROUNDS + 1):
             prompt = self._prompt_of(shown.prompt, yours, reply)
-            offered = [*shown.options]
-            # a gate holds at most four options (``Gate.validate_gate``): the option that asks
-            # more goes in when there is room for it
-            if more and round_ < ASK_MORE_ROUNDS and len(offered) < GATE_OPTIONS_MAX:
-                offered += self._ask_more_option()
+            # the option that types an answer also takes a question: it says so
+            offered = [self._typing(o) if more else o for o in shown.options]
             given = await self._asker(
                 prompt,
                 offered,
@@ -1179,7 +1173,13 @@ class RunContext:
                 data,
                 action,
             )
-            if given.option_id != ASK_MORE_ID or given.actor != "user":
+            if not (
+                more
+                and round_ < ASK_MORE_ROUNDS
+                and given.option_id == OTHER_OPTION.id
+                and given.actor == "user"
+                and asks_more(given.text or "")
+            ):
                 break
             if self._ask_close is not None:
                 self._ask_close()  # this answer is spent: the next ask opens its own gate
@@ -1196,11 +1196,14 @@ class RunContext:
             gate_id=self.last_gate_id,
         )
 
-    def _ask_more_option(self) -> list[AskOption]:
+    def _typing(self, option: AskOption) -> AskOption:
+        """The option that types an answer, worded as the one that also asks more."""
+        if option.id != OTHER_OPTION.id:
+            return option
         gate = self._presenter.gate
-        return [
-            AskOption(id=ASK_MORE_ID, label=gate(ASK_MORE_LABEL), description=gate(ASK_MORE_DOES))
-        ]
+        return option.model_copy(
+            update={"label": gate(TYPE_OR_ASK_LABEL), "description": gate(TYPE_OR_ASK_DOES)}
+        )
 
     def _prompt_of(self, prompt: str, yours: bool, reply: str) -> str:
         """What the gate shows: the prompt within ``ASK_MAX_CHARS``, the mark of a decision that is

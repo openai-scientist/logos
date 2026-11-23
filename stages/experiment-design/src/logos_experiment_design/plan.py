@@ -60,6 +60,7 @@ from logos_experiment_design.workspace import (
     dated_before,
     diagnosis_alpha,
     emulation_held,
+    exploring,
     findings_of,
     floor_dated,
     hypotheses_of,
@@ -672,9 +673,13 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
         entry = current_diagnosis(ws, h["id"])
         if entry is not None:
             found[h["id"]] = entry
+    scope = (ws.get("explore_scope") or {}).get("scope")
     return {
         "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
         "hypotheses": found,
+        # how far the first round tries directions (narrow, wide or free), as the researcher
+        # approved it; the execution stage reads it for the tree of that round
+        **({"explore_scope": scope} if scope and exploring(ws) else {}),
     }
 
 

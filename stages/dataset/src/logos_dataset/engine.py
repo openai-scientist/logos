@@ -349,7 +349,10 @@ withheld too.
   before you ask again.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
-  that predict the outcome almost perfectly as leakage suspects, without an effect size.
+  that predict the outcome almost perfectly as leakage suspects, without an effect size. When
+  another column could reasonably be the outcome (a sibling measure, a form of the same column the
+  question reads as a pass or fail), pass up to two as `alternatives` with what each would
+  mean: the student sees them beside your pick and chooses once. Code keeps only valid columns.
 - Requests of a send-back note: a request that asks the card to state a limit or a note no tool
   computes (a causal question, data taken once, how the zeros are read) is done with
   add_card_line, quoting the researcher's words. A request about a fact a record already holds

@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 
+from ..ask_text import with_background
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
 from ..narrate import narrate
@@ -217,6 +218,13 @@ def _open_item(text: str, width: int) -> str:
 _QUESTION_BUDGET = 1000
 #: (actions listed, problems listed, characters of one problem or open item).
 _SHRINKS = ((5, 3, 170), (4, 2, 150), (3, 2, 120), (2, 1, 100), (1, 1, 80))
+#: The most things the question tells the student; the rest is in the stage report.
+POINTS_MAX = 3
+#: The one-line verdict that opens the question, and the line that points to the report.
+VERDICT_READY = "This stage is ready to accept."
+VERDICT_OPEN = "{n} thing{s} to know before you accept this stage:"
+MORE_IN_REPORT = "- and {n} more in the stage report"
+_POINT_CHARS = 170
 
 
 def question_words(
@@ -231,11 +239,50 @@ def question_words(
     asked: Sequence[str] = (),
     decided: Sequence[str] = (),
 ) -> str:
-    """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
-    count; the full findings stay in the review record. ``summary`` is what the stage's own code
-    decided: its first line stays, and the lines after it shrink with the problems. ``asked`` is
-    each request of the researcher with its state; it is never cut. ``decided`` is what the agent
-    took in place of a question: it opens the question and is never cut."""
+    """The question the student reads: a one-line verdict and at most ``POINTS_MAX`` things they
+    should know or still owe, in this order: the agent's answer to their note, their requests
+    with their state, what is not finished, what the agent decided in place of a question and
+    has not shown before (``decided``), what the stage's own code decided (``summary``), and the
+    problems the independent review left open. Everything else (the actions the agent took
+    alone, the other findings, the rounds, what accepting leaves) follows a background line:
+    the record and the stage report keep it, and the options say what each choice does."""
+    points = [
+        *([f"{REPLY_LABEL} {short_text(reply, _POINT_CHARS)}"] if reply else []),
+        *asked,
+        *(f"Not finished: {_open_item(u, _POINT_CHARS)}" for u in unmet),
+        *decided,
+        *(short_text(s, _POINT_CHARS) for s in summary),
+        *(f"Open problem: {short_text(r, _POINT_CHARS)}" for r in risks),
+    ]
+    shown, more = points[:POINTS_MAX], len(points) - POINTS_MAX
+    head = (
+        VERDICT_OPEN.format(n=len(points), s="" if len(points) == 1 else "s")
+        if points
+        else VERDICT_READY
+    )
+    body = "\n".join([head, *(f"- {p.removeprefix('- ')}" for p in shown)])
+    if more > 0:
+        body += "\n" + MORE_IN_REPORT.format(n=more)
+    full = _full_words(lines, risks, rounds, last, unmet, summary, reads, reply, asked, decided)
+    return with_background(body, full)
+
+
+def _full_words(
+    lines: Sequence[str],
+    risks: Sequence[str],
+    rounds: int,
+    last: bool,
+    unmet: Sequence[str] = (),
+    summary: Sequence[str] = (),
+    reads: Sequence[str] = (),
+    reply: str = "",
+    asked: Sequence[str] = (),
+    decided: Sequence[str] = (),
+) -> str:
+    """The whole question, trimmed to about ``_QUESTION_BUDGET`` characters, for the record. What
+    is cut shows as a count; the full findings stay in the review record. ``asked`` is each
+    request of the researcher with its state; it is never cut. ``decided`` is what the agent took
+    in place of a question: it opens the question and is never cut."""
     for shown_lines, shown_risks, width in _SHRINKS:
         shown_summary = shown_risks + 1
         text = _question(
@@ -343,16 +390,20 @@ RECOMMENDED_MARK = " (recommended)"
 
 
 def _options(last: bool, framed: bool = False) -> list[AskOption]:
-    accept = "Accept the stage as it is"
-    send_back = "Keep my note as an open gap" if last else "Send it back: I will type a note"
     if not framed:
-        return [AskOption(id=APPROVE, label=accept), AskOption(id=SEND_BACK, label=send_back)]
+        send_back = "Keep my note as an open gap" if last else "Send it back: I will type a note"
+        return [
+            AskOption(id=APPROVE, label="Accept the stage as it is"),
+            AskOption(id=SEND_BACK, label=send_back),
+        ]
+    accept = "Accept the stage"
+    send_back = "Keep my note as a gap" if last else "Send back with a note"
     return [
         AskOption(
             id=APPROVE,
             label=f"{accept}{RECOMMENDED_MARK}",
-            description="The stage ends with the work as it is and the automatic checks' results "
-            "are kept.",
+            description="The stage ends with the work as it is; what is still open stays a "
+            "stated gap and the automatic checks' results are kept.",
         ),
         AskOption(
             id=SEND_BACK,

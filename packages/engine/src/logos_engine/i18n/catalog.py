@@ -25,10 +25,10 @@ from logos_engine.ask_text import IN_REPORT, YOURS_TAG
 from logos_engine.challenges import FULL_IN_CARD
 from logos_engine.context import (
     ANSWER_LABEL,
-    ASK_MORE_DOES,
-    ASK_MORE_LABEL,
     ASKED_LABEL,
     OTHER_OPTION,
+    TYPE_OR_ASK_DOES,
+    TYPE_OR_ASK_LABEL,
     AskOption,
     Shown,
 )
@@ -213,8 +213,8 @@ def _vietnamese() -> Catalog:
     phrases = {
         OTHER_OPTION.label: "Không chọn cái nào: tự gõ câu trả lời",
         OTHER_OPTION.description: "Viết câu trả lời bằng lời của bạn.",
-        ASK_MORE_LABEL: "Hỏi thêm: gõ câu hỏi của bạn",
-        ASK_MORE_DOES: "Gõ một câu hỏi; agent trả lời rồi hỏi lại quyết định này.",
+        TYPE_OR_ASK_LABEL: "Tự gõ câu trả lời hoặc hỏi thêm",
+        TYPE_OR_ASK_DOES: "Gõ câu trả lời; một câu hỏi được agent trả lời rồi hỏi lại quyết định.",
         YOURS_TAG: "(quyết định của bạn)",
         IN_REPORT: "Phần còn lại nằm trong báo cáo của bước này.",
         ASKED_LABEL: "Bạn hỏi: ",
@@ -237,16 +237,20 @@ def _vietnamese() -> Catalog:
         },
         WHY: "Đây là quyết định của bạn, nên hệ thống không quyết thay.",
         WHY[0].lower() + WHY[1:]: "đây là quyết định của bạn, nên hệ thống không quyết thay.",
-        accept.label: "Chấp nhận stage như hiện tại (khuyến nghị)",
-        accept.label.removesuffix(mark): "Chấp nhận stage như hiện tại",
+        accept.label: "Chấp nhận bước này (khuyến nghị)",
+        accept.label.removesuffix(mark): "Chấp nhận bước này",
         accept.description: (
-            "Stage kết thúc với kết quả hiện có; kết quả của các kiểm tra tự động được giữ lại."
+            "Bước kết thúc với kết quả hiện có; phần còn mở được ghi như khoảng trống đã nêu và "
+            "kết quả các kiểm tra tự động được giữ lại."
         ),
-        send_back.label: "Gửi lại: tôi sẽ gõ ghi chú",
+        send_back.label: "Gửi lại kèm ghi chú",
         send_back.description: "Agent làm theo ghi chú của bạn, rồi câu hỏi sẽ quay lại.",
-        keep_gap.label: "Giữ ghi chú của tôi như một khoảng trống còn mở",
+        keep_gap.label: "Giữ ghi chú như khoảng trống",
         keep_gap.description: "Ghi chú của bạn được giữ như một khoảng trống còn mở của stage.",
         stage_review.REPLY_LABEL: "Agent trả lời ghi chú của bạn:",
+        stage_review.VERDICT_READY: "Bước này sẵn sàng để bạn chấp nhận.",
+        "Not finished: ": "Chưa xong: ",
+        "Open problem: ": "Vấn đề còn mở: ",
         DECIDED_LABEL: "Agent đã quyết:",
         NO_CHANGE: "không có thay đổi",
         NOT_LOCKED: "Bạn chưa khóa — kế hoạch giữ nguyên; khóa khi bạn sẵn sàng",
@@ -305,7 +309,19 @@ def _vietnamese() -> Catalog:
         .replace(r"\{parts\}", r"(.+)")
     )
 
+    open_head = re.escape(stage_review.VERDICT_OPEN).replace(r"\{n\}", r"(\d+)")
+    open_head = open_head.replace(r"\{s\}", "s?")
+    more_in_report = re.escape(stage_review.MORE_IN_REPORT).replace(r"\{n\}", r"(\d+)")
+
     anchored = [
+        (
+            re.compile(rf"^{open_head}$", re.M),
+            lambda m: f"{m[1]} điều cần biết trước khi bạn chấp nhận bước này:",
+        ),
+        (
+            re.compile(rf"^{more_in_report}$", re.M),
+            lambda m: f"- và {m[1]} mục nữa trong báo cáo của bước này",
+        ),
         (re.compile(rf"^((?:- )?){step_line}$", re.M), left_of_step),
         (
             re.compile(

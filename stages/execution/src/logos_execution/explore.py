@@ -777,6 +777,27 @@ def _subgroup_directions(
     return out[:most]
 
 
+#: How far the researcher approved the search of this round (the plan's ``explore_scope``):
+#: ``narrow`` follows no direction beyond their question, ``wide`` follows directions on the
+#: columns the plan's hypotheses name, ``free`` any column of the data, all within the caps.
+SCOPES = ("narrow", "wide", "free")
+DEFAULT_SCOPE = "wide"
+
+
+def scope_of(ws: Workspace) -> str:
+    """The approved scope of the search; a plan that states none, or a value no scope has, reads
+    as ``DEFAULT_SCOPE``."""
+    said = plan_of(ws).design_diagnosis.get("explore_scope")
+    return said if said in SCOPES else DEFAULT_SCOPE
+
+
+def _named_columns(ws: Workspace, known: dict[str, str]) -> dict[str, str]:
+    """The columns of ``known`` that a hypothesis of the plan names (its program's exposure,
+    outcome, covariates, filters...)."""
+    named = json.dumps(plan_of(ws).hypotheses, default=str)
+    return {c: m for c, m in known.items() if c in named}
+
+
 def _propose(ctx: RunContext, ws: Workspace, cap: int) -> None:
     """Record the directions of the explore stage as open nodes, so an idea the cap leaves unrun
     stays visible. The model proposes them; the fixed subgroups stand in when it gives none."""
@@ -786,6 +807,8 @@ def _propose(ctx: RunContext, ws: Workspace, cap: int) -> None:
     hypotheses = [h["id"] for h in plan_of(ws).hypotheses]
     each = math.ceil(cap / len(hypotheses)) + 1
     known = _columns_known(ws)
+    if scope_of(ws) == "wide":
+        known = _named_columns(ws, known)
     task = {
         "language": NAMES.get(ctx.language, "English"),
         "hypotheses": [_program_view(h) for h in plan_of(ws).hypotheses],
@@ -856,6 +879,8 @@ def _run_stage(ctx: RunContext, ws: Workspace, stage: str) -> None:
     if (found["stages"].get(stage) or {}).get("done"):
         return
     cap = getattr(limits_of(ws), f"tree_{stage}_max_nodes")
+    if stage == EXPLORE and scope_of(ws) == "narrow":
+        cap = 0  # the researcher's question only: no direction beyond it is followed
     if stage == EXPLORE:
         _propose(ctx, ws, cap)
     reason = None
