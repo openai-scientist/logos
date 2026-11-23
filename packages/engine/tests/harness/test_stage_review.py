@@ -2,6 +2,7 @@
 accept, the rounds are bounded and what is left over stays a gap."""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -571,3 +572,72 @@ async def test_only_the_researchers_accept_approves_what_the_stage_handed_over(
         )
     assert given == approved
     assert bool(gaps) is gap_left
+
+
+#: A note of three numbered parts: one request each, closed three ways by the agent.
+TYPED = (
+    "(1) Say hello to the whole class.",
+    "(2) Add a joke about the p value.",
+    "(3) Use the source we agreed on.",
+)
+DECLINED_WHY = "a joke would hide what the greeting has to say"
+RECORDED_WHY = "the source is the researcher's own record"
+
+
+async def _closes_three(ctx, ws, findings: list[HarnessFinding]) -> Revision:
+    """Answer the three requests of ``TYPED``: done by a call that wrote the greeting, declined with
+    a reason, and found already on record."""
+    ws.put("greeting", {"text": "Hello, whole class"}, Actor.agent)
+    ws.put("decisions", _records(("researcher", None)), Actor.code)
+    done, declined, recorded = (r["id"] for r in requests.open_of(ws))
+    did = [_entry(DRAFT.name, Outcome.done, affected=["greeting"])]
+    requests.answer(ws, did, done, "done", "draft_greeting")
+    requests.answer(ws, [], declined, "declined", reason=DECLINED_WHY)
+    requests.answer(ws, [], recorded, "recorded", reason=RECORDED_WHY, record="researcher-source")
+    return Revision(frozenset({"text"}))
+
+
+def _latest(root, name: str):
+    """The last version of the workspace object ``name`` the run stored."""
+    saved = sorted(root.rglob(f"{name}.v*.json"), key=lambda p: int(p.name.split(".v")[1][:-5]))
+    return json.loads(saved[-1].read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("part", "state", "reason"),
+    [
+        (0, "done", ""),  # control: the request the agent did is carried
+        (1, "declined", DECLINED_WHY),
+        (2, "declined", f"already recorded (researcher-source): {RECORDED_WHY}"),
+    ],
+)
+async def test_every_request_of_a_typed_note_is_carried_with_its_state_and_reason(
+    tmp_path, part, state, reason
+):
+    spec = to_engine_spec(
+        replace(
+            TOY_WITH_REVIEW,
+            tools=[HarnessTool(set_greeting_tool, DRAFT.name)],
+            actions={**TOY.actions, DRAFT.name: DRAFT},
+            reviewers=[],
+            stage_review=True,
+            review_object="greeting",
+            split_note=True,
+            fix=_closes_three,
+            checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
+        )
+    )
+    async with EngineHarness(spec, tmp_path, client_factory=_factory()) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        gate = await _next_gate(h, run_id)
+        reply = await h.answer(
+            run_id, gate["gate_id"], action="answer", option_id="send_back", text=" ".join(TYPED)
+        )
+        assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+    asked = _latest(tmp_path, requests.REQUESTS)["requests"]
+    assert [r["quote"] for r in asked] == list(TYPED)
+    assert (asked[part]["state"], asked[part]["reason"]) == (state, reason)
+    # what the next stage's first screen carries: one line for the request, with its reason
+    carried = [x for x in _latest(tmp_path, "agent_changes") if TYPED[part] in x]
+    assert len(carried) == 1 and reason in carried[0]
