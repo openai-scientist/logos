@@ -31,6 +31,7 @@ __all__ = [
     "ANSWER_SELECTED",
     "ASSIGNMENT",
     "ASSIGNMENTS",
+    "ASSIGNMENT_BY_MEASURED",
     "AUTHORITY",
     "EXPLORATION_SEEN",
     "REVIEW_FINDING",
@@ -139,6 +140,10 @@ ASSIGNMENT = "assignment"
 #: The values of an ``assignment``: nobody and nothing chose who got the exposure (a lottery, a
 #: random draw, a coin flip).
 ASSIGNMENTS = ("random",)
+#: The other value of an ``assignment``: the researcher states that who got the exposure was
+#: decided only by things the table measures. It is not a random assignment (it is not in
+#: ``ASSIGNMENTS``); it counts only with the researcher's own confirmation.
+ASSIGNMENT_BY_MEASURED = "by_measured"
 #: The predicted direction of a hypothesis (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``); subject its id.
 DIRECTION = "direction"
 #: How the exposure of a hypothesis would change its outcome; the subject is its id.

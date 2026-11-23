@@ -14,12 +14,14 @@ from typing import Any
 
 from logos_contract.handoff_decisions import (
     ASSIGNMENT,
+    ASSIGNMENT_BY_MEASURED,
     ASSIGNMENTS,
     ROWS_KEPT,
     Decision,
     ground_words,
     in_force,
     settled_order,
+    unmeasured_causes,
 )
 
 __all__ = [
@@ -28,6 +30,9 @@ __all__ = [
     "assigned_at_random",
     "closed_by",
     "closed_by_assignment",
+    "closes_unmeasured",
+    "is_unmeasured",
+    "measured_only",
     "REGRESSION_TO_MEAN",
     "limit_words",
     "rtm_closed",
@@ -153,6 +158,30 @@ def assigned_at_random(records: Sequence[Decision], hid: str) -> Decision | None
     return None
 
 
+def is_unmeasured(rival: Mapping[str, Any]) -> bool:
+    """Whether ``rival`` is a common cause that no column measures."""
+    return rival.get("kind") == "confounder" and not rival.get("columns")
+
+
+def measured_only(
+    records: Sequence[Decision], hid: str, pairs: Sequence[tuple[str, str]]
+) -> Decision | None:
+    """The record that settles that the exposure of ``hid`` was decided only by measured causes,
+    or None. Only the researcher's own confirmed word counts (an agent's record settles nothing),
+    and a cause that no column measures, in force for any pair, takes it back."""
+    found = in_force(records, ASSIGNMENT, hid) if records else None
+    if (
+        found is None
+        or found.value != ASSIGNMENT_BY_MEASURED
+        or found.status != "confirmed"
+        or found.by != "researcher"
+    ):
+        return None
+    if any(unmeasured_causes(records, e, o) for e, o in pairs):
+        return None
+    return found
+
+
 def closed_by_assignment(records: Sequence[Decision], hid: str, rival: Mapping[str, Any]) -> bool:
     """Whether the records hold a random assignment of the exposure of ``hid`` and ``rival`` is a
     kind it rules out. Adjusting for a variable never closes a rival this way."""
@@ -233,15 +262,43 @@ def limit_words(rival: Mapping[str, Any]) -> str | None:
     return f"{statement}: {reason}." if statement else f"{reason[0].upper()}{reason[1:]}."
 
 
+def closes_unmeasured(
+    records: Sequence[Decision],
+    hid: str,
+    still_open: Sequence[Mapping[str, Any]],
+    pairs: Sequence[tuple[str, str]],
+    evalue_computed: bool,
+) -> Decision | None:
+    """The researcher's record that closes the last open rival, a common cause no column measures,
+    or None. It closes only when that rival is all that stays open (the rivals with columns are
+    closed) and the E-value of the estimate was computed: an effect under the assumption of no
+    unmeasured common cause never goes out without its sensitivity number. The order of each
+    column is the caller's check (an open order keeps the claim conditional whatever closes
+    here)."""
+    if not evalue_computed or not still_open or not all(is_unmeasured(r) for r in still_open):
+        return None
+    return measured_only(records, hid, pairs)
+
+
 def unclosed(
-    records: Sequence[Decision], hid: str, rivals: Sequence[Mapping[str, Any]]
+    records: Sequence[Decision],
+    hid: str,
+    rivals: Sequence[Mapping[str, Any]],
+    *,
+    pairs: Sequence[tuple[str, str]] = (),
+    evalue_computed: bool = False,
 ) -> list[Mapping[str, Any]]:
     """The rivals that lower the claim kind and stay open: a kind in ``LOWERS_KIND`` that the
-    plan did not handle and the records do not close."""
-    return [
+    plan did not handle and the records do not close. A caller that passes the exposure and
+    outcome ``pairs`` and says the E-value was computed gets the researcher's word that the
+    exposure was set only by measured causes read as well (``closes_unmeasured``)."""
+    found = [
         r
         for r in rivals
         if r.get("kind") in LOWERS_KIND
         and not r.get("handled")
         and not closed_by(records, hid, r)[0]
     ]
+    if closes_unmeasured(records, hid, found, pairs, evalue_computed) is not None:
+        return []
+    return found

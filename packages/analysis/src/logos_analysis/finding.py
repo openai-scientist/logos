@@ -62,6 +62,7 @@ from logos_analysis.rivals import (
     assigned_at_random,
     closed_by,
     closed_by_assignment,
+    closes_unmeasured,
     limit_words,
     unclosed,
 )
@@ -1292,12 +1293,115 @@ def question_kind(records: Sequence[Decision], hypothesis: Mapping[str, Any]) ->
     return ("effect" if hypothesis.get("claim_type") == "causal" else "associate"), None
 
 
+#: The confirmation power under which a confirmation part cannot carry an effect claim.
+POWER_FLOOR = 0.5
+
+
+def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
+    """Why the confirmation part cannot carry an effect claim, or None. The researcher looked at
+    the data before the lock (the plan's ``prior_knowledge`` is recorded), chose every row with no
+    confirmation part, or the measured confirmation power (``split_choice.power``) is under
+    ``POWER_FLOOR``. The finding's claim kind then goes no higher than an association."""
+    prior = _dict(hypothesis.get("prior_knowledge"))
+    choice = _dict(hypothesis.get("split_choice"))
+    power = _number(choice.get("power"))
+    if choice.get("kind") == "exploratory_all":
+        return "The researcher used every row with no confirmation part"
+    if prior.get("status") == "recorded":
+        return "The researcher looked at this data before the lock"
+    if power is not None and power < POWER_FLOOR:
+        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
+    return None
+
+
+def sensitivity_of(bundle: Mapping[str, Any], hid: str) -> dict[str, Any] | None:
+    """The E-value of the main estimate of ``hid`` and the benchmark of its strongest measured
+    covariate, copied from the computed results of the bundle; None when the E-value was not
+    computed (a gap, a family it is not given for, no entry). ``benchmark`` is None when no
+    covariate benchmark was computed."""
+    entry = next(
+        (
+            _dict(e)
+            for e in _list(bundle.get("robustness"))
+            if _dict(e).get("kind") == "confounding_evalue" and e.get("hypothesis_id") == hid
+        ),
+        None,
+    )
+    if (
+        entry is None
+        or _number(entry.get("point")) is None
+        or _number(entry.get("interval")) is None
+    ):
+        return None
+    benchmark = None
+    for verdict in _list(bundle.get("verdicts")):
+        if verdict.get("hypothesis_id") != hid:
+            continue
+        block = _dict(_dict(verdict.get("confounding_sensitivity")).get("benchmark_evalue"))
+        largest = _dict(block.get("largest"))
+        if block.get("status") == "computed" and _number(largest.get("evalue")) is not None:
+            benchmark = {"covariate": largest.get("covariate"), "evalue": largest["evalue"]}
+            break
+    return {
+        "point": float(entry["point"]),
+        "interval": float(entry["interval"]),
+        "contrast": entry.get("contrast"),
+        "benchmark": benchmark,
+    }
+
+
+def assumption_limit(sensitivity: Mapping[str, Any]) -> str:
+    """The limit an effect that rests on the researcher's word about the assignment states: the
+    assumption of no unmeasured common cause, the E-value and the benchmark."""
+    benchmark = _dict(sensitivity.get("benchmark"))
+    against = (
+        f"; the strongest measured covariate, {benchmark.get('covariate')}, has an E-value of "
+        f"{float(benchmark['evalue']):.2f}"
+        if _number(benchmark.get("evalue")) is not None
+        else "; no benchmark of a measured covariate was computed"
+    )
+    return (
+        "This is an effect under the assumption that no unmeasured cause of both the exposure and "
+        "the outcome exists: such a cause would need a risk ratio of "
+        f"{sensitivity['interval']:.2f} with both to bring the interval to no effect "
+        f"(or {sensitivity['point']:.2f} to bring the estimate there){against}."
+    )
+
+
+def _closed_unmeasured(record: Decision) -> str:
+    said = f" (said: {record.reason.strip()})" if record.reason.strip() else ""
+    return (
+        "closed confounder (unmeasured): the researcher stated the exposure was set only by "
+        f"measured causes{said}"
+    )
+
+
+def _by_measured(
+    records: Sequence[Decision],
+    hypothesis: Mapping[str, Any],
+    still_open: Sequence[Mapping[str, Any]],
+    open_columns: Sequence[str],
+    conditional: bool,
+    sensitivity: Mapping[str, Any] | None,
+) -> Decision | None:
+    """The researcher's record that closes the last open rival (``closes_unmeasured``), and only
+    when the orders are settled."""
+    if conditional or open_columns:
+        return None
+    program = _dict(hypothesis.get("program"))
+    pairs = list(product(_list(program.get("exposure")), _list(program.get("outcome"))))
+    return closes_unmeasured(
+        records, str(hypothesis.get("id")), still_open, pairs, sensitivity is not None
+    )
+
+
 def claim_kind_of(
     records: Sequence[Decision],
     hypothesis: Mapping[str, Any],
     codes: Sequence[str],
     open_columns: Sequence[str],
     conditional: bool,
+    sensitivity: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
     """The kind of claim a finding makes and why, in words. A describing or comparing question
     makes that claim and no other. An effect is claimed only on an identification the records
@@ -1313,6 +1417,8 @@ def claim_kind_of(
         return _CLAIM_OF_KIND[kind], ""
     if kind != "effect":
         return "associates", ""
+    if weak := weak_confirmation(hypothesis):
+        return "associates", f"{weak}, so the claim stays an association with its interval."
     hid = str(hypothesis.get("id"))
     all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
     assigned = assigned_at_random(records, hid)
@@ -1343,7 +1449,8 @@ def claim_kind_of(
             f"{', '.join(open_columns) or 'a column'} with the exposure is open, so the claim "
             "stays an association."
         )
-    if rivals:  # a cause no column measures is a rival like any other: adjustment cannot remove it
+    by_measured = _by_measured(records, hypothesis, rivals, open_columns, conditional, sensitivity)
+    if rivals and by_measured is None:  # an unmeasured cause: adjustment cannot remove it
         return "associates", read + (
             "An effect would rest on an adjustment, and these rivals stay open: "
             + "; ".join(str(r.get("statement") or r.get("kind")) for r in rivals)
@@ -1356,6 +1463,12 @@ def claim_kind_of(
         )
     if "not_computed" in codes:
         return "associates", read + "The answer was not computed twice, so no effect is claimed."
+    if by_measured is not None:
+        return "effect", read + (
+            "An effect under the assumption of no unmeasured common cause: "
+            f"{_closed_unmeasured(by_measured)}; every order the adjustment rests on is stated "
+            "and the other rivals are closed."
+        )
     return "effect", read + (
         "Identified by adjustment: every order the adjustment rests on is stated and no rival "
         "stays open."
@@ -1368,6 +1481,7 @@ def decided_by_of(
     codes: Sequence[str],
     open_columns: Sequence[str],
     conditional: bool,
+    sensitivity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """What decided the claim kind of ``claim_kind_of``, one line each, from the same records and
     the one rule of ``logos_analysis.rivals``: the question kind when it limits the claim to
@@ -1382,10 +1496,17 @@ def decided_by_of(
             if record is not None
             else f"{said}: the hypothesis does not claim a cause"
         ]
+    if weak := weak_confirmation(hypothesis):
+        return [weak]
     hid = str(hypothesis.get("id"))
     all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
     assigned = assigned_at_random(records, hid)
     still_open = unclosed(records, hid, all_rivals)
+    by_measured = (
+        _by_measured(records, hypothesis, still_open, open_columns, conditional, sensitivity)
+        if assigned is None
+        else None
+    )
     found: list[str] = []
     if assigned is not None:
         where = ", ".join(ref for ref in assigned.evidence_refs if "passage:" in ref)
@@ -1397,6 +1518,9 @@ def decided_by_of(
             continue
         columns = [str(c) for c in _list(rival.get("columns"))]
         name = f"{rival['kind']} on {', '.join(columns)}" if columns else str(rival["kind"])
+        if by_measured is not None and any(rival is r for r in still_open):
+            found.append(_closed_unmeasured(by_measured))
+            continue
         if any(rival is r for r in still_open):
             found.append(f"open {name}: {str(rival.get('statement') or '').strip()}".rstrip(": "))
             continue
@@ -1410,9 +1534,9 @@ def decided_by_of(
     if assigned is None:
         if conditional or open_columns:
             found.append(f"open order of {', '.join(open_columns) or 'a column'} with the exposure")
-        elif not still_open and "no_diagram" in codes:
+        elif (not still_open or by_measured is not None) and "no_diagram" in codes:
             found.append("the causal diagram is missing or does not hold")
-        elif not still_open and "not_computed" in codes:
+        elif (not still_open or by_measured is not None) and "not_computed" in codes:
             found.append("the answer was not computed twice")
     return found
 
@@ -1594,8 +1718,23 @@ def build_findings(
         led = next((a for a in answers if a.experiment_id == lead), None)
         rules_out = bound_of(hypothesis, led, state)
         settles = settling_step(state, decisive, verdict, claim)
+        sensitivity = sensitivity_of(bundle, hid)
         kind, identification = claim_kind_of(
-            records, hypothesis, codes, held_open, bool(conditional)
+            records, hypothesis, codes, held_open, bool(conditional), sensitivity
+        )
+        stands_on_word = (
+            kind == "effect"
+            and sensitivity is not None
+            and assigned_at_random(records, hid) is None
+            and _by_measured(
+                records,
+                hypothesis,
+                unclosed(records, hid, [_dict(r) for r in _list(hypothesis.get("rivals"))]),
+                held_open,
+                bool(conditional),
+                sensitivity,
+            )
+            is not None
         )
         outcome = (_list(_dict(hypothesis.get("program")).get("outcome")) or [""])[0]
         estimates = (
@@ -1624,6 +1763,17 @@ def build_findings(
                 sizes=_sizes(bundle, hid, experiment_id),
                 limits=[
                     *_limits(plan, bundle, snapshot, hid, codes, state, bearing),
+                    *(
+                        [
+                            FindingLimit(
+                                text=assumption_limit(sensitivity or {}),
+                                source="claim",
+                                changes_claim=True,
+                            )
+                        ]
+                        if stands_on_word
+                        else []
+                    ),
                     *([FindingLimit(text=MAIN_RULE, source="plan")] if across else []),
                     *(
                         [FindingLimit(text=OPEN_SIZE, source="plan")]
@@ -1661,7 +1811,9 @@ def build_findings(
                 reading_missing=missing,
                 claim_kind=kind,  # type: ignore[arg-type]
                 identification=identification,
-                decided_by=decided_by_of(records, hypothesis, codes, held_open, bool(conditional)),
+                decided_by=decided_by_of(
+                    records, hypothesis, codes, held_open, bool(conditional), sensitivity
+                ),
                 estimates=estimates,
             )
         )
