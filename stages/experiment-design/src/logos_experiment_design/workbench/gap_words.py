@@ -210,31 +210,31 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "agent",
     ),
     "robustness_not_done": (
-        "robustness: code added its comparison designs to each plan (the same design with no "
+        "code added its comparison designs to each plan (the same design with no "
         "adjustment, with every column that may adjust, and with a column of unconfirmed timing "
         "moved); no negative control and no comparison of the agent's own was made before the "
         "lock (set_negative_control and set_fork make them)",
-        "độ vững: code đã thêm các thiết kế so sánh của nó vào mỗi kế hoạch (cùng thiết kế không "
+        "code đã thêm các thiết kế so sánh của nó vào mỗi kế hoạch (cùng thiết kế không "
         "điều chỉnh, điều chỉnh theo mọi cột có thể điều chỉnh, và dời một cột chưa xác nhận "
         "thời điểm); chưa có đối chứng âm hay phép so sánh riêng của agent trước khi khóa "
         "(set_negative_control và set_fork tạo chúng)",
     ),
     "diagnosis_default": (
-        "design_diagnosis: the diagnosis is light: the twin and the golden output exist, and "
+        "the diagnosis is light: the twin and the golden output exist, and "
         "power, false positives, coverage and bias were not measured",
-        "chẩn đoán thiết kế: ở mức nhẹ: đã có bản sao tổng hợp và kết quả chuẩn, còn lực kiểm "
+        "chẩn đoán thiết kế ở mức nhẹ: đã có bản sao tổng hợp và kết quả chuẩn, còn lực kiểm "
         "định, dương tính giả, độ phủ và độ lệch chưa được đo",
     ),
     "forecasts_not_done": (
-        "forecasts: no forecast of the verdicts was recorded before the lock "
+        "no forecast of the verdicts was recorded before the lock "
         "(record_student_forecasts asks the researcher)",
-        "dự đoán: chưa ghi dự đoán về các kết luận trước khi khóa (record_student_forecasts "
+        "chưa ghi dự đoán về các kết luận trước khi khóa (record_student_forecasts "
         "hỏi người nghiên cứu)",
     ),
     "timing_not_asked": (
-        "timing: the researcher was not asked which columns came before the exposure, so the "
+        "the researcher was not asked which columns came before the exposure, so the "
         "design adjusts only for the columns the timeline already places before it",
-        "thời điểm: chưa hỏi người nghiên cứu cột nào có trước yếu tố nghiên cứu, nên thiết kế "
+        "chưa hỏi người nghiên cứu cột nào có trước yếu tố nghiên cứu, nên thiết kế "
         "chỉ điều chỉnh theo các cột mà dòng thời gian đã xếp trước nó",
     ),
 }

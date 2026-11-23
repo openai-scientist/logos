@@ -390,9 +390,14 @@ def _template_rule(
     """The rule that finds ``english`` (its ``{name}`` slots filled with anything) and writes
     ``shown`` with the same slots. A slot called ``hid`` is one word; a slot that ends the text
     runs to the end of the line; a name used twice must repeat the same words."""
+    # a text that opens with the ``hid`` id may be shown without it where its line names the id
+    lead = english.startswith("{hid}: ") and shown.startswith("{hid}: ")
+    if lead:
+        english, bare = english.removeprefix("{hid}: "), shown.removeprefix("{hid}: ")
     parts = _SLOT.split(english)
-    seen: set[str] = set()
-    out = []
+    seen: set[str] = {"hid"} if lead else set()
+    # the id counts only where the text opens a line (or a bullet), not as the field of ``kind at``
+    out = [r"(?:(?:(?<![^\n])|(?<=- ))(?P<hid>\w+): )?"] if lead else []
     for index, part in enumerate(parts):
         if index % 2 == 0:
             out.append(re.escape(part))
@@ -403,6 +408,10 @@ def _template_rule(
             ends = index == len(parts) - 2 and not parts[-1]
             body = r"[^\n]+" if ends else r"\w+" if part == "hid" else ".+?"
             out.append(f"(?P<{part}>{body})")
+    if lead:
+        return re.compile("".join(out)), lambda m: (shown if m["hid"] else bare).format_map(
+            m.groupdict()
+        )
     return re.compile("".join(out)), lambda m: shown.format_map(m.groupdict())
 
 

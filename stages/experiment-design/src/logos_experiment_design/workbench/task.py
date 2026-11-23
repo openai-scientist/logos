@@ -93,7 +93,7 @@ def open_lines(ws: Workspace) -> list[str]:
     """Everything still open in the design, at once: what can still be put right, and each gap of
     the design, which the plan states as a limit."""
     lines = [f"- can still be put right: {text}" for _, text in sorted(still_open(ws).items())]
-    gaps = [f"- {g['kind']} at {g['field']}: {g['text']}" for g in workbench.gaps_of(ws)]
+    gaps = [f"- {workbench.gap_line(g)}" for g in workbench.gaps_of(ws)]
     lines += gaps[:_SHOWN]
     if len(gaps) > _SHOWN:
         lines.append(f"- and {len(gaps) - _SHOWN} more gaps in the object 'workbench_gaps'")

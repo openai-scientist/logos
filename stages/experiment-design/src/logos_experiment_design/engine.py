@@ -68,9 +68,7 @@ BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=300)
 def _gaps(ws) -> list[str]:
     """The gaps of the stage: the hypotheses set aside, and each part of the design that stays
     open."""
-    return aside_gaps(ws) + [
-        f"{g['kind']} at {g['field']}: {g['text']}" for g in workbench.gaps_of(ws)
-    ]
+    return aside_gaps(ws) + [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
 
 
 def harness_spec() -> HarnessSpec:
