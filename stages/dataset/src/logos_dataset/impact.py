@@ -45,8 +45,8 @@ CONSEQUENCES: dict[str, str] = {
     "errors that respect the units, and the result does not stand for independent people.",
     "leakage": "A hypothesis that explains the outcome with this column may restate the outcome: "
     "settle how each is measured before it is a cause.",
-    ORDER_UNCONFIRMED: "A hypothesis about cause needs to know which came first: the time order "
-    "of this column and the outcome is asked once hypotheses exist.",
+    ORDER_UNCONFIRMED: "A hypothesis about cause needs to know which came first: until you "
+    "confirm the time order of this column and the outcome, it stays a limit.",
     "positivity": "Some people in the data almost never get one of the exposure levels, so the "
     "design can compare only the people who could have been either.",
     "little_mcar": "The missing answers are not at random: a conclusion rests on the people who "

@@ -39,6 +39,7 @@ from logos_dataset.data.pair_fitness import (
     incomplete_reason,
     pair_fitness,
     pairs_of,
+    weakest_arm_name,
     weakest_arms,
 )
 from logos_dataset.data.recipe import (
@@ -50,6 +51,7 @@ from logos_dataset.data.recipe import (
     UNPLACED_PREFIX,
 )
 from logos_dataset.data.split import SplitDecision, decide_split, detectable_effect
+from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.workspace import (
     CROSS_PREFIX,
     PRIMARY,
@@ -920,11 +922,16 @@ def decide(
 
 
 def lowered_share_line(
-    decision: SplitDecision, arms: tuple[int, int], n_complete: int, limits: Any
+    decision: SplitDecision,
+    arms: tuple[int, int],
+    n_complete: int,
+    limits: Any,
+    arm_name: str | None = None,
 ) -> str:
     """The decided line that says the exploration share was lowered: the share, why (the smaller
-    group, and the difference the confirming rows detect at the default share) and how to undo
-    it. It reads group sizes only."""
+    exposure group, named when its level is known, and the difference the confirming rows detect
+    at the default share) and how to undo it. The difference aimed at is the default level of the
+    setting: the researcher has stated no threshold at this stage. It reads group sizes only."""
     default = float(decision.exploration_default or 0)
     share = min(arms) / sum(arms)
     rows = n_complete * (1 - default)
@@ -935,10 +942,14 @@ def lowered_share_line(
     still = decision.mde is not None and decision.mde > limits.split_target_effect
     return (
         f"Exploration share: the agent took {kept:.0%} of the rows for exploration, not the "
-        f"default {default:.0%}. The smaller group has {min(arms)} rows; at the default the rows "
+        f"default {default:.0%}. The smaller exposure group"
+        + (f" ({arm_name})" if arm_name else "")
+        + f" has {min(arms)} rows in the whole table; at the default the rows "
         f"that confirm would detect a difference of {at_default:.2f} standard deviations or "
-        f"more, and {limits.split_target_effect:.2f} is wanted, so the share was lowered to keep "
-        f"rows for confirming (the lowest it goes is {limits.split_min_exploration:.0%})"
+        f"more. You have not stated a threshold, so the default level of "
+        f"{limits.split_target_effect:.2f} standard deviations is aimed at and the share was "
+        f"lowered to keep rows for confirming (the lowest it goes is "
+        f"{limits.split_min_exploration:.0%})"
         + (
             f"; even so they detect {decision.mde:.2f} or more, a limit the plan states"
             if still
@@ -1078,7 +1089,13 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         Actor.code,
     )
     if arms and decision.exploration_default is not None:
-        ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws)))
+        arm_name = weakest_arm_name(
+            sorted({e for e, _ in pairs}),
+            variables,
+            counted.get("per_level", {}),
+            listed_levels,
+        )
+        ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
     if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     table_profile.refresh(
@@ -1180,6 +1197,17 @@ def timeline_of(ws: Workspace) -> Timeline | None:
     return Timeline(tiers=list(TIME_TIERS), columns=columns)
 
 
+def drawn_confirmation_share(ws: Workspace) -> float | None:
+    """The share of rows the draw put in the confirmation part: each row is drawn on its own, so
+    the part holds about the planned share, not exactly. The planned share while no draw is
+    stored."""
+    split = ws.get("split") or {}
+    parts, n_rows = split.get("parts") or {}, split.get("n_rows")
+    if n_rows and parts.get("confirmation") is not None and parts["confirmation"] <= n_rows:
+        return parts["confirmation"] / n_rows
+    return (split.get("fractions") or {}).get("confirmation")
+
+
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
     """How far each exposure and outcome pair of the question map can carry a claim."""
     return pair_fitness(pair_facts(ws), limits_of(ws))
@@ -1191,6 +1219,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
     from logos_dataset import confirmations  # it reads this module
 
     counted = ws.get("pair_complete") or {}
+    said_zero = outcome_floor.answers(ws)
     return PairFacts(
         question_map=[
             {
@@ -1205,8 +1234,11 @@ def pair_facts(ws: Workspace) -> PairFacts:
         complete={(e, o): n for e, o, n in counted.get("pairs", [])},
         level_counts=counted.get("level_counts", {}),
         n_rows=counted.get("rows"),
-        confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
-        findings=[Finding.model_validate(f) for f in findings_of(ws)],
+        confirmation_share=drawn_confirmation_share(ws),
+        findings=[
+            Finding.model_validate(with_zero_answer(f, said_zero.get(f["columns"][0])))
+            for f in findings_of(ws)
+        ],
         attributes=ws.get("source_attributes") or {},
         repeated=ws.get("repeated_units") or [],
         time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
