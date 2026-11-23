@@ -19,6 +19,7 @@ import pandas as pd
 from logos_contract.artifacts import (
     AnalysisFamily,
     DataCard,
+    DropRows,
     IndexedExperiment,
     RowFilter,
     Transform,
@@ -483,8 +484,17 @@ def build_analysis(
     variables = {v.name: v for v in card.variables}
     row = _in_card_spelling(row, variables)
     produced = {t.into for t in row.transforms if t.into} - set(variables)
+    # the program's own variables, and the ones every design of its hypothesis must have a value
+    # in (``complete_on``), which only take rows out
+    # a column the card does not describe is no cell of this table (the twin of a design carries
+    # the columns of that design alone, and has no incomplete row)
+    shared = [
+        n
+        for n in row.complete_on
+        if n not in row_variables(row) and n in variables and n in table.columns
+    ]
     needed = {
-        *(n for n in row_variables(row) if n not in produced),
+        *(n for n in [*row_variables(row), *shared] if n not in produced),
         *(n for t in row.transforms for n in t.variables if n not in produced),
     }
     kept = table.loc[keep]
@@ -494,9 +504,17 @@ def build_analysis(
         kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
         if steps is not None:
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
+    for rule in row.drop_rows:
+        gone = _unmeasured(rule, kept, variables)
+        if gone is not None:
+            kept = kept.loc[~gone.to_numpy()]
+            if steps is not None:
+                steps.append({"step": f"drop {rule.variable} read as missing", "rows": len(kept)})
     columns = _Columns({}, {})
     unplaced: dict[str, pd.Series] = {}
-    counted = _counted_covariates(row, variables) | _scored_outcome(row, variables)
+    counted = _counted_covariates(
+        row.model_copy(update={"covariates": [*row.covariates, *shared]}), variables
+    ) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
             raise NotComputedError("missing_variable")
@@ -531,6 +549,9 @@ def build_analysis(
         prepared.append(frame.copy())
     dropped = _dropped_unseen(frame, row, unplaced)
     frame = frame.dropna(how="any")
+    if shared:
+        absent = pd.DataFrame({n: columns.series[n].isna() for n in shared}).any(axis=1)
+        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
     design = None
     if card.design is not None and any(
         (card.design.weight, card.design.cluster, card.design.strata)
@@ -558,6 +579,25 @@ def build_analysis(
         unit_column=None if units is None else unit_column,
         dropped_unseen_level=dropped,
     )
+
+
+def _unmeasured(
+    rule: DropRows, kept: pd.DataFrame, variables: dict[str, Variable]
+) -> pd.Series | None:
+    """Which rows hold the value the researcher read as unmeasured: ``rule.variable`` equal to
+    ``rule.value`` where any of the ``when_above`` columns is above 0. None when the card or the
+    table lacks one of the columns (the twin of a design carries the columns of that design
+    alone and the rule has no row to find there)."""
+    names = [rule.variable, *rule.when_above]
+    if any(n not in variables or n not in kept.columns for n in names):
+        return None
+    if any(variables[n].type == "date" for n in names):
+        raise NotComputedError("unsupported")
+    value = _numeric_column(kept[rule.variable], variables[rule.variable])
+    earlier = pd.DataFrame(
+        {n: _numeric_column(kept[n], variables[n]) > 0 for n in rule.when_above}
+    ).any(axis=1)
+    return (value == rule.value) & earlier
 
 
 def _dropped_unseen(

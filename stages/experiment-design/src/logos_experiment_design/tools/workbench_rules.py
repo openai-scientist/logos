@@ -49,6 +49,8 @@ class Call:
     high: float | None = None
     #: The parts of the role of each open column, in words.
     order_reasons: tuple[tuple[str, str], ...] = ()
+    #: The role and the reason the agent gave each candidate column: ``(column, role, reason)``.
+    roles: tuple[tuple[str, str, str], ...] = ()
 
 
 def _known(call: Call) -> bool:
@@ -134,6 +136,34 @@ def _not_barred(call: Call) -> str | None:
             )
         if why:
             return f"{name} cannot adjust: {why}"
+    return None
+
+
+def candidates_of(ws: Workspace, hid: str) -> list[str]:
+    """Every column that may adjust the design of ``hid``: the dictionary columns but the exposure,
+    the outcomes, the keys, the dates, the copies of an end and every column confirmed after the
+    exposure. The set of the agent answers for each of them."""
+    from logos_experiment_design import adjustment  # noqa: PLC0415
+
+    program = mapping(ws, "programs").get(hid)
+    return adjustment.wide_set(ws, {**program, "covariates": []}) if program else []
+
+
+def _grounds(call: Call) -> str | None:
+    if not _designed(call):
+        return None
+    adjusting = ("confounder", "precision")
+    given = {column: (role, why.strip()) for column, role, why in call.roles}
+    candidates = candidates_of(call.ws, call.hypothesis_id)
+    if missing := [c for c in candidates if c not in given or not given[c][1]]:
+        return (
+            f"roles has no role and reason for {', '.join(missing)}: give every candidate column, "
+            "in the set or out, its role and a one-line reason"
+        )
+    if clash := [c for c in call.covariates if c in given and given[c][0] not in adjusting]:
+        return f"{clash[0]} is in covariates but its role {given[clash[0]][0]} leaves it out"
+    if clash := [c for c in candidates if c not in call.covariates and given[c][0] in adjusting]:
+        return f"{clash[0]} has the role {given[clash[0]][0]} but covariates leaves it out"
     return None
 
 
@@ -281,6 +311,13 @@ NOT_BARRED = ToolRule(
     _not_barred,
     "leave that column out, or give a column whose order is open its parts in order_parts",
 )
+GROUNDED = ToolRule(
+    "Every candidate column, in the set or out, has a role (confounder, precision, "
+    "instrument-excluded, mediator-excluded or not-related) and a one-line reason in roles; the "
+    "columns in covariates are those with the role confounder or precision.",
+    _grounds,
+    "give each candidate column the role and the reason the refusal lists",
+)
 HAS_GROUPS = ToolRule(
     "The exposure has groups; a numeric exposure is compared per unit and has no order to set.",
     _has_groups,
@@ -342,7 +379,7 @@ CONTROL = ToolRule(
 
 FAMILY_RULES = (KNOWN, ON_MENU)
 TRY_RULES = (KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
-ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED)
+ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED, GROUNDED)
 COMPARISON_RULES = (
     KNOWN,
     DESIGNED,
@@ -381,5 +418,9 @@ def call_of(ws: Workspace, args: Any) -> Call:
         order_reasons=tuple(
             (column, parts_words(parts))
             for column, parts in (getattr(args, "order_parts", None) or {}).items()
+        ),
+        roles=tuple(
+            (column, ground.role, ground.reason)
+            for column, ground in (getattr(args, "roles", None) or {}).items()
         ),
     )

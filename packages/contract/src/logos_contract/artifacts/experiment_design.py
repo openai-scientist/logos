@@ -25,6 +25,7 @@ __all__ = [
     "ExperimentIndex",
     "Fallback",
     "IndexedExperiment",
+    "DropRows",
     "RowFilter",
     "Transform",
 ]
@@ -96,6 +97,18 @@ class RowFilter(_Strict):
         return self
 
 
+class DropRows(_Strict):
+    """Rows a program does not read because a value stands for a measure nobody took: the rows
+    where ``variable`` equals ``value`` and any of the ``when_above`` columns is above 0. It is the
+    researcher's reading of a code, set before the lock and fixed blind to the confirmation rows;
+    ``source`` names the answer it rests on."""
+
+    variable: str = Field(min_length=1)
+    value: float
+    when_above: list[str] = Field(min_length=1)
+    source: str = Field(min_length=1)
+
+
 class IndexedExperiment(_Strict):
     experiment_id: str
     type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
@@ -131,14 +144,24 @@ class IndexedExperiment(_Strict):
     # The version of the family's method contract the program was planned on; None for a family
     # without a contract.
     method_version: int | None = Field(default=None, ge=1)
+    # Variables a row must also have a value in to be read, beyond the ones this program uses: a
+    # main program and its forks list the same set, so they read the same complete-case rows.
+    complete_on: list[str] = Field(default_factory=list)
+    # Rows left out because the researcher read a code as an unmeasured value (after the
+    # population filters, before the complete cases).
+    drop_rows: list[DropRows] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
-    def _drop_absent_method_version(self, handler: SerializerFunctionWrapHandler) -> Any:
-        # a program without a method version dumps as it did before the field existed, so its
-        # digest and the hash of a plan that holds it stay the same
+    def _drop_absent_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # a program without these fields dumps as it did before they existed, so its digest and
+        # the hash of a plan that holds it stay the same
         data = handler(self)
-        if isinstance(data, dict) and data.get("method_version") is None:
-            data.pop("method_version", None)
+        if isinstance(data, dict):
+            if data.get("method_version") is None:
+                data.pop("method_version", None)
+            for name in ("complete_on", "drop_rows"):
+                if not data.get(name):
+                    data.pop(name, None)
         return data
 
 

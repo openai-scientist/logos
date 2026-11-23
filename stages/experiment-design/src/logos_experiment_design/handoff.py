@@ -14,8 +14,8 @@ from logos_contract.artifacts import ExperimentIndex, IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Lock
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import items, programs
-from logos_experiment_design.plan import assemble
+from logos_experiment_design import items
+from logos_experiment_design.plan import assemble, main_program
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workspace import hypotheses_of
 
@@ -32,7 +32,7 @@ def build_experiment_index(ws: Workspace) -> dict[str, Any] | None:
     """The programs of the plan, with the hash of ``exp_plan.md``; None while no hypothesis has a
     program."""
     experiments: list[IndexedExperiment] = [
-        p for h in hypotheses_of(ws) if (p := programs.current(ws, h["id"])) is not None
+        p for h in hypotheses_of(ws) if (p := main_program(ws, h["id"])) is not None
     ]
     if not experiments:
         return None

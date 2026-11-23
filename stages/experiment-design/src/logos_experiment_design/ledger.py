@@ -22,6 +22,7 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
     ASSIGNMENT_BY_MEASURED,
+    CODE_ADDED_SUFFIX,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
@@ -34,6 +35,7 @@ from logos_contract.handoff_decisions import (
     UNMEASURED_CAUSE,
     Decision,
     RoleParts,
+    code_added_subject,
     in_force,
     role_subject,
     unmeasured_causes,
@@ -93,6 +95,7 @@ CARRIED_KINDS = (
     ASSIGNMENT,
     UNMEASURED_CAUSE,
     COLUMN_TIME,
+    ADJUSTMENT_SET,
 )
 
 
@@ -105,7 +108,7 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
 #: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
 #: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
 #: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM)
+HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET)
 _PAIR = "pair:"
 
 
@@ -138,8 +141,21 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
             hid = by_pair.get(pair or "")
             if hid is None:
                 continue
-            record = record.model_copy(update={"subject": hid})
+            added = record.subject.endswith(CODE_ADDED_SUFFIX)
+            record = record.model_copy(
+                update={"subject": code_added_subject(hid) if added else hid}
+            )
         found.append(record)
+    # the columns code added rest on the set as it is carried now: the Platform renamed its record
+    sets = {r.subject: r.id for r in found if r.kind == ADJUSTMENT_SET and r.by == "researcher"}
+    found = [
+        r.model_copy(update={"rests_on": [sets[base]]})
+        if r.kind == ADJUSTMENT_SET
+        and r.subject.endswith(CODE_ADDED_SUFFIX)
+        and (base := r.subject.removesuffix(CODE_ADDED_SUFFIX)) in sets
+        else r
+        for r in found
+    ]
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
 
 
@@ -183,8 +199,13 @@ def publish(ws: Workspace) -> None:
     held = [
         r
         for r in records(ws)
-        if (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
-        and carried_from(r) is None
+        if carried_from(r) is None
+        and (
+            (r.by, r.status, r.stage) == ("researcher", "confirmed", STAGE)
+            # the columns code added to the set they approved travel with it, as code's
+            or (r.kind, r.by) == (ADJUSTMENT_SET, "code")
+            and r.subject.endswith(CODE_ADDED_SUFFIX)
+        )
     ]
     if not held:
         return
@@ -823,6 +844,74 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+
+
+def approved_set(ws: Workspace, hid: str) -> list[str] | None:
+    """The main set of ``hid`` the researcher approved at the lock of an earlier run, carried into
+    this one; None when there is none. The columns that are not in this table are left out."""
+    found = in_force(records(ws), ADJUSTMENT_SET, hid)
+    if (
+        found is None
+        or (found.by, found.status) != ("researcher", "confirmed")
+        or carried_from(found) is None
+        or not isinstance(found.value, list)
+    ):
+        return None
+    # the columns code added to the set they approved stay with it, as code's choice
+    added = in_force(records(ws), ADJUSTMENT_SET, code_added_subject(hid))
+    extra = (
+        list(added.value)
+        if added is not None
+        and added.by == "code"
+        and carried_from(added) is not None
+        and isinstance(added.value, list)
+        else []
+    )
+    known = variables_of(ws)
+    return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
+
+
+def approve_adjustments(ws: Workspace) -> None:
+    """The researcher approved the plan: the columns of the main set of each hypothesis that the
+    agent chose, with its role and reason for each in its words, are their decision. A column
+    code added (a rival, a named confounder, a grounded column) is code's, recorded apart and
+    resting on theirs. The record is published and a later run on the same file takes it."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    chosen = ws.get(state.ADJUSTMENT) or {}
+    for h in hypotheses_of(ws):
+        program = mapping(ws, "programs").get(h["id"])
+        if program is None:
+            continue
+        covariates = sorted(program.get("covariates") or [])
+        agent = chosen.get(h["id"])
+        # with no set of the agent, the plan as shown is the researcher's to approve whole
+        added = [c for c in covariates if agent is not None and c not in agent["covariates"]]
+        approved = [c for c in covariates if c not in added]
+        roles = (agent or {}).get("roles") or {}
+        said = "; ".join(f"{c} {g['role']}: {g['reason']}" for c, g in roles.items())
+        found = write(
+            ws,
+            kind=ADJUSTMENT_SET,
+            subject=h["id"],
+            value=approved,
+            by="researcher",
+            reason="the main set approved with the plan" + (f". Roles: {said}" if said else ""),
+            evidence_refs=pair_ref(h),
+        )
+        if added and found is not None:
+            write(
+                ws,
+                kind=ADJUSTMENT_SET,
+                subject=code_added_subject(h["id"]),
+                value=added,
+                by="code",
+                reason=f"code added {', '.join(added)} to the set the researcher approved",
+                derived=True,
+                rests_on=[found.id],
+                evidence_refs=pair_ref(h),
+            )
+            publish(ws)
 
 
 def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:

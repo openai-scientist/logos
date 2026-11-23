@@ -115,13 +115,19 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
 
 
 def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_design(tmp_path):
-    from logos_experiment_design.tools.family import SetArgs, _set
+    from logos_experiment_design.tools.family import ColumnGround, SetArgs, _set
+    from logos_experiment_design.tools.workbench_rules import candidates_of
 
     ctx, ws, _ = _built(tmp_path)
     hid = next(h for h, p in ws.get("programs").items() if p["covariates"])
     with bound_workspace(ws):
         before = assemble(ws)
-        _set(ctx, SetArgs(hypothesis_id=hid, covariates=[], reason="x" * 30))
+        # no adjustment: every candidate column has a role that leaves it out, and its reason
+        roles = {
+            c: ColumnGround(role="not-related", reason="the column is left out of this design")
+            for c in candidates_of(ws, hid)
+        }
+        _set(ctx, SetArgs(hypothesis_id=hid, covariates=[], roles=roles, reason="x" * 30))
         after = assemble(ws)
 
     def claim(plan):

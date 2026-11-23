@@ -61,6 +61,7 @@ from logos_experiment_design.workspace import (
     diagnosis_alpha,
     emulation_held,
     findings_of,
+    floor_dated,
     hypotheses_of,
     intent_ceiling,
     label_limits_of,
@@ -256,6 +257,19 @@ def exploratory_why(ws: Workspace, hid: str) -> str:
 _ENDS = {"floor_share": "floor", "ceiling_share": "ceiling"}
 
 
+def floor_timing_notes(ws: Workspace, hid: str) -> list[str]:
+    """One limit for each column of the floor rule whose time against the outcome the timeline does
+    not confirm: the rule reads it as measured earlier, and the plan says that is not confirmed."""
+    line = timeline_of(ws)
+    rules = (mapping(ws, "programs").get(hid) or {}).get("drop_rows") or []
+    return [
+        f"{hid}: the time of {name} against {rule['variable']} is not confirmed"
+        for rule in rules
+        for name in rule["when_above"]
+        if not floor_dated(line, name, rule["variable"])
+    ]
+
+
 def floor_ceiling_limitations(ws: Workspace, outcomes: list[str]) -> list[dict[str, Any]]:
     """Each end of an outcome's scale that the snapshot's screening found many rows piled at: a
     change past that end cannot show, so the plan states it as a limitation. The share is the
@@ -440,7 +454,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     hid = h["id"]
     rule = mapping(ws, "decision_rules").get(hid)
     shown = _rule(ws, hid)
-    program = programs.current(ws, hid)
+    program = main_program(ws, hid)
     units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     breaks = programs.break_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     chosen = applied_population(ws, hid)
@@ -498,6 +512,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             *covariates.limitation_texts(ws, hid),
             *unadjusted_notes(ws, hid),
             *adjustment.copy_check_notes(ws, hid),
+            *floor_timing_notes(ws, hid),
         ],
         **({"collinearity": found} if (found := collinearity.plan_entry(ws, hid)) else {}),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
@@ -548,7 +563,7 @@ _NOT_COMPUTED = {"experiment_id", "plan_section", "role"}
 def _computes(program: IndexedExperiment) -> str:
     """The key of what a fork computes: family, outcome, exposure, covariate set, row filter and
     transforms (and every other field that changes a number), whatever the fork is called."""
-    body = program.model_dump(mode="json", exclude=_NOT_COMPUTED)
+    body = program.model_dump(mode="json", exclude={*_NOT_COMPUTED, "complete_on"})
     body["covariates"] = sorted(body["covariates"])
     return json.dumps(body, sort_keys=True)
 
@@ -560,11 +575,63 @@ def _weight(fork: dict[str, Any]) -> int:
     return 0 if kind in UNCONFIRMED_KINDS else 1 if kind else 2
 
 
+def _common_rows(program: IndexedExperiment, columns: set[str]) -> IndexedExperiment:
+    """``program`` that also needs a value in each of ``columns`` it does not use itself."""
+    own = {*program.outcome, *program.exposure, *program.covariates}
+    return program.model_copy(update={"complete_on": sorted(columns - own)})
+
+
+def main_program(ws: Workspace, hid: str) -> IndexedExperiment | None:
+    """The program of ``hid`` as the plan carries it: it reads the rows that are complete on the
+    covariates of the main program and of every adjustment fork that answers the same question,
+    the rows of the design that uses most."""
+    main = programs.current(ws, hid)
+    if main is None:
+        return None
+    return _common_rows(main, _used_columns(ws, hid, main))
+
+
+def on_common_rows(ws: Workspace, hid: str, program: dict[str, Any]) -> dict[str, Any]:
+    """``program`` (a dump, as the workbench tries it) on the rows the plan reads for the main
+    program and its forks; the wide adjustment keeps its own."""
+    main = programs.current(ws, hid)
+    if main is None or set(program["covariates"]) == set(adjustment.wide_set(ws, program)):
+        return program
+    shared = _common_rows(IndexedExperiment.model_validate(program), _used_columns(ws, hid, main))
+    return {**program, "complete_on": shared.complete_on}
+
+
+def _is_wide(fork: dict[str, Any]) -> bool:
+    return adjustment.WIDE_ADJUSTMENT in (fork["name"], *fork.get("also", []))
+
+
+def _used_columns(ws: Workspace, hid: str, main: IndexedExperiment) -> set[str]:
+    """The covariates of the main program and of its forks, but not of the wide adjustment: it is
+    a sensitivity design that keeps its own complete cases."""
+    return {
+        *main.covariates,
+        *(c for f in _forks(ws, hid) if not _is_wide(f) for c in f["program"].covariates),
+    }
+
+
 def robustness_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The forks of ``hid`` as the plan carries them, each on the rows of the main program and of
+    every other fork but the wide adjustment (``main_program``). Programs are models;
+    ``plan_forks`` dumps them."""
+    forks = _forks(ws, hid)
+    main = programs.current(ws, hid)
+    if main is None:
+        return forks
+    columns = _used_columns(ws, hid, main)
+    return [
+        f if _is_wide(f) else {**f, "program": _common_rows(f["program"], columns)} for f in forks
+    ]
+
+
+def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     """The forks of ``hid`` as the plan carries them, each computation once. Equal forks (an
     agent's fork and a comparison, a timing fork and an adjustment fork) become one fork that
-    lists the other names in ``also``, so a lookup by any of the names finds it. Programs are
-    models; ``plan_forks`` dumps them."""
+    lists the other names in ``also``, so a lookup by any of the names finds it."""
     entry = mapping(ws, "robustness").get(hid) or {}
     forks = {name: p for name, p in programs.fork_programs(ws, hid)}
     given = [
@@ -642,7 +709,7 @@ def program_hashes(ws: Workspace) -> list[str]:
     """The hash of every program of the plan (the hypotheses' and the robustness forks')."""
     found = []
     for h in hypotheses_of(ws):
-        main = programs.current(ws, h["id"])
+        main = main_program(ws, h["id"])
         if main is not None:
             found.append(program_sha256(main))
         found += [program_sha256(f["program"]) for f in robustness_forks(ws, h["id"])]

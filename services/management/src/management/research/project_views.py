@@ -26,7 +26,9 @@ from logos_contract.artifacts import (
     carried_ref,
 )
 from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
     ASSIGNMENT,
+    CODE_ADDED_SUFFIX,
     COLUMN_MEANING,
     COLUMN_MEASURE,
     COLUMN_TIME,
@@ -86,6 +88,7 @@ SETTLED_KINDS = (
     COVARIATE_ROLE,
     ASSIGNMENT,
     UNMEASURED_CAUSE,
+    ADJUSTMENT_SET,
 )
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
@@ -370,7 +373,18 @@ def premise_of(record: Any) -> Decision | None:
     settled = decision.by == "researcher" and decision.status == "confirmed"
     if settled and decision.kind in SETTLED_KINDS:
         return decision
-    return decision if is_standing_covariate(decision) else None
+    return decision if is_standing_covariate(decision) or is_code_added_set(decision) else None
+
+
+def is_code_added_set(decision: Decision) -> bool:
+    """The columns code added to the set the researcher approved. It stays code's: a later run
+    takes it as code's earlier choice, never as the researcher's."""
+    return (
+        decision.kind == ADJUSTMENT_SET
+        and decision.by == "code"
+        and decision.subject.endswith(CODE_ADDED_SUFFIX)
+        and isinstance(decision.value, list)
+    )
 
 
 def is_standing_covariate(decision: Decision) -> bool:
