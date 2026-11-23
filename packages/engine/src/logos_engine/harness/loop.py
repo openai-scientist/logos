@@ -411,12 +411,6 @@ async def _call(tool: Tool[Any], ctx: Any, args: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
-def outside_enum(schema: Mapping[str, Any], args: Any) -> str:
-    """The refusal for an argument whose value is not in the enum the schema gives it (a property,
-    or the items of a list property); an empty string when every value is allowed."""
-    return check_arguments(schema, args).refusal
-
-
 def _setting(ctx: Any, name: str, default: Any) -> Any:
     """A harness setting of the run, or ``default`` for a host whose settings lack it."""
     return getattr(getattr(ctx, "settings", None), name, default)

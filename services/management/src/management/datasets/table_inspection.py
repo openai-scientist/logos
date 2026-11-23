@@ -65,10 +65,6 @@ def inspect_statistical(handle: IO[bytes], extension: str) -> CsvSummary:
     return CsvSummary(row_count=int(rows), column_names=columns)
 
 
-def inspect_tsv(handle: IO[bytes]) -> CsvSummary:
-    return inspect_csv(handle, delimiter="\t")
-
-
 def text_delimiter(handle: IO[bytes], extension: str) -> str:
     """The delimiter of a text table by its header line (``delimiter_of``), as the engines read
     it. Leaves the file at position 0."""
