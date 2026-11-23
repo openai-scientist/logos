@@ -76,12 +76,6 @@ SET_SOURCE_ATTRIBUTES = ActionType(
     name="dataset.set_source_attributes", group=ActionGroup.content_judgment
 )
 
-CONFIRM_SOURCE_ATTRIBUTES = ActionType(
-    name="dataset.confirm_source_attributes",
-    group=ActionGroup.content_judgment,
-    floor=Level.must_ask,
-)
-
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
@@ -882,7 +876,11 @@ def _describe_key(args: ConfirmArgs) -> str:
     return f"{args.column}: {meaning}"
 
 
-_KEY_SUMMARY = "Ask the researcher to confirm the meaning a model wrote for a key column."
+_KEY_SUMMARY = (
+    "Ask the researcher to confirm the meaning a model wrote for a key column. Code puts every "
+    "key meaning on the card of readings first; call this only for a key the researcher put "
+    "aside there."
+)
 _KEY_EXAMPLE = 'confirm_key_meaning(column="ResponseId")'
 
 
@@ -905,6 +903,13 @@ def _is_key(call: _Key) -> str | None:
     return f"{call.column} is not a key; there is nothing to confirm"
 
 
+def _key_open(call: _Key) -> str | None:
+    row = row_of(call.ws, call.column)
+    if row is None or not row.get("key_confirmed"):
+        return None
+    return f"the researcher confirmed the meaning of {call.column} already; nothing is left to ask"
+
+
 KEY_RULES = (
     ToolRule(
         "The column is a column of the dictionary.",
@@ -916,6 +921,11 @@ KEY_RULES = (
         _is_key,
         "name a column whose role is key",
     ),
+    ToolRule(
+        "The meaning of the key is not confirmed by the researcher yet.",
+        _key_open,
+        "leave this key: its meaning stands as they confirmed it",
+    ),
 )
 
 
@@ -926,6 +936,13 @@ def _key_schema(ws: Workspace) -> dict[str, Any]:
         "properties": {"column": {"type": "string", **({"enum": keys} if keys else {})}},
         "required": ["column"],
     }
+
+
+def _precheck_key(raw: Any) -> str | None:
+    """Refuse before the researcher is asked: a key they confirmed on the card needs no question."""
+    args = raw if isinstance(raw, ConfirmArgs) else ConfirmArgs.model_validate(raw)
+    found = violations(KEY_RULES, _Key(current_workspace(), args.column))
+    return "; ".join(f"{error} ({rule.fix})" for rule, error in found) or None
 
 
 def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
@@ -1108,7 +1125,7 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     return accepted()
 
 
-# -- confirm_source_attributes -----------------------------------------------------------------
+# -- what the one question about the source shows and confirms ---------------------------------
 
 
 class ConfirmAttributesArgs(BaseModel):
@@ -1192,29 +1209,6 @@ def attributes_question() -> str:
     return _describe_attributes(ConfirmAttributesArgs())
 
 
-_CONFIRM_ATTRIBUTES_SUMMARY = (
-    "Ask the researcher to confirm the measurement, design, sampling, larger set and "
-    "representativeness you stated with set_source_attributes. Until they confirm, the data card "
-    "marks the statements as not confirmed."
-)
-_CONFIRM_ATTRIBUTES_EXAMPLE = "confirm_source_attributes()"
-
-
-def _stated(ws: Workspace) -> str | None:
-    if ws.get("source_attributes") is not None:
-        return None
-    return "no source attributes are stated yet; call set_source_attributes first"
-
-
-CONFIRM_ATTRIBUTES_RULES = (
-    ToolRule(
-        "Source attributes were stated with set_source_attributes.",
-        _stated,
-        "call set_source_attributes first",
-    ),
-)
-
-
 def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
     """Store the statements as the researcher's, who saw them in the question and approved them,
     and the statements that stay open. Approving a sample that is not known makes no claim about
@@ -1227,26 +1221,6 @@ def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str,
     }
     put(ws, "source_attributes", confirmed, Actor.user)
     return confirmed, open_
-
-
-def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if found := violations(CONFIRM_ATTRIBUTES_RULES, ws):
-        return observation(found)
-    stored = ws.get("source_attributes")
-    if answered_by() != "researcher":
-        # a default or an assumed answer is not the researcher reading the statements
-        return {
-            "ok": True,
-            "confirmed": False,
-            "note": "the researcher did not answer, so the statements stay a proposal",
-        }
-    confirmed, open_ = confirm_attributes(ws, stored)
-    return accepted(
-        confirmed=not open_,
-        **({"not_known": sorted(open_)} if open_ else {}),
-        **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS},
-    )
 
 
 _SAMPLE_KEYS = ("sampling", "larger_set", "represents")
@@ -1300,6 +1274,7 @@ def dictionary_tools() -> list[HarnessTool]:
             CONFIRM_KEY_MEANING.name,
             describe=on(ConfirmArgs, _describe_key),
             schema=_key_schema,
+            precheck=_precheck_key,
         ),
         HarnessTool(
             Tool(
@@ -1310,20 +1285,5 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_SOURCE_ATTRIBUTES.name,
-        ),
-        HarnessTool(
-            Tool(
-                "confirm_source_attributes",
-                describe_rules(
-                    _CONFIRM_ATTRIBUTES_SUMMARY,
-                    CONFIRM_ATTRIBUTES_RULES,
-                    [_CONFIRM_ATTRIBUTES_EXAMPLE],
-                ),
-                ConfirmAttributesArgs,
-                _confirm_source_attributes,
-                mutates=True,
-            ),
-            CONFIRM_SOURCE_ATTRIBUTES.name,
-            describe=_describe_attributes,
         ),
     ]

@@ -300,6 +300,36 @@ def test_a_run_reaching_the_hand_off_with_no_provenance_answer_asks_it(
     assert (ws.get("provenance") is not None) is recorded
 
 
+@pytest.mark.parametrize(("restate", "cards"), [(True, 1), (False, 0)])
+def test_source_attributes_restated_after_an_answer_are_asked_again_on_the_same_screen(
+    tmp_path, restate, cards
+):
+    ctx, ws = _run(tmp_path)
+    asked = []
+
+    def ask(question, options, recommended, why, **_):
+        asked.append(question)
+        return Answer(option_id=PROVENANCE_ACCEPT, label="", text="", by="researcher")
+
+    ctx.ask = ask
+    with as_researcher():
+        call(ctx, ws, "set_provenance", **ANSWER)
+    if restate:  # control: without new statements the same ones are not asked twice
+        call(
+            ctx,
+            ws,
+            "set_source_attributes",
+            measurement="self_report",
+            design="cross_section",
+            sampling="census",
+            source="model",
+        )
+    ask_provenance(ctx, ws)
+    assert len(asked) == cards
+    assert ws.get("source_attributes")["confirmed"] is restate
+    assert ws.get("provenance")["collected_when"] == ANSWER["collected_when"]
+
+
 @pytest.mark.parametrize(
     ("groups", "shown"),
     [

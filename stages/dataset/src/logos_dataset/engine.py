@@ -135,9 +135,9 @@ withheld too.
   label the file gives the column, naming the column or its label, as evidence for the question
   a later stage puts to the researcher. You do not ask the researcher about the time order of the
   table. A model-written meaning of a key column is
-  confirmed by the
-  researcher with confirm_key_meaning. A column that only numbers the rows (1..N) is not a key
-  across sources.
+  confirmed by the researcher on the card of readings that code puts first; call
+  confirm_key_meaning only for a key they put aside there. A column that only numbers the rows
+  (1..N) is not a key across sources.
   The roles exposure, outcome and filter come from the question map and define_outcome:
   set_dictionary_row refuses them. It refuses the role key for a column that code did not find to
   be an identifier, unless the researcher answers; give such a column another role.
@@ -283,8 +283,9 @@ withheld too.
   of columns that hold it. Code settles the columns where nothing makes the word an answer, and
   they need nothing from you. Its open_columns are the columns where the word may be an answer: it
   is the word None, or the column also holds empty cells, or it is NA among two-letter codes. Code
-  asks the researcher about an open word itself; when it is still open, call answer_word, which
-  asks once for every open column. If the researcher refuses one answer, call it with the other.
+  asks the researcher about an open word itself, on the card of readings; call answer_word only
+  for a word they put aside there, which asks once for every open column. If the researcher
+  refuses one answer, call it with the other.
   Only the researcher can keep a word as an answer: a keep_word_as_level step of yours is refused,
   because it fills empty cells. You may still answer one column with set_missing_codes (codes: the
   word), citing the anomaly of the word; it changes no cell. record_requirement for a word is
@@ -312,8 +313,9 @@ withheld too.
   set_provenance: code
   prefills from your quoted notes, the attributes and the confirmed key who collected the data,
   when, where and how, how the people were sampled, what one row is and how each group of columns
-  was measured, and the researcher approves or corrects it. Their approval also confirms the
-  source attributes, so do not ask confirm_source_attributes as well. You add a part only in the
+  was measured, and the researcher approves or corrects it. That one question is the only one
+  about the source: their approval also confirms the source attributes you stated, and no other
+  tool asks about them. You add a part only in the
   researcher's words: you never fill the others from the data card or a guess; a part they did not
   say is recorded as not stated by the researcher and the snapshot states it as a limit. Every
   part is optional and nothing waits on the answer.
@@ -339,8 +341,8 @@ withheld too.
   the first map, ask the researcher with confirm_roles whether its exposure is the right column;
   their approval is the confirmation, and your own word never is. The outcome is confirmed by
   their approval of define_outcome, so confirm_roles does not ask about it. When a note of a
-  send-back already confirms the pair, record_typed_roles takes the sentence exactly as they wrote
-  it and code refuses one that is not in their words.
+  send-back already confirms the pair, call confirm_roles with `said`, the sentence exactly as they
+  wrote it: nothing is asked again, and code refuses one that is not in their words.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
@@ -373,8 +375,8 @@ withheld too.
   confirmation instead of stating more.
   A verdict of not_fit goes to the researcher. Bring it there with accept_fitness: that call is
   refused for any other verdict. Your statements are a guess until the researcher confirms them,
-  in the question of set_provenance (or confirm_source_attributes when no provenance is asked);
-  ask once and go on when they are away: the data card then marks them as not confirmed.
+  in the question of set_provenance, which code asks once if you have not; go on when they are
+  away: the data card then marks them as not confirmed.
 
 - Public data: search_public_data searches repositories for a reason the contract names. With no
   dataset (reason no_dataset), search, then import the open candidate that best serves the
@@ -523,7 +525,6 @@ _NOT_WAITING = frozenset(
         "describe_columns",
         "confirm_key_meaning",
         "set_source_attributes",
-        "confirm_source_attributes",
         "set_survey_design",
         "group_labels",
         "encode_order",

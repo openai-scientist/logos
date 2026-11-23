@@ -54,8 +54,9 @@ ORDER_NO = "order_no"
 #: The workspace object that keeps the order a model sent for a column when it described it:
 #: ``{column: labels lowest first}``.
 ORDER_PROPOSALS = "order_proposals"
-#: Fewer agree-only questions than this are asked by their own tools.
-GROUP_MIN = 2
+#: A card is put whenever this many agree-only suggestions wait, so a lone reading is not asked by
+#: its own tool; a tool asks again only for a reading the researcher put aside with One by one.
+GROUP_MIN = 1
 #: The lines of one card: more go on the next card, so no card is a long list.
 MAX_LINES = 4
 #: The kind of the grouped answer about when each column was recorded, and its options; the

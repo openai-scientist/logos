@@ -11,6 +11,7 @@ states it as a limit. Nothing here blocks a run."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -288,6 +289,7 @@ def _merged(ws: Any, args: ProvenanceArgs) -> dict[str, str]:
     held, what DataCite states of it beats what the agent gives, and the agent's citation is never
     the data's (a related paper is another record); only words the researcher typed beat them."""
     proposed = prefill(ws)
+    stored = ws.get("provenance") or {}
     held = ws.get(DATA_SOURCE)
     ruled = {*held["fields"], "citation"} if held else set()
     typed = " ".join(_plain(words) for words in (*typed_words(ws), answer_text()))
@@ -296,7 +298,12 @@ def _merged(ws: Any, args: ProvenanceArgs) -> dict[str, str]:
         given = getattr(args, name).strip()
         if name in ruled and _plain(given) not in typed:
             given = ""
-        parts[name] = given if given and given != NOT_STATED else proposed.get(name, NOT_STATED)
+        if given and given != NOT_STATED:
+            parts[name] = given
+        elif stored.get(STATE_PREFIX + name) == "confirmed":
+            parts[name] = stored[name]  # what the researcher confirmed stands over a new prefill
+        else:
+            parts[name] = proposed.get(name, NOT_STATED)
     return parts
 
 
@@ -353,6 +360,8 @@ def _record(ws: Any, stored: dict[str, str]) -> set[str]:
     the question showed. Returns the attribute statements still not known."""
     put(ws, "provenance", stored, Actor.user)
     attributes = ws.get("source_attributes")
+    # the researcher saw these statements in this question: code asks again only for new wording
+    put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": _stamp(attributes)}, Actor.code)
     return confirm_attributes(ws, attributes)[1] if attributes else set()
 
 
@@ -361,12 +370,26 @@ PROVENANCE_ACCEPT = "provenance_accept"
 PROVENANCE_LEAVE = "provenance_leave"
 
 
+def _stamp(attributes: dict[str, Any] | None) -> str | None:
+    """The statements about the source as stated, without whether they are confirmed: a code ask is
+    made once for each wording of them."""
+    if not attributes:
+        return None
+    said = {k: v for k, v in attributes.items() if k not in ("confirmed", "source_marks")}
+    return json.dumps(said, sort_keys=True, default=str)
+
+
 def ask_provenance(ctx: Any, ws: Any) -> None:
     """Ask where the data came from in the first pass, by code, when the agent did not: the same
     question set_provenance puts, with the same prefill, asked once and uncounted. Only the
     researcher's approval of it as shown records it; a researcher who is away, a typed answer
     code cannot read and an agent's answer record nothing, and the agent may ask again."""
-    if ws.get("provenance") is not None or ws.get(PROVENANCE_ASKED):
+    attributes = ws.get("source_attributes")
+    stamp = _stamp(attributes)
+    if (ws.get(PROVENANCE_ASKED) or {}).get("attributes") == stamp and ws.get(PROVENANCE_ASKED):
+        return  # asked about these statements already
+    # a recorded answer is asked again only for statements about the source nobody confirmed yet
+    if ws.get("provenance") is not None and not (attributes and not attributes.get("confirmed")):
         return
     if policy_for(ctx.request).presence is Presence.away:
         return
@@ -396,7 +419,7 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
         header="Where the data came from",
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
-    put(ws, PROVENANCE_ASKED, {"asked": True}, Actor.code)
+    put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": stamp}, Actor.code)
     if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
         _record(ws, _stored(parts))
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:

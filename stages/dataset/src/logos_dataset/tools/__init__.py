@@ -17,7 +17,6 @@ from logos_dataset.tools.data_source import PROPOSE_DATA_SOURCE, data_source_too
 from logos_dataset.tools.design import SET_SURVEY_DESIGN, design_tools
 from logos_dataset.tools.dictionary import (
     CONFIRM_KEY_MEANING,
-    CONFIRM_SOURCE_ATTRIBUTES,
     DESCRIBE_COLUMNS,
     SET_DICTIONARY_ROW,
     SET_SOURCE_ATTRIBUTES,
@@ -34,7 +33,7 @@ from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
-from logos_dataset.tools.roles import CONFIRM_ROLES, RECORD_TYPED_ROLES, roles_tools
+from logos_dataset.tools.roles import CONFIRM_ROLES, roles_tools
 from logos_dataset.tools.sample import READ_SAMPLE, sample_tools
 from logos_dataset.tools.sensitive import CONFIRM_SENSITIVE, sensitive_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
@@ -47,7 +46,6 @@ ACTIONS = {
         SET_DICTIONARY_ROW,
         CONFIRM_KEY_MEANING,
         SET_SOURCE_ATTRIBUTES,
-        CONFIRM_SOURCE_ATTRIBUTES,
         SET_SURVEY_DESIGN,
         SET_PROVENANCE,
         PROPOSE_DATA_SOURCE,
@@ -62,7 +60,6 @@ ACTIONS = {
         PROPOSE_QUESTIONS,
         MAP_QUESTION,
         CONFIRM_ROLES,
-        RECORD_TYPED_ROLES,
         EXPLAIN_FINDING,
         QUOTE_METHOD,
         GROUP_LABELS,

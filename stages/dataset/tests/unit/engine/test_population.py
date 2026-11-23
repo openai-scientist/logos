@@ -104,7 +104,7 @@ EARLIER = "Confirmed: RemoteWork is the exposure, JobSat the outcome."
 def _typed(ctx, ws, said):
     ctx.revision = SimpleNamespace(notes=[NOTE])
     ws.put("researcher_notes", {"notes": [EARLIER, NOTE]}, Actor.user)
-    return call(ctx, ws, "record_typed_roles", said=said)
+    return call(ctx, ws, "confirm_roles", said=said)
 
 
 @pytest.mark.parametrize(
