@@ -724,7 +724,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ):
             return words
         summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
-        lines = [*summary, *journal.state.decided]
+        from .questions import DECIDED_LABEL
+
+        decided = [DECIDED_LABEL, *(f"- {x}" for x in journal.state.decided)]
+        lines = [*(decided if journal.state.decided else []), *summary]
         return "\n".join(x for x in ("\n".join(lines), words) if x)
 
     async def reviewed_words(

@@ -175,7 +175,7 @@ def _claim_words(ws: Workspace, hid: str) -> str:
         + (f"What the data show: {read} " if read else "")
         + (f"{bound} " if bound else "")
         + f"({_three_states(found, assessment)}) "
-        "Write in one sentence of your own what this result shows, and what limits it."
+        "Say in your own words what this claim means and what it does not mean."
     )
 
 
