@@ -196,10 +196,10 @@ def _gaps(ws: Workspace) -> list[str]:
 
 
 #: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
-#: 420 to 590 s of active time for a whole stage; the limits hold only when the run's
+#: 420 to 590 s of active time for a whole stage; the limits hold while the run's
 #: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
 #: on the harness spans.
-BUDGETS = Budgets(stage_s=900, call_s=120, task_s=180)
+BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=180)
 
 
 def build_spec() -> EngineSpec:

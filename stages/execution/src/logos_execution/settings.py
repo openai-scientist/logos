@@ -37,3 +37,6 @@ class ExecutionSettings(BaseModel):
     investigation_max_checks: int = Field(12, ge=0)
     # how long a blind check of a table held on the researcher's machine may wait for its runner
     table_job_timeout_seconds: int = Field(1800, ge=1)
+    # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
+    # the items still red are open gaps of the stage, never a silent stop
+    enforce_budgets: bool = True
