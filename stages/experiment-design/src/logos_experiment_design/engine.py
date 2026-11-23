@@ -33,7 +33,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design import handoff, names, story
+from logos_experiment_design import handoff, names, story, words_vi  # noqa: F401
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT, OUTCOMES, locked
