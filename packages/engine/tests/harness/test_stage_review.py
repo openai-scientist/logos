@@ -467,32 +467,59 @@ async def test_no_question_when_away_or_at_autopilot_and_nothing_is_accepted(tmp
     assert not list(tmp_path.rglob("stage_review.json"))
 
 
+AUTOPILOT = {"presets": {"toy": "autopilot"}, "presence": "present"}
+AWAY = {"presets": {"toy": "milestones"}, "presence": "away"}
+
+
+def _open_request(ctx, ws) -> None:
+    requests.add(ws, [NOTE], "toy")
+
+
 @pytest.mark.parametrize(
-    ("policy", "asked"),
+    ("cause", "policy", "asks"),
     [
-        (MILESTONES, True),
-        ({"presets": {"toy": "autopilot"}, "presence": "present"}, False),
-        ({"presets": {"toy": "milestones"}, "presence": "away"}, False),
+        ("needs_you", MILESTONES, 1),
+        ("needs_you", AUTOPILOT, 0),
+        ("needs_you", AWAY, 0),
+        # a request still open when the stage would end: the question is asked, and an accept
+        # over it closes it as not done and asks once more
+        ("open request", MILESTONES, 2),
+        ("open request", AUTOPILOT, 0),
+        ("open request", AWAY, 0),
     ],
 )
 async def test_an_item_handed_to_the_researcher_is_asked_in_the_review_gate_only_when_present(
-    tmp_path, policy, asked
+    tmp_path, cause, policy, asks
 ):
+    accepted: list[str] = []
+    owes = {"prelude": [_open_request]} if cause == "open request" else {}
     spec = to_engine_spec(
-        replace(TOY, stage_review=True, review_in_ask=True, review_object="greeting")
+        replace(
+            TOY,
+            stage_review=True,
+            review_in_ask=True,
+            review_object="greeting",
+            on_stage_accepted=lambda ws: accepted.append("researcher"),
+            **owes,
+        )
     )
-    factory = FakeLLMFactory(tool_replies={"stage": STUBBORN_REPLIES})
+    replies = GOOD_REPLIES if cause == "open request" else STUBBORN_REPLIES
+    factory = FakeLLMFactory(tool_replies={"stage": replies})
     async with EngineHarness(spec, tmp_path, client_factory=factory, token_cap=1000) as h:
         run_id = await h.create(mode="light", permission_policy=policy)
-        if asked:
-            gate = await _next_gate(h, run_id)
-            assert "greeting" in gate["prompt"].lower()
+        gate = None
+        for _ in range(asks):
+            gate = await _next_gate(h, run_id, gate["gate_id"] if gate else None)
+            if cause == "needs_you":
+                assert "greeting" in gate["prompt"].lower()
             reply = await h.answer(
                 run_id, gate["gate_id"], action="answer", option_id="approve", text=""
             )
             assert reply.status_code == 200, reply.text
         await _finish(h, run_id)
-        assert len(h.platform.of_type("toy.ask_user")) == int(asked)
+        assert len(h.platform.of_type("toy.ask_user")) == asks
+    # the stage completes as accepted only by the researcher's own answer
+    assert accepted == (["researcher"] if asks else [])
 
 
 @pytest.mark.parametrize(
