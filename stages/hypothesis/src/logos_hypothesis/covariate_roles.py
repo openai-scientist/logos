@@ -201,6 +201,7 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
 def roles_call(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The call code makes before the set is selected: the question, once, when a third column has
     a role the researcher has not confirmed."""
+    ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
     return (TOOL, _NoArgs()) if ws.get(ASKED) is None and rows(ws) else None
 
 

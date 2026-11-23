@@ -21,6 +21,7 @@ from typing import Any
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import (
     ASSIGNMENT,
+    COLUMN_TIME,
     COVARIATE_ROLE,
     DIRECTION,
     EXPLORATION_SEEN,
@@ -90,6 +91,49 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
         },
         upstream=upstream,
     )
+
+
+#: What a column the researcher placed after the exposure is, in words.
+MEDIATOR_NOT_ADJUSTED = "possible mediator, not adjusted"
+
+
+def after_exposure(ws: Workspace) -> dict[str, Decision]:
+    """The columns the researcher said were recorded after the exposure, each with their record:
+    their own confirmed order, read by code from their words (``typed_words.TIMES``)."""
+    rows = (ws.get("snapshot") or {}).get("dictionary") or []
+    records = held(ws)
+    found = {}
+    for column in dict.fromkeys(str(r["column"]) for r in rows if "column" in r):
+        said = decisions.researcher_answer(records, COLUMN_TIME, column)
+        if said is not None and said.value == "after":
+            found[column] = said
+    return found
+
+
+def record_after_roles(ws: Workspace) -> list[str]:
+    """Give each column the researcher placed after the exposure the role "possible mediator, not
+    adjusted" for each pair of the hypotheses, derived by code from their order; the refusals. The
+    agent cannot name such a column a confounder (``parts_problems``)."""
+    placed = after_exposure(ws)
+    refused: list[str] = []
+    for h in ws.get("hypotheses") or []:
+        for exposure, outcome in pairs(h):
+            for column, said in placed.items():
+                if column in (exposure, outcome):
+                    continue
+                found = note(
+                    ws,
+                    kind=COVARIATE_ROLE,
+                    subject=role_subject(exposure, outcome, column),
+                    value="mediator",
+                    by="code",
+                    derived=True,
+                    rests_on=[said.id],
+                    reason=f"{MEDIATOR_NOT_ADJUSTED}: you placed {column} after {exposure}",
+                    evidence_refs=list(said.evidence_refs),
+                )
+                refused += [found] if found else []
+    return refused
 
 
 def readable_refs(ws: Workspace) -> set[str]:

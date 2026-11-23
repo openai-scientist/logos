@@ -651,7 +651,14 @@ def parts_problems(
     agent's: this checks the shape of the argument, never its content. A confounder only cards
     name, with no column, needs no parts."""
     problems = []
+    after = ledger.after_exposure(ws)
     for c in confounders:
+        if c.column in after:
+            problems.append(
+                f"confounder {c.name!r} names {c.column!r}, which you placed after the "
+                f"exposure: it is a {ledger.MEDIATOR_NOT_ADJUSTED}, so it is no confounder"
+            )
+            continue
         if c.parts is None and c.column is None:
             continue
         if c.parts is None:

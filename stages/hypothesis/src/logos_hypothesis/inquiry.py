@@ -360,6 +360,7 @@ def before_handoff(ctx: RunContext, ws: Workspace) -> None:
     roles.challenge(ctx, ws)
     refutation.check(ctx, ws)
     study_intent.note(ws)
+    ledger.record_after_roles(ws)
 
 
 def rival_findings(ws: Workspace) -> list[str]:
