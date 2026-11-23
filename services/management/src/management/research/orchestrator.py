@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -164,6 +165,7 @@ from management.research.sample_input import (
 from management.research.seal import (
     data_card,
     latest_seal,
+    plan_explores,
     seal_confirmatory,
     seals_on_accept,
     to_contract,
@@ -1399,7 +1401,11 @@ async def accept_stage(
     )
     if missing is not None:
         raise missing.error()
-    locks = await seals_on_accept(db, run, stage_run)
+    # An exploration round's plan fixes nothing for the confirmation part: accepting it locks
+    # nothing and needs neither the researcher's own hand nor a fresh sign-in.
+    locks = await seals_on_accept(db, run, stage_run) and not await plan_explores(
+        db, app_state, stage_run
+    )
     if locks and actor != "user":
         # Locking the plan is the researcher's own act, in every interaction mode.
         raise APIError(
@@ -2023,6 +2029,29 @@ async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArti
     return {a.schema_id: a for a in rows if a.id != skip_id}
 
 
+#: The `Inputs.params` key that carries the findings the researcher chose to confirm, from the
+#: stage that sends back to the stage that plans their confirmation.
+CHOSEN_FINDINGS_PARAM = "chosen_findings"
+
+
+async def _chosen_findings(db, app_state, stage_run) -> list[dict]:
+    """The findings the sending stage's artifacts name as chosen for confirmation: the first
+    non-empty ``chosen_findings`` list among them, each entry a dict with a ``node_id``. Read as
+    stored data, so no model of the entry is needed here."""
+    for artifact in (await _latest_by_schema(db, stage_run.id)).values():
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        if CHOSEN_FINDINGS_PARAM.encode() not in body:
+            continue
+        try:
+            found = json.loads(body).get(CHOSEN_FINDINGS_PARAM)
+        except (ValueError, AttributeError):
+            continue
+        chosen = [item for item in found or [] if isinstance(item, dict) and item.get("node_id")]
+        if chosen:
+            return chosen
+    return []
+
+
 async def _extra_input_refs(
     db, app_state, run, stage_run, primary, next_config
 ) -> list[ArtifactRef]:
@@ -2542,6 +2571,11 @@ async def send_back(
         and row.status in {"COMPLETED", "ACCEPTED"}
     ]
     findings_json = [item.model_dump(mode="json") for item in revision_findings]
+    chosen = (
+        await _chosen_findings(db, app_state, stage_run)
+        if target_stage_key != stage_run.stage_key
+        else []
+    )
     decision = StageDecision(
         stage_run_id=stage_run.id,
         action="send_back",
@@ -2556,6 +2590,7 @@ async def send_back(
         }
         | ({"repairs_missing": repairs_missing} if repairs_missing else {})
         | ({"findings": findings_json} if revision_findings else {})
+        | ({CHOSEN_FINDINGS_PARAM: chosen} if chosen else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),
     )
@@ -2571,8 +2606,14 @@ async def send_back(
         artifact = await db.get(RunArtifact, UUID(artifact_id)) if artifact_id else None
         if row.status == "SUPERSEDED" and artifact is not None:
             history.append(artifact_ref(app_state, target.engine, artifact))
-    inputs = Inputs.model_validate(last.config_snapshot["inputs"]).model_copy(
+    carried = Inputs.model_validate(last.config_snapshot["inputs"])
+    # the chosen findings are this send-back's own: a stale list of an earlier one is dropped
+    params = {k: v for k, v in carried.params.items() if k != CHOSEN_FINDINGS_PARAM}
+    if chosen:
+        params[CHOSEN_FINDINGS_PARAM] = chosen
+    inputs = carried.model_copy(
         update={
+            "params": params,
             "feedback": [
                 PipelineFeedback(
                     source_stage_key=stage_run.stage_key,

@@ -28,7 +28,7 @@ from management.core.errors import APIError
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import RunnerJob
 from management.research.models import ResearchRun, StageRun
-from management.research.seal import latest_artifact
+from management.research.seal import latest_artifact, plan_explores
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
@@ -65,6 +65,14 @@ async def _check_lock(db, app_state, run: ResearchRun, lock_id: str, spec_hash: 
         .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
         .limit(1)
     )
+    if design is not None and await plan_explores(db, app_state, design):
+        # An exploration round wrote no seal: no result is held and nothing is unsealed for it.
+        raise APIError(
+            409,
+            "LOCK_UNKNOWN",
+            "The newest accepted experiment design is an exploration round and holds no lock. "
+            "Lock the confirming plan and accept it first.",
+        )
     artifact = await latest_artifact(db, design, LOCK_SCHEMA) if design is not None else None
     lock = None
     if artifact is not None:

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import Seal, SplitKind
+from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, Seal, SplitKind
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
@@ -223,13 +223,30 @@ async def seals_on_accept(db, run, stage_run) -> bool:
     )
 
 
+async def plan_explores(db, app_state, stage_run) -> bool:
+    """Whether the plan this stage published is an exploration round: it reads the exploration
+    rows only and fixes nothing for the confirmation part. A plan with no ``row_mode`` (or any
+    other value) is a confirmation plan, so only the word ``explore`` opts out of the lock."""
+    plan = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXP_PLAN)
+    if plan is None:
+        return False
+    body = b"".join([chunk async for chunk in app_state.file_store.open(plan.storage_key)])
+    try:
+        return json.loads(body).get("row_mode") == "explore"
+    except (ValueError, AttributeError):
+        return False
+
+
 async def write_seal(
     db, app_state, run, stage_run, plan: RunArtifact, *, decided_by_user_id
 ) -> ResearchSeal | None:
     """Seal the plan a run just accepted, with the authority receipt of that accept bound to the
-    seal's digest. None when the run has no dataset block or the stage published no experiment
-    index (the stage is not an experiment design)."""
+    seal's digest. None when the run has no dataset block, when the stage published no experiment
+    index (the stage is not an experiment design), or when the plan is an exploration round: no
+    confirmatory seal exists before the plan that confirms is locked."""
     if not await seals_on_accept(db, run, stage_run):
+        return None
+    if await plan_explores(db, app_state, stage_run):
         return None
     case = load(run)
     index = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXPERIMENT_INDEX)

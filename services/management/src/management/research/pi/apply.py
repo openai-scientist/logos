@@ -70,7 +70,7 @@ from management.research.pi.service import (
     set_advice,
 )
 from management.research.project_record import record_pi_note
-from management.research.seal import seals_on_accept
+from management.research.seal import plan_explores, seals_on_accept
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 STUCK_AFTER = timedelta(minutes=10)
@@ -157,7 +157,9 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         return refuse(f"{decision.action} is not allowed")
     if decision.action == "accept" and stage_run is not None:
         run = await db.get(ResearchRun, stage_run.research_run_id)
-        if await seals_on_accept(db, run, stage_run):
+        if await seals_on_accept(db, run, stage_run) and not await plan_explores(
+            db, app_state, stage_run
+        ):
             return Escalation(
                 reason_code="out_of_scope",
                 message="Accepting this stage locks the plan; that is the researcher's decision.",

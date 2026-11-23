@@ -101,6 +101,38 @@ def _summary(objects: Mapping[str, Any], run_mode: str | None) -> list[dict[str,
     return rows
 
 
+#: What of each tree node the package keeps: where it sits, what it was, how it ended and its
+#: one plain sentence. Estimates and diagnostics stay in the bundle, which is a member.
+_TREE_NODE_KEYS = (
+    "node_id",
+    "parent_id",
+    "stage",
+    "kind",
+    "hypothesis_id",
+    "status",
+    "reason_code",
+    "line",
+)
+
+
+def _research_tree(objects: Mapping[str, Any]) -> dict[str, Any]:
+    """The experiment tree the Execution bundle holds: the rows it read, how many nodes were
+    tried and how each ended, the multiplicity across every test, and each node's line. Empty
+    when the bundle holds no tree."""
+    tree = as_dict(get(objects, BUNDLE).get("research_tree"))
+    if not tree:
+        return {}
+    return {
+        "rows": tree.get("rows"),
+        "counts": tree.get("counts"),
+        "multiplicity": tree.get("multiplicity"),
+        "nodes": [
+            {key: node.get(key) for key in _TREE_NODE_KEYS}
+            for node in map(as_dict, as_list(tree.get("nodes")))
+        ],
+    }
+
+
 def _practical(result: Mapping[str, Any], outcome: list[Any]) -> dict[str, Any]:
     """The change between two exposure levels of the practical scale, when the result holds
     one: the levels, the change and its interval."""
@@ -409,6 +441,7 @@ def manifest(
         "inputs": _inputs(objects),
         **({"run_mode": run_mode} if run_mode else {}),
         "summary": _summary(objects, run_mode),
+        **({"research_tree": tree} if (tree := _research_tree(objects)) else {}),
         "decisions": [*_decisions(objects, open_seal), *_selections(findings)],
         "open_questions": _open_questions(objects, findings),
         **({"stated_limits": [dict(x) for x in limits]} if limits else {}),
