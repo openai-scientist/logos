@@ -475,7 +475,12 @@ def create_app(
             )
         if engine_internal(request):
             return JSONResponse(
-                status_code=exc.status_code, content={"code": exc.code, "message": exc.message}
+                status_code=exc.status_code,
+                content={
+                    "code": exc.code,
+                    "message": exc.message,
+                    **({"detail": exc.detail} if exc.detail else {}),
+                },
             )
         response = error_response(
             exc.status_code,

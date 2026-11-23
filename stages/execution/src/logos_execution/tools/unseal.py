@@ -61,9 +61,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         try:
             released = ctx.unseal_blocking(request)
         except EnvelopeRefused as refused:
-            left_out = (
-                search.left_out_ids(refused.message) if refused.code == "ENTRIES_LEFT_OUT" else []
-            )
+            left_out = search.left_out_ids(refused)
             if not (named or left_out or search.state(ws)["commits"]):
                 return refuse(
                     f"the Platform refused the unseal ({refused.code}): {refused.message}"

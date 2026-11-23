@@ -131,15 +131,11 @@ def entries_for_unseal(ctx: RunContext, ws: Workspace) -> list[str]:
         return []
 
 
-_LEFT_OUT = "does not name: "
-
-
-def left_out_ids(message: str) -> list[str]:
-    """The entry ids an ``ENTRIES_LEFT_OUT`` refusal lists as held and not named."""
-    if _LEFT_OUT not in message:
-        return []
-    listed = message.split(_LEFT_OUT, 1)[1].split(". Every result", 1)[0]
-    return [i.strip() for i in listed.split(",") if i.strip()]
+def left_out_ids(refused: EnvelopeRefused) -> list[str]:
+    """The entry ids an ``ENTRIES_LEFT_OUT`` refusal lists as held and not named, read from the
+    structured field of the refusal and from nothing else."""
+    found = refused.detail.get("missing_entry_ids") if refused.code == "ENTRIES_LEFT_OUT" else None
+    return [i for i in found if isinstance(i, str)] if isinstance(found, list) else []
 
 
 def _save(ws: Workspace, found: dict[str, Any]) -> None:

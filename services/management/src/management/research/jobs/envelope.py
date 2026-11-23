@@ -340,6 +340,7 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
             "ENTRIES_LEFT_OUT",
             "The envelope holds results the request does not name: " + ", ".join(left_out) + ". "
             "Every result of the lock is released at once; name all of them.",
+            detail={"missing_entry_ids": left_out},
         )
     confirmatory = [row for row in rows if row.kind == "confirmatory"]
     if not confirmatory:
