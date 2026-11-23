@@ -656,10 +656,11 @@ def tier(column: str, value: str, by: str) -> dict[str, Any]:
 async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_none(
     tmp_path, monkeypatch
 ):
-    """The agent argues three columns as common causes: two whose order the dataset stage only
-    proposed, one whose order the researcher confirmed as after the exposure. The set carries
-    every order as the snapshot held it, the researcher's still in force, and each role as the
-    agent's proposal."""
+    """The agent argues two columns as common causes, whose order the dataset stage only proposed;
+    the researcher confirmed a third as after the exposure, which the agent cannot argue as a
+    common cause. The set carries every order as the snapshot held it, the researcher's still in
+    force, the argued roles as the agent's proposal and the placed column as a mediator by
+    code."""
     with_records = assessed_snapshot()
     with_records["decisions"] = [
         tier("Age", "concurrent", "agent"),
@@ -667,7 +668,7 @@ async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_non
         tier("YearsCode", "after", "researcher"),
     ]
     monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_records)
-    columns = ("Age", "OrgSize", "YearsCode")
+    columns = ("Age", "OrgSize")
     argued = {
         **H1,
         "direction_reason": "the cited cards report higher satisfaction",
@@ -692,6 +693,8 @@ async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_non
     for column in columns:
         held = in_force(records, "covariate_role", f"RemoteWork->JobSat:{column}")
         assert (held.value, held.by, held.status) == ("common_cause", "agent", "proposed")
+    placed = in_force(records, "covariate_role", "RemoteWork->JobSat:YearsCode")
+    assert (placed.value, placed.by) == ("mediator", "code")
 
 
 def brief_of(exposure: str, outcome: str, third: list[dict[str, Any]], direction: dict[str, Any]):
