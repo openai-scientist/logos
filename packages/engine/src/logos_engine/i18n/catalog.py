@@ -37,7 +37,7 @@ from logos_engine.harness.questions import (
     DECIDED_WHY,
     WHY,
 )
-from logos_engine.harness.stage_review import RECOMMENDED_MARK
+from logos_engine.harness.stage_review import CHANGED_FROM_NOTE, CHANGED_UNDO, RECOMMENDED_MARK
 
 __all__ = ["CATALOGS", "Catalog", "bind_sentence"]
 
@@ -166,6 +166,17 @@ def _vietnamese() -> Catalog:
                 re.M,
             ),
             decided,
+        ),
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(CHANGED_FROM_NOTE)}(.*?)\": (.*?)"
+                rf"{re.escape(CHANGED_UNDO)}$",
+                re.M | re.S,
+            ),
+            lambda m: (
+                f'{m[1]}Từ ghi chú của bạn "{m[2]}": {m[3]} Muốn đổi, hãy trả lời ở câu hỏi kế '
+                "tiếp hoặc trong ghi chú review của stage sau."
+            ),
         ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
         choose(CHOOSE_TAIL, '".'),
