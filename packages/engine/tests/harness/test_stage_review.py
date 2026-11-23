@@ -306,6 +306,120 @@ def test_only_a_request_the_model_found_is_kept_and_a_reading_of_requests_counts
     assert statements.Reading(requests=(NOTE,))
 
 
+#: A student's note of four numbered parts, as typed in a recorded run; the model quoted a fragment
+#: inside each part.
+RUN_NOTE = (
+    "Em giữ H1 là giả thuyết chính, nhưng có mấy điều muốn đổi. "
+    "(1) Em thấy danh sách bài, cảm ơn; bài Seo (2018) nói học thêm tác động lên điểm thông qua "
+    "thời gian tự học. Vậy studytime có thể là cột trung gian chứ không phải nguyên nhân chung: "
+    "em đổi studytime thành đo SAU paid (học thêm làm thay đổi thời gian tự học), nên không điều "
+    "chỉnh theo studytime. "
+    "(2) Câu hỏi của em là học thêm có TÁC ĐỘNG lên G3 không (câu hỏi nhân quả); em hiểu dữ liệu "
+    "quan sát chỉ cho thấy liên hệ, nhưng muốn câu hỏi được ghi đúng là câu hỏi về tác động và "
+    "giới hạn nhân quả được nêu rõ. "
+    "(3) Em muốn thêm giả thuyết đối lập H2 thành một giả thuyết riêng: học sinh yếu hơn (từng "
+    "trượt, điểm thấp) mới chọn đi học thêm, nên nhóm học thêm có thể có G3 thấp hơn dù lớp học "
+    "thêm có ích. "
+    "(4) Em thấy lần chạy trước trên tệp này (2836d4c9) đã cho kết quả ngược dự đoán; em hiểu "
+    "lần này là phân tích khám phá."
+)
+RUN_PREFACE = "Em giữ H1 là giả thuyết chính, nhưng có mấy điều muốn đổi."
+RUN_FRAGMENTS = (
+    "nên không điều chỉnh theo studytime",
+    "Câu hỏi của em là học thêm có TÁC ĐỘNG lên G3 không",
+    "Em muốn thêm giả thuyết đối lập H2",
+    "em hiểu lần này là phân tích khám phá",
+)
+LONE_UNIT = "Em thấy mọi thứ trong bảng này hơi lạ."
+HELD_ORDER = {
+    "id": "d1",
+    "kind": "column_time",
+    "subject": "a",
+    "value": "before",
+    "by": "agent",
+    "status": "standing",
+    "reason": "the documentation",
+    "stage": "toy",
+    "at": "2026-11-01",
+}
+
+
+@pytest.mark.parametrize(
+    ("note", "items", "owed", "held", "asked", "whole_requests", "unplaced"),
+    [
+        # four numbered parts, a fragment quoted inside each: four requests, each its whole part
+        (
+            RUN_NOTE,
+            [("request", q) for q in RUN_FRAGMENTS],
+            False,
+            [],
+            None,
+            4,
+            [RUN_PREFACE],
+        ),
+        # words code could not place, alone, in a run that asks only what is owed: no gate, and the
+        # whole unit waits in the ledger as an open question
+        (LONE_UNIT, [("unclear", "hơi lạ")], True, [], 0, 0, [LONE_UNIT]),
+        # control: the same words with a statement that differs from a record in force open one
+        (
+            f"{LONE_UNIT} A sau E.",
+            [("unclear", "hơi lạ"), ("order", "A sau E")],
+            True,
+            [HELD_ORDER],
+            1,
+            0,
+            [LONE_UNIT],
+        ),
+    ],
+)
+def test_a_request_is_a_whole_unit_and_words_not_placed_alone_open_no_gate(
+    ws, monkeypatch, note, items, owed, held, asked, whole_requests, unplaced
+):
+    from types import SimpleNamespace
+
+    from logos_contract.runs import InteractionMode
+
+    from logos_engine import researcher_additions, statements
+
+    frame = statements.Frame(
+        stage="toy",
+        columns={"a": "", "e": "", "o": ""},
+        pairs=[("e", "o")],
+        upstream=lambda _ws: held,
+    )
+    gates: list[object] = []
+
+    def ask(*args):
+        gates.append(args)
+        return SimpleNamespace(option_id="not_meant", label="", text="", by="researcher")
+
+    read = [
+        statements._Item(kind=k, quote=q, column="a", exposure="e", outcome="o", value="after")
+        for k, q in items
+    ]
+    monkeypatch.setattr(statements, "_ask", ask)
+    monkeypatch.setattr(
+        statements,
+        "run_call_blocking",
+        lambda *_a, **_k: SimpleNamespace(output=statements._Read(items=read)),
+    )
+    request = SimpleNamespace(
+        permission_policy=None, interaction_mode=InteractionMode.light, stage_key="toy"
+    )
+    told = statements.take(SimpleNamespace(request=request) if owed else None, ws, note, frame, "k")
+    if asked is not None:
+        assert len(gates) == asked
+    assert len(told.get("requests", [])) == whole_requests
+    if whole_requests:
+        # a request is the numbered part as typed, never the fragment the model quoted
+        parts = [p for p in statements.units(note) if note[p[0] : p[1]].startswith("(")]
+        assert told["requests"] == [" ".join(note[a:b].split()) for a, b in parts]
+    assert told.get("not_placed", []) == unplaced
+    if owed and unplaced == [LONE_UNIT]:
+        lines = [e for e in researcher_additions.entries(ws) if e.subject == "addition:unplaced"]
+        assert [(e.kind, e.quote) for e in lines] == [("open_question", LONE_UNIT)]
+
+
 @pytest.mark.parametrize(
     ("order", "facts", "challenged"),
     [
