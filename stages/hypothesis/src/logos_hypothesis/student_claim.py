@@ -8,19 +8,26 @@ it fails is a known gap on its record, shown in the selection question."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Literal
 
+from logos_contract import InteractionMode
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Presence
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.handoff_decisions import CLAIM_PART
+from logos_contract.language import NAMES
 from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
-from logos_engine.context import AskOption, RunContext
+from logos_engine.agent import Finish
+from logos_engine.context import OTHER_OPTION, AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.actions import MAX_REFUSALS
+from logos_engine.harness.alternatives import chosen_key, options_of, plain_words
+from logos_engine.harness.calls import CallSpec, call, call_blocking
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.stage_review import RECOMMENDED_MARK
 from logos_engine.i18n import add_words
 from pydantic import BaseModel, Field
 
@@ -60,11 +67,32 @@ RECORD_TOOL = "record_student_claim"
 #: What opens the parts of the claim already decided at the data step, and how to change one.
 DECIDED_HEAD = "Already decided at the data step, so not asked again"
 DECIDED_EDIT = "Type a value for any of them to replace it."
+#: The ask that proposes the claim in the student's words, and what each answer does.
+PROPOSED_HEAD = "The hypothesis you want to test:"
+PROPOSED_TAIL = "Is that what you mean?"
+_YES_LABEL = "Yes, that is it"
+_YES_DOES = "Your hypothesis is recorded in your name; the review takes it first."
+_DIRECTION_LABELS = {
+    "> 0": "Higher instead",
+    "< 0": "Lower instead",
+    "!= 0": "Only ask if they differ",
+    "≈ 0": "No difference",
+}
+_DIRECTION_ORDER = ("> 0", "< 0", "!= 0", "≈ 0")
+PROPOSED_HEADER = "Hypothesis"
 add_words(
     "vi",
     phrases={
         DECIDED_HEAD: "Đã quyết ở bước dữ liệu, nên không hỏi lại",
         DECIDED_EDIT: "Gõ giá trị khác cho phần nào để thay phần đó.",
+        PROPOSED_HEAD: "Giả thuyết em muốn kiểm tra:",
+        PROPOSED_TAIL: "Đúng ý em?",
+        f"{_YES_LABEL}{RECOMMENDED_MARK}": "Đúng vậy (khuyến nghị)",
+        _YES_DOES: "Ghi giả thuyết này đứng tên bạn; bước rà soát lấy nó làm giả thuyết đầu tiên.",
+        _DIRECTION_LABELS["> 0"]: "Ngược lại (cao hơn)",
+        _DIRECTION_LABELS["< 0"]: "Ngược lại (thấp hơn)",
+        _DIRECTION_LABELS["!= 0"]: "Chỉ hỏi có khác biệt",
+        _DIRECTION_LABELS["≈ 0"]: "Không khác biệt",
     },
 )
 
@@ -123,11 +151,14 @@ def question(
     ``decided`` holds the exposure and outcome the researcher confirmed at the data step: they are
     stated as decided and not asked again."""
     names = list(dictionary)
-    shown = ", ".join(names[:_SHOWN_COLUMNS])
-    if (more := len(names) - _SHOWN_COLUMNS) > 0:
+    decided = decided or {}
+    # the columns are listed only when the student must type one: a pair decided at the data
+    # step needs none
+    typed_pair = not {"exposure", "outcome"} <= decided.keys()
+    shown = ", ".join(names[:_SHOWN_COLUMNS] if typed_pair else [])
+    if typed_pair and (more := len(names) - _SHOWN_COLUMNS) > 0:
         shown += f", and {more} more"
     directions = "; ".join(f"{key} ({words})" for key, words in DIRECTION_WORDS.items())
-    decided = decided or {}
     parts = {
         "topic": "topic (what the study is about)",
         "question": "question (what you want to know)",
@@ -146,13 +177,14 @@ def question(
     if decided:
         # each decided part is shown with the researcher's own words, and a value typed in its
         # place replaces it
-        said = "; ".join(f"{part} {value!r}" for part, value in decided.items())
-        asked += f" {DECIDED_HEAD}: {said}. {DECIDED_EDIT}"
+        # (the question is not printed again: the student wrote it)
+        said = "; ".join(f"{part} {v!r}" for part, v in decided.items() if part != "question")
+        asked += f" {DECIDED_HEAD}: {said or 'your question'}. {DECIDED_EDIT}"
+    columns = f"The dataset has {len(names)} columns{f': {shown}' if shown else ''}. "
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
         + (f"{before} It is asked again so you can keep it or change it. " if before else "")
-        + f"The dataset has {len(names)} columns: {shown}. To state a claim, choose State a "
-        f"claim and {asked}"
+        + f"{columns}To state a claim, choose State a claim and {asked}"
     )
     return render(CHECKPOINTS[STATE_CLAIM.name], content, approve=_OPTIONS[0].label)
 
@@ -213,6 +245,170 @@ def _carried(ctx: RunContext, ws: Workspace, dictionary: dict[str, dict[str, Any
     ws.put(KEY, {"status": "stated", **claim}, Actor.user)
     earlier.note_carried(ctx, ws, earlier.CLAIM_TOPIC, found, claim_words(claim))
     return True
+
+
+class ClaimDraft(BaseModel):
+    """The claim the agent proposes from what the student said: the columns, the direction and the
+    claim in one line of the student's words. Code checks every part."""
+
+    exposure: str = Field(description="The column of the dictionary that is the exposure.")
+    outcome: str = Field(description="The column of the dictionary that is the outcome.")
+    direction: Literal["> 0", "< 0", "!= 0", "≈ 0"] = Field(
+        description="What the student expects: > 0 higher exposure and higher outcome, < 0 higher "
+        "exposure and lower outcome, != 0 a difference either way, ≈ 0 no difference."
+    )
+    says: str = Field(
+        description="The hypothesis in one line, in the student's own words and language, as "
+        "'<exposure in words> goes with <what the outcome does>'. No number of your own."
+    )
+    topic: str = Field(max_length=60, description="What the study is about, in a few words.")
+    why: str = Field(max_length=140, description="Why it matters, one line in the student's words.")
+
+
+_DRAFT = CallSpec(
+    "draft_claim",
+    (),
+    "the claim is asked as before: the student types its parts",
+    timeout_s=45,
+)
+_DRAFT_PROSE = """\
+You read what a university student said they want to study and the columns of their data, and \
+propose the one hypothesis they most likely mean, in {name}, in their own words. Use only columns \
+of the dictionary. The pair the student already confirmed at the data step, when the task gives \
+one, is the pair. The student confirms or changes it next: do not decide for them, and write no \
+result or number of your own."""
+
+#: The inputs of a run that hold the student's goal in their words.
+_GOAL_KEYS = ("objective", "goal", "research_goal", "problem", "question")
+
+
+def _goal(ctx: RunContext, decided: dict[str, str], said: str = "") -> str:
+    """What the student said they want to study, in their words: what they just typed, else the
+    question confirmed at the data step, else the goal of the run."""
+    params = getattr(getattr(getattr(ctx, "request", None), "inputs", None), "params", None) or {}
+    goal = next((str(params[k]) for k in _GOAL_KEYS if params.get(k)), "")
+    return " ".join((said or decided.get("question") or goal).split())[:600]
+
+
+def _checked(
+    draft: ClaimDraft, dictionary: dict[str, dict[str, Any]], decided: dict[str, str], goal: str
+) -> ClaimDraft | None:
+    """The draft when code accepts it: columns of the dictionary (the confirmed pair wins), a line
+    of words that holds no number the student's words and the column names lack, a topic and a
+    reason. ``None`` otherwise, and the claim is asked as before."""
+    exposure = decided.get("exposure") or draft.exposure
+    outcome = decided.get("outcome") or draft.outcome
+    if exposure not in dictionary or outcome not in dictionary or exposure == outcome:
+        return None
+    held = [goal, *dictionary]
+    says, topic, why = (plain_words(x, held) for x in (draft.says, draft.topic, draft.why))
+    if not (says and topic and why):
+        return None
+    return draft.model_copy(
+        update={"exposure": exposure, "outcome": outcome, "says": says, "topic": topic, "why": why}
+    )
+
+
+def _draft_call(
+    ctx: RunContext, dictionary: dict[str, dict[str, Any]], decided: dict[str, str], goal: str
+) -> dict[str, Any]:
+    """The arguments of the call that drafts the claim: the student's words, the pair they
+    confirmed and the columns with their meanings."""
+    pair = {k: v for k, v in decided.items() if k in ("exposure", "outcome")}
+    task = {
+        "student_said": goal,
+        **({"confirmed_pair": pair} if pair else {}),
+        "columns": {
+            c: str(row.get("meaning") or "")[:80] for c, row in list(dictionary.items())[:80]
+        },
+    }
+    return {
+        "system": _DRAFT_PROSE.format(name=NAMES["vi" if ctx.language == "vi" else "en"]),
+        "role": "stage",
+        "task": json.dumps(task, ensure_ascii=False),
+        "finish": Finish(ClaimDraft, lambda said, trace: []),
+        "repairs": 1,
+        "key": "draft-claim:" + hashlib.sha256(goal.encode()).hexdigest()[:12],
+    }
+
+
+def proposed_claim(
+    ctx: RunContext, dictionary: dict[str, dict[str, Any]], decided: dict[str, str], said: str = ""
+) -> ClaimDraft | None:
+    """The claim the agent proposes for the student to confirm, or ``None`` when no model answers
+    or no answer passes the checks of code. Runs in a worker thread, as the question does."""
+    goal = _goal(ctx, decided, said)
+    if not goal or ctx.mode == InteractionMode.auto:  # an auto run states no claim
+        return None
+    result = call_blocking(ctx, _DRAFT, **_draft_call(ctx, dictionary, decided, goal))
+    found = None if result is None else result.output
+    return None if found is None else _checked(found, dictionary, decided, goal)
+
+
+async def proposed_claim_async(
+    ctx: RunContext, dictionary: dict[str, dict[str, Any]], decided: dict[str, str], said: str = ""
+) -> ClaimDraft | None:
+    """``proposed_claim`` for async code."""
+    goal = _goal(ctx, decided, said)
+    if not goal or ctx.mode == InteractionMode.auto:
+        return None
+    result = await call(ctx, _DRAFT, **_draft_call(ctx, dictionary, decided, goal))
+    found = None if result is None else result.output
+    return None if found is None else _checked(found, dictionary, decided, goal)
+
+
+def _other_directions(direction: str) -> list[str]:
+    """The directions beside the proposed one: the opposite first, then a difference either way."""
+    flip = {"> 0": "< 0", "< 0": "> 0"}.get(direction)
+    return [d for d in dict.fromkeys([flip, "!= 0", *_DIRECTION_ORDER]) if d and d != direction][:2]
+
+
+def proposal_ask(draft: ClaimDraft) -> tuple[str, list[AskOption]]:
+    """The question that proposes the claim in the student's words, and its options: yes, then the
+    other directions. A typed answer is another hypothesis of the student's own."""
+    others = [
+        (
+            d,
+            _DIRECTION_LABELS[d],
+            f"Tests the opposite: {DIRECTION_WORDS[d]}."
+            if d in ("> 0", "< 0")
+            else f"Tests {DIRECTION_WORDS[d]}.",
+        )
+        for d in _other_directions(draft.direction)
+    ]
+    asked = f"{PROPOSED_HEAD} {draft.says}\n{PROPOSED_TAIL}"
+    return asked, options_of(_YES_LABEL, _YES_DOES, others)
+
+
+def _proposed_take(
+    ctx: RunContext,
+    ws: Workspace,
+    answer: Any,
+    dictionary: dict[str, dict[str, Any]],
+    decided: dict[str, str],
+    draft: ClaimDraft,
+) -> str | None:
+    """Store the claim the student confirmed, with the direction they chose; the reason when it is
+    refused. Typed words are not handled here: the caller drafts again from them."""
+    direction = draft.direction
+    if (key := chosen_key(answer.option_id)) is not None:
+        if key not in DIRECTION_WORDS:
+            return f"{key!r} is not a direction"
+        direction = key
+    claim = {
+        "topic": draft.topic,
+        "question": decided.get("question") or draft.says,
+        "why": draft.why,
+        "outcome": draft.outcome,
+        "exposure": draft.exposure,
+        "direction": direction,
+    }
+    prefilled = {p for p in RECORDED_PARTS if p in decided and decided[p] == claim[p]}
+    if (refusal := claim_refusal(claim, dictionary)) is None:
+        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
+        record_parts(ws, claim, prefilled)
+    return refusal
 
 
 def _take(
@@ -314,7 +510,23 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         return
     refusal = ""
     decided = decided_of(snapshot, dictionary)
+    draft = proposed_claim(ctx, dictionary, decided)
     for _ in range(MAX_REFUSALS + 1):
+        if draft is not None:
+            asked, options = proposal_ask(draft)
+            answer = ctx.ask(
+                asked, options, STATE, _WHY, counted=False, yours=True, header=PROPOSED_HEADER
+            )
+            if answer.by != "researcher":  # an auto run states no claim
+                ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
+                return
+            if answer.option_id == OTHER_OPTION.id:
+                # their own hypothesis, typed: it is proposed again from their words
+                draft = proposed_claim(ctx, dictionary, {}, answer.text)
+                continue
+            if (refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft)) is None:
+                return
+            continue
         asked = question(dictionary, refusal, decided=decided)
         answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
@@ -329,7 +541,28 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
     dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
     refusal = ""
     decided = decided_of(snapshot, dictionary)
+    draft = await proposed_claim_async(ctx, dictionary, decided)
     for _ in range(MAX_REFUSALS + 1):
+        if draft is not None:
+            asked, options = proposal_ask(draft)
+            answer = await ctx.ask_async(
+                f"{before}\n{asked}" if before else asked,
+                options,
+                STATE,
+                _WHY,
+                counted=False,
+                yours=True,
+                header=PROPOSED_HEADER,
+            )
+            if answer.by != "researcher":
+                ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
+                return
+            if answer.option_id == OTHER_OPTION.id:
+                draft = await proposed_claim_async(ctx, dictionary, {}, answer.text)
+                continue
+            if (refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft)) is None:
+                return
+            continue
         asked = question(dictionary, refusal, before, decided)
         answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
