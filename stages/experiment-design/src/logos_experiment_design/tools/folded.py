@@ -167,7 +167,10 @@ def _floor(ctx: RunContext, ws: Workspace, column: str, value: str, typed: str) 
     table recorded before it. None or an empty list removes the rule, so the doubt fork reads both
     readings; the rule and the quote are recorded when the design is built again."""
     if column not in {f["column"] for f in ws.get("outcome_floors") or []}:
-        return f"has nothing to change: {column} has no answer about its 0s at the data step"
+        return (
+            f"has nothing to change: the data step found no 0s of {column} worth asking about; "
+            "if you know there are, send the data step back with a note"
+        )
     said = [w for w in re.findall(r"[\w.]+", value) if typed_words.plain(w) not in _JOINERS]
     if typed_words.plain(value) in _NO_COLUMNS:
         said = []

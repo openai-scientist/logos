@@ -1286,6 +1286,18 @@ add_words(
     anchored=[
         (
             re.compile(
+                r"^not applied, so nothing is locked: ('floor [^']*') has nothing to change: the "
+                r"data step found no 0s of (\w+) worth asking about; if you know there are, send "
+                r"the data step back with a note; the researcher fixes it$",
+                re.M,
+            ),
+            lambda m: (
+                f"chưa áp dụng nên chưa khóa gì: {m[1]}: bước dữ liệu không thấy giá trị 0 đáng "
+                f"hỏi ở {m[2]}; nếu bạn biết có, hãy gửi lại bước dữ liệu kèm ghi chú"
+            ),
+        ),
+        (
+            re.compile(
                 r"^(H\d+): you changed your 'keep' answer at the data step to 'exclude' for "
                 r"(\w+) = 0: it drops the rows where \w+ = 0 when ([^\n]+?) > 0, (\d+) of (\d+) "
                 r"exploration rows, so n=(\d+); [^\n]*$",
