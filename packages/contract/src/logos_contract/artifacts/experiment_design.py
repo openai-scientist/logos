@@ -131,14 +131,20 @@ class IndexedExperiment(_Strict):
     # The version of the family's method contract the program was planned on; None for a family
     # without a contract.
     method_version: int | None = Field(default=None, ge=1)
+    # Variables a row must also have a value in to be read, beyond the ones this program uses: a
+    # main program and its forks list the same set, so they read the same complete-case rows.
+    complete_on: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
-    def _drop_absent_method_version(self, handler: SerializerFunctionWrapHandler) -> Any:
-        # a program without a method version dumps as it did before the field existed, so its
-        # digest and the hash of a plan that holds it stay the same
+    def _drop_absent_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # a program without a method version or common rows dumps as it did before the fields
+        # existed, so its digest and the hash of a plan that holds it stay the same
         data = handler(self)
-        if isinstance(data, dict) and data.get("method_version") is None:
-            data.pop("method_version", None)
+        if isinstance(data, dict):
+            if data.get("method_version") is None:
+                data.pop("method_version", None)
+            if not data.get("complete_on"):
+                data.pop("complete_on", None)
         return data
 
 
