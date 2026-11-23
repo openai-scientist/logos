@@ -57,21 +57,55 @@ _SHOWN_COLUMNS = 60
 RECORD_TOOL = "record_student_claim"
 
 
-def question(dictionary: dict[str, dict[str, Any]], refusal: str = "", before: str = "") -> str:
+def decided_pair(snapshot: dict[str, Any] | None, dictionary: dict[str, Any]) -> dict[str, str]:
+    """The exposure and outcome columns the researcher confirmed at the data step, as
+    ``{"exposure": ..., "outcome": ...}``; empty unless the question map holds one of each, both
+    confirmed by the researcher and both in the dictionary."""
+    found: dict[str, set[str]] = {"exposure": set(), "outcome": set()}
+    for row in (snapshot or {}).get("question_map") or []:
+        kind, column = row.get("kind"), row.get("column")
+        if kind in found and column and row.get("coverage_by") == "researcher":
+            found[kind].add(str(column))
+    if all(len(columns) == 1 for columns in found.values()):
+        pair = {kind: next(iter(columns)) for kind, columns in found.items()}
+        if all(column in dictionary for column in pair.values()):
+            return pair
+    return {}
+
+
+def question(
+    dictionary: dict[str, dict[str, Any]],
+    refusal: str = "",
+    before: str = "",
+    decided: dict[str, str] | None = None,
+) -> str:
     """The question in the frame of a decision. The columns come from the dictionary by code;
-    ``before`` is the researcher's earlier answer when it is asked again so they can change it."""
+    ``before`` is the researcher's earlier answer when it is asked again so they can change it.
+    ``decided`` holds the exposure and outcome the researcher confirmed at the data step: they are
+    stated as decided and not asked again."""
     names = list(dictionary)
     shown = ", ".join(names[:_SHOWN_COLUMNS])
     if (more := len(names) - _SHOWN_COLUMNS) > 0:
         shown += f", and {more} more"
     directions = "; ".join(f"{key} ({words})" for key, words in DIRECTION_WORDS.items())
+    if decided:
+        asked = (
+            "send four answers: topic (what the study is about), question (what you want to "
+            "know), why (why it matters) and direction "
+            f"({directions}). You already decided at the data step, so they are not asked "
+            f"again: exposure {decided['exposure']}, outcome {decided['outcome']}."
+        )
+    else:
+        asked = (
+            "send six answers: topic (what the study is about), question (what you want "
+            "to know), why (why it matters), outcome (a column), exposure (a column) and "
+            f"direction ({directions})."
+        )
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
         + (f"{before} It is asked again so you can keep it or change it. " if before else "")
         + f"The dataset has {len(names)} columns: {shown}. To state a claim, choose State a "
-        "claim and send six answers: topic (what the study is about), question (what you want "
-        "to know), why (why it matters), outcome (a column), exposure (a column) and direction "
-        f"({directions})."
+        f"claim and {asked}"
     )
     return render(CHECKPOINTS[STATE_CLAIM.name], content, approve=_OPTIONS[0].label)
 
@@ -135,16 +169,21 @@ def _carried(ctx: RunContext, ws: Workspace, dictionary: dict[str, dict[str, Any
 
 
 def _take(
-    ctx: RunContext, ws: Workspace, answer: Any, dictionary: dict[str, dict[str, Any]]
+    ctx: RunContext,
+    ws: Workspace,
+    answer: Any,
+    dictionary: dict[str, dict[str, Any]],
+    decided: dict[str, str] | None = None,
 ) -> str | None:
     """Store one answer and keep the researcher's own for later runs; the reason when the claim
-    is refused, else None."""
+    is refused, else None. The exposure and outcome decided at the data step are the claim's."""
     if answer.by != "researcher" or answer.option_id != STATE:
         if answer.by == "researcher" and answer.option_id == SKIP:
             earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, SKIP)
         ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
         return None
     claim = {k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")}
+    claim.update(decided or {})
     claim = {
         k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v for k, v in claim.items()
     }
@@ -172,9 +211,11 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         ws.put(KEY, {"status": "skipped", "reason": "the researcher is away"}, Actor.code)
         return
     refusal = ""
+    decided = decided_pair(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
-        answer = ctx.ask(question(dictionary, refusal), _OPTIONS, SKIP, _WHY, counted=False)
-        if (refusal := _take(ctx, ws, answer, dictionary)) is None:
+        asked = question(dictionary, refusal, decided=decided)
+        answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False)
+        if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
 
@@ -185,10 +226,11 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
     snapshot = ws.get("snapshot")
     dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
     refusal = ""
+    decided = decided_pair(snapshot, dictionary)
     for _ in range(MAX_REFUSALS + 1):
-        asked = question(dictionary, refusal, before)
+        asked = question(dictionary, refusal, before, decided)
         answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False)
-        if (refusal := _take(ctx, ws, answer, dictionary)) is None:
+        if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
 
