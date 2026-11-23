@@ -572,7 +572,24 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     """Run the tool ``name`` on the workspace, as the agent loop does without the pipeline."""
     held = next(t for t in design_tools() if t.tool.name == name)
     with bound_workspace(ws):
+        if name == "set_adjustment" and "roles" not in args:
+            args["roles"] = roles_for(ws, args)
         return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator, misc]
+
+
+def roles_for(ws: Workspace, args: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """A role and a reason for every candidate column of the set an agent sends: the columns it
+    adjusts for are confounders, the others are not related."""
+    from logos_experiment_design.tools.workbench_rules import candidates_of  # noqa: PLC0415
+
+    chosen = set(args.get("covariates") or [])
+    return {
+        c: {
+            "role": "confounder" if c in chosen else "not-related",
+            "reason": f"{c} is stated by the test as it states its set",
+        }
+        for c in dict.fromkeys([*candidates_of(ws, args["hypothesis_id"]), *chosen])
+    }
 
 
 # -- the plan an agent would write -------------------------------------------------------------

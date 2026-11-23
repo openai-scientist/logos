@@ -128,11 +128,41 @@ class TryArgs(BaseModel):
     )
 
 
+#: The roles a candidate column may be given in set_adjustment: the first two adjust, the others
+#: stay out of the main set.
+ADJUSTING_ROLES = ("confounder", "precision")
+COLUMN_ROLES = (*ADJUSTING_ROLES, "instrument-excluded", "mediator-excluded", "not-related")
+
+
+class ColumnGround(BaseModel):
+    """The role of one candidate column in the main set and the reason for it."""
+
+    role: Literal[
+        "confounder", "precision", "instrument-excluded", "mediator-excluded", "not-related"
+    ] = Field(
+        description="confounder or precision: the column is in covariates. instrument-excluded "
+        "(it moves the exposure and reaches the outcome only through it), mediator-excluded (the "
+        "exposure may change it) or not-related: the column is not in covariates."
+    )
+    reason: str = Field(
+        min_length=10,
+        description="One line from how the column is made or when it is recorded, never from the "
+        "size of an estimate.",
+    )
+
+
 class SetArgs(BaseModel):
     hypothesis_id: str
     covariates: list[str] = Field(
         description="The columns the plan adjusts for, and no other. An empty list adjusts for "
         "nothing."
+    )
+    roles: dict[str, ColumnGround] = Field(
+        default_factory=dict,
+        description="Every candidate column of the table, in the set or out of it, with its role "
+        "and a one-line reason: a column missing here, or without a reason, refuses the call. A "
+        "column with the role confounder or precision is in covariates; any other role leaves it "
+        "out. A column the researcher confirmed after the exposure is no candidate.",
     )
     reason: str = Field(
         min_length=20,
@@ -174,6 +204,8 @@ def describe_adjustment(args: SetArgs) -> str:
         f"The agent's reason: {args.reason.strip()}"
     )
     ws = current_workspace()
+    for column, ground in args.roles.items():
+        said += f" {column} is {ground.role}: {ground.reason.strip()}"
     given = order_reasons(args.order_parts)
     for column, why in _open_reasons(ws, args.hypothesis_id, columns, given).items():
         said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
@@ -286,7 +318,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     unit = {"unit": u} if (u := current_unit.get()) else {}
     ws.put(
         state.ADJUSTMENT,
-        {**choices, hid: {"covariates": columns, "reason": args.reason.strip(), **who, **unit}},
+        {
+            **choices,
+            hid: {
+                "covariates": columns,
+                "reason": args.reason.strip(),
+                "roles": {
+                    c: {"role": g.role, "reason": g.reason.strip()} for c, g in args.roles.items()
+                },
+                **who,
+                **unit,
+            },
+        },
         Actor.code,
     )
     ledger.settle_objection(ws, ADJUSTMENT_SET, hid)
