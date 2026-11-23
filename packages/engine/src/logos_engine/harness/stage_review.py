@@ -44,39 +44,98 @@ NOTE_REPLY = "note_reply"
 CHANGED_FROM_NOTE = 'From your note "'
 CHANGED_UNDO = " To change it, answer at the next question or in the next stage's review note."
 #: The one line of what an earlier stage left of the researcher's requests: how many, how many
-#: done, how many not done, and how many the agent answered in its own words.
-STEP_LINE = "{n} requests at the {stage} step: {done} done, {left} not done"
-STEP_LINE_WORDS = ", {words} answered in the agent's words"
+#: done, declined (with each reason in short form), already on record, not done, answered in the
+#: agent's own words, and any other; a part with none is left out.
+STEP_LINE = "{n} requests at the {stage} step: {parts}"
+STEP_DONE = "{n} done"
+STEP_DECLINED = "{n} declined"
+STEP_WHY = " ({why})"
+STEP_RECORDED = "{n} already recorded"
+STEP_LEFT = "{n} not done"
+STEP_WORDS = "{n} answered in the agent's words"
+STEP_OTHER = "{n} other"
+#: The most characters of one declined reason in that line, and the most reasons it names.
+STEP_WHY_CHARS = 40
+STEP_WHY_MAX = 3
 _STATE = re.compile(
     rf'": (?P<said>{re.escape(requests.DONE_BY)}.+|{re.escape(requests.NOT_DONE_BUDGET)}'
     rf"|{re.escape(requests.STILL_OPEN)})\.{re.escape(CHANGED_UNDO)}$",
     re.S,
 )
+_DECLINED = re.compile(
+    rf"^{re.escape(requests.DECLINED_HEAD)}.*?{re.escape(requests.DECLINED_MID)}(?P<why>.*?)"
+    rf"{re.escape(requests.DECLINED_UNDO)}$",
+    re.S,
+)
+_RECORDED = re.compile(
+    rf"^{re.escape(requests.RECORDED_HEAD)}.*?{re.escape(requests.DECLINED_MID)}"
+    rf"{re.escape(requests.ALREADY_RECORDED)}.*?{re.escape(requests.RECORDED_UNDO)}$",
+    re.S,
+)
+
+
+_TALLY = ("n", "done", "declined", "recorded", "left", "words", "other")
+
+
+def _short_reason(why: str) -> str:
+    """A declined request's reason in one short phrase for the step line; an older reply wrote
+    ``declined: `` before it."""
+    said = why.removeprefix(requests.DECLINED_WORDS)
+    return short_text(said.translate({ord(c): " " for c in "();"}), STEP_WHY_CHARS)
 
 
 def collapse_earlier(lines: Sequence[tuple[str, str]], stage: str) -> list[str]:
-    """The lines of what the agent changed from a note, as the first screen of ``stage`` shows
-    them: each ``(text, written by)`` of another stage that is a request's reply line counts into
-    one line for that stage (``STEP_LINE``); every other line stays whole."""
-    counts: dict[str, list[int]] = {}
+    """The lines of what the agent decided about the researcher's requests, as the first screen of
+    ``stage`` shows them: each ``(text, written by)`` of another stage that is a request's reply
+    line counts into one line for that stage (``STEP_LINE``); every other line stays whole. A
+    request line that is none of the known forms counts as "other", never dropped."""
+    counts: dict[str, dict[str, int]] = {}
+    reasons: dict[str, list[str]] = {}
     out: list[str] = []
+    heads = (CHANGED_FROM_NOTE, requests.DECLINED_HEAD, requests.RECORDED_HEAD)
     for text, by in lines:
-        if by in ("", stage) or not text.startswith(CHANGED_FROM_NOTE):
+        if by in ("", stage) or not text.startswith(heads):
             out.append(text)
             continue
-        found = _STATE.search(text)
-        c = counts.setdefault(by, [0, 0, 0, 0])
-        c[0] += 1
-        if found is None:
-            c[3] += 1  # the agent's own account of the note, not a state of one request
-        elif found["said"].startswith(requests.DONE_BY):
-            c[1] += 1
+        c = counts.setdefault(by, dict.fromkeys(_TALLY, 0))
+        c["n"] += 1
+        state = _STATE.search(text) if text.startswith(CHANGED_FROM_NOTE) else None
+        if state is not None and state["said"].startswith(requests.DONE_BY):
+            c["done"] += 1
+        elif state is not None:
+            c["left"] += 1
+        elif text.startswith(CHANGED_FROM_NOTE):
+            c["words"] += 1  # the agent's own account of the note, not a state of one request
+        elif _RECORDED.search(text):
+            c["recorded"] += 1
+        elif (declined := _DECLINED.search(text)) is not None:
+            c["declined"] += 1
+            why = _short_reason(declined["why"])
+            if why and why.casefold() not in {x.casefold() for x in reasons.get(by, [])}:
+                reasons.setdefault(by, []).append(why)
         else:
-            c[2] += 1
-    for by, (n, done, left, words) in counts.items():
-        line = STEP_LINE.format(n=n, stage=by, done=done, left=left)
-        out.append(line + (STEP_LINE_WORDS.format(words=words) if words else ""))
+            c["other"] += 1
+    for by, c in counts.items():
+        said = reasons.get(by, [])
+        why = "; ".join(said[:STEP_WHY_MAX]) + ("; ..." if len(said) > STEP_WHY_MAX else "")
+        parts = [
+            STEP_DONE.format(n=c["done"]) if c["done"] else "",
+            STEP_DECLINED.format(n=c["declined"]) + (STEP_WHY.format(why=why) if why else "")
+            if c["declined"]
+            else "",
+            STEP_RECORDED.format(n=c["recorded"]) if c["recorded"] else "",
+            STEP_LEFT.format(n=c["left"]) if c["left"] else "",
+            STEP_WORDS.format(n=c["words"]) if c["words"] else "",
+            STEP_OTHER.format(n=c["other"]) if c["other"] else "",
+        ]
+        out.append(STEP_LINE.format(n=c["n"], stage=by, parts=", ".join(p for p in parts if p)))
     return out
+
+
+def _not_carried(ws: Workspace, kept: Sequence[str]) -> list[str]:
+    """The decided lines of the requests the agent declined or found already on record, not yet
+    among the lines carried to the next stage: they carry too, so its first screen counts them."""
+    return [x for x in requests.declined_lines(ws) if x not in kept]
 
 
 def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
@@ -384,7 +443,7 @@ async def ask_stage_review(
         kept = list(ws.get(AGENT_CHANGES) or [])
         for line in shown:
             ws.note_decided(line)
-        ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
+        ws.put(AGENT_CHANGES, [*kept, *shown, *_not_carried(ws, [*kept, *shown])], Actor.code)
 
     def close_left_open() -> bool:
         """Close each request still open as not done, visibly: the budget event and one decided
@@ -407,7 +466,7 @@ async def ask_stage_review(
         kept = list(ws.get(AGENT_CHANGES) or [])
         for line in shown:
             ws.note_decided(line)
-        ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
+        ws.put(AGENT_CHANGES, [*kept, *shown, *_not_carried(ws, [*kept, *shown])], Actor.code)
         return True
 
     left_asked = left_done = False  # the question came again, once, after a request was left open

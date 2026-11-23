@@ -341,6 +341,21 @@ def findings(ws: Workspace, anchor: str, *, carried: bool = False) -> list[Harne
     ]
 
 
+def declined_line(request: Mapping[str, Any]) -> str:
+    """The line of what the agent decided for a request it closed with a reason (``answer``):
+    the request is on record already, or declined."""
+    if request["reason"].startswith(ALREADY_RECORDED):
+        return f"{RECORDED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{RECORDED_UNDO}"
+    return f"{DECLINED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{DECLINED_UNDO}"
+
+
+def declined_lines(ws: Workspace) -> list[str]:
+    """The decided line of each request the agent closed with its own reason, not for lack of
+    budget: what the next stage's first screen carries for them."""
+    closed = [r for r in held(ws) if r["state"] == DECLINED and r["reason"] != NOT_DONE_BUDGET]
+    return [declined_line(r) for r in closed]
+
+
 def answer(
     ws: Workspace,
     entries: Sequence[DecisionEntry],
@@ -373,14 +388,7 @@ def answer(
             return {"error": "declining a request needs the reason the researcher will read"}
         request.update(state=DECLINED, reason=" ".join(reason.split()))
         # the researcher reads the refusal and its reason among what the agent decided
-        if request["reason"].startswith(ALREADY_RECORDED):
-            ws.note_decided(
-                f"{RECORDED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{RECORDED_UNDO}"
-            )
-        else:
-            ws.note_decided(
-                f"{DECLINED_HEAD}{request['quote']}{DECLINED_MID}{request['reason']}{DECLINED_UNDO}"
-            )
+        ws.note_decided(declined_line(request))
     elif outcome == DONE:
         if request.get("binds"):
             return {
