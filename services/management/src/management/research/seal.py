@@ -23,7 +23,7 @@ from management.authority.service import digest_of, record_decision
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.case import load
-from management.research.jobs.envelope_models import EnvelopeEntryRow
+from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import RunArtifact, StageRun
 
@@ -195,11 +195,15 @@ async def confirmation_touched(db, app_state, run) -> str | None:
 
 
 async def seal_confirmatory(db, app_state, run, plan: RunArtifact) -> bool:
-    """Whether the seal about to be written holds a confirmatory part. False only when the plan
-    records the choice of every row and nothing of the confirmation part was read; the accept is
-    refused when the plan records the choice and something was."""
+    """Whether the seal about to be written holds a confirmatory part. False when the run already
+    unsealed an earlier lock (its confirmation rows were opened, so nothing confirms on them), or
+    when the plan records the choice of every row and nothing of the confirmation part was read;
+    the accept is refused when the plan records the choice and something was."""
     if not await plan_chose_every_row(app_state, plan):
-        return True
+        opened = await db.scalar(
+            select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
+        )
+        return opened is None
     if reason := await confirmation_touched(db, app_state, run):
         raise APIError(
             409,
