@@ -42,7 +42,12 @@ class ExecutionSettings(BaseModel):
     # folds that score an approach, the exploration rows below which none is scored, the longest
     # one approach may run, and the bounds an approach must meet to be committed. At 0 nodes the
     # search is off and only the locked programs run.
-    search_max_nodes: int = Field(6, ge=0)
+    search_max_nodes: int = Field(
+        0,
+        ge=0,
+        description="Off until one live run verifies the commit, confirm and unseal order; "
+        "set above 0 to enable.",
+    )
     search_max_debug: int = Field(2, ge=0)
     search_folds: int = Field(5, ge=2, le=10)
     search_min_rows: int = Field(60, ge=10)
