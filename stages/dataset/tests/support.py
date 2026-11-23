@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, JobRequest, JobResult
+from logos_contract.actions import PermissionPolicy, Preset
 from logos_contract.artifacts import DataSource
 from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef, InteractionMode
@@ -93,7 +94,9 @@ class StubCtx:
         self.emitted: list[tuple[str, dict[str, Any], str | None]] = []
         self.emit_checks: list[bool] = []
         self.request = SimpleNamespace(  # a policy reads only these three fields
-            permission_policy=None, interaction_mode=InteractionMode.light, stage_key="dataset"
+            permission_policy=PermissionPolicy(presets={"dataset": Preset.co_work}),
+            interaction_mode=InteractionMode.light,
+            stage_key="dataset",
         )
 
     def upload_blocking(self, name: str, schema_id: str, body: Any) -> None:
