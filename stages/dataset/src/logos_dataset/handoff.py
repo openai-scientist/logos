@@ -39,6 +39,7 @@ from logos_dataset import (
     ledger,
     method_notes,
     orders,
+    outcome_floor,
     record,
     table_profile,
     variants,
@@ -55,6 +56,7 @@ from logos_dataset.derived import (
     verdict,
 )
 from logos_dataset.figure import flow_svg
+from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
@@ -545,6 +547,13 @@ def _found_by_agent(
     return {"by": "agent", **held, "created_by": "; ".join(held["creators"]), "states": states}
 
 
+def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
+    """The findings with the closing sentence of a zero-outcome finding read from the researcher's
+    answer, so the card and the snapshot never say a 0 they excluded still counts as real."""
+    said = outcome_floor.answers(ws)
+    return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -616,7 +625,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         ],
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
-        "findings": findings_of(ws),
+        "findings": _findings_as_answered(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
