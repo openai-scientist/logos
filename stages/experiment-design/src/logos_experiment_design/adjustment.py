@@ -25,14 +25,22 @@ from logos_experiment_design import programs, releases
 from logos_experiment_design.families import ADJUSTING
 from logos_experiment_design.workspace import (
     findings_of,
+    hypothesis_of,
     limits_of,
     mapping,
+    shown_levels,
     timeline_of,
     variables_of,
 )
 
 NO_ADJUSTMENT = "no_adjustment"
 WIDE_ADJUSTMENT = "wide_adjustment"
+#: The reference fork that adjusts for every column the timeline places before the exposure.
+PRE_EXPOSURE = "pre_exposure_columns"
+#: The fork that keeps only the columns with the strongest stated grounds, added when the smaller
+#: arm of the exposure has fewer than ``MIN_ROWS_PER_PARAMETER`` rows for each parameter.
+MINIMAL_SET = "minimal_set"
+MIN_ROWS_PER_PARAMETER = 10
 #: The key every comparison fork carries in the plan.
 TRIM_EXPOSURE = "trim_exposure"
 TRIM_PERCENT = 99
@@ -155,6 +163,41 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     return [*own, *others]
 
 
+def rows_per_parameter(ws: Workspace, hid: str, program: dict[str, Any]) -> float | None:
+    """The complete-case rows of the smaller arm of the exposure for each parameter of the main
+    program (the exposure, the covariates and the intercept), on the exploration rows; None when
+    the exposure has no groups to count or the first answer is not computed. The rows of the arm
+    are the complete cases in the share the arms hold of the rows."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    used = ((ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}).get("n_used")
+    exposure = (program.get("exposure") or [""])[0]
+    counts = {
+        str(x["label"]): x["count"] for x in (shown_levels(ws, exposure) or {}).get("levels") or []
+    }
+    kept = next(
+        (
+            f["levels"]
+            for f in program.get("population") or []
+            if f.get("variable") == exposure and f.get("levels")
+        ),
+        list(counts),
+    )
+    arms = [counts[str(level)] for level in kept if str(level) in counts]
+    if not used or not arms or not sum(arms):
+        return None
+    return min(arms) * used / sum(arms) / (len(program.get("covariates") or []) + 2)
+
+
+def minimal_set(ws: Workspace, hid: str, main: list[str]) -> list[str]:
+    """The columns of ``main`` the agent gave the role confounder: the strongest stated grounds; no
+    column when it gave none."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    roles = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("roles") or {}
+    return [c for c in main if (roles.get(c) or {}).get("role") == "confounder"]
+
+
 def trim_fork(ws: Workspace, hid: str) -> dict[str, Any] | None:
     """The fork that keeps only the rows at or below the 99th percentile of the exposure of
     ``hid``, as a plan entry (name, change, program); None when the exposure is not one numeric
@@ -212,8 +255,19 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         or program.get("family") not in {f.value for f in ADJUSTING}
     ):
         return []
+    from logos_experiment_design.covariates import candidates_of  # noqa: PLC0415
+
     main = list(program.get("covariates") or [])
-    wanted = {NO_ADJUSTMENT: [], WIDE_ADJUSTMENT: wide_set(ws, program)}
+    hypothesis = hypothesis_of(ws, hid) or {}
+    pre_exposure = candidates_of(ws, hypothesis) if hypothesis else []
+    wanted = {
+        NO_ADJUSTMENT: [],
+        PRE_EXPOSURE: pre_exposure,
+        WIDE_ADJUSTMENT: wide_set(ws, program),
+    }
+    thin = rows_per_parameter(ws, hid, program)
+    if thin is not None and thin < MIN_ROWS_PER_PARAMETER:
+        wanted[MINIMAL_SET] = minimal_set(ws, hid, main)
     copies = sorted(exposure_copies_of(ws, program.get("exposure") or []) - set(main))
     left_out = f" Left out: {', '.join(copies)}, because {COPY_REASON}." if copies else ""
     if later := changed_by_exposure(ws, program):
@@ -224,6 +278,16 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         )
     changes = {
         NO_ADJUSTMENT: "Comparison added by code: every covariate taken out.",
+        MINIMAL_SET: (
+            "Comparison added by code: the smaller arm has fewer than "
+            f"{MIN_ROWS_PER_PARAMETER} rows for each parameter, so only the columns the agent "
+            "gave the role confounder stay, or none."
+        ),
+        PRE_EXPOSURE: (
+            "Comparison added by code: every column the timeline places before the exposure is a "
+            "covariate, whatever role the agent gave it; the lock lists each difference against "
+            "the main set with the agent's reason."
+        ),
         WIDE_ADJUSTMENT: (
             "Comparison added by code: every dictionary column that may adjust is a covariate; "
             f"a wide set may hold a mediator or a collider.{left_out}"

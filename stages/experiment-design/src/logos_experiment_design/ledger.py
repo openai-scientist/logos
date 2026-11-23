@@ -93,6 +93,7 @@ CARRIED_KINDS = (
     ASSIGNMENT,
     UNMEASURED_CAUSE,
     COLUMN_TIME,
+    ADJUSTMENT_SET,
 )
 
 
@@ -105,7 +106,7 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
 #: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
 #: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
 #: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM)
+HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET)
 _PAIR = "pair:"
 
 
@@ -821,6 +822,45 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+
+
+def approved_set(ws: Workspace, hid: str) -> list[str] | None:
+    """The main set of ``hid`` the researcher approved at the lock of an earlier run, carried into
+    this one; None when there is none. The columns that are not in this table are left out."""
+    found = in_force(records(ws), ADJUSTMENT_SET, hid)
+    if (
+        found is None
+        or (found.by, found.status) != ("researcher", "confirmed")
+        or carried_from(found) is None
+        or not isinstance(found.value, list)
+    ):
+        return None
+    known = variables_of(ws)
+    return [str(c) for c in found.value if c in known]
+
+
+def approve_adjustments(ws: Workspace) -> None:
+    """The researcher approved the plan: the main set of each hypothesis, as the program holds it,
+    is their decision, with the agent's role and reason for each column in its words. The record
+    is published and a later run on the same file takes it as its own."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    chosen = ws.get(state.ADJUSTMENT) or {}
+    for h in hypotheses_of(ws):
+        program = mapping(ws, "programs").get(h["id"])
+        if program is None:
+            continue
+        roles = (chosen.get(h["id"]) or {}).get("roles") or {}
+        said = "; ".join(f"{c} {g['role']}: {g['reason']}" for c, g in roles.items())
+        write(
+            ws,
+            kind=ADJUSTMENT_SET,
+            subject=h["id"],
+            value=sorted(program.get("covariates") or []),
+            by="researcher",
+            reason="the main set approved with the plan" + (f". Roles: {said}" if said else ""),
+            evidence_refs=pair_ref(h),
+        )
 
 
 def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:

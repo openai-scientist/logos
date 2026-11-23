@@ -8,7 +8,9 @@ from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, programs
 from logos_experiment_design.adjustment import (
+    MINIMAL_SET,
     NO_ADJUSTMENT,
+    PRE_EXPOSURE,
     TRIM_EXPOSURE,
     WIDE_ADJUSTMENT,
 )
@@ -100,7 +102,8 @@ def fork_problems(ws: Workspace, hid: str, forks: list[dict[str, Any]]) -> list[
     names = [f["name"] for f in forks]
     if len(set(names)) != len(names):
         found.append(f"{hid}: robustness fork names must be distinct")
-    if reserved := sorted(set(names) & {NO_ADJUSTMENT, WIDE_ADJUSTMENT, TRIM_EXPOSURE}):
+    reserved_names = {NO_ADJUSTMENT, WIDE_ADJUSTMENT, PRE_EXPOSURE, MINIMAL_SET, TRIM_EXPOSURE}
+    if reserved := sorted(set(names) & reserved_names):
         found.append(
             f"{hid}: code adds the forks named {reserved}; a fork of yours may not take such a "
             "name, because it would remove a comparison from the verdict. Use another name"
