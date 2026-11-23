@@ -479,8 +479,13 @@ def _data_doubt_lines(e: dict[str, Any]) -> list[str]:
     if e.get("separation_merged"):
         ran.append(f"rare levels of {fmt(e['separation_merged'])} merged")
     how = f" ({'; '.join(ran)})" if ran else ""
+    # a code the main program leaves out is read back in: the fork counts rows added, not left out
+    if "rows_added" in e:
+        read = f"with the rows with {e['rule']} ({fmt(e['rows_added'])} added)"
+    else:
+        read = f"without the rows with {e['rule']} ({fmt(e['rows_left_out'])} left out)"
     return [
-        f"{head}: without the rows with {e['rule']} ({fmt(e['rows_left_out'])} left out), the "
+        f"{head}: {read}, the "
         f"estimate is {fmt(estimate['value'])}, {_LEVEL} CI [{fmt(estimate['ci_low'])}, "
         f"{fmt(estimate['ci_high'])}], p {fmt_p(estimate['p_value'])}{rows}{how}. The verdict "
         "stays that of the main program."
