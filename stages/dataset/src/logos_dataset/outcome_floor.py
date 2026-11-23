@@ -57,10 +57,11 @@ def answers(ws: Workspace) -> dict[str, str]:
 
 
 def counted(item: dict[str, Any]) -> str:
-    """The rows of the item in words, whether or not the count is shown."""
+    """The rows of the item in words, whether or not the count is shown. The screening that
+    relates a column to an outcome reads the exploration part only, so the count is of that part."""
     if item["n_zero"] is None or item["n_rows"] is None:
-        return "some rows"
-    return f"{item['n_zero']} of {item['n_rows']} rows"
+        return "some rows of the exploration part"
+    return f"{item['n_zero']} of {item['n_rows']} rows of the exploration part"
 
 
 def _where(item: dict[str, Any]) -> str:

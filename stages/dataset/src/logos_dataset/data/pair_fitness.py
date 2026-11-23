@@ -23,7 +23,7 @@ which no dimension reads."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -287,6 +287,33 @@ def weakest_arms(
         if variable is not None and reads_levels(variable) and len(counts) >= 2:
             arms.append(_weakest_contrast(variable, counts))
     return min(arms, key=lambda a: min(a) / sum(a), default=None)
+
+
+def weakest_arm_name(
+    exposures: Sequence[str],
+    variables: Mapping[str, Mapping[str, Any]],
+    level_counts: Mapping[str, Sequence[int | None]],
+    levels_of: Callable[[Mapping[str, Any]], Sequence[str]],
+) -> str | None:
+    """Which group is the smaller one of ``weakest_arms``, as ``exposure = level`` when its level
+    is known (the counts line up with the levels the card lists) and as the exposure alone
+    otherwise; None when no exposure reads its rows per level."""
+    best: tuple[float, str] | None = None
+    for exposure in exposures:
+        variable = variables.get(exposure)
+        raw = list(level_counts.get(exposure) or [])
+        counts = [c for c in raw if c]
+        if variable is None or not reads_levels(variable) or len(counts) < 2:
+            continue
+        arms = _weakest_contrast(variable, counts)
+        share = min(arms) / sum(arms)
+        names = list(levels_of(variable))
+        name = exposure
+        if _measure(variable) != "ordinal" and len(names) == len(raw) and all(raw):
+            name = f"{exposure} = {names[raw.index(min(raw))]}"
+        if best is None or share < best[0]:
+            best = (share, name)
+    return None if best is None else best[1]
 
 
 def _confirming_arms(

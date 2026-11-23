@@ -59,14 +59,40 @@ def _leakage(f: Entry) -> str:
     )
 
 
+def zero_reading(outcome: str, status: str | None) -> str:
+    """What happens to the 0s of ``outcome`` under the researcher's answer: ``keep``, ``exclude``,
+    or None while no answer was given."""
+    if status == "keep":
+        return f"You read them as real scores: a result about {outcome} counts those rows."
+    if status == "exclude":
+        return (
+            f"You read them as missing: the table keeps them, so the main result about {outcome} "
+            "still counts those rows and a second analysis leaves them out."
+        )
+    return (
+        f"Nothing is recoded: until you say, a result about {outcome} counts those rows as real "
+        "zeros."
+    )
+
+
 def _outcome_zero_missing(f: Entry) -> str:
     outcome, column = f["columns"]
     return (
-        f"{outcome} is 0 on {_of_rows(f, 'n_zero')} where {column}, measured earlier, is above 0: "
+        f"{outcome} is 0 on {_of_rows(f, 'n_zero')} of the exploration part (the rest stays "
+        f"sealed until the lock) where {column}, measured earlier, is above 0: "
         "a 0 may mean a missing value (no measure was taken) and not the lowest score. Is a 0 of "
-        f"{outcome} a real value? Nothing is recoded: until you say, a result about {outcome} "
-        "counts those rows as real zeros."
+        f"{outcome} a real value? {zero_reading(outcome, None)}"
     )
+
+
+def with_zero_answer(f: Entry, status: str | None) -> Entry:
+    """The finding ``f`` with the closing sentence of an ``outcome_zero_missing`` text read from
+    the researcher's answer; any other finding is unchanged."""
+    if f["check_id"] != "outcome_zero_missing" or status is None:
+        return f
+    outcome = f["columns"][0]
+    text = f["text"].removesuffix(zero_reading(outcome, None))
+    return {**f, "text": text + zero_reading(outcome, status)}
 
 
 def _order_unconfirmed(f: Entry) -> str:
