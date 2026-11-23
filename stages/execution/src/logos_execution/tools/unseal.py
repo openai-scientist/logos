@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import CATALOGUE, Level
+from logos_contract.actions import CATALOGUE
 from logos_contract.envelope import UnsealRequest
 from logos_engine import EnvelopeRefused, Tool
 from logos_engine.context import RunContext
@@ -13,8 +13,9 @@ from logos_engine.harness.loop import peek
 from pydantic import BaseModel, Field
 
 from logos_execution import investigation, items, judging, programs
+from logos_execution.names import ENGINE_KEY
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import all_rows_chosen, lock_of, mapping, plan_of, put, sealed
+from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 RERUN = CATALOGUE["execution.rerun"]
@@ -37,12 +38,6 @@ class NoArgs(BaseModel):
     pass
 
 
-def _must_ask(_args: BaseModel) -> Level:
-    """The results open only on the researcher's answer, whatever the preset; a plan that gave up
-    its confirmation part has nothing to hold, so code opens them."""
-    return Level.auto if all_rows_chosen(current_workspace()) else Level.must_ask
-
-
 def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     ws = current_workspace()
     if sealed(ws):
@@ -54,9 +49,9 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
             entry_ids=sorted(programs.receipts(ws)),
-            # the pipeline runs this only after the researcher approves, except for a plan with no
-            # confirmation part, which opens on its own
-            approved_by="auto" if all_rows_chosen(ws) else "user",
+            # no click: the Platform holds the order (every result posted and named), the lock was
+            # the researcher's decision
+            approved_by="auto",
             contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
         )
         try:
@@ -64,6 +59,17 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         except EnvelopeRefused as refused:
             return refuse(f"the Platform refused the unseal ({refused.code}): {refused.message}")
         judging.store_results(ws, released)
+        posted = set(request.entry_ids)
+        sealed_count = sum(
+            s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
+            for s in programs.slots(plan_of(ws))
+        )
+        ctx.emit(
+            f"{ENGINE_KEY}.unsealed",
+            {"sealed_results": sealed_count, "posted_results": len(posted)},
+            f"results opened after {sealed_count} confirmatory results were sealed",
+            check=False,
+        )
     elif ws.get("verdicts") is not None:
         return refuse("the results are unsealed already")
     # a run cut after the unseal and before the judging finishes the judging here
@@ -126,7 +132,6 @@ def unseal_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             UNSEAL.name,
-            hint=_must_ask,
         ),
         HarnessTool(
             Tool(

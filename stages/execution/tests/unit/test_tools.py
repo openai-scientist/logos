@@ -51,7 +51,7 @@ def test_the_exploration_tools_refuse_while_the_results_are_sealed(sealed, tool,
 
 def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unsealed):
     ctx, ws = unsealed
-    assert ws.get("unseal")["approved_by"] == "user"
+    assert ws.get("unseal")["approved_by"] == "auto"
     assert set(ws.get("results")) == set(ctx.platform.entries)
     assert {
         v["hypothesis_id"] for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
