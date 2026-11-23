@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
-from logos_experiment_design.tools import folded, mediated
+from logos_experiment_design.tools import described, folded, mediated
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -498,6 +498,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         # the open decision leads: the foreseen claim, then each premise it rests on
         "\n".join(["What this plan is likely to conclude:", *foreseen]) if foreseen else "",
         premise_words(ws),
+        "\n".join(f"- {line}" for line in described.lines(ws)),
         plan_words(ws),
         "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
         "\n".join(considered_lines(ws)),
@@ -542,9 +543,7 @@ def _asked_again(ws: Workspace) -> str:
         changed = []
     else:
         changed = sorted(i for i in {*before, *now} if before.get(i) != now.get(i))
-    seen = (
-        f"Changed since your last answer: {', '.join(changed)}" if changed else NO_CHANGE
-    )
+    seen = f"Changed since your last answer: {', '.join(changed)}" if changed else NO_CHANGE
     return f"{NOT_LOCKED}\n{seen} (ask {earlier + 1})"
 
 
@@ -576,7 +575,7 @@ def mediated_refusal(ctx: RunContext, ws: Workspace) -> str | None:
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if reason := lock_refusal(ws) or mediated_refusal(ctx, ws):
+    if reason := lock_refusal(ws) or mediated_refusal(ctx, ws) or described.refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
     if reason := folded.apply(ctx, ws, said):

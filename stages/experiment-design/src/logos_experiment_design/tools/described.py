@@ -1,0 +1,124 @@
+"""The adjustment set the review describes against the one the program runs: the researcher
+decides, once.
+
+The review states, column by column, whether the main design adjusts for a candidate
+(``premises.grounds``). The program adjusts for what the agent's ``set_adjustment`` chose. The two
+are read apart, so a plan can describe one design and run another. A column that differs is a
+disagreement between two readings of the plan, and the researcher is asked before the lock, once
+for each difference. Running the program as it stands keeps the difference as a stated limit;
+asking for the described set sends the agent back to ``set_adjustment``."""
+
+from __future__ import annotations
+
+from logos_engine import AskOption
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, Ask, QuestionRefused, Workspace
+
+from logos_experiment_design import premises, timing
+from logos_experiment_design.tools.common import ask_researcher
+from logos_experiment_design.workbench import state
+from logos_experiment_design.workspace import hypotheses_of, mapping, put
+
+#: The differences the researcher let stand: ``{hypothesis: [column, ...]}``, the columns that
+#: differed when they answered.
+ANSWERED = "described_answers"
+RUN, FOLLOW = "run", "follow"
+
+
+def differences(ws: Workspace, hid: str) -> tuple[list[str], list[str]]:
+    """The columns the review says the design adjusts for that the program leaves out, and the
+    columns it says the design does not adjust for that the program holds."""
+    held = set((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
+    read = premises.grounds(ws, hid)
+    missing = sorted(c for c, g in read.items() if g["enters"] and c not in held)
+    extra = sorted(c for c, g in read.items() if not g["enters"] and c in held)
+    return missing, extra
+
+
+def _words(hid: str, missing: list[str], extra: list[str]) -> str:
+    parts = []
+    if missing:
+        parts.append(
+            f"the review says the design adjusts for {', '.join(missing)}; the program does not"
+        )
+    if extra:
+        parts.append(
+            f"the review says the design does not adjust for {', '.join(extra)}; the program does"
+        )
+    return f"{hid}: " + "; ".join(parts)
+
+
+def _ask(hid: str, missing: list[str], extra: list[str]) -> Ask:
+    return Ask(
+        header="Adjustment",
+        text=(
+            f"{_words(hid, missing, extra)}. The plan describes one design and runs another. "
+            "Run the program as it stands, with the difference stated as a limit, or have the "
+            "agent set the adjustment to what the review describes?"
+        ),
+        options=(
+            AskOption(
+                id=FOLLOW,
+                label="Set the adjustment to what the review describes",
+                description="the agent calls set_adjustment again, then the lock is asked",
+            ),
+            AskOption(
+                id=RUN,
+                label="Run the program as it stands",
+                description="the difference stays a stated limit of the plan",
+            ),
+        ),
+        recommended=FOLLOW,
+        why="The plan you lock should describe the design that runs.",
+    )
+
+
+def refusal(ctx: RunContext, ws: Workspace) -> str | None:
+    """Why the plan cannot lock while its described and executed sets differ and the researcher
+    has not answered for that difference."""
+    answered = mapping(ws, ANSWERED)
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        missing, extra = differences(ws, hid)
+        if not (missing or extra) or answered.get(hid) == [*missing, *extra]:
+            continue
+        try:
+            said = ask_researcher(
+                ctx,
+                f"described:{hid}:{','.join(missing)}:{','.join(extra)}",
+                lambda _w, hid=hid, m=missing, e=extra: _ask(hid, m, e),
+            )
+        except QuestionRefused:
+            said = None
+        if said is None or said.by != "researcher":
+            return f"{_words(hid, missing, extra)}, and the researcher did not decide"
+        if said.option_id == RUN:
+            put(ws, ANSWERED, {**answered, hid: [*missing, *extra]}, Actor.code)
+            continue
+        return (
+            f"{_words(hid, missing, extra)}; the researcher asks for the described set: call "
+            f"set_adjustment for {hid} again"
+        )
+    return None
+
+
+def lines(ws: Workspace) -> list[str]:
+    """What the lock question states about the two sets: each difference, and the reason of the
+    agent for leaving out a column the researcher placed before the exposure."""
+    out = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        missing, extra = differences(ws, hid)
+        if missing or extra:
+            kept = " (you let it stand)" if mapping(ws, ANSWERED).get(hid) else ""
+            out.append(f"{_words(hid, missing, extra)}{kept}")
+        choice = (mapping(ws, state.ADJUSTMENT).get(hid)) or {}
+        if choice.get("by") != "researcher" and (why := str(choice.get("reason") or "").strip()):
+            out += [
+                f"{hid}: {c} was placed before the exposure by you; the agent left it out: {why}"
+                for c, word in timing.words_of(ws, hid).items()
+                if word == timing.BEFORE
+                and c not in (choice.get("covariates") or [])
+                and not timing.held_in_plan(ws, hid, c)
+            ]
+    return out
