@@ -79,6 +79,27 @@ logger = logging.getLogger("logos_engine.harness")
 RESEARCH_LEDGER = "research_ledger"
 
 
+#: The most decided lines and the most review challenge lines an ask shows; the rest stay in the
+#: report of the stage, which the last line of the ask points to. A line counts as shown once.
+ASK_DECIDED_SHOWN, ASK_REVIEW_SHOWN = 3, 2
+_MORE_IN_REPORT = {
+    "en": "See {n} more items in the report of this stage",
+    "vi": "Xem thêm {n} mục trong báo cáo của bước này",
+}
+
+
+def _more_line(hidden: int, language: str) -> str:
+    return _MORE_IN_REPORT["vi" if language == "vi" else "en"].format(n=hidden)
+
+
+def capped_lines(lines: Sequence[str], shown: int, hidden_extra: int, language: str) -> list[str]:
+    """``lines`` cut to ``shown``, then one line that counts what the ask leaves to the report of
+    the stage (the cut lines and ``hidden_extra``); no line when nothing is left out."""
+    left_out = max(len(lines) - shown, 0) + hidden_extra
+    kept = list(lines[:shown])
+    return [*kept, f"- {_more_line(left_out, language)}"] if left_out else kept
+
+
 def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
     """The lines an earlier stage carried (``NOTE_REPLY`` of the ledger) and the lines this stage
     decided that no gate showed yet; they count as shown from now on. What an earlier stage left
@@ -752,12 +773,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         except StageCapReached:
             return False  # the challenges stay open and the question says so
 
-    def _challenge_words(ws: Workspace) -> str:
+    def _challenge_words(ws: Workspace, language: str) -> str:
         if h.review_records is None:
             return ""
         from ..challenges import challenge_lines
 
-        return "\n".join(challenge_lines(h.review_records(ws), h.engine_key))
+        found = challenge_lines(h.review_records(ws), h.engine_key)
+        # the opening line stays; at most ASK_REVIEW_SHOWN challenges follow it
+        return "\n".join([*found[:1], *capped_lines(found[1:], ASK_REVIEW_SHOWN, 0, language)])
 
     async def before_ask(
         ctx: RunContext,
@@ -778,7 +801,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 return words
             from .questions import DECIDED_LABEL
 
-            block = "\n".join([DECIDED_LABEL, *(f"- {x}" for x in fresh)])
+            lines = [f"- {x}" for x in fresh]
+            shown_lines = capped_lines(lines, ASK_DECIDED_SHOWN, 0, ctx.language)
+            block = "\n".join([DECIDED_LABEL, *shown_lines])
             return "\n".join(x for x in (block, words) if x)
         summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
         from .questions import DECIDED_LABEL
@@ -804,7 +829,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         )
         decided_lines = [*earlier, *kept]
         ws.put(DECIDED_SHOWN, sorted({*(ws.get(DECIDED_SHOWN) or []), *kept}), Actor.code)
-        decided = [DECIDED_LABEL, *(f"- {x}" for x in decided_lines)]
+        decided = [
+            DECIDED_LABEL,
+            *capped_lines([f"- {x}" for x in decided_lines], ASK_DECIDED_SHOWN, 0, ctx.language),
+        ]
         lines = [*(decided if decided_lines else []), *summary]
         return "\n".join(x for x in ("\n".join(lines), words) if x)
 
@@ -828,7 +856,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             found = (reviewed_record(ws, obj_name) or {}).get("found") or []
             if await _answer(ctx, ws, found):
                 ws.put(CHANGED_BY_ANSWER, action.name, Actor.code)
-        challenged = _challenge_words(ws)
+        challenged = _challenge_words(ws, ctx.language)
         if challenged and h.review_records is not None:
             # a finding attached to a record shows once: in the challenge line with its answer
             issues = {c.issue for r in h.review_records(ws) for c in r.challenges}
@@ -1028,7 +1056,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 return [*own, *lines]
 
             def with_challenges(ws: Workspace) -> list[str]:
-                return [*summary(ws), *filter(None, _challenge_words(ws).split("\n"))]
+                return [*summary(ws), *filter(None, _challenge_words(ws, ctx.language).split("\n"))]
 
             await _deliver_reads(ctx, ws)
             async with agent_tools(h, pipeline, ctx, ws):
