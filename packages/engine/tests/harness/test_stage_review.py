@@ -2,6 +2,7 @@
 accept, the rounds are bounded and what is left over stays a gap."""
 
 import asyncio
+import json
 from dataclasses import replace
 
 import pytest
@@ -12,6 +13,7 @@ from logos_engine.harness import (
     Checkpoint,
     HarnessFinding,
     HarnessTool,
+    requests,
     to_engine_spec,
 )
 from logos_engine.harness.actions import DecisionEntry, Outcome
@@ -28,18 +30,36 @@ MILESTONES = {"presets": {"toy": "milestones"}, "presence": "present"}
 NOTE = "Hello and welcome, friend"
 
 
-def _seen_notes(log: list[str], changes: bool = True):
+def _seen_notes(log: list[str], changes: bool = True, closes: bool = True):
+    """A fix that writes the note as the greeting and, when ``closes``, answers each request of
+    the researcher: done by the call it made, or declined with a reason when it changed nothing."""
+
     async def fix(ctx, ws, findings: list[HarnessFinding]) -> Revision:
         log.extend(f.evidence for f in findings)
         if changes:
             ws.put("greeting", {"text": findings[0].evidence}, Actor.agent)
+        for r in requests.open_of(ws) if closes else []:
+            did = [_entry("toy.draft_greeting", Outcome.done, affected=["greeting"])]
+            requests.answer(
+                ws,
+                did if changes else [],
+                r["id"],
+                "done" if changes else "declined",
+                "draft_greeting",
+                "the greeting is already what the report needs",
+            )
         return Revision(frozenset({"text"} if changes else ()))
 
     return fix
 
 
 def _spec(
-    log: list[str], *, changes: bool = True, drafting: bool = True, stage_review: bool = True
+    log: list[str],
+    *,
+    changes: bool = True,
+    drafting: bool = True,
+    stage_review: bool = True,
+    closes: bool = True,
 ):
     """A toy whose greeting tool is a drafting action: at ``milestones`` it runs and becomes a
     review item. Its fix writes the researcher's note as the greeting."""
@@ -52,13 +72,15 @@ def _spec(
             reviewers=[],
             stage_review=stage_review,
             review_object="greeting",
-            fix=_seen_notes(log, changes),
+            fix=_seen_notes(log, changes, closes),
             checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
         )
     )
 
 
-def _entry(action: str, outcome: Outcome, reason: str = "") -> DecisionEntry:
+def _entry(
+    action: str, outcome: Outcome, reason: str = "", affected: list[str] | None = None
+) -> DecisionEntry:
     return DecisionEntry(
         action=action,
         level=Level.auto,
@@ -68,6 +90,7 @@ def _entry(action: str, outcome: Outcome, reason: str = "") -> DecisionEntry:
         args_digest="d",
         outcome=outcome,
         reason=reason,
+        affected=affected or [],
     )
 
 
@@ -186,6 +209,111 @@ async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_dec
         tmp_path, _spec(seen, changes=False), [(SEND_BACK, NOTE), ("approve", None)]
     )
     assert seen == [NOTE] and len(prompts) == 2 and gaps == []
+
+
+@pytest.mark.parametrize(
+    ("closes", "changes", "carried"),
+    [
+        # an agent that ignores the request: accepting asks it again, and what stays open is a
+        # blocking finding the Platform carries as an obligation
+        (False, True, True),
+        # controls: done with an entry, or declined with a reason, leaves nothing open
+        (True, True, False),
+        (True, False, False),
+    ],
+)
+async def test_a_request_in_a_note_stays_open_until_it_is_done_or_declined(
+    tmp_path, closes, changes, carried
+):
+    seen: list[str] = []
+    answers = [(SEND_BACK, NOTE), ("approve", None)] + ([("approve", None)] if carried else [])
+    spec = _spec(seen, changes=changes, closes=closes)
+    async with EngineHarness(spec, tmp_path, client_factory=_factory()) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        gate = None
+        for option, text in answers:
+            gate = await _next_gate(h, run_id, gate["gate_id"] if gate else None)
+            reply = await h.answer(
+                run_id, gate["gate_id"], action="answer", option_id=option, text=text
+            )
+            assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+        reports = [
+            json.loads(content)
+            for meta, content in h.platform.artifacts.values()
+            if meta.schema_id == "review.findings/v1"
+        ]
+    found = [f for r in reports for f in r["findings"]]
+    assert bool(found) is carried
+    assert all(f["severity"] == "blocking" and NOTE in f["issue"] for f in found)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "entries", "reason", "state"),
+    [
+        ("done", [("toy.draft_greeting", Outcome.done, ["greeting"])], "", "done"),
+        # a call that changed nothing, one that was refused, or no call: done is not allowed
+        ("done", [("toy.draft_greeting", Outcome.done, [])], "", "open"),
+        ("done", [("toy.draft_greeting", Outcome.refused, ["greeting"])], "", "open"),
+        ("done", [], "", "open"),
+        # declined needs the reason the researcher reads
+        ("declined", [], "no", "open"),
+        ("declined", [], "the table holds no such column", "declined"),
+    ],
+)
+def test_a_request_closes_only_on_a_later_changing_call_or_a_reason(
+    ws, outcome, entries, reason, state
+):
+    [request] = requests.add(ws, [NOTE], "toy")
+    held = [_entry(a, o, affected=x) for a, o, x in entries]
+    requests.answer(ws, held, request["id"], outcome, "draft_greeting", reason)
+    assert [r["state"] for r in requests.held(ws)] == [state]
+
+
+def test_only_a_request_the_model_found_is_kept_and_a_reading_of_requests_counts(ws, monkeypatch):
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+
+    frame = statements.Frame(stage="toy", columns={"a": ""}, pairs=[("a", "b")])
+    ask = SimpleNamespace(option_id="not_meant", label="", text="", by="researcher")
+    monkeypatch.setattr(statements, "_ask", lambda *_: ask)
+    for kind, kept in (("request", 1), ("unclear", 0)):
+        found = [statements._Item(kind=kind, quote=NOTE)]
+        monkeypatch.setattr(
+            statements,
+            "run_call_blocking",
+            lambda *_a, items=found, **_k: SimpleNamespace(output=statements._Read(items=items)),
+        )
+        statements.take(None, ws, NOTE, frame, "k")
+        assert len(requests.open_of(ws)) == kept
+        ws.put(requests.REQUESTS, None, Actor.user)
+    assert statements.Reading(requests=(NOTE,))
+
+
+@pytest.mark.parametrize(
+    ("order", "facts", "challenged"),
+    [
+        # "X came first" while the table records one wave in one questionnaire: a challenge line,
+        # and the statement itself stays whole (a challenge, never a block)
+        ("before", ["x and e were recorded in the same questionnaire"], True),
+        # controls: no such fact, or a column placed after the exposure
+        ("before", [], False),
+        ("after", ["x and e were recorded in the same questionnaire"], False),
+    ],
+)
+def test_a_column_placed_before_is_challenged_when_the_records_cannot_show_it(
+    order, facts, challenged
+):
+    from logos_engine import statements
+
+    frame = statements.Frame(
+        stage="toy", columns={"x": "", "e": ""}, pairs=[("e", "o")], facts=lambda column: facts
+    )
+    said = statements.Statement("column_time", "x", order, "x came first", "x line")
+    shown = statements.against(statements.Reading(statements=(said,)), [], frame)
+    assert bool(shown.differs) is challenged
+    assert shown.statements == (said,)
 
 
 @pytest.mark.parametrize(

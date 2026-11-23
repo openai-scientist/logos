@@ -50,7 +50,13 @@ from logos_engine.decisions import (
 from logos_engine.harness import Actor, Workspace, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
-from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, variables_of
+from logos_experiment_design.workspace import (
+    dataset_timeline,
+    hypotheses_of,
+    hypothesis_of,
+    mapping,
+    variables_of,
+)
 
 logger = logging.getLogger("logos_experiment_design.ledger")
 
@@ -236,7 +242,29 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
             for h in hypotheses
             if len(h["exposure"]) == len(h["outcome"]) == 1
         },
+        facts=lambda column: order_facts(ws, list(dict.fromkeys(e for e, _ in pairs)), column),
     )
+
+
+def order_facts(ws: Workspace, exposures: Sequence[str], column: str) -> list[str]:
+    """What the dataset stage recorded that bears on when ``column`` was fixed against the
+    ``exposures``: one cross-section, the same questionnaire as an exposure, a timeline that holds
+    it as concurrent. Each is a reason the table cannot show which came first."""
+    sources = [s.get("attributes") or {} for s in (ws.get("snapshot") or {}).get("sources") or []]
+    found = []
+    if any(a.get("design") == "cross_section" for a in sources):
+        found.append("the table is one cross-section: each column was recorded once")
+    for e in exposures:
+        if any(
+            column in (g.get("columns") or []) and e in (g.get("columns") or [])
+            for a in sources
+            for g in a.get("measurement_groups") or []
+        ):
+            found.append(f"{column} and {e} were recorded in the same questionnaire")
+    claim = dataset_timeline(ws).columns.get(column)
+    if claim is not None and claim.value == "concurrent":
+        found.append(f"the dataset timeline holds {column} as recorded at the same time")
+    return found
 
 
 def object_to(ws: Workspace, text: str) -> list[str]:
@@ -458,6 +486,58 @@ def owed_columns(ws: Workspace, hid: str) -> list[str]:
         and researcher_tier(ws, c) == "before"
         and any((r.by, r.value) == ("researcher", "common_cause") for r in _roles(ws, hid, c))
     ]
+
+
+def mediated_sources(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns of ``hid`` a mediator is said to be, each with who said it: ``agent`` for a
+    mediator rival the hypothesis stage proposed (never settled by the table), ``researcher`` for
+    a role of theirs. Adjusting for such a column holds part of the effect fixed."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    found = {
+        c: "agent"
+        for rival in (hypothesis.get("inquiry") or {}).get("rivals") or []
+        if rival.get("kind") == "mediator"
+        for c in rival.get("columns") or []
+        if c not in ends
+    }
+    for column in variables_of(ws):
+        if column not in ends and any(
+            (r.by, r.value) == ("researcher", "mediator") for r in _roles(ws, hid, column)
+        ):
+            found[column] = "researcher"
+    return found
+
+
+def mediated_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns of ``mediated_sources``."""
+    return list(mediated_sources(ws, hid))
+
+
+#: The value of the researcher's record that keeps adjusting for a column a mediator is said to be.
+KEPT_ADJUSTING = "kept_adjusting"
+
+
+def mediated_answer(ws: Workspace, hid: str, column: str) -> Decision | None:
+    """The researcher's answer on adjusting for the mediated ``column`` of ``hid``: keep it
+    (``KEPT_ADJUSTING``, with their reason) or take it out (``LEFT_OUT``); None while unanswered.
+    It is asked once: a later set does not ask again."""
+    r = in_force(records(ws), ADJUSTMENT_SET, left_out_subject(hid, column))
+    if r is not None and r.by == "researcher" and r.value in (KEPT_ADJUSTING, LEFT_OUT):
+        return r
+    return None
+
+
+def answer_mediated(ws: Workspace, hid: str, column: str, value: str, reason: str) -> None:
+    """Record the researcher's answer to the question on a mediated column."""
+    write(
+        ws,
+        kind=ADJUSTMENT_SET,
+        subject=left_out_subject(hid, column),
+        value=value,
+        by="researcher",
+        reason=reason,
+    )
 
 
 #: The value of the researcher's record that leaves one column out of the set of a hypothesis.

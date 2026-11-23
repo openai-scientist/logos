@@ -284,6 +284,61 @@ def test_a_common_cause_the_researcher_placed_before_leaves_the_set_only_by_thei
         assert ("Country" in open_columns(ws, "H1")) is (placed is None)
 
 
+@pytest.mark.parametrize(
+    ("mediator", "reply", "refused", "value", "kept"),
+    [
+        # the agent's mediator rival names Country, which the set adjusts for: the student decides;
+        # keeping it takes their reason, which is recorded as theirs
+        (True, ("researcher", "other", WHY), False, "kept_adjusting", True),
+        (True, ("researcher", "remove", ""), False, "left_out", False),
+        # a keep with no reason, or an answer nobody gave, is no decision: nothing is recorded
+        (True, ("researcher", "keep", ""), True, None, True),
+        (True, ("agent", "keep", ""), True, None, True),
+        # control: no mediator rival, no question
+        (False, ("researcher", "other", WHY), False, None, True),
+    ],
+)
+def test_a_set_that_adjusts_for_a_column_a_mediator_rival_names_asks_the_student_once(
+    tmp_path, mediator, reply, refused, value, kept
+):
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    if mediator:
+        rival = {
+            "statement": "paid acts through Country",
+            "kind": "mediator",
+            "columns": ["Country"],
+        }
+        found = [dict(h) for h in ws.get("hypotheses")]
+        for h in found:
+            h["inquiry"] = {**(h.get("inquiry") or {}), "rivals": [rival]}
+        ws.put("hypotheses", found, state.Actor.code)
+    ctx.reply = reply
+    asked = len(ctx.questions)
+    covs = [*mapping(ws, "programs")["H1"]["covariates"], "Country"]
+    send = {
+        "hypothesis_id": "H1",
+        "covariates": list(dict.fromkeys(covs)),
+        "reason": "The set the agent argues for.",
+    }
+    result = world.call(ctx, ws, "set_adjustment", **send)
+    assert ("error" in result) is refused
+    assert (len(ctx.questions) > asked) is mediator
+    held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1:Country")
+    assert (held.value if held is not None and held.by == "researcher" else None) == value
+    if mediator and not refused:
+        assert held.reason  # the student's reason, or the choice they made
+        assert ("Country" in mapping(ws, "programs")["H1"]["covariates"]) is kept
+        # asked once: the same set again puts no question
+        asked = len(ctx.questions)
+        world.call(ctx, ws, "set_adjustment", **send)
+        assert len(ctx.questions) == asked
+
+
 def test_a_researchers_leaving_out_is_a_record_of_its_own_and_the_set_stays_the_agents(tmp_path):
     from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 
