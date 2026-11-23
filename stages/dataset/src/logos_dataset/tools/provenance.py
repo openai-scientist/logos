@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
+from logos_contract.artifacts import carried_from
+from logos_contract.handoff_decisions import ORIGIN_PART
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
@@ -31,7 +33,7 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_dataset import method_notes, record
+from logos_dataset import ledger, method_notes, record
 from logos_dataset.record import (
     DATA_KINDS,
     FIELDS,
@@ -374,6 +376,27 @@ def _stored(parts: dict[str, str]) -> dict[str, str]:
     return {**stored, **{STATE_PREFIX + name: state for name, state in states.items()}}
 
 
+def carry_provenance(ws: Any) -> None:
+    """Take the parts of where the data came from that the researcher stated in an earlier run
+    (their records, carried in, each with its quote) as the answer that stands, so the question is
+    not put again for them. A part they did not state stays a gap."""
+    records = ledger.held(ws)
+    said = {}
+    for part in FIELDS:
+        found = ledger.in_force(records, ORIGIN_PART, part)
+        if found is not None and found.by == "researcher" and carried_from(found) is not None:
+            said[part] = str(found.value)
+    if said and ws.get("provenance") is None:
+        parts = {name: said.get(name, NOT_STATED) for name in FIELDS}
+        put(ws, "provenance", _stored(parts), Actor.code)
+
+
+def _has_part(stored: dict[str, str]) -> bool:
+    """Whether the researcher stated anything: a part left out is not an answer, and an answer
+    made only of those would stand in the record as theirs."""
+    return any(stored.get(STATE_PREFIX + name) == "confirmed" for name in FIELDS)
+
+
 def _record(ws: Any, stored: dict[str, str]) -> set[str]:
     """Write the researcher's answer; the same approval confirms the statements about the source
     the question showed. Returns the attribute statements still not known."""
@@ -539,6 +562,14 @@ def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
             "says not stated by the researcher",
         }
     stored = _stored(parts)
+    if not _has_part(stored):
+        # nothing was stated: a placeholder is not the researcher's answer
+        return {
+            "ok": True,
+            "recorded": False,
+            "note": "no part of where the data came from is stated, so nothing is recorded and "
+            "the data card says not stated by the researcher",
+        }
     open_ = _record(ws, stored)
     return accepted(
         recorded=True,

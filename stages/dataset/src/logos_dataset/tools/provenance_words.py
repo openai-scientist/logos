@@ -141,8 +141,12 @@ def _check(words: str, repair: str):
         if errors and not trace.final:
             return None, repair_problems(repair, errors)
         kept = []
+        if not given:
+            trace.dropped.append("the model stated no part of the words")
         for i in given:
-            if not problems(words, i):
+            if found := problems(words, i):
+                trace.dropped.extend(found)
+            else:
                 part, quote = _field(i, "part"), _field(i, "quote")
                 value = stated_value(part, _field(i, "value"), quote) or ""
                 kept.append(Item(part=part, value=value, quote=quote))

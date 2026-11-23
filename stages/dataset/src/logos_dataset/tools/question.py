@@ -36,7 +36,7 @@ from logos_tables.quality import names_small
 from logos_tables.split import EXPLORATION, PART_NAMES
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, population, propose, screen, tables
+from logos_dataset import derived, ledger, population, propose, screen, tables
 from logos_dataset.card import listed_levels
 from logos_dataset.case import OUTCOME_TOPIC, earlier_outcome_of, read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
@@ -664,6 +664,36 @@ def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     derived.refresh_split_and_findings(ctx, ws, defer=True)
 
 
+def kept_covariates(
+    ws: Any, mapped: list[dict[str, Any]], question: str
+) -> list[dict[str, Any]]:
+    """The covariate rows a new map keeps when it names none of its own: those of the map it
+    replaces, else those the agent chose in an earlier run (``carried_covariates``). A repair of
+    the meaning of a column or of the population must not drop the covariates the map had. A
+    column the dictionary no longer holds is not kept."""
+    if any(r["kind"] == "covariate" for r in mapped):
+        return []
+    columns = {r["column"] for r in dictionary_of(ws)} if ws.get("dictionary") else None
+    earlier = [r for r in question_rows(ws) if r["kind"] == "covariate" and r.get("column")]
+    if not earlier:
+        earlier = [
+            {
+                "requirement": r.subject.removeprefix("covariate:"),
+                "kind": "covariate",
+                "column": r.value["column"],
+                "coverage": r.value.get("coverage") or "exact",
+                "note": r.reason,
+            }
+            for r in ledger.carried_covariates(ws, mapped)
+            if r.value.get("column")
+        ]
+    return [
+        {**r, "question": question, "coverage_by": r.get("coverage_by") or "agent"}
+        for r in earlier
+        if columns is None or r["column"] in columns
+    ]
+
+
 def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, MapArgs) else MapArgs.model_validate(raw)
     ws = current_workspace()
@@ -686,6 +716,7 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
             rows.append({**base, "column": None})
         for column in r.columns:
             rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
+    rows += kept_covariates(ws, rows, args.question.strip())
     put(ws, "question_map", rows)
     set_population(ws)  # an answer given for these very columns replaces the model's row
     rows = question_rows(ws)
