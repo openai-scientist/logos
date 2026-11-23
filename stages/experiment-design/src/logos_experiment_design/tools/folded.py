@@ -1,9 +1,9 @@
-"""What a light run puts on the lock question instead of asking it apart: the margin, the forecast
-and the split the agent decided. The lock question lists each, and the researcher changes one by
-writing ``margin H1: 0.3``, ``forecast H1: 0.7`` or ``split: every row`` (or ``split: keep``) in
-the lock note. Code reads those lines with fixed patterns, checks each value by the rule of the
-question it replaces, and records it as the researcher's. A line that does not hold is refused
-with its reason, so the lock waits and none is dropped unseen."""
+"""What a light run puts on the lock question instead of asking it apart: the margin and the
+forecast the agent decided. The lock question lists each, and the researcher changes one by
+writing ``margin H1: 0.3`` or ``forecast H1: 0.7`` in the lock note. Code reads those lines with
+fixed patterns, checks each value by the rule of the question it replaces, and records it as the
+researcher's. A line that does not hold is refused with its reason, so the lock waits and none is
+dropped unseen."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.stage_review import AGENT_CHANGES
 
 from logos_experiment_design import ledger, plan, timing
-from logos_experiment_design.tools import margin, prior, split_choice, student_forecast
+from logos_experiment_design.tools import margin, prior, student_forecast
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workspace import (
     dated_before,
@@ -36,7 +36,7 @@ HEAD = (
     "note, for example 'margin H1: 0.3':"
 )
 _CANDIDATE = re.compile(
-    r"^\s*(margin|forecast|split|assignment|prior_look|floor)\b[^\n]*:",
+    r"^\s*(margin|forecast|assignment|prior_look|floor)\b[^\n]*:",
     re.IGNORECASE | re.MULTILINE,
 )
 #: ``floor G3: G1 G2`` (typed in Vietnamese as ``cột sàn G3: G1 G2``): the columns, measured
@@ -53,7 +53,6 @@ _PRIOR_SHOWN = {"not_recorded": "chưa khai báo", "recorded": "có", "none_seen
 PRIOR_LOOK_LIMIT = "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa"
 _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
-_SPLIT = re.compile(r"^\s*split\s*:\s*(every\s+row|keep)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -95,13 +94,6 @@ def _decided_lines(ws: Workspace) -> list[str]:
                 f"forecast {hid}: no forecast from the student. The agent sets none for you. "
                 f"Change: write 'forecast {hid}: <0.01 to 0.99>'."
             )
-    choice = ws.get(split_choice.KEY) or {}
-    if choice.get("by") == "agent":
-        found.append(
-            f"split: {choice.get('option')} (decided by the agent). "
-            f"{choice.get('limit') or 'The split stands.'} Change: write 'split: every row' or "
-            "'split: keep'."
-        )
     ready = _by_measured_ready(ws)
     for hid in ready:
         name = f" {hid}" if len(hypotheses_of(ws)) > 1 else ""
@@ -229,12 +221,10 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
         return _by_measured(ws, assignment.group(1), line)
     if (looked := _PRIOR_LOOK.match(line)) is not None:
         return _prior_look(ws, looked.group(1).lower())
-    if (split := _SPLIT.match(line)) is not None:
-        return _split(ws, split.group(1).lower())
     keyed = _KEYED.match(line)
     if keyed is None:
         return (
-            "is not 'margin H1: <number>', 'forecast H1: <number>', 'split: every row|keep' or "
+            "is not 'margin H1: <number>', 'forecast H1: <number>', "
             "'assignment: by_measured' or 'prior_look: yes|no|unknown'"
         )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
@@ -299,14 +289,4 @@ def _prior_look(ws: Workspace, word: str) -> str | None:
         "unknown": ("not_recorded", "", "the researcher said they do not know"),
     }[word]
     prior._store(ws, status, text, reason, Actor.user)  # noqa: SLF001
-    return None
-
-
-def _split(ws: Workspace, word: str) -> str | None:
-    if str(split_choice.split_of(ws).get("kind") or "none") == "none":
-        return "has nothing to change: the table has no split"
-    if reason := split_choice.confirmation_read(ws):
-        return f"cannot apply: {reason}"
-    option = split_choice.EVERY_ROW if word.startswith("every") else split_choice.KEEP_SPLIT
-    split_choice._store(ws, option, split_choice.confirmation_power(ws), Actor.user)  # noqa: SLF001
     return None

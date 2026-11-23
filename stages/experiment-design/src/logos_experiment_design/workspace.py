@@ -211,6 +211,51 @@ def split_of(ws: Workspace) -> dict[str, Any]:
     return mapping(ws, "split")
 
 
+#: The round of the stage: ``explore`` is the first experiment brief (no finding was chosen
+#: yet, programs read the exploration rows), ``confirm`` is the plan of the findings the
+#: researcher chose after the experiment tree. A workspace with no round object is ``confirm``,
+#: the way the stage has always worked.
+ROUND = "round"
+EXPLORE, CONFIRM = "explore", "confirm"
+#: The most findings one confirmation plan carries.
+MAX_CHOSEN = 2
+
+
+def chosen_findings(request: Any) -> list[dict[str, Any]]:
+    """The findings the researcher chose to confirm, as the execution stage sent them back
+    (``{node_id, hypothesis_id, line}``); empty on the first round."""
+    return [f.model_dump(mode="json") for f in request.inputs.chosen_findings]
+
+
+def round_of(ws: Workspace) -> dict[str, Any]:
+    return mapping(ws, ROUND)
+
+
+def row_mode_of(ws: Workspace) -> str:
+    return EXPLORE if round_of(ws).get("row_mode") == EXPLORE else CONFIRM
+
+
+def exploring(ws: Workspace) -> bool:
+    """Whether this is the first round: the researcher approves a direction and no confirmation
+    row is read."""
+    return row_mode_of(ws) == EXPLORE
+
+
+def chosen_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The findings the confirmation round tests, each ``{node_id, hypothesis_id, line}``."""
+    return list(round_of(ws).get("chosen") or [])
+
+
+def exploration_rows(ws: Workspace) -> int | None:
+    """The one count of exploration rows every line of the stage states: the rows the first
+    answers read, else the split's own count; None when neither is known."""
+    counts = [int(a["n_rows"]) for a in (ws.get("first_answers") or {}).values() if a.get("n_rows")]
+    if counts:
+        return max(counts)
+    size = (split_of(ws).get("sizes") or {}).get("exploration")
+    return int(size) if size else None
+
+
 SPLIT_CHOICE = "split_choice"
 ALL_ROWS = SplitKind.exploratory_all.value
 
@@ -395,7 +440,7 @@ READABLE = (
     "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
     "variables", "waivers",
     "outcome_floors", "floor_choices",
-    "family_menu", "first_answers", "lock_reminded", "teach_back",
+    "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
 )  # fmt: skip

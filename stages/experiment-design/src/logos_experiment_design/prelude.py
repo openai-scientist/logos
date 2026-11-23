@@ -20,7 +20,17 @@ from logos_experiment_design import families, ledger, names
 from logos_experiment_design.collinearity import prelude_collinearity, prelude_exposure_copies
 from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.speaks_for import QUESTION_POPULATION
-from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
+from logos_experiment_design.workspace import (
+    CLAIM_TYPES,
+    CONFIRM,
+    EXPLORE,
+    LIMIT_FIELDS,
+    MAX_CHOSEN,
+    ROUND,
+    chosen_findings,
+    findings_of,
+    put,
+)
 
 INVALID_PARAMS = "INVALID_PARAMS"
 _HYPOTHESIS_FIELDS = (
@@ -88,6 +98,48 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tried(ctx: RunContext) -> int | None:
+    """How many directions the experiment tree tried on the exploration rows, when the execution
+    stage sent the tree back; None when it did not, so no count is ever invented."""
+    file = ctx.input(names.RESEARCH_TREE)
+    if file is None:
+        return None
+    try:
+        tried = json.loads(file.path.read_bytes()).get("counts", {}).get("tried")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return tried if isinstance(tried, int) and tried > 0 else None
+
+
+def _round(
+    ctx: RunContext, ws: Workspace, hypotheses: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fix the round of the stage and, in the second round, keep only the hypotheses of the
+    findings the researcher chose (at most two). With no chosen finding this is the first
+    experiment brief: the plan reads the exploration rows only and nothing is confirmed."""
+    chosen = chosen_findings(ctx.request)[:MAX_CHOSEN]
+    ids = {str(c.get("hypothesis_id")) for c in chosen}
+    kept = [h for h in hypotheses if h["id"] in ids]
+    if chosen and not kept:
+        raise StepError(
+            INVALID_PARAMS,
+            "The chosen findings name hypotheses the set does not hold: "
+            + ", ".join(sorted(ids))
+            + ". Send the findings back from the execution stage again.",
+        )
+    put(
+        ws,
+        ROUND,
+        {
+            "row_mode": CONFIRM if chosen else EXPLORE,
+            "chosen": chosen,
+            "tried": _tried(ctx) if chosen else None,
+        },
+        Actor.code,
+    )
+    return kept or hypotheses
+
+
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot and the hypothesis set; write the objects built from them."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
@@ -97,6 +149,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     body = snapshot.model_dump(mode="json")
     entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
     hypotheses = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    hypotheses = _round(ctx, ws, hypotheses)
     rows = {r["column"]: r for r in body["dictionary"]}
     unknown = sorted(
         {

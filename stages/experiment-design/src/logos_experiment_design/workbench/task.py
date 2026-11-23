@@ -16,6 +16,7 @@ from logos_engine.harness import Workspace
 from logos_experiment_design import ledger
 from logos_experiment_design.workbench import choices
 from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workspace import exploring
 
 #: The most gap lines a task shows; the object "workbench_gaps" holds them all.
 _SHOWN = 12
@@ -40,7 +41,16 @@ cannot_repair with the reason, then finish."""
 def still_open(ws: Workspace) -> dict[str, str]:
     """What can still be put right before the lock, by name: a question nobody put to the
     researcher, a design that gave no answer on real rows, a population the question names and no
-    design reads, a power not measured. It informs and orders nothing."""
+    design reads, a power not measured. It informs and orders nothing. The first round asks the
+    researcher nothing and measures no power for a test, so only a design that gave no first
+    answer is named."""
+    found = _open(ws)
+    if exploring(ws):
+        return {k: v for k, v in found.items() if k.startswith("first answer")}
+    return found
+
+
+def _open(ws: Workspace) -> dict[str, str]:
     found = {}
     if any(g["kind"] == workbench.TIMING_NOT_ASKED for g in workbench.gaps_of(ws)):
         found["timing"] = (
@@ -100,7 +110,18 @@ def open_lines(ws: Workspace) -> list[str]:
     return lines
 
 
+EXPLORE_TASK = """\
+This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
+Code built a complete first design for every hypothesis; the programs read the exploration rows \
+only. Judge the design as a methodologist would and improve it where it helps this question, with \
+your tools. Ask the researcher nothing in this round: timing, the smallest effect, the comparison, \
+forecasts and the prior look stay gaps the plan states, and the next round asks them before a test \
+is locked. Then call lock_plan: it asks one short question, the direction to try. If your tools \
+cannot finish, call cannot_repair with the reason, then finish."""
+
+
 def lock_task(ws: Workspace) -> str:
     """The task of the lock: what to judge, then what is open now."""
     lines = open_lines(ws)
-    return TASK + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"
+    task = EXPLORE_TASK if exploring(ws) else TASK
+    return task + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"

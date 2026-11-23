@@ -12,7 +12,7 @@ from itertools import combinations, product
 from typing import Any, NamedTuple
 
 from logos_analysis.finding import agent_expectation
-from logos_contract.artifacts import IndexedExperiment, carried_from
+from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
 from logos_contract.handoff_decisions import (
     COLUMN_TIME,
@@ -160,15 +160,15 @@ def _owner_confirmed(held: list[Decision], name: str) -> bool:
     """Whether the order in force of ``name`` is a tier the researcher confirmed in an earlier
     stage of this run. Only the researcher's word counts: an agent's order, standing on a passage
     or not, is still asked. This stage's own answers are the timing question's (it is asked once),
-    and an answer carried from an earlier run keeps its own path (``earlier``). A "cannot tell"
-    places nothing, so it gives no column (``answered_cannot_tell`` keeps it out of the question
-    instead)."""
+    and an answer of the researcher in an earlier stage is theirs whether the Platform handed it
+    on as carried from this run or from an earlier one: asking the same column again is what the
+    researcher already answered upstream. A "cannot tell" places nothing, so it gives no column
+    (``answered_cannot_tell`` keeps it out of the question instead)."""
     found = in_force(held, COLUMN_TIME, name)
     return (
         found is not None
         and (found.by, found.status) == ("researcher", "confirmed")
         and found.stage in _EARLIER_STAGES
-        and carried_from(found) is None
         and found.value in TIME_TIERS
     )
 

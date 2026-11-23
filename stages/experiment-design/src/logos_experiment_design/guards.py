@@ -9,11 +9,20 @@ from logos_contract.actions import ActionType
 from logos_engine.harness import Actor, Workspace, current_workspace
 
 from logos_experiment_design import items
-from logos_experiment_design.tools import ACTIONS
+from logos_experiment_design.tools import (
+    ACTIONS,
+    ASK_COMPARISON,
+    ASK_MARGIN,
+    ASK_RESEARCHER,
+    CONFIRM_TIMING,
+    RECORD_PRIOR_KNOWLEDGE,
+    RECORD_STUDENT_FORECASTS,
+)
 from logos_experiment_design.tools.dag import SET_DAG
 from logos_experiment_design.tools.lock import LOCK_PLAN, REOPEN_LOCK, lock_refusal
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.task import still_open
+from logos_experiment_design.workspace import exploring
 
 #: Every action that changes the plan or what the plan is judged on.
 PLAN_CHANGING = frozenset({LOCK_PLAN, *ACTIONS}) - {REOPEN_LOCK}
@@ -57,6 +66,34 @@ def lock_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return lock_refusal(current_workspace())
 
 
+#: The questions to the researcher the first round leaves out: it asks one, the direction.
+FIRST_ROUND_QUESTIONS = frozenset(
+    a.name
+    for a in (
+        CONFIRM_TIMING,
+        ASK_MARGIN,
+        ASK_COMPARISON,
+        RECORD_STUDENT_FORECASTS,
+        RECORD_PRIOR_KNOWLEDGE,
+        ASK_RESEARCHER,
+    )
+)
+FIRST_ROUND = (
+    "this is the first experiment brief and it asks the researcher one question, the direction "
+    "at lock_plan: leave this part as it is, the plan states it as a gap, and the confirmation "
+    "round asks it before any test is locked"
+)
+
+
+def first_round_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """The first round puts no question of its own to the researcher: timing, the smallest
+    effect, the comparison, the forecast, the prior look and the agent's own questions are gaps
+    the plan states, and the round that locks a test asks them."""
+    if action.name in FIRST_ROUND_QUESTIONS and exploring(current_workspace()):
+        return FIRST_ROUND
+    return None
+
+
 def _reminded(ws: Workspace) -> list[str]:
     return list(ws.get(workbench.LOCK_REMINDED) or [])
 
@@ -90,4 +127,4 @@ def design_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return REFUSED.get(action.name)
 
 
-GUARDS = [locked_guard, design_guard, lock_guard]
+GUARDS = [locked_guard, first_round_guard, design_guard, lock_guard]
