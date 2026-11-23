@@ -101,6 +101,7 @@ from management.research.router.review_assignments import router as review_assig
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
 from management.research.router.run_explorations import router as run_explorations_router
+from management.research.router.run_ledger import router as run_ledger_router
 from management.research.router.run_package import router as run_package_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
@@ -169,6 +170,7 @@ v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
 v1_router.include_router(run_explorations_router)
+v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 
