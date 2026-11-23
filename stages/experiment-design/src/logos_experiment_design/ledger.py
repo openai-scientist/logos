@@ -841,10 +841,16 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
     return [str(c) for c in found.value if c in known]
 
 
+def code_added_subject(hid: str) -> str:
+    """The subject of the record of the columns code added to the set the researcher approved."""
+    return f"{hid}:+code"
+
+
 def approve_adjustments(ws: Workspace) -> None:
-    """The researcher approved the plan: the main set of each hypothesis, as the program holds it,
-    is their decision, with the agent's role and reason for each column in its words. The record
-    is published and a later run on the same file takes it as its own."""
+    """The researcher approved the plan: the columns of the main set of each hypothesis that the
+    agent chose, with its role and reason for each in its words, are their decision. A column
+    code added (a rival, a named confounder, a grounded column) is code's, recorded apart and
+    resting on theirs. The record is published and a later run on the same file takes it."""
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     chosen = ws.get(state.ADJUSTMENT) or {}
@@ -852,17 +858,33 @@ def approve_adjustments(ws: Workspace) -> None:
         program = mapping(ws, "programs").get(h["id"])
         if program is None:
             continue
-        roles = (chosen.get(h["id"]) or {}).get("roles") or {}
+        covariates = sorted(program.get("covariates") or [])
+        agent = chosen.get(h["id"])
+        # with no set of the agent, the plan as shown is the researcher's to approve whole
+        added = [c for c in covariates if agent is not None and c not in agent["covariates"]]
+        approved = [c for c in covariates if c not in added]
+        roles = (agent or {}).get("roles") or {}
         said = "; ".join(f"{c} {g['role']}: {g['reason']}" for c, g in roles.items())
-        write(
+        found = write(
             ws,
             kind=ADJUSTMENT_SET,
             subject=h["id"],
-            value=sorted(program.get("covariates") or []),
+            value=approved,
             by="researcher",
             reason="the main set approved with the plan" + (f". Roles: {said}" if said else ""),
             evidence_refs=pair_ref(h),
         )
+        if added and found is not None:
+            write(
+                ws,
+                kind=ADJUSTMENT_SET,
+                subject=code_added_subject(h["id"]),
+                value=added,
+                by="code",
+                reason=f"code added {', '.join(added)} to the set the researcher approved",
+                derived=True,
+                rests_on=[found.id],
+            )
 
 
 def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
