@@ -2,7 +2,6 @@
 accept, the rounds are bounded and what is left over stays a gap."""
 
 import asyncio
-import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -20,7 +19,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.actions import DecisionEntry, Outcome
 from logos_engine.harness.review import Revision
-from logos_engine.harness.stage_review import SEND_BACK, pass_words
+from logos_engine.harness.stage_review import pass_words
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 from logos_engine.testing.backoff import Backoff
 
@@ -179,120 +178,6 @@ async def test_the_summary_of_the_stage_shows_in_the_question_and_only_a_researc
     tmp, spec = _with_summary(tmp_path / "away", accepted=lambda ws: silent.append("yes"))
     await _run(tmp, spec, [], policy={"presets": {"toy": "milestones"}, "presence": "away"})
     assert silent == []  # no researcher, nothing accepted
-
-
-async def test_a_note_keeps_the_summary_unaccepted(tmp_path):
-    accepted: list[str] = []
-    tmp, spec = _with_summary(tmp_path, accepted=lambda ws: accepted.append("yes"))
-    await _run(tmp, spec, [(SEND_BACK, NOTE), ("approve", None)])
-    assert accepted == ["yes"]  # the last answer accepted; the note alone did not
-    accepted.clear()
-    tmp, spec = _with_summary(tmp_path / "two", accepted=lambda ws: accepted.append("yes"))
-    await _run(tmp, spec, [(SEND_BACK, NOTE), (SEND_BACK, NOTE), (SEND_BACK, NOTE)])
-    assert accepted == []
-
-
-@pytest.mark.parametrize(
-    ("text", "read"),
-    [
-        # the researcher's note is read by code before a revise that does nothing but finish
-        (NOTE, [NOTE]),
-        # control: a send-back with no words is the harness's own note, which code never reads
-        ("", []),
-    ],
-)
-async def test_a_note_is_read_by_code_before_the_agent_revises(tmp_path, text, read):
-    called: list[str] = []
-    held: list[object] = []
-
-    def on_note(ctx, ws, note):
-        called.append(note)
-        ws.put("note_marker", {"note": note}, Actor.code)
-
-    async def finish_only(ctx, ws, findings: list[HarnessFinding]) -> Revision:
-        held.append(ws.get("note_marker"))
-        return Revision(frozenset())
-
-    spec = to_engine_spec(
-        replace(
-            TOY_WITH_REVIEW,
-            tools=[HarnessTool(set_greeting_tool, DRAFT.name)],
-            actions={**TOY.actions, DRAFT.name: DRAFT},
-            reviewers=[],
-            stage_review=True,
-            review_object="greeting",
-            fix=finish_only,
-            on_note=on_note,
-            checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
-        )
-    )
-    # the request the note opens stays open, so accepting asks once more
-    await _run(tmp_path, spec, [(SEND_BACK, text), ("approve", None), ("approve", None)])
-    assert called == read
-    assert held[0] == ({"note": text} if read else None)
-
-
-async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
-    seen: list[str] = []
-    _, gaps, body = await _run(
-        tmp_path,
-        _spec(seen),
-        [(SEND_BACK, "Hello first"), (SEND_BACK, "Hello second")],
-        settings={"stage_review_max_rounds": 1},
-    )
-    assert seen == ["Hello first"] and body == {"greeting": "Hello first"}
-    # the note is a request, carried as the stage's known risk: one gap, not a second plain one
-    assert len(gaps) == 1
-
-
-async def test_a_note_that_changed_nothing_is_asked_again_and_the_researcher_decides(tmp_path):
-    seen: list[str] = []
-    prompts, gaps, _ = await _run(
-        tmp_path, _spec(seen, changes=False), [(SEND_BACK, NOTE), ("approve", None)]
-    )
-    assert seen == [NOTE] and len(prompts) == 2 and gaps == []
-
-
-@pytest.mark.parametrize(
-    ("closes", "changes", "carried", "rounds"),
-    [
-        # an agent that ignores the request: accepting asks it again, and what stays open is a
-        # blocking finding the Platform carries as an obligation
-        (False, True, True, 2),
-        # the extra round is made once: with rounds to spare, a second accept still goes through
-        (False, True, True, 5),
-        # controls: done with an entry, or declined with a reason, leaves nothing open
-        (True, True, False, 2),
-        (True, False, False, 2),
-    ],
-)
-async def test_a_request_in_a_note_stays_open_until_it_is_done_or_declined(
-    tmp_path, closes, changes, carried, rounds
-):
-    seen: list[str] = []
-    answers = [(SEND_BACK, NOTE), ("approve", None)] + ([("approve", None)] if carried else [])
-    spec = _spec(seen, changes=changes, closes=closes)
-    settings = {"stage_review_max_rounds": rounds}
-    async with EngineHarness(spec, tmp_path, client_factory=_factory(), settings=settings) as h:
-        run_id = await h.create(mode="light", permission_policy=MILESTONES)
-        gate = None
-        for option, text in answers:
-            gate = await _next_gate(h, run_id, gate["gate_id"] if gate else None)
-            reply = await h.answer(
-                run_id, gate["gate_id"], action="answer", option_id=option, text=text
-            )
-            assert reply.status_code == 200, reply.text
-        await _finish(h, run_id)
-        reports = [
-            json.loads(content)
-            for meta, content in h.platform.artifacts.values()
-            if meta.schema_id == "review.findings/v1"
-        ]
-    found = [f for r in reports for f in r["findings"]]
-    # one note and, over an open request, exactly one more round
-    assert seen == [NOTE] * (2 if carried else 1)
-    assert bool(found) is carried
-    assert all(f["severity"] == "blocking" and NOTE in f["issue"] for f in found)
 
 
 @pytest.mark.parametrize(

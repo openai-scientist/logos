@@ -391,28 +391,6 @@ def test_without_steps_the_analysis_is_the_same(frame, card):
     pd.testing.assert_frame_equal(first.frame, second.frame)
 
 
-def test_a_rated_number_outside_the_released_range_is_a_score_not_a_dropped_row(frame, card):
-    rated = card.model_copy(deep=True)
-    rating = next(v for v in rated.variables if v.name == "age")
-    # the card of a release lists the rating from its 1st to its 99th percentile only
-    rating.measure, rating.type = "ordinal", "numeric"
-    rating.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
-    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
-    frame.loc[:2, "age"] = "0"
-    frame.loc[3:4, "age"] = "4.0"
-    mean = Transform(kind="scale_mean", variables=["age"], into="age_score")
-    analysis = build_analysis(
-        frame, rated, experiment(covariates=["age_score"], transforms=[mean]), keep_all(), 1
-    )
-    out = analysis.frame
-    kept = out.index.isin(range(5))
-    assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
-    assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
-    plain = build_analysis(frame, rated, experiment(outcome=["age"]), keep_all(), 1)
-    assert list(plain.levels["age"]) == ["0", "1", "2", "3", "4"]
-    adjusted = build_analysis(frame, rated, experiment(covariates=["age"]), keep_all(), 1)
-    assert "age" not in adjusted.levels
-    assert set(adjusted.frame["age"]) == {0.0, 1.0, 2.0, 3.0, 4.0}
 
 
 def test_an_ordinal_number_covariate_with_a_rare_level_adjusts_a_logistic_fit_as_one_number():

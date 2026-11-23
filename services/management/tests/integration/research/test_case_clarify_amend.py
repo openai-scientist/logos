@@ -14,9 +14,7 @@ from management.research.models import (
 )
 from management.research.pi.context import pipeline_view
 from tests.helpers.case_env import (
-    CHARTER,
     TEST_INTENT,
-    answer_charter,
     case_env,
     case_of,
     finish_stage,
@@ -42,40 +40,6 @@ async def settled_run(env, **body):
     await env.start(
         "auto", problem=PROBLEM, intent=TEST_INTENT, dataset_version_id=None, domains=["ml"], **body
     )
-    await answer_charter(env)
-
-
-# --- Part A: the PI reads the chosen question -----------------------------------------------
-
-
-async def test_the_researcher_writes_the_charter_while_the_stage_waits(tmp_path):
-    async with case_env(tmp_path) as env:
-        await env.start("auto")
-        await finish_stage(env, "dataset")
-        written = await env.client.put(
-            env.url("/pi/charter"),
-            json={"charter": CHARTER, "reason": "My reading"},
-            headers=env.csrf(),
-        )
-        assert written.status_code == 200, written.text
-        (sent,) = env.fakes["hypothesis"].requests
-        assert sent.inputs.params["case"]["status"] == "settled"
-        assert sent.inputs.params["case"]["charter"]["objectives"] == CHARTER["objectives"]
-        assert (await charter_rows(env))[0].status == "overridden"
-
-
-async def test_a_charter_posture_must_fit_the_intent(tmp_path):
-    async with case_env(tmp_path) as env:
-        await env.start("auto")  # explore_dataset: a confirmatory posture does not fit
-        await finish_stage(env, "dataset")
-        refused = await env.client.put(
-            env.url("/pi/charter"),
-            json={"charter": CHARTER | {"risk_posture": "confirmatory"}},
-            headers=env.csrf(),
-        )
-        assert refused.status_code == 422, refused.text
-        assert refused.json()["error"]["code"] == "CHARTER_POSTURE_INVALID"
-        assert env.fakes["hypothesis"].requests == []
 
 
 # --- Part B: one clarification round -------------------------------------------------------

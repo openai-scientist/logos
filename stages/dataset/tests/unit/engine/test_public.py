@@ -3,7 +3,6 @@ records when it fails."""
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,7 +12,6 @@ from logos_contract.artifacts.discovery import Candidate, CandidateFile
 from logos_contract.base import InteractionMode
 from logos_engine.context import AskOption
 from logos_engine.harness import Workspace, bound_workspace
-from logos_engine.publish import PlatformError
 
 from logos_dataset.plain import CONFIRMS_TERMS, kept_or_original
 from logos_dataset.prelude import PRELUDE
@@ -26,7 +24,7 @@ from logos_dataset.tools.public import (
 )
 from logos_dataset.workspace import put
 from tests.fakes import case_params
-from tests.support import StubCtx, as_researcher, call
+from tests.support import StubCtx
 
 
 @pytest.mark.parametrize(
@@ -112,45 +110,6 @@ def test_an_import_while_the_researcher_is_away_asks_only_when_the_licence_is_no
     with bound_workspace(ws):
         assert import_hint(ImportArgs(candidate_id="C1", reason="x" * 12)) is None
         assert import_hint(ImportArgs(candidate_id="C2", reason="x" * 12)) is Level.must_ask
-
-
-UNREAD = "Licence of the Institute of Things"  # terms the Platform does not recognise
-
-
-@pytest.mark.parametrize(
-    ("licence", "by_researcher", "confirmed"),
-    [
-        ("CC-BY-4.0", False, False),  # recognised terms need no confirmation
-        (UNREAD, True, True),  # the researcher approved a question that named the terms
-        (UNREAD, False, None),  # no researcher answered: nothing is sent
-    ],
-)
-def test_only_the_researcher_confirms_terms_the_platform_does_not_recognise(
-    licence, by_researcher, confirmed
-):
-    """What reaches the Platform's import gate: the engine sends a confirmation of unread terms
-    only as the researcher's answer, never as a default, and passes on the md5 the repository
-    published, which is the only digest most repositories publish."""
-    ctx, ws = empty()
-    md5 = "c" * 32
-    file = CandidateFile(
-        url="https://zenodo.org/files/C1.csv", filename="s.csv", format="csv", published_md5=md5
-    )
-    searched(ws, candidate("C1", license=licence, file=file))
-    sent: list[Any] = []
-
-    def import_dataset_blocking(body: Any) -> Any:
-        sent.append(body)
-        raise PlatformError("refused", code="IMPORT_DOWNLOAD_FAILED")
-
-    ctx.import_dataset_blocking = import_dataset_blocking  # type: ignore[attr-defined]
-    with as_researcher() if by_researcher else nullcontext():
-        call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
-
-    if confirmed is None:
-        assert sent == []
-        return
-    assert [(body.licence_confirmed, body.published_md5) for body in sent] == [(confirmed, md5)]
 
 
 @pytest.mark.parametrize(

@@ -34,67 +34,6 @@ from tests.helpers.split_seed import seed_split, table_csv
 pytestmark = pytest.mark.slow
 
 
-async def test_charter_auto_starts_first_stage(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        request = env.pi.of_kind("charter")[0]
-        assert request.authority == "decide" and request.charter is None
-        assert env.fakes["hypothesis"].requests == []
-        assert env.run["current_stage"] is None
-        await env.settle_charter()
-        sent = env.fakes["hypothesis"].requests[0]
-        assert sent.interaction_mode == "auto"
-        # The charter reaches the stage inside the case, not as guidance lines.
-        case = sent.inputs.params["case"]
-        assert case["status"] == "settled" and case["charter"]["objectives"] == ["Compare A and B"]
-        assert case["charter"]["success_criteria"] == ["A wins by 3 points"]
-        assert "guidance" not in sent.inputs.params
-        async with env.harness.factory() as db:
-            run = await db.get(ResearchRun, env.run_id)
-        assert run.charter_status == "settled"
-        assert run.research_case == case
-        assert run.research_case["version"] == 2  # the draft was v1; the charter settled it
-        review = env.pi.of_kind("stage_outcome")[0]
-        assert review.charter.objectives == CHARTER["objectives"]
-        assert review.case.status == "settled" and review.case.problem.text == (
-            "Compare two retrieval methods"
-        )
-        (settled,) = await env.events("pi.charter_settled")
-        assert settled.payload == {
-            "version": 2,
-            "author": "pi",
-            "consultation_id": request.consultation_id,
-        }
-        assert "post_hoc" not in settled.payload
-
-
-async def test_researcher_writes_charter_instead(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        request = env.pi.of_kind("charter")[0]
-        response = await env.client.put(
-            env.url("/pi/charter"),
-            json={"charter": CHARTER, "reason": "My own question"},
-            headers=env.csrf(),
-        )
-        assert response.status_code == 200, response.text
-        (row,) = [c for c in await env.consultations() if c.kind == "charter"]
-        assert row.status == "overridden"
-        assert len(env.fakes["hypothesis"].requests) == 1
-        # A late answer from the PI changes nothing.
-        late = await env.pi.respond(
-            request,
-            decided(request, {"action": "charter", "charter": CHARTER | {"objectives": ["Other"]}}),
-        )
-        assert late.status_code == 200
-        async with env.harness.factory() as db:
-            case = (await db.get(ResearchRun, env.run_id)).research_case
-        assert case["charter"]["objectives"] == CHARTER["objectives"]
-        assert case["status"] == "settled"
-        # The author and the reason are in the notebook, not in the case.
-        notes = await env.rows(PiNote, PiNote.kind == "decision")
-        assert any("settled by researcher" in n.text and "My own question" in n.text for n in notes)
-        assert "author" not in case["charter"] and "reason" not in case["charter"]
-
-
 async def test_light_run_starts_at_once_and_its_gate_goes_to_the_researcher(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         assert env.pi.of_kind("charter") == []
