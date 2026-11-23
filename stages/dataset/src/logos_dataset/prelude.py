@@ -109,6 +109,7 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         {
             "kind": case.intent.kind.value,
             "exploring": case.intent.kind == IntentKind.explore_dataset,
+            "intent_text": case.intent.text,
             "objective": objective,
             # the outcome the researcher approved for this same question on this file: the
             # default this run proposes, shown as theirs and still theirs to change

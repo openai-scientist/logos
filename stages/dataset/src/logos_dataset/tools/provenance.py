@@ -14,10 +14,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_engine import Tool
-from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, answered_by, current_workspace
+from logos_engine.context import AskOption, RunContext
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    answer_text,
+    answered_by,
+    bound_workspace,
+    current_workspace,
+)
+from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
@@ -32,7 +40,7 @@ from logos_dataset.record import (
     STATE_PREFIX,
 )
 from logos_dataset.tools.common import on
-from logos_dataset.tools.data_source import DATA_SOURCE
+from logos_dataset.tools.data_source import DATA_SOURCE, typed_words
 from logos_dataset.tools.dictionary import attributes_question, confirm_attributes
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, sources_of
 
@@ -271,12 +279,23 @@ def prefill(ws: Any) -> dict[str, str]:
     return {name: text for name, text in found.items() if text}
 
 
+def _plain(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
 def _merged(ws: Any, args: ProvenanceArgs) -> dict[str, str]:
-    """The parts of the question: what was given, else the prefill, else not stated."""
+    """The parts of the question: what was given, else the prefill, else not stated. Where a DOI is
+    held, what DataCite states of it beats what the agent gives, and the agent's citation is never
+    the data's (a related paper is another record); only words the researcher typed beat them."""
     proposed = prefill(ws)
+    held = ws.get(DATA_SOURCE)
+    ruled = {*held["fields"], "citation"} if held else set()
+    typed = " ".join(_plain(words) for words in (*typed_words(ws), answer_text()))
     parts = {}
     for name in FIELDS:
         given = getattr(args, name).strip()
+        if name in ruled and _plain(given) not in typed:
+            given = ""
         parts[name] = given if given and given != NOT_STATED else proposed.get(name, NOT_STATED)
     return parts
 
@@ -329,6 +348,62 @@ def _stored(parts: dict[str, str]) -> dict[str, str]:
     return {**stored, **{STATE_PREFIX + name: state for name, state in states.items()}}
 
 
+def _record(ws: Any, stored: dict[str, str]) -> set[str]:
+    """Write the researcher's answer; the same approval confirms the statements about the source
+    the question showed. Returns the attribute statements still not known."""
+    put(ws, "provenance", stored, Actor.user)
+    attributes = ws.get("source_attributes")
+    return confirm_attributes(ws, attributes)[1] if attributes else set()
+
+
+PROVENANCE_ASKED = "provenance_asked"
+PROVENANCE_ACCEPT = "provenance_accept"
+PROVENANCE_LEAVE = "provenance_leave"
+
+
+def ask_provenance(ctx: Any, ws: Any) -> None:
+    """Ask where the data came from in the first pass, by code, when the agent did not: the same
+    question set_provenance puts, with the same prefill, asked once and uncounted. Only the
+    researcher's approval of it as shown records it; a researcher who is away, a typed answer
+    code cannot read and an agent's answer record nothing, and the agent may ask again."""
+    if ws.get("provenance") is not None or ws.get(PROVENANCE_ASKED):
+        return
+    if policy_for(ctx.request).presence is Presence.away:
+        return
+    parts = _merged(ws, ProvenanceArgs())
+    if violations(RULES, _Call(parts)):
+        return
+    with bound_workspace(ws):
+        question = _describe(ProvenanceArgs())
+    options = [
+        AskOption(
+            id=PROVENANCE_ACCEPT,
+            label="Approve as shown (recommended)",
+            description="Everything shown is confirmed as yours; a part marked not stated stays "
+            "a limit.",
+        ),
+        AskOption(
+            id=PROVENANCE_LEAVE,
+            label="Leave it for now",
+            description="Nothing is confirmed; the data card says not stated by the researcher.",
+        ),
+    ]
+    answer = ctx.ask(
+        question,
+        options,
+        PROVENANCE_ACCEPT,
+        "only you know where the data came from; a model must not guess it",
+        header="Where the data came from",
+        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+    )
+    put(ws, PROVENANCE_ASKED, {"asked": True}, Actor.code)
+    if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
+        _record(ws, _stored(parts))
+    elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
+        why = "a typed correction is read by the agent's set_provenance, not by code"
+        ctx.assume(question, [o.label for o in options], options[1].label, why)
+
+
 def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
     ws = current_workspace()
     parts = _merged(ws, args)
@@ -343,10 +418,7 @@ def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
             "says not stated by the researcher",
         }
     stored = _stored(parts)
-    put(ws, "provenance", stored, Actor.user)
-    # The same approval confirms the statements about the source the question showed.
-    attributes = ws.get("source_attributes")
-    open_ = confirm_attributes(ws, attributes)[1] if attributes else set()
+    open_ = _record(ws, stored)
     return accepted(
         recorded=True,
         **{name: stored[name] for name in FIELDS},

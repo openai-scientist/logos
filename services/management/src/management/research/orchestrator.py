@@ -1332,7 +1332,11 @@ async def accept_stage(
                 **connection_provenance(version.source_type, version.source_details),
             ),
         )
-        add_snapshot_reference(run, await snapshot_source(db, app_state, stage_run))
+        gap = add_snapshot_reference(run, await snapshot_source(db, app_state, stage_run))
+        if gap:  # the case cannot cite the data: the code is shown, never made up
+            append_run_event(
+                db, run, stage_run, "case.data_reference_missing", {"reason": gap}, actor="system"
+            )
     await write_seal(
         db,
         app_state,
