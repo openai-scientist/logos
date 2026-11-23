@@ -19,23 +19,27 @@ _QUOTE_FOLD = str.maketrans(
 #: A quoted passage of at least this many characters, on one line, is shown once in a question.
 _REPEATABLE = re.compile(r'"([^"\n]{30,})"')
 QUOTED_ABOVE = "the words quoted above"
+QUOTED_REST = " (the rest is quoted above)"
+#: A sentence of the researcher's words ends at a full stop, "!" or "?", or where a numbered part
+#: "(2)" begins.
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\s+(?=\(\d+\)\s)")
 
 
 def quoted_once(text: str) -> str:
-    """``text`` with each long quoted passage of the researcher's words in full the first time
-    only: the same passage again reads ``QUOTED_ABOVE``, and a passage that holds one shown
-    earlier shows that part as ``[...]``."""
-    shown: list[str] = []
+    """``text`` with each sentence of a long quoted passage of the researcher's words shown once.
+    A passage whose sentences were all shown before reads ``QUOTED_ABOVE``; one with some new
+    sentences keeps those, whole, and says the rest is quoted above. A sentence is never cut."""
+    shown = ""
 
     def once(m: re.Match[str]) -> str:
-        passage = m[1]
-        if passage in shown:
+        nonlocal shown
+        passage = " ".join(m[1].split())
+        new = [s for s in _SENTENCE.split(passage) if s and s not in shown]
+        if not new:
             return QUOTED_ABOVE
-        rest = passage
-        for earlier in shown:
-            rest = rest.replace(earlier, "[...]")
-        shown.append(passage)
-        return f'"{rest}"'
+        shown += f" {passage}"
+        kept = " ".join(new)
+        return f'"{kept}"' if kept == passage else f'"{kept}"{QUOTED_REST}'
 
     return _REPEATABLE.sub(once, text)
 

@@ -1392,16 +1392,18 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
         f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
-        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}; {COVARIATES_WORDS}; "
-        f"earlier work: {_prior_art_label(h)}."
+        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}; {COVARIATES_WORDS}"
     )
     if h.get("origin") == STUDENT:
-        line += " This is the claim you stated; it is always selected."
+        # the claim the student stated needs no "earlier work" line: it says it is theirs
+        line += ". This is the claim you stated; it is always selected."
         if problems := hypothesis_problems(h, current_workspace()):
             line += (
                 f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
                 "Approving keeps it with these gaps."
             )
+    else:
+        line += f"; earlier work: {_prior_art_label(h)}."
     if h.get("origin") == DATA:
         trace = h["exploration"]
         line += (

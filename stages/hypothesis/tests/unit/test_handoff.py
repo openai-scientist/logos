@@ -317,7 +317,7 @@ def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
     )
 
 
-def test_the_review_table_quotes_n_and_country_and_says_not_reported_when_a_card_has_none():
+def test_the_review_table_quotes_n_and_says_not_reported_when_a_card_has_none():
     ws = workspace()
     cards = ws.get("cards")
     cards[0]["sample_size"] = {"value": "8000", "quote": "approx. 8000 students"}
@@ -326,9 +326,10 @@ def test_the_review_table_quotes_n_and_country_and_says_not_reported_when_a_card
     records = ws.get("records")
     records[0]["authors"] = ["Ana Maria Lopez", "B. Chan"]
     ws.put("records", records, Actor.code)
-    first, second = (line.split(" | ") for line in review_lines(ws) if line.startswith("- "))
-    assert first[:3] == ["- Lopez et al. (2020)", "n: approx. 8000 students", "country: in Jamaica"]
-    assert second[1:3] == ["n: not reported", "country: not reported"]
+    papers = [line for line in review_lines(ws) if line.startswith("- ") and "(2" in line]
+    text = "\n".join(papers)
+    assert "Lopez et al. (2020, n: approx. 8000 students)" in text
+    assert text.count("n: ") == 1  # a card with no sample size states none
 
 
 def test_a_finding_whose_quote_is_not_in_the_abstract_is_refused_and_counted():

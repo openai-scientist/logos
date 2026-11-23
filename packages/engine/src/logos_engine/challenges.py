@@ -48,7 +48,8 @@ TOOL = "answer_challenge"
 MIN_FACT_WORDS = 3
 #: The turns of the answering agent: a base, and two for each open challenge, up to a cap.
 _BASE_TURNS, _TURNS_EACH, _MAX_TURNS = 3, 2, 16
-_ISSUE_SHOWN = 220
+_ISSUE_SHOWN = 100
+_ANSWER_SHOWN = 70
 _VERB = {"keep": "reject", "limit": "accept"}
 _LEAD = {"keep": "Rejects", "limit": "Holds as a limit:"}
 
@@ -249,6 +250,8 @@ def _outcome(records: Sequence[Decision], record: Decision, raised: Any) -> str:
         return f"Settled by your answer: {decisions.value_words(now.value, now.kind)}."
     if raised.state == "open":
         return "The agent has not answered it yet."
+    if held.startswith("{"):
+        held = "its record"  # a stored dict is a code term, not words for the researcher
     if raised.state == "kept":
         return f"The agent kept: {held}."
     if now is not None and now.value == record.value:
@@ -269,6 +272,8 @@ def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
     for r, c in found:
         line = f"- On {_about(r)}: {_short(c.issue, _ISSUE_SHOWN)} {_outcome(records, r, c)}"
         if c.answer and c.state != "open":
-            line += f" {_short(c.answer, _ISSUE_SHOWN)}"
+            # the fact the answer quotes is the challenge's own words, shown just above
+            said = re.sub(r'^(.*?) "[^"]*": ', r"\1 ", c.answer, count=1)
+            line += f" {_short(said, _ANSWER_SHOWN)}"
         lines.append(line)
     return lines

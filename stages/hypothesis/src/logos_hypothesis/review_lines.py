@@ -1,17 +1,16 @@
 """What the question at the end of the stage shows of the literature the review read: the counts of
-the search, each source that failed, and a table of the included papers (author, year, sample size,
-country, what the study found for each exposure and outcome, and whether the cell counts it). Code
-builds it from the stored records and cards; no model words any of it. The sample size and the
-country are the source's own words, or "not reported"."""
+the search, each source that failed, and a table of the included papers (author, year, sample size
+and whether the cell counts it; the country, the findings and the reasons stay in the card). Code
+builds it from the stored records and cards; no model words any of it. The sample size is the
+source's own words, or "not reported"."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_engine.harness import Workspace
 
-from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.evidence.search import build_prisma, failed_sources, unsent_sources
 
 #: The most papers the question lists; the others are counted.
@@ -19,14 +18,6 @@ _PAPERS = 20
 #: The most characters of a quoted field shown in a row.
 _QUOTED = 100
 NOT_REPORTED = "not reported"
-
-
-def _label_of(ws: Workspace) -> dict[str, str]:
-    raw = ws.get("protocol")
-    if not raw:
-        return {}
-    protocol = Protocol.model_validate(raw)
-    return {c.key: c.label for c in [*protocol.exposures, *protocol.outcomes]}
 
 
 def _author(record: dict[str, Any]) -> str:
@@ -46,54 +37,30 @@ def _quoted(field: dict[str, Any] | None) -> str:
     return text if len(text) <= _QUOTED else text[: _QUOTED - 1] + "…"
 
 
-def _says(card: dict[str, Any], labels: dict[str, str]) -> str:
-    effects = card.get("effects") or []
-    if not effects:
-        return "reports no result for a pair of the question"
-    parts = []
-    for e in effects:
-        exposure = e.get("exposure_text") or labels.get(e["exposure"], e["exposure"])
-        outcome = e.get("outcome_text") or labels.get(e["outcome"], e["outcome"])
-        size = f" ({e['measure']} {e['value']})" if e.get("value") is not None else ""
-        parts.append(f"{exposure} -> {outcome}: {e['direction']}{size}")
-    return "; ".join(parts)
-
-
-def _related_reasons(ws: Workspace, card: dict[str, Any]) -> list[str]:
-    """For each effect of the card the concept check judged another construct, the judge's reason
-    and the effect's quote."""
-    checks = {c["card_id"]: c for c in ws.get(CONCEPT_MATCH) or []}
-    reasons = []
-    for found in (checks.get(card["card_id"]) or {}).get("effects") or []:
-        if found["verdict"] == "different" and found["effect"] <= len(card.get("effects") or []):
-            quote = card["effects"][found["effect"] - 1].get("quote", "")
-            reasons.append(f"{found['reason']} (\"{quote}\")")
-    return reasons
-
-
-def _status(ws: Workspace, card: dict[str, Any], counted: set[str], related: set[str]) -> str:
+def _status(card: dict[str, Any], counted: set[str], related: set[str]) -> str:
     if card["card_id"] in counted:
         return "counted in the evidence map"
     if card["card_id"] in related:
-        why = "; ".join(_related_reasons(ws, card))
-        return "related, not counted" + (f": {why}" if why else "")
+        return "related, not counted"
     return "not placed in a cell"
 
 
 def _source_lines(log: list[dict[str, Any]]) -> list[str]:
     """Each source that failed for a query, with its last error: shown, so a missing source is not
     mistaken for a source with nothing to say."""
-    lines = []
     unsent = unsent_sources(log)
+    failed = []
     for source, queries in sorted(failed_sources(log).items()):
         error = next(e["error"] for e in reversed(log) if e["source"] == source and e["error"])
+        # the query is in the log, not in the question, and the source is named already
+        error = re.sub(rf"^'[^']*': (?:{re.escape(source)}: )?", "", error)
         sent = len(queries) - len(unsent.get(source, []))
-        lines.append(
-            f"Source {source} failed for {len(queries)} "
-            f"quer{'y' if len(queries) == 1 else 'ies'} ({sent} asked, "
-            f"{len(unsent.get(source, []))} not sent): {error}. What it holds is missing."
-        )
-    return lines
+        failed.append((source, len(queries), sent, len(unsent.get(source, [])), error))
+    if not failed:
+        return []
+    errors = dict.fromkeys(e for *_, e in failed)
+    cases = "; ".join(f"{s} ({n} queries: {a} asked, {u} not sent)" for s, n, a, u, _ in failed)
+    return [f"Sources that failed, so what they hold is missing: {cases}: {'; '.join(errors)}."]
 
 
 def review_lines(ws: Workspace) -> list[str]:
@@ -115,21 +82,23 @@ def review_lines(ws: Workspace) -> list[str]:
     if prisma.not_screened:
         lines.append(f"{prisma.not_screened} records the search found were never screened.")
     records = {r["record_id"]: r for r in ws.get("records") or []}
-    labels = _label_of(ws)
     cards = ws.get("cards") or []
     cells = (ws.get("evidence_map") or {}).get("cells") or []
     counted = {i for c in cells for i in c.get("card_ids") or []}
     related = {i for c in cells for i in c.get("related_card_ids") or []}
-    if cards:
-        lines.append("Author (year) | sample size | country | finding | status")
+    by_status: dict[str, list[str]] = {}
     for card in cards[:_PAPERS]:
         record = records.get(card["record_id"], {})
-        year = f" ({record['year']})" if record.get("year") else ""
-        lines.append(
-            f"- {_author(record)}{year} | n: {_quoted(card.get('sample_size'))} | "
-            f"country: {_quoted(card.get('setting'))} | {_says(card, labels)} | "
-            f"{_status(ws, card, counted, related)} | {record.get('title') or card['record_id']}"
-        )
+        size = _quoted(card.get("sample_size"))
+        year = [str(record["year"])] if record.get("year") else []
+        detail = ", ".join([*year, *([] if size == NOT_REPORTED else [f"n: {size}"])])
+        shown = _author(record) + (f" ({detail})" if detail else "")
+        by_status.setdefault(_status(card, counted, related), []).append(shown)
+    if cards:
+        lines.append("Included papers; the country and the findings of each are in its card:")
+    lines += [
+        f"- {status} ({len(papers)}): {'; '.join(papers)}" for status, papers in by_status.items()
+    ]
     if len(cards) > _PAPERS:
         lines.append(f"- and {len(cards) - _PAPERS} more papers")
     return lines
