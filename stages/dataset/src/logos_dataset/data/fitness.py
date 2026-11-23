@@ -218,8 +218,8 @@ def fitness(
     reason and leaves the verdict as it was. A population row says who the question is about:
     while the researcher has not confirmed it (``coverage_by``) the verdict carries
     ``population_unconfirmed``, and a population no column covers carries ``population_gap``, and a
-    proxy population with no level chosen, which keeps every row, carries ``population_not_narrowed``. A map with no population
-    row states nothing about it.
+    proxy population with no level chosen, which keeps every row, carries
+    ``population_not_narrowed``. A map with no population row states nothing about it.
     """
     reasons: list[str] = []
     rules: list[str] = []
