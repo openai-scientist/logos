@@ -74,7 +74,7 @@ from logos_dataset.items import dictionary_call
 from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
-from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools import ACTIONS, dataset_tools, provenance_words, roles
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.provenance import ask_provenance
@@ -342,7 +342,10 @@ withheld too.
   their approval is the confirmation, and your own word never is. The outcome is confirmed by
   their approval of define_outcome, so confirm_roles does not ask about it. When a note of a
   send-back already confirms the pair, call confirm_roles with `said`, the sentence exactly as they
-  wrote it: nothing is asked again, and code refuses one that is not in their words.
+  wrote it: nothing is asked again, and code refuses one that is not in their words. Code also
+  reads each send-back note before you revise: a note that confirms the pair is recorded, and the
+  parts of the source it states are shown to the researcher to confirm. Look at the question map
+  before you ask again.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
@@ -606,6 +609,13 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     consequences.phrase(ctx, ws)
 
 
+def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
+    """A note the researcher wrote at a send-back, read by code before the agent revises: whether
+    it confirms the exposure and the outcome, and which parts of the source it states."""
+    roles.read_note(ctx, ws, note)
+    provenance_words.read(ctx, ws, note)
+
+
 #: The calls of the stage that are one model call: each declares the rules of its answer and the
 #: words of code that stand when no answer passes.
 CALLS = (
@@ -615,6 +625,8 @@ CALLS = (
     plain.CALL,
     consequences.CALL,
     mapping.CALL,
+    provenance_words.CALL,
+    roles.NOTE_CALL,
 )
 #: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
 #: (``CallSpec.timeout_s``); the others are read from the events of a run.
@@ -634,6 +646,7 @@ def harness_spec() -> HarnessSpec:
         settle=mapping.settle,
         before_item=mapping.before_item,
         before_handoff=_before_handoff,
+        on_note=_on_note,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
