@@ -851,7 +851,8 @@ def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     """The exposures a researcher's order of a column in a published object was settled
     against: in a plan, the exposure of each hypothesis whose timing answers hold the column; in
     a dataset snapshot, the exposure columns of its question map; in the records a design stage
-    published as it went, the exposures it read the order against (``orders``, by column). Empty
+    published as it went, the exposures it read the order against (``orders``, by column); in a
+    hypothesis set, the exposure of each of its hypotheses. Empty
     when the object does not say, and then the order is not carried."""
     column = decision.subject
     found: list[list[str]] = []
@@ -868,6 +869,11 @@ def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
         exposure = [e for e in program.get("exposure") or [] if isinstance(e, str)]
         if exposure and column in (entry.get("timing_answers") or {}):
             found.append(exposure)
+        # a hypothesis set holds no timing answers: the order the researcher typed there was read
+        # against the exposure of each hypothesis of the set
+        top = [e for e in hypothesis.get("exposure") or [] if isinstance(e, str)]
+        if decision.stage == "hypothesis" and top:
+            found.append(top)
     if decision.stage == "dataset":
         exposure = [
             str(row["column"])
