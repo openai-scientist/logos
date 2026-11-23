@@ -166,6 +166,7 @@ ACTIVITY_TYPES = [
         "checkpoint_opened",
         "gate_evaluated",
         "gate_reopened",
+        "policy_approved",
         "step_progress",
         "section_brief",
         "section_written",
