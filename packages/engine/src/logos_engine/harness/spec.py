@@ -43,7 +43,7 @@ from .loop import (
     settled_refresh,
     work,
 )
-from .permissions import policy_for
+from .permissions import owed_request, policy_for
 from .questions import Question
 from .requests import CATEGORY as REQUEST_CATEGORY
 from .review import (
@@ -250,6 +250,10 @@ class HarnessSpec:
     #: The topic label (at most 12 characters) of that question. Set, the question carries the
     #: full frame: a label, a description for each option and the recommended option marked.
     stage_review_header: str = ""
+    #: When only owed gates are asked, the stage has no review question of its own: its summary
+    #: lines and the lines of what the agent decided join the question of a ``reviewed_actions``
+    #: action instead.
+    review_in_ask: bool = False
     #: The outputs (names of ``outputs``) the researcher can open while that question is open:
     #: each is built and delivered before it is asked, so what they accept can be read first.
     review_reads: tuple[str, ...] = ()
@@ -705,6 +709,24 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         return "\n".join(challenge_lines(h.review_records(ws), h.engine_key))
 
     async def before_ask(
+        ctx: RunContext,
+        ws: Workspace,
+        pipeline: ActionPipeline,
+        action: ActionType,
+        journal: Journal,
+    ) -> str:
+        """The words of ``reviewed_words``; with ``review_in_ask`` and only owed gates asked, the
+        summary of the stage and the lines of what the agent decided come first."""
+        words = await reviewed_words(ctx, ws, pipeline, action)
+        if not (h.review_in_ask and owed_request(ctx.request)) or action.name not in (
+            h.reviewed_actions
+        ):
+            return words
+        summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
+        lines = [*summary, *journal.state.decided]
+        return "\n".join(x for x in ("\n".join(lines), words) if x)
+
+    async def reviewed_words(
         ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType
     ) -> str:
         """The review of the object a pinned action commits, then the agent's answer to each
@@ -766,7 +788,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             lambda: None,
             journal,
             h.checkpoints,
-            lambda action: before_ask(ctx, ws, pipeline, action),
+            lambda action: before_ask(ctx, ws, pipeline, action, journal),
             send_back if h.repair_before_ask or h.review_records is not None else None,
             note_limit=ctx.settings.note_limit,
             content_limit=ctx.settings.content_limit,
@@ -889,7 +911,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             async with agent_tools(h, pipeline, ctx, ws):
                 await _answer(ctx, ws, state.review.get("findings") or [])
             journal.save()
-        if h.stage_review and asks_at_the_end(policy, h.engine_key):
+        in_ask = h.review_in_ask and owed_request(ctx.request)
+        if h.stage_review and not in_ask and asks_at_the_end(policy, h.engine_key):
             summary = h.stage_review_summary
 
             def with_challenges(ws: Workspace) -> list[str]:
@@ -913,6 +936,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     on_accepted=h.on_stage_accepted,
                     on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
                     reads=h.review_reads,
+                    once=owed_request(ctx.request),
                 )
         return await close(ctx, journal, ws)
 

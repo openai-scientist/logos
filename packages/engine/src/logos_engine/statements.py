@@ -47,7 +47,7 @@ from pydantic import BaseModel
 from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.context import Answer, AskOption
 from logos_engine.decisions import DecisionRefused, note, of_workspace, value_words
-from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question
+from logos_engine.harness import Ask, Question, QuestionRefused, Workspace, ask_question, owed
 from logos_engine.harness import frame as framed
 from logos_engine.harness import requests as asked
 
@@ -471,6 +471,10 @@ def confirm(
     unasked. ``records`` are the records in force, for the lines that say what a statement would
     replace. A question the frame refuses confirms nothing."""
     shown = against(reading, records, frame)
+    if owed(ctx) and shown.statements and not shown.differs and not shown.unplaced:
+        # every statement carries a quote code found in the researcher's own text and replaces
+        # no record: it is recorded with the quote, and no click confirms it
+        return shown.statements, shown
     for round_ in range(ROUNDS + 1):
         if not shown:
             return (), shown

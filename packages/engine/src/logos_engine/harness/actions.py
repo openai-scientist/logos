@@ -16,7 +16,7 @@ from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
-from .permissions import effective_level, floor_note
+from .permissions import effective_level, floor_note, owed_request
 
 if TYPE_CHECKING:
     from .journal import Journal
@@ -309,8 +309,10 @@ class ActionPipeline:
         as the researcher's words when they typed none. ``data`` is what that question carries
         as data beside its words: the gate holds it as ``Gate.data``, and an event
         ``<engine>.question_data`` sends it just before the question."""
-        level = effective_level(action, self._policy, self._stage_key, hint)
-        note = floor_note(action, self._policy)
+        request = getattr(self._ctx, "request", None)
+        owed = request is not None and owed_request(request)
+        level = effective_level(action, self._policy, self._stage_key, hint, owed)
+        note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)

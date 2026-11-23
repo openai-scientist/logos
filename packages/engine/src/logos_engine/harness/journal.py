@@ -112,6 +112,9 @@ class HarnessState(BaseModel):
     #: researcher, by the id of their question in the inbox: the tool, its arguments and the
     #: action, so the approved call runs as it was made.
     later: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: What the agent decided in place of a question the researcher was not owed, one line each
+    #: (what, why, how to reverse); the stage review lists them.
+    decided: list[str] = Field(default_factory=list)
 
 
 class Journal:

@@ -80,6 +80,15 @@ class Workspace:
         self._watchers.append(watcher)
         return lambda: self._watchers.remove(watcher) if watcher in self._watchers else None
 
+    def note_decided(self, line: str) -> None:
+        """Keep one line of what the agent decided in place of a question the researcher was not
+        owed (what, why, how to reverse); the stage review and the next owed question list it."""
+        if self._journal is None:
+            return
+        with self._journal.changing() as state:
+            if line not in state.decided:
+                state.decided.append(line)
+
     @property
     def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
         """The host, for code that reads the run's stored files (a guard has no other way to
