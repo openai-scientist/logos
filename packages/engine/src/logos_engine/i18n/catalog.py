@@ -17,6 +17,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from logos_engine import typed_words
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import requests, stage_review
 from logos_engine.harness.actions import FRAMED_OPTIONS
@@ -208,6 +209,29 @@ def _vietnamese() -> Catalog:
             lambda m: (
                 f'{m[1]}Agent đã từ chối yêu cầu "{m[2]}" của bạn: {m[3]} Muốn làm việc đó, hãy '
                 "nói trong ghi chú ở bước duyệt này."
+            ),
+        ),
+        (
+            re.compile(
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"(?: \((.*?)\))?'
+                rf"{re.escape(typed_words.ECHO_APPLIED)}$",
+                re.M,
+            ),
+            lambda m: (
+                f'{m[1]}Dòng "{m[2]}"{f" ({m[3]})" if m[3] else ""} trong câu trả lời khóa: '
+                "đã áp dụng."
+            ),
+        ),
+        (
+            re.compile(
+                rf'^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"(?: \((.*?)\))?'
+                rf"{re.escape(typed_words.ECHO_NOT_READ)}"
+                rf"{re.escape(typed_words.NOT_A_LOCK_LINE)}\.$",
+                re.M,
+            ),
+            lambda m: (
+                f'{m[1]}Dòng "{m[2]}"{f" ({m[3]})" if m[3] else ""} trong câu trả lời khóa: '
+                "không đọc được, không phải dòng khóa; trả lời ở câu hỏi thời điểm."
             ),
         ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),

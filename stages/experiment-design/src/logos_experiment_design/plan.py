@@ -231,6 +231,11 @@ def exploratory_why(ws: Workspace, hid: str) -> str:
     if diagnosis is None:
         return "the design was never checked on the twin"
     if diagnosis.get("light"):
+        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
+            return (
+                "whether the design can detect the smallest effect that matters is measured for "
+                "the design that is locked, and is not measured yet"
+            )
         return (
             "no smallest effect that matters was stated, so nobody measured whether the design "
             "could detect one"
