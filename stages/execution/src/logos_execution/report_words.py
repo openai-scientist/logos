@@ -834,6 +834,200 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "**Một mô hình đọc nó thế nào.** Đây là một cách đọc, không phải một phép kiểm tra: các "
         "dòng ở trên mới quyết định.",
     ),
+    # results.md
+    "r_title": ("# Results", "# Kết quả"),
+    "r_bundle_line": (
+        "Evidence bundle {id}, version {version}.",
+        "Gói bằng chứng {id}, phiên bản {version}.",
+    ),
+    "r_deviations": ("## Deviations", "## Các điểm lệch khỏi kế hoạch"),
+    "r_none_recorded": ("None recorded.", "Không ghi nhận điểm nào."),
+    "r_robustness": ("## Robustness", "## Độ vững"),
+    "r_road_head": ("## How this study was done", "## Nghiên cứu này được thực hiện thế nào"),
+    "r_prior_recorded": (
+        "you recorded what you had already seen of the data",
+        "bạn đã ghi lại những gì bạn đã thấy của dữ liệu",
+    ),
+    "r_prior_none_seen": (
+        "you stated that you had seen none of the data values",
+        "bạn nói rằng bạn chưa thấy giá trị dữ liệu nào",
+    ),
+    "r_prior_not_recorded": (
+        "no statement of what you had already seen of the data was recorded",
+        "không ghi nhận lời nào về những gì bạn đã thấy của dữ liệu",
+    ),
+    "r_prior_step": (
+        "- Before the plan was locked, {what}. Method: disclosure of prior knowledge, so a "
+        "reader can judge whether the analysis followed what was already seen.",
+        "- Trước khi kế hoạch được khóa, {what}. Phương pháp: công bố hiểu biết có trước, để "
+        "người đọc đánh giá phân tích có đi theo điều đã thấy hay không.",
+    ),
+    "r_split_by_unit": (
+        ", drawn once for each {unit} so no {unit} has rows in two parts",
+        ", chia một lần cho mỗi {unit} nên không {unit} nào có dòng ở hai phần",
+    ),
+    "r_split_all": (
+        "- All {used} rows went to the planned analyses and no rows were kept back, so a "
+        "finding from exploring can be checked only on rows already opened.",
+        "- Cả {used} dòng được dùng cho các phân tích đã lên kế hoạch và không dòng nào được giữ "
+        "lại, nên một phát hiện từ khám phá chỉ kiểm tra được trên các dòng đã mở.",
+    ),
+    "r_split_all_left_out": (
+        "- The part held {used} rows; the plan left some out, so the main analysis used {main} "
+        "rows. No rows were kept back, so a finding from exploring can be checked only on rows "
+        "already opened.",
+        "- Phần này có {used} dòng; kế hoạch bỏ một số dòng ra nên phân tích chính dùng {main} "
+        "dòng. Không dòng nào được giữ lại, nên một phát hiện từ khám phá chỉ kiểm tra được "
+        "trên các dòng đã mở.",
+    ),
+    "r_split": (
+        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
+        "planned analyses and {kept} rows kept back to test anything found later. Method: "
+        "hold-out split, so a finding is never tested on the rows that suggested it.",
+        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
+        "phân tích đã lên kế hoạch và {kept} dòng giữ lại để kiểm tra điều tìm được sau này. "
+        "Phương pháp: chia giữ lại, để một phát hiện không bao giờ bị kiểm tra trên chính các "
+        "dòng đã gợi ra nó.",
+    ),
+    "r_split_left_out": (
+        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
+        "planned analyses (the main analysis used {main} of them, after the plan left some out) "
+        "and {kept} rows kept back to test anything found later. Method: hold-out split, so a "
+        "finding is never tested on the rows that suggested it.",
+        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
+        "phân tích đã lên kế hoạch (phân tích chính dùng {main} dòng trong số đó, sau khi kế "
+        "hoạch bỏ một số) và {kept} dòng giữ lại để kiểm tra điều tìm được sau này. Phương "
+        "pháp: chia giữ lại, để một phát hiện không bao giờ bị kiểm tra trên chính các dòng đã "
+        "gợi ra nó.",
+    ),
+    "r_road_locked": (
+        "- The analysis plan was locked before any result was opened, with its hypotheses, "
+        "programs and decision rules. Method: preregistration, so the plan cannot bend to fit "
+        "a result.",
+        "- Kế hoạch phân tích được khóa trước khi mở bất kỳ kết quả nào, cùng các giả thuyết, "
+        "chương trình và quy tắc quyết định. Phương pháp: đăng ký trước, để kế hoạch không thể "
+        "uốn theo một kết quả.",
+    ),
+    "r_road_blind_end": (
+        "- No planned result was computed: a check before the unseal stopped the run, and the "
+        "stage's gaps say which. The plan goes back to the design stage.",
+        "- Không kết quả nào đã lên kế hoạch được tính: một kiểm tra trước khi mở niêm phong đã "
+        "dừng lần chạy, và các khoảng trống của giai đoạn nói rõ là kiểm tra nào. Kế hoạch quay "
+        "lại giai đoạn thiết kế.",
+    ),
+    "r_road_exploratory_all": (
+        "- A confirmation part was drawn, but the researcher chose all rows, exploratory, "
+        "before any confirmation value was read. Code computed every planned result from the "
+        "locked plan on every row; no result is a confirmation.",
+        "- Một phần xác nhận đã được chia, nhưng nhà nghiên cứu chọn dùng mọi dòng ở chế độ khám "
+        "phá trước khi đọc bất kỳ giá trị xác nhận nào. Mã tính mọi kết quả đã lên kế hoạch từ "
+        "kế hoạch đã khóa trên mọi dòng; không kết quả nào là xác nhận.",
+    ),
+    "r_road_blind": (
+        "- Code computed every planned result from the locked plan and kept it sealed until you "
+        "opened it. Method: blind analysis, so no choice followed a number.",
+        "- Mã tính mọi kết quả đã lên kế hoạch từ kế hoạch đã khóa và giữ niêm phong đến khi "
+        "bạn mở. Phương pháp: phân tích mù, để không lựa chọn nào đi theo một con số.",
+    ),
+    "r_road_family": (
+        "- The p values of the family of {family} hypotheses were adjusted together. Method: "
+        "the Holm correction, which keeps the chance of a false positive across the whole "
+        "family at the chosen level.",
+        "- Các giá trị p của nhóm {family} giả thuyết được hiệu chỉnh chung. Phương pháp: hiệu "
+        "chỉnh Holm, giữ khả năng dương tính giả của cả nhóm ở mức đã chọn.",
+    ),
+    "r_road_single": (
+        "- One hypothesis was tested, so no correction across a family was needed. Method: a "
+        "single planned test.",
+        "- Chỉ một giả thuyết được kiểm định nên không cần hiệu chỉnh trong cả nhóm. Phương "
+        "pháp: một phép kiểm định đã lên kế hoạch.",
+    ),
+    "r_road_differed": ("the verdict differed for {ids}", "phán quyết khác nhau ở {ids}"),
+    "r_road_agreed": ("each verdict agreed", "mọi phán quyết đều khớp"),
+    "r_road_validation": (
+        "- The planned results were checked on a second data file; {outcome}. Method: external "
+        "validation, which asks whether a result holds in other data.",
+        "- Các kết quả đã lên kế hoạch được kiểm tra trên một tệp dữ liệu thứ hai; {outcome}. "
+        "Phương pháp: kiểm chứng bên ngoài, hỏi xem kết quả có đúng trên dữ liệu khác không.",
+    ),
+    "r_road_no_validation": (
+        "- No check on a second data file ran, so nothing here shows that the results hold in "
+        "other data.",
+        "- Không có kiểm tra nào trên tệp dữ liệu thứ hai, nên không có gì ở đây cho thấy các "
+        "kết quả đúng trên dữ liệu khác.",
+    ),
+    "r_road_forks": (
+        "- Each planned result was run again under other reasonable analyses, such as other "
+        "sets of adjusted variables. Method: robustness analysis, which shows how much an "
+        "answer depends on an analysis choice.",
+        "- Mỗi kết quả đã lên kế hoạch được chạy lại với các phân tích hợp lý khác, chẳng hạn "
+        "các tập biến hiệu chỉnh khác. Phương pháp: phân tích độ vững, cho thấy câu trả lời "
+        "phụ thuộc bao nhiêu vào một lựa chọn phân tích.",
+    ),
+    "r_road_no_replicator": (
+        "- The replicator did not run, so no result was recomputed to check it. Method: "
+        "computational reproducibility.",
+        "- Bộ tái tạo không chạy, nên không kết quả nào được tính lại để kiểm tra. Phương pháp: "
+        "tái lập tính toán.",
+    ),
+    "r_road_all_equal": ("every result matched exactly", "mọi kết quả đều khớp chính xác"),
+    "r_road_not_equal": (
+        "at least one result did not match exactly",
+        "có ít nhất một kết quả không khớp chính xác",
+    ),
+    "r_road_replicated": (
+        "- A separate program recomputed the results from the saved plan and data, and "
+        "{reproduced}. Method: computational reproducibility, which shows the numbers can be "
+        "produced again.",
+        "- Một chương trình riêng tính lại các kết quả từ kế hoạch và dữ liệu đã lưu, và "
+        "{reproduced}. Phương pháp: tái lập tính toán, cho thấy các con số có thể được tạo lại.",
+    ),
+    "r_road_post_hoc": (
+        "- After the results were opened, code looked for subgroups and other pairs of columns, "
+        "and a lead counted only above a noise bar from permuted data. Method: post hoc "
+        "exploration, labelled as such and never a verdict.",
+        "- Sau khi kết quả được mở, mã tìm các nhóm con và các cặp cột khác, và một manh mối chỉ "
+        "được tính khi vượt ngưỡng nhiễu từ dữ liệu hoán vị. Phương pháp: khám phá sau khi có "
+        "kết quả, được gắn nhãn như vậy và không bao giờ là phán quyết.",
+    ),
+    "r_doubt_head": (
+        "- Data doubt fork for {hid} on {named} ({eid})",
+        "- Nhánh kiểm tra nghi ngờ về dữ liệu cho {hid} trên {named} ({eid})",
+    ),
+    "r_doubt_shift": (
+        "- The shift moves only the imputed {column}, so a value missing because of itself in "
+        "{others} is read here under missing at random only.",
+        "- Độ dịch chỉ làm lệch {column} đã điền, nên một giá trị thiếu do chính nó ở {others} "
+        "chỉ được đọc ở đây theo giả định thiếu ngẫu nhiên.",
+    ),
+    "r_doubt_not_needed": (
+        "{head}: no row the main program uses has {rule}, so it was not run.",
+        "{head}: không dòng nào chương trình chính dùng có {rule}, nên nhánh không chạy.",
+    ),
+    "r_doubt_gap": (
+        "{head}: not available, gap: {gap}.",
+        "{head}: không có, khoảng trống: {gap}.",
+    ),
+    "r_doubt_rows": (", on {n} rows", ", trên {n} dòng"),
+    "r_doubt_fallback": (
+        "the fallback family {family} answered",
+        "họ mô hình dự phòng {family} đã trả lời",
+    ),
+    "r_doubt_merged": ("rare levels of {levels} merged", "các mức hiếm của {levels} đã gộp"),
+    "r_doubt_added": (
+        "with the rows with {rule} ({n} added)",
+        "có thêm các dòng có {rule} ({n} dòng được thêm)",
+    ),
+    "r_doubt_left_out": (
+        "without the rows with {rule} ({n} left out)",
+        "bỏ các dòng có {rule} ({n} dòng bị loại)",
+    ),
+    "r_doubt_result": (
+        "{head}: {read}, the estimate is {value}, {level} CI [{low}, {high}], p {p}{rows}{how}. "
+        "The verdict stays that of the main program.",
+        "{head}: {read}, ước lượng là {value}, khoảng tin cậy {level} [{low}, {high}], p "
+        "{p}{rows}{how}. Phán quyết vẫn là của chương trình chính.",
+    ),
     # the research tree section
     "f_tree_head": ("## The search", "## Quá trình tìm kiếm"),
     "f_tree_rows_all": ("all", "tất cả"),

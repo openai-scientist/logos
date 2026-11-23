@@ -558,7 +558,9 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 
 
 def build_results_md(ws: Workspace) -> str:
-    return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
+    return results_md(
+        build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws), ws.ctx.language
+    )
 
 
 def build_finding_md(ws: Workspace) -> str | None:

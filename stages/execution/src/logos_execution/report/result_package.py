@@ -2347,11 +2347,12 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
     try:
+        bundle = handoff.build_bundle(ws)
         built = result_package(
             plan_of(ws),
             lock_of(ws),
             snapshot_of(ws),
-            handoff.build_bundle(ws),
+            bundle,
             mapping(ws, "run_record") or None,
             question,
             models=ws.ctx.request.inputs.stage_models,
@@ -2369,7 +2370,13 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
         return None
-    return None if built is None else published(built, ws)
+    if built is None:
+        return None
+    package = published(built, ws)
+    if bundle.research_tree is not None:
+        # the writing stage reads the tree's counts from the package, not from the bundle
+        package["research_tree"] = bundle.research_tree.model_dump(mode="json", by_alias=True)
+    return package
 
 
 def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
