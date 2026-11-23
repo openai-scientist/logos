@@ -46,6 +46,7 @@ from logos_contract.artifacts import (
     SignalSeverity,
     signal_id,
 )
+from logos_contract.tree import ChosenFinding
 from sqlalchemy import func, or_, select, text, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
@@ -2029,24 +2030,18 @@ async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArti
     return {a.schema_id: a for a in rows if a.id != skip_id}
 
 
-#: The `Inputs.params` key that carries the findings the researcher chose to confirm, from the
-#: stage that sends back to the stage that plans their confirmation.
-CHOSEN_FINDINGS_PARAM = "chosen_findings"
-
-
-async def _chosen_findings(db, app_state, stage_run) -> list[dict]:
+async def _chosen_findings(db, app_state, stage_run) -> list[ChosenFinding]:
     """The findings the sending stage's artifacts name as chosen for confirmation: the first
-    non-empty ``chosen_findings`` list among them, each entry a dict with a ``node_id``. Read as
-    stored data, so no model of the entry is needed here."""
+    non-empty ``chosen_findings`` list among them that reads as findings."""
     for artifact in (await _latest_by_schema(db, stage_run.id)).values():
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
-        if CHOSEN_FINDINGS_PARAM.encode() not in body:
+        if b"chosen_findings" not in body:
             continue
         try:
-            found = json.loads(body).get(CHOSEN_FINDINGS_PARAM)
-        except (ValueError, AttributeError):
+            found = json.loads(body).get("chosen_findings")
+            chosen = [ChosenFinding.model_validate(item) for item in found or []]
+        except (ValueError, AttributeError):  # pydantic's ValidationError is a ValueError
             continue
-        chosen = [item for item in found or [] if isinstance(item, dict) and item.get("node_id")]
         if chosen:
             return chosen
     return []
@@ -2590,7 +2585,7 @@ async def send_back(
         }
         | ({"repairs_missing": repairs_missing} if repairs_missing else {})
         | ({"findings": findings_json} if revision_findings else {})
-        | ({CHOSEN_FINDINGS_PARAM: chosen} if chosen else {})
+        | ({"chosen_findings": [c.model_dump(mode="json") for c in chosen]} if chosen else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),
     )
@@ -2606,14 +2601,10 @@ async def send_back(
         artifact = await db.get(RunArtifact, UUID(artifact_id)) if artifact_id else None
         if row.status == "SUPERSEDED" and artifact is not None:
             history.append(artifact_ref(app_state, target.engine, artifact))
-    carried = Inputs.model_validate(last.config_snapshot["inputs"])
-    # the chosen findings are this send-back's own: a stale list of an earlier one is dropped
-    params = {k: v for k, v in carried.params.items() if k != CHOSEN_FINDINGS_PARAM}
-    if chosen:
-        params[CHOSEN_FINDINGS_PARAM] = chosen
-    inputs = carried.model_copy(
+    inputs = Inputs.model_validate(last.config_snapshot["inputs"]).model_copy(
         update={
-            "params": params,
+            # the chosen findings are this send-back's own: a stale list is dropped
+            "chosen_findings": chosen,
             "feedback": [
                 PipelineFeedback(
                     source_stage_key=stage_run.stage_key,
