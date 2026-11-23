@@ -4,9 +4,11 @@ accept, the rounds are bounded and what is left over stays a gap."""
 import asyncio
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
+from logos_contract.handoff_decisions import Decision
 
 from logos_engine.harness import (
     Actor,
@@ -272,6 +274,89 @@ def test_a_request_closes_only_on_a_later_changing_call_or_a_reason(
     [request] = requests.add(ws, [NOTE], "toy")
     held = [_entry(a, o, affected=x) for a, o, x in entries]
     requests.answer(ws, held, request["id"], outcome, "draft_greeting", reason)
+    assert [r["state"] for r in requests.held(ws)] == [state]
+
+
+SUBJECTS = ("source", "citation")
+
+
+def _records(made: tuple[str | None, str | None]) -> list[dict]:
+    """The ledger records of the two subjects; ``at`` is a day, as the ledger writes it."""
+    return [
+        Decision(
+            id=f"{by}-{subject}",
+            kind="origin_part",
+            subject=subject,
+            by=by,
+            status="confirmed" if by == "researcher" else "standing",
+            reason="stated",
+            stage="toy",
+            at=datetime.now(UTC).date().isoformat(),
+        ).model_dump(mode="json")
+        for subject, by in zip(SUBJECTS, made, strict=True)
+        if by
+    ]
+
+
+def _bound(ws, before=(None, None)):
+    """A request made when the ledger holds ``before``, bound to the two subjects."""
+    ws.put("decisions", _records(before), Actor.code)
+    [request] = requests.add(ws, [NOTE], "toy")
+    requests.bind(ws, request["id"], [{"kind": "origin_part", "subject": s} for s in SUBJECTS])
+    return request
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "state", "answered"),
+    [
+        # every bound item has the researcher's own record made after the request: closed
+        ((None, None), ("researcher", "researcher"), "done", [True, True]),
+        # one of two: still open, and the match says which
+        ((None, None), ("researcher", None), "open", [True, False]),
+        # controls: the agent's records, or the researcher's made before the request, close nothing
+        ((None, None), ("agent", "agent"), "open", [False, False]),
+        (("researcher", "researcher"), ("researcher", "researcher"), "open", [False, False]),
+    ],
+)
+def test_a_bound_request_closes_only_when_every_item_has_the_researchers_record_after_it(
+    ws, before, after, state, answered
+):
+    _bound(ws, before)
+    ws.put("decisions", _records(after), Actor.code)
+    requests.settle(ws)
+    [held] = requests.held(ws)
+    assert held["state"] == state
+    assert requests.matched(held, requests._records(ws)) == answered
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "state"),
+    [
+        ("done", "", "open"),  # a bound request never closes by the agent's say-so
+        ("declined", "the file holds no such source", "declined"),  # control: a reason is allowed
+    ],
+)
+def test_the_agent_cannot_mark_a_bound_request_done(ws, outcome, reason, state):
+    request = _bound(ws)
+    did = [_entry("toy.draft_greeting", Outcome.done, affected=["greeting"])]
+    requests.answer(ws, did, request["id"], outcome, "draft_greeting", reason)
+    assert [r["state"] for r in requests.held(ws)] == [state]
+
+
+@pytest.mark.parametrize(
+    ("text", "state"),
+    [
+        ("I meant Q1 when I asked", "open"),  # the researcher names it: reopened
+        ("something else", "done"),  # control: no id named, it stays closed
+    ],
+)
+def test_a_researcher_reopens_a_closed_request_by_naming_it(ws, text, state):
+    _bound(ws)
+    ws.put("decisions", _records(("researcher", "researcher")), Actor.code)
+    requests.settle(ws)
+    assert [r["state"] for r in requests.held(ws)] == ["done"]
+    requests.reopen(ws, text)
+    requests.settle(ws)  # the records predate the reopen: they close nothing again
     assert [r["state"] for r in requests.held(ws)] == [state]
 
 

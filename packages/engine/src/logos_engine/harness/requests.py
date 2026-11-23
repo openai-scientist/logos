@@ -4,10 +4,15 @@ A request is the researcher's words, kept whole. It is open until the stage's ag
 with ``answer``: ``done`` names a later action that ended done and wrote an object (the log of the
 decisions says so; code cannot judge whether the action meets the words, so the researcher reads
 the request beside it), ``declined`` gives a reason the researcher reads. An open request is a
-blocking finding of the stage (``findings``): the Platform carries it forward as an obligation."""
+blocking finding of the stage (``findings``): the Platform carries it forward as an obligation.
+
+The agent may also bind a request to the records it asks for (``bind``). Code then closes it
+(``close_by_records``) when every bound item has the researcher's own record made after the
+request; the researcher sees the binding and can reopen the request by naming its id."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +31,8 @@ CATEGORY = "researcher_request"
 MIN_REASON = 12
 #: What opens the list of the researcher's requests with the state of each.
 LABEL = "Your requests and where each stands:"
+#: What opens the agent's reading of a request: the records it understood the request to ask for.
+BIND_LABEL = "I understood your request as these records (tell me if that is wrong):"
 
 
 def _plain(text: str) -> str:
@@ -54,6 +61,7 @@ def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]
             "entry": "",
             "reason": "",
             "at": datetime.now(UTC).isoformat(),
+            "baseline": [r.id for r in _records(ws)],
         }
         found.append(request)
         added.append(request)
@@ -66,9 +74,111 @@ def open_of(ws: Workspace) -> list[dict[str, Any]]:
     return [r for r in held(ws) if r["state"] == OPEN]
 
 
-def lines(ws: Workspace) -> list[str]:
+def _since(request: dict[str, Any]) -> datetime:
+    return _moment(request.get("since") or request["at"])
+
+
+def _moment(text: str) -> datetime:
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def matched(request: dict[str, Any], records: Sequence[Any]) -> list[bool]:
+    """For each item the request is bound to: whether the researcher's own confirmed record of
+    that kind and subject was made after the request. A record's ``at`` is a day, not a moment,
+    so the order is kept by the records themselves: one the request did not find when it was made
+    (``baseline``) is later. The agent's record never counts."""
+    before = set(request.get("baseline") or ())
+    return [
+        any(
+            r.kind == bind["kind"]
+            and r.subject == bind["subject"]
+            and r.by == "researcher"
+            and r.status == "confirmed"
+            and r.id not in before
+            for r in records
+        )
+        for bind in request.get("binds") or []
+    ]
+
+
+def bind(ws: Workspace, request_id: str, items: Sequence[dict[str, str]]) -> dict[str, Any]:
+    """Bind the request to the records it asks for, each ``{kind, subject}`` in the ledger's own
+    words. The agent proposes the reading; the researcher sees it, and only the researcher's own
+    records close the request (``close_by_records``)."""
+    found = held(ws)
+    request = next((r for r in found if r["id"] == request_id), None)
+    if request is None:
+        return {"error": f"no request {request_id!r}", "open": [r["id"] for r in open_of(ws)]}
+    clean = [
+        {"kind": str(i.get("kind", "")).strip(), "subject": str(i.get("subject", "")).strip()}
+        for i in items
+    ]
+    if not clean or not all(i["kind"] and i["subject"] for i in clean):
+        return {"error": "bind each request to at least one {kind, subject} of the records"}
+    request["binds"] = clean
+    ws.put(REQUESTS, {"requests": found}, Actor.agent)
+    return {"ok": True, "request": request_id, "binds": clean}
+
+
+def close_by_records(ws: Workspace, records: Sequence[Any]) -> list[str]:
+    """Close each open request whose every bound item has the researcher's own record made at or
+    after it; the ids closed. A request bound to nothing, or to an item with no such record, stays
+    open: the model never has to remember."""
+    found = held(ws)
+    closed = []
+    for r in found:
+        if r["state"] != OPEN or not r.get("binds"):
+            continue
+        if all(matched(r, records)):
+            r.update(state=DONE, entry="your own answer")
+            closed.append(r["id"])
+    if closed:
+        ws.put(REQUESTS, {"requests": found}, Actor.code)
+    return closed
+
+
+def _records(ws: Workspace) -> list[Any]:
+    from .. import decisions  # noqa: PLC0415 - decisions imports the harness package
+
+    # before a stage's first record its records are those it was built on (the snapshot of the
+    # hypothesis stage), the same fallback the stage ledgers use
+    snapshot = ws.get("snapshot")
+    upstream = (snapshot.get("decisions") if isinstance(snapshot, dict) else None) or []
+    return decisions.of_workspace(ws, upstream)
+
+
+def settle(ws: Workspace) -> list[str]:
+    """``close_by_records`` over the records of the stage."""
+    return close_by_records(ws, _records(ws)) if any(r.get("binds") for r in held(ws)) else []
+
+
+def reopen(ws: Workspace, text: str) -> list[str]:
+    """Reopen each closed request whose id the researcher's ``text`` names; the ids reopened. It
+    is the researcher's own record: the request counts records made from now on."""
+    found = held(ws)
+    reopened = []
+    for r in found:
+        if r["state"] != OPEN and re.search(rf"(?<!\w){re.escape(r['id'])}(?!\w)", text):
+            r.update(
+                state=OPEN,
+                entry="",
+                reason="",
+                since=datetime.now(UTC).isoformat(),
+                baseline=[x.id for x in _records(ws)],
+            )
+            reopened.append(r["id"])
+    if reopened:
+        ws.put(REQUESTS, {"requests": found}, Actor.user)
+    return reopened
+
+
+def lines(ws: Workspace, records: Sequence[Any] | None = None) -> list[str]:
     """Every request with its state, as the researcher reads it: a closed one with the action
-    that did it or the reason that declined it."""
+    that did it or the reason that declined it. A bound request shows the agent's reading of it,
+    so the researcher can correct it, and, while open, how many of its items are answered."""
+    if records is None:
+        records = _records(ws) if any(r.get("binds") for r in held(ws)) else []
     out = []
     for r in held(ws):
         state = {
@@ -76,20 +186,27 @@ def lines(ws: Workspace) -> list[str]:
             DONE: f"done by {r['entry']}",
             DECLINED: f"declined: {r['reason']}",
         }[r["state"]]
-        out.append(f'- "{r["quote"]}": {state}')
+        binds = r.get("binds") or []
+        if binds and r["state"] == OPEN and (n := sum(matched(r, records))):
+            state = f"partly done ({n} of {len(binds)} confirmed by you)"
+        line = f'- {r["id"]} "{r["quote"]}": {state}'
+        if binds:
+            reading = "; ".join(f"{b['kind']} {b['subject']}" for b in binds)
+            line += f"\n  {BIND_LABEL} {reading}"
+        out.append(line)
     return out
 
 
 def findings(ws: Workspace, anchor: str) -> list[HarnessFinding]:
-    """A blocking finding for each open request, in the researcher's words."""
+    """A blocking finding for each open request. The researcher's words are the evidence, once."""
     return [
         HarnessFinding(
             category=CATEGORY,
             severity=Severity.blocking,
             anchor=anchor,
             evidence=r["quote"],
-            failure_scenario=f"The researcher asked for this and it is not done: {r['quote']}",
-            fix=r["quote"],
+            failure_scenario="The researcher asked for this and it is not done.",
+            fix="Do what the request asks, or decline it with a reason the researcher reads.",
             verification=Verification.confirmed,
         )
         for r in open_of(ws)
@@ -105,7 +222,8 @@ def answer(
     reason: str = "",
 ) -> dict[str, Any]:
     """Close the request ``request_id``. ``done`` needs ``done_by``, an action of the decision log
-    that ended done and wrote an object after the request was made; ``declined`` needs a reason."""
+    that ended done and wrote an object after the request was made, and is never allowed for a
+    bound request (``close_by_records`` closes that); ``declined`` needs a reason."""
     found = held(ws)
     request = next((r for r in found if r["id"] == request_id), None)
     if request is None:
@@ -115,7 +233,12 @@ def answer(
             return {"error": "declining a request needs the reason the researcher will read"}
         request.update(state=DECLINED, reason=" ".join(reason.split()))
     elif outcome == DONE:
-        since = datetime.fromisoformat(request["at"])
+        if request.get("binds"):
+            return {
+                "error": "this request is bound to records only the researcher can make: it "
+                "closes when they have made every one, or decline it with a reason",
+            }
+        since = _since(request)
         action = done_by.strip()
         entry = next(
             (

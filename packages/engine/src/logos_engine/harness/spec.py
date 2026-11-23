@@ -45,6 +45,7 @@ from .loop import (
 )
 from .permissions import policy_for
 from .questions import Question
+from .requests import CATEGORY as REQUEST_CATEGORY
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -516,7 +517,8 @@ def _gaps(
     ]
     gaps += _refused_gaps(state)
     for risk in (state.review or {}).get("known_risks", []):
-        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+        asked = f" {risk['evidence']}" if risk.get("category") == REQUEST_CATEGORY else ""
+        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}{asked}")
     gaps += state.stage_review.gaps if state.stage_review else []
     if name_limit and (stopped := (state.review or {}).get("stopped")):
         gaps.append(f"review not completed: {stopped}")
