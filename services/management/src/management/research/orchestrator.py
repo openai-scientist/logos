@@ -854,6 +854,7 @@ WRITING_KEPT_ACTIONS = frozenset(
         "desk_decision",
         "signoff",
         "export",
+        "hard_rule_failed",
     }
 )
 #: A gate without an action is matched by its step and by its options, apart from "other". The
