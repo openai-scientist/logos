@@ -291,6 +291,10 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "finding.md",
             "story.json",
         }
+        # the data checks the snapshot states reach the primary source of the package unchanged
+        data = json.loads(files["experiment_result.json"][1])["provenance"]["data"]
+        stated = [d["ida_summary"] for d in data if d.get("ida_summary")]
+        assert stated == [made.snapshot["ida_summary"]]
         for name, record in listed.items():
             assert record["sha256"] == hashlib.sha256(files[name][1]).hexdigest()
             assert record["size_bytes"] == len(files[name][1]) and record["checksum_verified"]
@@ -325,6 +329,43 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Task of contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("refuses", "dropped", "named_search"),
+    [
+        # the Platform refuses the held search entries: the search stops and the anchor still
+        # unseals, asked again with the programs alone
+        (True, True, [True, False]),
+        # control: nothing is refused, the search stays and its entries are named once
+        (False, False, [True]),
+    ],
+)
+def test_a_refused_search_entry_stops_the_search_and_the_anchor_still_unseals(
+    tmp_path, refuses, dropped, named_search
+):
+    from logos_execution import search
+    from logos_execution.workspace import put
+
+    ctx, ws = world.prepared(world.build(tmp_path))
+    held = {
+        "node_id": "n1",
+        "entry_id": "commit:n1",
+        "code_sha256": "c" * 64,
+        "committed_at": "2026-10-28T00:00:00.000000Z",
+        "confirm": {"status": "held", "failure": None, "entry_id": "confirm:n1"},
+    }
+    put(ws, search.KEY, {"nodes": [], "commits": [held]})
+    ctx.platform.refuses_search = refuses
+    done = world.call(ctx, ws, "request_unseal")
+    assert done["ok"] is True and set(done["verdicts"]) == {"H1", "H2"}
+    assert (search.dropped(ws) is not None) is dropped
+    named = [
+        any(search.is_search_entry(i) for i in request.entry_ids)
+        for request in ctx.platform.requests
+    ]
+    assert named == named_search
+    assert ctx.platform.unsealed is not None
 
 
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(

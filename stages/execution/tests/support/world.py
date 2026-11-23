@@ -47,6 +47,33 @@ FAST = {
 }
 TWIN_N, TWIN_SEED = 400, 7
 SESOI = {"H1": 0.2, "H2": 0.2}
+#: The data checks the dataset snapshot states, as the dataset stage publishes them (counts only).
+IDA_SUMMARY = {
+    "checks": [
+        {
+            "check_id": "missing_pattern",
+            "category": "completeness",
+            "reads_outcome": False,
+            "result": "none_found",
+        },
+        {
+            "check_id": "little_mcar",
+            "category": "completeness",
+            "reads_outcome": False,
+            "result": "not_applicable",
+            "reason": "no_missing_pattern",
+        },
+        {
+            "check_id": "floor_ceiling",
+            "category": "distribution",
+            "reads_outcome": True,
+            "result": "found",
+            "n_findings": 2,
+        },
+    ],
+    "profile_basis": {"part": "exploration", "rows": 600, "of_all_rows": 3000, "columns": 6},
+    "cleaning": {"rules_applied": 0, "kept_both_ways": 0, "recorded_as_requirements": 0},
+}
 DICTIONARY = [
     {"column": "group", "type": "string", "measure": "nominal", "missing_values": []},
     {"column": "age", "type": "numeric", "measure": "scale", "missing_values": []},
@@ -314,6 +341,7 @@ def build(
         },
         "source_roles": {"primary": "primary", "validation": "validation"},
         "fitness": "fit",
+        "ida_summary": IDA_SUMMARY,
     }
     snapshot = DatasetSnapshot.model_validate(snapshot_body)
     (folder / "so.csv").write_bytes(primary_csv)
@@ -603,6 +631,10 @@ class StubPlatform:
         self.entries: dict[str, EnvelopeEntry] = {}
         self.receipts: dict[str, str] = {}
         self.unsealed: UnsealResult | None = None
+        #: When set, an unseal that names a commit or a confirm result of the approach search is
+        #: refused, as the Platform refuses entries it cannot release.
+        self.refuses_search = False
+        self.requests: list[UnsealRequest] = []
         self._tick = 0
 
     def _now(self) -> str:
@@ -617,8 +649,12 @@ class StubPlatform:
         return EnvelopeReceipt(entry_id=entry.entry_id, received_at=self.receipts[entry.entry_id])
 
     def unseal(self, request: UnsealRequest) -> UnsealResult:
+        self.requests.append(request)
         if self.unsealed is not None:
             return self.unsealed
+        named = [i for i in request.entry_ids if i.startswith(("commit:", "confirm:"))]
+        if self.refuses_search and named:
+            raise EnvelopeRefused("ENTRIES_LEFT_OUT", "A search entry cannot be released.")
         mains = [h["program"]["experiment_id"] for h in self.plan["hypotheses"]]
         if missing := [m for m in mains if m not in self.entries]:
             raise EnvelopeRefused(
