@@ -49,11 +49,12 @@ class ExecutionSettings(BaseModel):
     # one approach may run, and the bounds an approach must meet to be committed. At 0 nodes the
     # search is off and only the locked programs run.
     search_max_nodes: int = Field(
-        3,
+        0,
         ge=0,
-        description="On, with a fallback: a search step that raises, a commit or confirm that "
-        "is not settled at the unseal, or a refused unseal that names search entries stops the "
-        "search and the unseal names the locked programs alone. 0 turns the search off.",
+        description="Off by default: at 0 only the locked programs run. Above 0 the search is on, "
+        "with a fallback: a search step that raises, a commit or confirm that is not settled at "
+        "the unseal, or a refused unseal that names search entries stops the search and the "
+        "unseal names the locked programs alone.",
     )
     search_max_debug: int = Field(2, ge=0)
     search_folds: int = Field(5, ge=2, le=10)
