@@ -21,7 +21,7 @@ from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace, revision_tools
-from .requests import unanswered
+from .requests import open_of, unanswered
 from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
@@ -380,8 +380,12 @@ def agent_fix(
 
     async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
-        # the same share of the stage budget a contract item may spend
-        cap = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
+        # the share of the stage budget a contract item may spend, and one share more for each
+        # request of the researcher still open, up to the cap
+        s = ctx.settings
+        waiting = len(open_of(ws)) if close_requests else 0
+        share = min(s.revise_budget_cap, s.item_budget_share + s.revise_request_share * waiting)
+        cap = max(1, int(share * ctx.budget.remaining))
         task = (
             "An independent review or the researcher found these problems in the output. Repair "
             "what your tools can repair, then call finish. Leave what they cannot repair as it "
