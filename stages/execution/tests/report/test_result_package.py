@@ -143,6 +143,87 @@ def test_an_unknown_licence_citation_and_version_are_none_never_a_placeholder(do
     assert "not provided" in set(leaves(shown))
 
 
+def gate_of(package: ExperimentResultPackage, gate_id: str):
+    return next(g for g in package.quality.gates if g.gate_id == gate_id)
+
+
+@pytest.mark.parametrize(
+    ("state", "value", "status"),
+    [
+        ("unknown", None, "failed"),
+        ("proposed", "a proposal", "pending"),
+        ("none_by_nature", None, "passed"),
+        ("confirmed", "the value", "passed"),
+    ],
+)
+def test_the_provenance_gate_follows_the_state_of_each_field_of_the_source(
+    done, state, value, status
+):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    fields = ("licence", "citation", "source_url")
+    sources = [
+        {**s, **{k: value for k in fields}, **{f"{k}_state": state for k in fields}}
+        for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    assert gate_of(package, "QG02").status == status
+
+
+def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(done):
+    _, ws = done
+    plan, _, _, bundle, _ = parts(ws)
+
+    def moved(low: float, high: float) -> ExperimentResultPackage:
+        confirmatory = [
+            {**r, "estimate": {**r["estimate"], "value": 5.0, "ci_low": 4.0, "ci_high": 6.0}}
+            if r.get("estimate")
+            else r
+            for r in bundle.confirmatory_results
+        ]
+        forks = [
+            {**e, "estimate": {**e["estimate"], "value": 5.0, "ci_low": low, "ci_high": high}}
+            if e.get("kind") == "fork" and e.get("estimate")
+            else e
+            for e in bundle.robustness
+        ]
+        return built(
+            ws,
+            bundle=bundle.model_copy(
+                update={"confirmatory_results": confirmatory, "robustness": forks}
+            ),
+        )
+
+    assert "holds zero" in gate_of(moved(-1.0, 6.0), "QG07").rationale
+    assert gate_of(moved(-1.0, 6.0), "QG07").status == "failed"
+    assert "holds zero" not in gate_of(moved(4.5, 5.5), "QG07").rationale
+    confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
+    for second, failed in (
+        ({"status": "differs", "reason": "x"}, True),
+        ({"status": "equal"}, False),
+    ):
+        results = [
+            {**r, "second_path": second} if r.get("hypothesis_id") in confirmatory else r
+            for r in bundle.confirmatory_results
+        ]
+        held = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
+        assert ("second computation" in gate_of(held, "QG08").rationale) is failed
+
+
+@pytest.mark.parametrize("method", ["cluster_cr1", None])
+def test_a_fork_carries_its_own_standard_error_method(done, method):
+    _, ws = done
+    _, _, _, bundle, _ = parts(ws)
+    forks = [
+        {**e, "se_method": method} if e.get("kind") == "fork" else e for e in bundle.robustness
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"robustness": forks}))
+    labels = [c.method for c in package.results.comparisons if c.role == "robustness"]
+    assert labels
+    assert all(("cluster_cr1" in m) is (method is not None) for m in labels)
+    assert all(("standard errors not recorded" in m) is (method is None) for m in labels)
+
+
 @pytest.mark.parametrize(
     ("second_path", "level"),
     [

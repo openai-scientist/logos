@@ -56,6 +56,7 @@ from logos_contract.handoff_finding import (
     ShapeLevel,
 )
 
+from logos_analysis.limits import limits_in_force
 from logos_analysis.rivals import (
     LOWERS_KIND,
     assigned_at_random,
@@ -984,8 +985,17 @@ def _limits(
             found.append(FindingLimit(text=text, source="plan"))
     for text in _list(hypothesis.get("population_limitations")):
         found.append(FindingLimit(text=str(text), source="rows"))
-    for text in _list(snapshot.get("table_limits")):
-        found.append(FindingLimit(text=str(text), source="table"))
+    for text, record in limits_in_force(
+        snapshot, plan, [hid], [str(t) for t in _list(snapshot.get("table_limits"))]
+    ):
+        found.append(
+            FindingLimit(
+                text=text,
+                source="table",
+                subject=record["subject"] if record else None,
+                settled_by=record["settled_by"] if record else None,
+            )
+        )
     seen: set[str] = set()
     return [x for x in found if not (x.text in seen or seen.add(x.text))]
 

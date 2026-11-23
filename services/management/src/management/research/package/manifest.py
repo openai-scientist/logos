@@ -254,9 +254,20 @@ def _open_questions(
     objects: Mapping[str, Any], findings: Mapping[str, ResearchFinding]
 ) -> list[dict[str, str]]:
     snapshot, plan, bundle = get(objects, SNAPSHOT), get(objects, PLAN), get(objects, BUNDLE)
+    # the limits of the table as the findings re-evaluated them against the plan: a limit that a
+    # later record settled is no question; the snapshot's raw texts stand only when no finding
+    # exists to re-evaluate them
+    table_limits = (
+        list(
+            dict.fromkeys(
+                x.text for f in findings.values() for x in f.limits if x.source == "table"
+            )
+        )
+        if findings
+        else [str(text) for text in as_list(snapshot.get("table_limits"))]
+    )
     asked: list[tuple[str, str, str]] = [
-        (str(text), "data owner", "snapshot.table_limits")
-        for text in as_list(snapshot.get("table_limits"))
+        (text, "data owner", "snapshot.table_limits") for text in table_limits
     ]
     asked += [
         (
