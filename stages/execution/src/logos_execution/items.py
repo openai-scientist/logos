@@ -2,9 +2,9 @@
 
 A check never reads a table or the Platform's settings. It compares what the prelude and the tools
 stored with what the plan implies; a cap of the run (the checks the settings allow) is a fact the
-prelude copied into the workspace, read through ``limits_of(ws)``. A reason names the program or the hypothesis and says which tool
-repairs it, or that only the researcher can. An item that does not apply to the run passes on its
-own."""
+prelude copied into the workspace, read through ``limits_of(ws)``. A reason names the program or
+the hypothesis and says which tool repairs it, or that only the researcher can. An item that does
+not apply to the run passes on its own."""
 
 from __future__ import annotations
 
