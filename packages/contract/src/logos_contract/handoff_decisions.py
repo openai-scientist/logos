@@ -539,7 +539,9 @@ class Decision(ContractModel):
         return self
 
 
-LedgerKind = Literal["fact", "decision", "open_question", "limit", "words"]
+LedgerKind = Literal[
+    "fact", "decision", "open_question", "limit", "words", "hypothesis", "finding", "question"
+]
 LedgerSource = Literal["data", "document", "student", "agent"]
 LedgerState = Literal["confirmed", "suggested", "none"]
 
@@ -549,7 +551,9 @@ class LedgerEntry(ContractModel):
     again what an earlier one learned. It is a view over the stage's records, never a second
     source: a fact or a decision is a ``Decision`` read in other words, a ``words`` entry is what
     the researcher typed, an ``open_question`` a request not yet done, a ``limit`` a limit of the
-    data. Entries are only added; one that replaces another names it in ``supersedes``."""
+    data, a ``hypothesis`` a node of the question's tree (``parent``), a ``finding`` an answer that
+    points to its computations. Entries are only added; one that replaces another names it in
+    ``supersedes``."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     id: str = Field(min_length=1)
@@ -567,6 +571,12 @@ class LedgerEntry(ContractModel):
     #: The researcher's words, verbatim, when the entry is theirs.
     quote: str | None = None
     stage: str = ""
+    #: For a ``hypothesis``: the id of the entry it descends from; None for a root of the tree.
+    parent: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For a ``finding``: the ids of the computations it rests on, never a number a model wrote.
+    computation_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For a ``finding``: the envelope entries that hold those computations' results.
+    envelope_refs: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 #: How strong a status is, for the record in force.
