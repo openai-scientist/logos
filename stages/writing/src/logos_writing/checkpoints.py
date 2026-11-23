@@ -347,6 +347,7 @@ def _checkpoint_answer(
             recommended.option_id,
             f"Recommended by code: {recommended.scorecard.summary()}. Write a note instead to "
             "have it rebuilt with your note.",
+            action="hard_rule_failed" if recommended.scorecard.h_failed else "",
         )
     except AskLimitReached:
         # No question left in the step: the recommended way is taken, but no one approved it.
