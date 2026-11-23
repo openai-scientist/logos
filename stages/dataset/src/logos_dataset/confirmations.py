@@ -878,6 +878,15 @@ def _time_options() -> list[AskOption]:
     ]
 
 
+def _without_column(word: str, columns: set[str]) -> str:
+    """``word`` without a closing column name: the gate asks the order against the exposure, so
+    ``before paid`` says ``before``."""
+    parts = word.split()
+    if len(parts) > 1 and typed_words.plain(parts[-1]) in {typed_words.plain(c) for c in columns}:
+        return " ".join(parts[:-1])
+    return word
+
+
 def _typed_times(text: str, columns: set[str]) -> tuple[dict[str, str], list[str]]:
     """The exceptions the researcher typed (``column: word`` split at ``;`` or a new line), read
     one line at a time against ``columns``: the times of the lines that are valid and, for every
@@ -892,7 +901,11 @@ def _typed_times(text: str, columns: set[str]) -> tuple[dict[str, str], list[str
         if not sep:
             name, sep, word = part.partition("=")
         name = name.strip()
-        said = typed_words.canonical(typed_words.TIMES, word) if sep else None
+        said = (
+            typed_words.canonical(typed_words.TIMES, _without_column(word, columns))
+            if sep
+            else None
+        )
         head = f'{typed_words.ECHO_HEAD}{part}"'
         if not sep:
             reason = typed_words.NOT_A_TIME_LINE
