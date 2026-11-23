@@ -109,6 +109,7 @@ def limit_records(
     question_map: Sequence[Mapping[str, Any]],
     attributes: Mapping[str, Any],
     pairs: Sequence[Any] = (),
+    arms: Sequence[int] | None = None,
 ) -> list[DataLimit]:
     """The limits a later record can settle, from the rules that fired (``rules`` and ``reasons``
     run in step) and the pairs whose positivity waits for the covariates of a plan. The other
@@ -134,6 +135,7 @@ def limit_records(
                     subject="allocation",
                     text=text,
                     settled_by="split.allocation",
+                    arms=None if arms is None else [int(a) for a in arms],
                 )
             )
     found += [

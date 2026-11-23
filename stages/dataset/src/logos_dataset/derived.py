@@ -1026,6 +1026,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             **decision.model_dump(mode="json"),
             "n_rows": n_rows,
             "n_complete": n_complete,
+            **({"arms": list(arms)} if arms else {}),
             "parts": parts,
             "mask_digest": mask,
             "overlap": split.get("overlap"),

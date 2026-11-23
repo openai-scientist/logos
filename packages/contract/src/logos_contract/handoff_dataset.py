@@ -210,13 +210,15 @@ class DataLimit(_Fact):
     ``covariates``, ``allocation``), what it is about (``subject``: columns, a pair as
     ``exposure/outcome``, ``allocation``), its default ``text`` and ``settled_by``, the later
     record that settles or rewords it (``measurement``, ``plan.covariates``,
-    ``split.allocation``). A reader that holds that record re-evaluates the limit."""
+    ``split.allocation``). A reader that holds that record re-evaluates the limit. ``arms`` are
+    the row counts of the two groups of the weakest comparison, on an allocation limit."""
 
     rule: str = Field(min_length=1)
     kind: str = Field(min_length=1)
     subject: str = Field(min_length=1)
     text: str = Field(min_length=1)
     settled_by: str = Field(min_length=1)
+    arms: list[int] | None = None
 
 
 class PairFitness(_Fact):

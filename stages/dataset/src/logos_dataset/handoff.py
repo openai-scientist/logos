@@ -511,13 +511,14 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": computed[1] if computed else [],
         "limit_records": [
-            r.model_dump(mode="json")
+            r.model_dump(mode="json", exclude_none=True)
             for r in limit_records(
                 computed[2] if computed else [],
                 computed[1] if computed else [],
                 rows,
                 attributes or {},
                 pairs,
+                _standing_split(ws).get("arms"),
             )
         ],
         "data_checks": _data_checks(ws),

@@ -89,3 +89,42 @@ def test_a_limit_settled_by_a_later_record_is_dropped_and_an_unsettled_one_stays
     assert all(text in found for text in kept)
     assert not any(text in found for text in gone)
     assert len(found) == len(kept) + (1 if gone == [NO_COVARIATE] else 0)  # a reworded limit stays
+
+
+def allocation_snapshot(arms: list[int] | None) -> dict:
+    record = {
+        "rule": "underpowered",
+        "kind": "allocation",
+        "subject": "allocation",
+        "text": UNDERPOWERED,
+        "settled_by": "split.allocation",
+    }
+    return {"limit_records": [{**record, "arms": arms} if arms else record]}
+
+
+def planned(power: float | None, needed: float | None = 0.8) -> dict:
+    hypothesis = {
+        "id": "H1",
+        "split_choice": {"power": power},
+        "decision_rule": {"mde_power": needed},
+    }
+    return {"hypotheses": [hypothesis]}
+
+
+@pytest.mark.parametrize(
+    ("arms", "power", "shown"),
+    [
+        ([39, 649], 0.375, ["39", "649", "0.375"]),  # the real arms and the realised power
+        ([39, 649], None, [UNDERPOWERED]),  # control: no power record, unchanged
+        (None, 0.375, [UNDERPOWERED]),  # control: no arms recorded, unchanged
+        ([39, 649], 0.9, []),  # the power meets the plan's min_power: the limit drops
+    ],
+)
+def test_the_allocation_limit_follows_the_real_arms_and_the_planned_power(arms, power, shown):
+    found = limits_in_force(
+        allocation_snapshot(arms), planned(power), ["H1"], [UNDERPOWERED]
+    )
+    assert len(found) == (1 if shown else 0)
+    for text, _ in found:
+        assert all(word in text for word in shown)
+        assert "equal" not in text or text == UNDERPOWERED

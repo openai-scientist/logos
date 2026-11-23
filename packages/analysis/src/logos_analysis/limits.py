@@ -16,7 +16,9 @@ def _names(programs: Programs, key: str) -> set[str]:
     return {str(c) for p in programs for c in p.get(key) or []}
 
 
-def _measurement(record: Record, snapshot: Mapping[str, Any], programs: Programs) -> str | None:
+def _measurement(
+    record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
+) -> str | None:
     """Self-report limits only the columns of the claim that the researcher-confirmed groups of the
     source call self-report. A table-level word with no confirmed groups stays."""
     attributes = next(
@@ -32,7 +34,9 @@ def _measurement(record: Record, snapshot: Mapping[str, Any], programs: Programs
     return f"self-reported answers ({', '.join(reported)})" if reported else None
 
 
-def _covariates(record: Record, snapshot: Mapping[str, Any], programs: Programs) -> str | None:
+def _covariates(
+    record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
+) -> str | None:
     """A pair whose positivity waited for covariates: once a plan names them for the pair, the limit
     says that no check ran against them, which is what is known."""
     exposure, _, outcome = str(record["subject"]).partition("/")
@@ -50,10 +54,41 @@ def _covariates(record: Record, snapshot: Mapping[str, Any], programs: Programs)
     )
 
 
+def _allocation(
+    record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
+) -> str | None:
+    """The allocation limit, once the researcher answered the split question: the plan holds the
+    confirmation power the diagnosis measured (``split_choice.power``). The limit then states the
+    real groups of the weakest comparison and that power, or drops when the power meets
+    ``min_power`` (the plan's ``decision_rule.mde_power``, the threshold the diagnosis uses). With
+    no power or no recorded groups it stays as the record states it."""
+    arms = record.get("arms")
+    powers = [
+        float(p)
+        for h in hypotheses
+        if isinstance(p := (h.get("split_choice") or {}).get("power"), int | float)
+    ]
+    if not arms or len(arms) != 2 or not powers:
+        return str(record["text"])
+    power = min(powers)
+    needed = [
+        float(m)
+        for h in hypotheses
+        if isinstance(m := (h.get("decision_rule") or {}).get("mde_power"), int | float)
+    ]
+    if needed and power >= max(needed):
+        return None
+    return (
+        f"the groups of the weakest comparison are {arms[0]} and {arms[1]} rows; the confirmation "
+        f"power is {power:g}, so a test may miss a real effect"
+    )
+
+
 #: The settler of each kind of limit record: the new text, or None when the limit no longer holds.
-_SETTLERS: dict[str, Callable[[Record, Mapping[str, Any], Programs], str | None]] = {
+_SETTLERS: dict[str, Callable[[Record, Mapping[str, Any], Programs, Programs], str | None]] = {
     "measurement": _measurement,
     "covariates": _covariates,
+    "allocation": _allocation,
 }
 
 
@@ -69,12 +104,13 @@ def limits_in_force(
     records = {
         str(r.get("text")): r for r in snapshot.get("limit_records") or [] if isinstance(r, Mapping)
     }
-    programs = [h.get("program") or {} for h in plan.get("hypotheses") or [] if h.get("id") in hids]
+    chosen = [h for h in plan.get("hypotheses") or [] if h.get("id") in hids]
+    programs = [h.get("program") or {} for h in chosen]
     found: list[tuple[str, Record | None]] = []
     for text in texts:
         record = records.get(text)
         settle = _SETTLERS.get(str(record.get("kind"))) if record else None
-        new = settle(record, snapshot, programs) if record and settle else text
+        new = settle(record, snapshot, programs, chosen) if record and settle else text
         if new is not None:
             found.append((new, record))
     return found
