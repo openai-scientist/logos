@@ -376,7 +376,8 @@ def agent_fix(
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
     top-level fields of the rendered object whose text changed, and the agent's finish note: the
     researcher reads it when the findings were their note. With ``close_requests`` the agent's
-    finish is refused while a request of the researcher is open."""
+    finish is refused while a request of the researcher is open, and a revision that answers
+    open requests is offered only the tools that record or edit."""
 
     async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
@@ -405,7 +406,9 @@ def agent_fix(
             system=system_prompt,
             task=task,
             frame_results=True,
-            tools=revision_tools() if close_requests else current_tools(),
+            # the reduced set only answers the researcher's note; a repair of review findings
+            # with no request open keeps every tool
+            tools=revision_tools() if waiting else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )

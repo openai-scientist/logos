@@ -348,6 +348,32 @@ async def ask_stage_review(
             ws.note_decided(line)
         ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
 
+    def close_left_open() -> bool:
+        """Close each request still open as not done, visibly: the budget event and one decided
+        line for each, shown at the next question. True when any was open."""
+        closed = requests.close_unfinished(ws)
+        if not closed:
+            return False
+        ctx.emit(
+            f"{getattr(ctx, 'engine_key', '')}.revise.budget",
+            {"requests": closed, "unfinished": len(closed)},
+            summary=f"no revision left: {len(closed)} request(s) not done",
+        )
+        shown = requests.reply_lines(
+            ws,
+            closed,
+            CHANGED_FROM_NOTE,
+            CHANGED_UNDO,
+            requests.checkpoint_words(checkpoints),
+        )
+        kept = list(ws.get(AGENT_CHANGES) or [])
+        for line in shown:
+            ws.note_decided(line)
+        ws.put(AGENT_CHANGES, [*kept, *shown], Actor.code)
+        return True
+
+    left_asked = left_done = False  # the question came again, once, after a request was left open
+
     while not review.closed:
         requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
@@ -362,6 +388,7 @@ async def ask_stage_review(
             and not decided
             and not requests.open_of(ws)
             and not asked_again
+            and not left_asked
         ):
             review.closed = True
             break
@@ -397,9 +424,17 @@ async def ask_stage_review(
             if asked_again:
                 settle_once()
             break
+        left_asked = False
         note = _note_of(answer)
         for key in unmet:
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
+        if note is None and requests.open_of(ws) and (last or forced):
+            # an accept is never soft: no revision is left for what is still open, so each request
+            # is closed as not done where the researcher reads it, and the question comes again
+            # once; none is carried open
+            if close_left_open() and not left_done:
+                left_asked = left_done = True
+                continue
         if note is None and not (requests.open_of(ws) and not last and not forced):
             review.closed = review.accepted = True
             if asked_again:
@@ -432,6 +467,10 @@ async def ask_stage_review(
             await asyncio.to_thread(on_note, ws, note)
             journal.save()
         if last:
+            # a note at the last round has no revision: its requests are closed as not done
+            if close_left_open() and not left_done:
+                left_asked = left_done = True
+                continue
             review.closed = True
             break
         before = len(journal.state.entries)
@@ -449,14 +488,15 @@ async def ask_stage_review(
         done = done or NOTHING_DONE
         review.reply = f"{done}\n{AGENT_SAYS} {revision.reply}" if revision.reply else done
         revised_note = note
-        if revision.out_of_budget and requests.open_of(ws):
-            # no request stays open for lack of a turn: code closes each as not done, says so, and
-            # the question comes again (once) so the researcher sees what was done and what not
+        if requests.open_of(ws) and (revision.out_of_budget or once):
+            # no request stays open for lack of a turn, or when this one round was the only one:
+            # code closes each as not done, says so, and the question comes again (once) so the
+            # researcher sees what was done and what not
             closed = requests.close_unfinished(ws)
             ctx.emit(
                 f"{getattr(ctx, 'engine_key', '')}.revise.budget",
                 {"requests": closed, "unfinished": len(closed)},
-                summary=f"revision out of budget: {len(closed)} request(s) not done",
+                summary=f"revision ended: {len(closed)} request(s) not done",
             )
             if once and not reasked:
                 reasked = asked_again = True
