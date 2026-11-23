@@ -4,6 +4,7 @@ scripted model as the Engineer, the Platform's envelope behind it."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections import Counter
@@ -277,6 +278,21 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert files["results.md"][0].schema_id == names.RESULTS
         results_text = files["results.md"][1].decode()
         assert "H1" in results_text
+        # the package lists the sibling files with the digest of the bytes the Platform got, and
+        # not itself
+        listed = {
+            a["uri"]: a for a in json.loads(files["experiment_result.json"][1])["artifacts"]
+        }
+        assert set(listed) == {
+            "evidence_bundle.json",
+            "records.json",
+            "results.md",
+            "finding.md",
+            "story.json",
+        }
+        for name, record in listed.items():
+            assert record["sha256"] == hashlib.sha256(files[name][1]).hexdigest()
+            assert record["size_bytes"] == len(files[name][1]) and record["checksum_verified"]
         # each forecast of the lock is scored against the verdict of its main program
         main_verdict = {
             v["hypothesis_id"]: v["verdict"]

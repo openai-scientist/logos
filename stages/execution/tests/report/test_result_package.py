@@ -1,17 +1,22 @@
 """The experiment result package: built from the plan, the lock, the snapshot, the bundle and the
 run record; every value comes from a record or is named in the missing items."""
 
+import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
+import logos_recompute.core as recompute_core
 import pytest
 from logos_contract import StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_dataset import Finding
+from logos_engine.harness import bound_workspace
 
-from logos_execution import handoff
+from logos_execution import handoff, names
 from logos_execution.report.result_package import build_package, result_package
+from logos_execution.table_one import describe_exposure_groups
 from logos_execution.workspace import cards_of, lock_of, mapping, plan_of, snapshot_of
 from tests.support import world
 
@@ -484,6 +489,99 @@ def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(d
     held = built(ws, bundle=bundle.model_copy(update={"robustness": attempted}))
     gate = next(g for g in held.quality.gates if g.gate_id == "QG04")
     assert gate.status == "pending" and "attempted" in gate.rationale
+
+
+def missing_items(body: dict[str, Any]) -> set[str]:
+    return {m["item"] for m in body["quality"]["validation"]["missing_items"]}
+
+
+def test_a_context_that_wrote_no_output_lists_no_artifact_and_names_the_gap(done):
+    # the listed files are checked on the real run, in the full-run flow test
+    _, ws = done
+    held = build_package(ws)
+    assert held["artifacts"] == [] and "artifacts" in missing_items(held)
+
+
+def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
+    done, tmp_path_factory
+):
+    ctx, ws = done
+    with bound_workspace(ws):
+        describe_exposure_groups(ctx, ws)
+    body = build_package(ws)
+    cited = {d["descriptive_id"]: d["value"] for d in body["results"]["descriptives"]}
+    cited |= {c["comparison_id"]: c["estimate"] for c in body["results"]["comparisons"]}
+    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval")]
+    intervals = [f for f in drawn if f["chart"] == "interval"]
+    assert intervals and [f for f in drawn if f["chart"] == "bar"]
+    for figure in drawn:
+        values = [cited[s] for s in figure["source_ids"]]
+        for row in figure["rows"]:
+            numbers = [v for v in row.values() if isinstance(v, int | float)]
+            assert any(abs(n - c) < 5e-4 for n in numbers for c in values)
+    margins = {
+        a["hypothesis_ids"][0]: (a["decision"] or {}).get("min_effect")
+        for a in body["protocol"]["specification"]["analyses"]
+    }
+    for figure in intervals:
+        hid = figure["figure_id"].removesuffix("-estimate-interval")
+        for row in figure["rows"]:
+            assert row["ci_low"] <= row["estimate"] <= row["ci_high"]
+            assert row["margin"] == margins[hid]
+    # an interval that was not computed makes no figure, and the package stays valid
+    plan, lock, snapshot, bundle, record = parts(ws)
+
+    def blank(entry: dict[str, Any]) -> dict[str, Any]:
+        estimate = entry.get("estimate")
+        if not estimate:
+            return entry
+        return {**entry, "estimate": {**estimate, "ci_low": None, "ci_high": None}}
+
+    blanked = bundle.model_copy(
+        update={
+            "confirmatory_results": [blank(r) for r in bundle.confirmatory_results],
+            "robustness": [blank(r) for r in bundle.robustness],
+        }
+    )
+    package = built(ws, bundle=blanked)
+    assert check_result_package(package) == []
+    assert [f for f in package.figures if f.chart == "interval"] == []
+    assert any("no interval figure" in w for w in package.quality.validation.warnings)
+    # sealed: Table 1 lists no outcome, so no outcome figure; the unsealed table above lists it
+    def outcome_columns(held) -> list[Any]:
+        return [
+            c
+            for t in held.get("table_one")["hypotheses"].values()
+            for g in t["groups"]
+            for c in g["columns"]
+            if c["role"] == "outcome"
+        ]
+
+    assert outcome_columns(ws)
+    sealed_ctx, sealed = world.prepared(world.build(tmp_path_factory.mktemp("sealed")))
+    with bound_workspace(sealed):
+        describe_exposure_groups(sealed_ctx, sealed)
+    assert sealed.get("table_one")["hypotheses"] and outcome_columns(sealed) == []
+    shut = build_package(sealed)
+    assert shut["status"] == "blocked"
+    assert [f for f in shut["figures"] if f["chart"] == "bar"] == []
+
+
+def test_the_code_row_replays_the_locked_programs_and_pins_the_second_computation(done):
+    _, ws = done
+    code = {c["code_id"]: c for c in build_package(ws)["provenance"]["code"]}
+    core_digest = hashlib.sha256(Path(recompute_core.__file__).read_bytes()).hexdigest()
+    assert code["second-computation"]["sha256"] == core_digest
+    words = code["locked-programs"]["command"].split()
+    files = {w[2:]: words[i + 1] for i, w in enumerate(words) if w.startswith("--")}
+    assert set(files) == {"csv", "snapshot", "plan", "lock", "bundle", "out"}
+    for flag, schema in (
+        ("snapshot", names.SNAPSHOT),
+        ("plan", names.PLAN),
+        ("lock", names.LOCK),
+        ("bundle", names.BUNDLE),
+    ):
+        assert files[flag] == schema.replace("/", ".") + ".json"
 
 
 def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, monkeypatch):
