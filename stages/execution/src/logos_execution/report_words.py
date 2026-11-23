@@ -599,6 +599,260 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "assess_conditional": ("Conditional", "Có điều kiện"),
     "assess_exploratory": ("Exploratory, not confirmed", "Khám phá, chưa xác nhận"),
     "not_given": ("not given", "không có"),
+    # finding.md
+    "f_title": ("# What this study found", "# Nghiên cứu này tìm thấy gì"),
+    "f_not_computed": ("not computed", "chưa tính"),
+    "f_none": ("none", "không có"),
+    "f_or": (" or ", " hoặc "),
+    "f_and": (" and ", " và "),
+    "f_bias_or": ("; or ", "; hoặc "),
+    "f_bias_example": (
+        "one that moves {unit} by {effect} points must be {share} percentage points more common "
+        "among those exposed",
+        "một nguyên nhân làm {unit} thay đổi {effect} điểm thì phải phổ biến hơn {share} điểm "
+        "phần trăm ở nhóm có phơi nhiễm",
+    ),
+    "f_bias": (
+        "An unrecorded cause explains the whole difference only if its effect on {unit} times "
+        "how much more common it is among those exposed reaches {estimate}: for example, "
+        "{examples}.{to_zero}",
+        "Một nguyên nhân chưa được ghi nhận chỉ giải thích toàn bộ chênh lệch nếu tác động của nó "
+        "lên {unit} nhân với mức độ phổ biến hơn của nó ở nhóm có phơi nhiễm đạt {estimate}: ví "
+        "dụ, {examples}.{to_zero}",
+    ),
+    "f_bias_to_zero": (
+        " To bring the interval down to no difference, that product need only reach {low}.",
+        " Để đưa khoảng tin cậy xuống mức không chênh lệch, tích đó chỉ cần đạt {low}.",
+    ),
+    "f_credit_built": (
+        "built by code from your answer that each was fixed before the exposure",
+        "do mã dựng từ câu trả lời của bạn rằng mỗi cột được cố định trước phơi nhiễm",
+    ),
+    "f_who_researcher": ("you", "bạn"),
+    "f_who_agent": ("the agent", "trợ lý"),
+    "f_who_code": ("a rule of code", "một quy tắc của mã"),
+    "f_who_none": ("nobody", "không ai"),
+    "f_stand_confirmed": ("confirmed", "đã được xác nhận"),
+    "f_stand_standing": (
+        "stated with a reason, not confirmed by you",
+        "có nêu lý do, bạn chưa xác nhận",
+    ),
+    "f_stand_proposed": ("proposed; nobody confirmed it", "được đề xuất; chưa ai xác nhận"),
+    "f_stand_open": ("open", "còn mở"),
+    "f_rows_with": ("rows with {variable} {levels}", "các dòng có {variable} là {levels}"),
+    "f_all_confirmation_rows": (
+        "all rows of the confirmation part",
+        "mọi dòng của phần xác nhận",
+    ),
+    "f_zero_left_out": (
+        "the table keeps them, so the main result about {outcome} leaves those rows out, as the "
+        "plan states, and a second analysis reads them back in ({added} added).",
+        "bảng vẫn giữ chúng, nhưng kết quả chính về {outcome} bỏ những dòng đó ra theo kế hoạch, "
+        "và một phân tích thứ hai đọc chúng trở lại ({added} dòng được thêm).",
+    ),
+    "f_requirement": (
+        'the question asks about "{requirement}" ({column}): {why}',
+        'câu hỏi nói về "{requirement}" ({column}): {why}',
+    ),
+    "f_would_change": ("- What would change it: {text}", "- Điều có thể làm nó đổi: {text}"),
+    "f_decided_kind": (
+        "the question asks for {words}: {ground}",
+        "câu hỏi cần {words}: {ground}",
+    ),
+    "f_decided_random": (
+        "the exposure was assigned at random: {ground}",
+        "phơi nhiễm được gán ngẫu nhiên: {ground}",
+    ),
+    "f_state_open": ("still open", "còn mở"),
+    "f_state_closed": ("ruled out", "đã loại trừ"),
+    "f_zero_below": (
+        "the 95% interval lies wholly below zero",
+        "khoảng tin cậy 95% nằm hoàn toàn dưới không",
+    ),
+    "f_zero_above": (
+        "the 95% interval lies wholly above zero",
+        "khoảng tin cậy 95% nằm hoàn toàn trên không",
+    ),
+    "f_zero_reaches": ("the 95% interval reaches zero", "khoảng tin cậy 95% chạm tới không"),
+    "f_part_below": ("below minus the margin", "dưới âm biên"),
+    "f_part_inside": ("inside the margin", "trong biên"),
+    "f_part_above": ("above the margin", "trên biên"),
+    "f_wholly": (
+        "the 95% interval lies wholly {part}",
+        "khoảng tin cậy 95% nằm hoàn toàn {part}",
+    ),
+    "f_reaches": ("the 95% interval reaches {parts}", "khoảng tin cậy 95% chạm tới {parts}"),
+    "f_from_rows": (", from {rows} confirmation rows", ", từ {rows} dòng xác nhận"),
+    "f_margin": (
+        " The smallest difference that matters is {sesoi} ({who}).",
+        " Chênh lệch nhỏ nhất có ý nghĩa là {sesoi} ({who}).",
+    ),
+    "f_verdict_equivalent": (
+        "The data show no difference large enough to matter",
+        "Dữ liệu không cho thấy chênh lệch nào đủ lớn để có ý nghĩa",
+    ),
+    "f_verdict_trivial": (
+        "The data show a difference, but smaller than the one that matters",
+        "Dữ liệu cho thấy có chênh lệch, nhưng nhỏ hơn mức có ý nghĩa",
+    ),
+    "f_verdict_contradicted": (
+        "The data point the other way from the prediction",
+        "Dữ liệu đi theo chiều ngược với dự đoán",
+    ),
+    "f_verdict_size_ruled_out": (
+        "The data rule out the predicted size of the effect",
+        "Dữ liệu loại trừ độ lớn hiệu ứng được dự đoán",
+    ),
+    "f_claim_supported": (
+        "The data agree with the prediction",
+        "Dữ liệu phù hợp với dự đoán",
+    ),
+    "f_claim_unsupported": (
+        "The data do not support the prediction",
+        "Dữ liệu không ủng hộ dự đoán",
+    ),
+    "f_claim_inconclusive": (
+        "The data do not settle the question",
+        "Dữ liệu chưa giải quyết được câu hỏi",
+    ),
+    "f_claim_invalid": ("No answer can be given", "Không thể đưa ra câu trả lời"),
+    "f_claim_conditional": (
+        "The answer turns on a fact you own",
+        "Câu trả lời phụ thuộc vào một điều bạn nắm",
+    ),
+    "f_claim_exploratory": (
+        "The data agree with the prediction on all rows; this is exploratory, not confirmed",
+        "Dữ liệu phù hợp với dự đoán trên mọi dòng; đây là khám phá, chưa được xác nhận",
+    ),
+    "f_answer": (
+        "**The answer.** {said}. The estimate is {estimate} {unit} (95% interval {low} to "
+        "{high}{rows}); {place}.{margin}",
+        "**Câu trả lời.** {said}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
+        "đến {high}{rows}); {place}.{margin}",
+    ),
+    "f_no_interval": ("no interval was computed", "không tính được khoảng tin cậy"),
+    "f_shows_head": (
+        "**What it shows, and what it does not.**",
+        "**Điều nó cho thấy và điều nó không cho thấy.**",
+    ),
+    "f_shows_association": (
+        "- It shows how {outcome} differs with {exposure} in these rows. It does not show that "
+        "{exposure} causes the difference: the design is observational.",
+        "- Nó cho thấy {outcome} khác nhau thế nào theo {exposure} trong các dòng này. Nó không "
+        "cho thấy {exposure} gây ra chênh lệch: thiết kế là quan sát.",
+    ),
+    "f_the_outcome": ("the outcome", "kết quả"),
+    "f_claim_kind_describes": ("a description of the data", "một mô tả dữ liệu"),
+    "f_claim_kind_compares": ("a comparison of groups", "một phép so sánh các nhóm"),
+    "f_claim_kind_associates": (
+        "a link between two columns, not proof of cause",
+        "một mối liên hệ giữa hai cột, không chứng minh nguyên nhân",
+    ),
+    "f_claim_kind_effect": (
+        "an effect of the exposure on the outcome",
+        "một hiệu ứng của phơi nhiễm lên kết quả",
+    ),
+    "f_claim_is": (
+        "- The claim is {kind}. What decided it: {decided}.",
+        "- Kết luận là {kind}. Điều quyết định: {decided}.",
+    ),
+    "f_rival_direct_effect": (
+        "another column acts on the outcome directly",
+        "một cột khác tác động trực tiếp lên kết quả",
+    ),
+    "f_rival_confounder": (
+        "a cause of both the exposure and the outcome",
+        "một nguyên nhân của cả phơi nhiễm lẫn kết quả",
+    ),
+    "f_rival_reverse_order": (
+        "the outcome comes first and shapes the exposure",
+        "kết quả xảy ra trước và định hình phơi nhiễm",
+    ),
+    "f_rival_selection": (
+        "who is in the table depends on the exposure and the outcome",
+        "ai nằm trong bảng phụ thuộc vào phơi nhiễm và kết quả",
+    ),
+    "f_rival_measurement_error": (
+        "a column measures its concept badly",
+        "một cột đo khái niệm của nó không tốt",
+    ),
+    "f_rival_mediator": (
+        "the exposure acts through a third column",
+        "phơi nhiễm tác động qua một cột thứ ba",
+    ),
+    "f_cause_unmeasured": (
+        "a cause of both that no column measures: {named}",
+        "một nguyên nhân của cả hai mà không cột nào đo: {named}",
+    ),
+    "f_left_open": ("- Left open: {rival}.", "- Còn để mở: {rival}."),
+    "f_not_open_order": (
+        "- Not open: the order. {subject} came after {exposure}: {ground}.",
+        "- Không còn mở: thứ tự. {subject} xảy ra sau {exposure}: {ground}.",
+    ),
+    "f_limit": ("- Limit of the data: {text}.", "- Giới hạn của dữ liệu: {text}."),
+    "f_rests_head": (
+        "**What the answer rests on, and who decided it.**",
+        "**Câu trả lời dựa trên điều gì và ai đã quyết định.**",
+    ),
+    "f_premise_adjustment_set": ("Adjusted for", "Đã hiệu chỉnh theo"),
+    "f_premise_exposure_form": ("How the exposure enters", "Cách phơi nhiễm đi vào mô hình"),
+    "f_premise_rows_kept": ("Rows kept", "Các dòng được giữ"),
+    "f_premise_family": ("Model", "Mô hình"),
+    "f_premise_margin": ("Smallest difference that matters", "Chênh lệch nhỏ nhất có ý nghĩa"),
+    "f_premise_other": ("{kind} of {subject}", "{kind} của {subject}"),
+    "f_said_head": ("**What you said.**", "**Điều bạn đã nói.**"),
+    "f_said_line": (
+        '- After the results, in your own words: "{words}"',
+        '- Sau khi có kết quả, bằng lời của bạn: "{words}"',
+    ),
+    "f_next_head": (
+        "**What would change the conclusion, and what to do next.**",
+        "**Điều gì có thể đổi kết luận và nên làm gì tiếp.**",
+    ),
+    "f_credit_named": (
+        "- To credit {exposure} itself: record {named} before {exposure} in a new sample and "
+        "adjust for them, or assign {exposure} so that no one chooses it.",
+        "- Để quy cho chính {exposure}: ghi {named} trước {exposure} trong một mẫu mới và hiệu "
+        "chỉnh theo chúng, hoặc gán {exposure} sao cho không ai chọn nó.",
+    ),
+    "f_credit_open": (
+        "- To credit {exposure} itself, the open causes above must be measured before "
+        "{exposure}, or {exposure} assigned so that no one chooses it.",
+        "- Để quy cho chính {exposure}, các nguyên nhân còn mở ở trên phải được đo trước "
+        "{exposure}, hoặc {exposure} được gán sao cho không ai chọn nó.",
+    ),
+    "f_unsupported_next": (
+        "- The data do not show the predicted difference; a new test needs new data.",
+        "- Dữ liệu không cho thấy chênh lệch được dự đoán; một phép kiểm tra mới cần dữ liệu mới.",
+    ),
+    "f_replicate": (
+        "- Replicate the result on new data before you act on it.",
+        "- Hãy lặp lại kết quả trên dữ liệu mới trước khi hành động theo nó.",
+    ),
+    "f_model_reading": (
+        "**How a model reads it.** A reading, not a check: the lines above decide.",
+        "**Một mô hình đọc nó thế nào.** Đây là một cách đọc, không phải một phép kiểm tra: các "
+        "dòng ở trên mới quyết định.",
+    ),
+    # the research tree section
+    "f_tree_head": ("## The search", "## Quá trình tìm kiếm"),
+    "f_tree_rows_all": ("all", "tất cả"),
+    "f_tree_rows_exploration": ("exploration", "khám phá"),
+    "f_tree_counts": (
+        "The search tried {tried} directions on the {part} rows ({n} rows): {good} good, {buggy} "
+        "failed, {dropped} dropped, {open} open, {chosen} chosen to confirm.",
+        "Quá trình tìm đã thử {tried} hướng trên các dòng {part} ({n} dòng): {good} tốt, {buggy} "
+        "lỗi, {dropped} bị bỏ, {open} còn mở, {chosen} được chọn để xác nhận.",
+    ),
+    "f_tree_multiplicity": (
+        "Every test was counted: {tests} tests were corrected together by Benjamini-Hochberg, so "
+        "a p-value of a direction already pays for the others.",
+        "Mọi phép kiểm định đều được đếm: {tests} phép được hiệu chỉnh chung bằng "
+        "Benjamini-Hochberg, nên p của mỗi hướng đã tính cả các hướng còn lại.",
+    ),
+    "f_tree_kept": ("Kept:", "Được giữ:"),
+    "f_tree_lost": ("Dropped or failed, with the reason:", "Bị bỏ hoặc lỗi, kèm lý do:"),
+    "f_tree_more": ("- and {more} more", "- và {more} hướng nữa"),
     # the gate that chooses the findings to confirm
     "choose_decision": (
         "Choose 0-2 findings to confirm on the sealed rows.",
@@ -612,8 +866,7 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "choose_node": (
         "{i}. {line} (estimate {value}, 95% interval {low} to {high}, n {n}, BH p {p})",
-        "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, "
-        "p BH {p})",
+        "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, p BH {p})",
     ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
     "choose_type_hint": (
