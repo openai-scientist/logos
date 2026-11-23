@@ -1145,7 +1145,19 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
             problems.append(f"gate {g.gate_id} is {g.status.replace('_', ' ')} without a rationale")
     known("validation", "artifact", list(pkg.quality.validation.checksum_failures), artifacts)
 
-    left = _unfilled_marks(pkg.model_dump(mode="json"))
+    # only the texts built from a template: the findings, the interpretation, the next steps and
+    # the note of a verdict's next step; a name from the researcher's data is never a template
+    left = _unfilled_marks(
+        {
+            "findings": [f.model_dump(mode="json") for f in res.findings],
+            "interpretation": res.interpretation.model_dump(mode="json")
+            if res.interpretation
+            else None,
+            "next_steps": [n.model_dump(mode="json") for n in res.next_steps],
+            "verdict_notes": [v.next_step_note for v in res.verdicts],
+        },
+        "/results",
+    )
     if left:
         problems.append(f"a text holds a mark that no fact fills: {', '.join(left[:3])}")
 
