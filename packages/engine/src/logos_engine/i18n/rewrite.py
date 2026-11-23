@@ -28,6 +28,7 @@ from logos_engine.harness.checkpoint import FRAME_LABELS, RISK_LABEL
 from logos_engine.harness.questions import HEADER_MAX
 from logos_engine.harness.stage_review import RECOMMENDED_MARK
 from logos_engine.harness.tool_rules import ToolRule, describe
+from logos_engine.typed_words import KEYS
 
 from .catalog import Catalog
 
@@ -126,6 +127,43 @@ def _marked(p: _Pair) -> str | None:
     return None
 
 
+#: A line the researcher types (``margin H1: 0.3``), inside quotes or alone on a line: code reads
+#: it by its words, so no rewrite may touch it. It is replaced by a marker before the call and put
+#: back after.
+_KEYS = "|".join(map(re.escape, KEYS))
+_TYPED_IN_QUOTES = re.compile(
+    rf"(?<=['\"“‘])((?:{_KEYS})(?:[ ]+H\d+)?[ ]*:[^'\"”’\n]*)(?=['\"”’])",
+    re.IGNORECASE,
+)
+_TYPED_ALONE = re.compile(
+    rf"^((?:{_KEYS})(?:[ ]+H\d+)?[ ]*:[ ]*(?:<[^>\n]*>|[\w. -]{{1,30}}))[ ]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MARK = re.compile(r"\[\[key\d+\]\]")
+
+
+def _protect(question: str) -> tuple[str, list[str]]:
+    """``question`` with each typed line replaced by a marker, and the lines in marker order."""
+    held: list[str] = []
+
+    def mark(found: re.Match[str]) -> str:
+        held.append(found.group(1))
+        return f"[[key{len(held) - 1}]]"
+
+    return _TYPED_ALONE.sub(mark, _TYPED_IN_QUOTES.sub(mark, question)), held
+
+
+def _restore(text: str, held: list[str]) -> str:
+    return _MARK.sub(lambda m: held[int(m.group(0)[5:-2])], text)
+
+
+def _markers(p: _Pair) -> str | None:
+    for mark in _MARK.findall(p.source["question"]):
+        if p.said.question.count(mark) != p.source["question"].count(mark):
+            return f"the marker {mark} must stay once, as written"
+    return None
+
+
 def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
     mark = catalog.recommended_mark
     return (
@@ -139,6 +177,9 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
                  "shorten the topic label"),
         ToolRule('Keep word for word each sentence given in "binding".', _binding,
                  "copy the binding sentence exactly"),
+        ToolRule("Keep each marker like [[key0]] exactly as written: it stands for a line the "
+                 "student types, so never translate, move or drop it.", _markers,
+                 "copy each marker exactly, once"),
         ToolRule(f'The label of the recommended option, and only that one, ends with "{mark}".',
                  _marked, "mark only the recommended option"),
     )  # fmt: skip
@@ -227,9 +268,10 @@ class Rewriting:
     async def present(
         self, ctx: Any, question: str, options: list[AskOption], why: str, header: str
     ) -> Shown:
+        protected, held = _protect(question)
         source: dict[str, Any] = {
             "header": header,
-            "question": question,
+            "question": protected,
             "why": why,
             # Only the words go to the model; facts, refs and strategy are copied back by id.
             "options": [o.model_dump(include={"id", "label", "description"}) for o in options],
@@ -258,12 +300,14 @@ class Rewriting:
         if said is None:
             framed = await self._framed(ctx, source, options, digest)
             if framed is not None:
-                return framed
+                return replace(framed, prompt=_restore(framed.prompt, held))
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
         given = {o.id: o for o in options}
         return Shown(
-            f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}",
+            _restore(
+                f"{said.question.strip()}\n\n{self.catalog.why_label}: {said.why.strip()}", held
+            ),
             [*(given[o.id].model_copy(update=o.model_dump()) for o in said.options), other],
             said.header.strip(),
         )

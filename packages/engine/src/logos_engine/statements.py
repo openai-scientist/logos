@@ -103,6 +103,9 @@ class Frame:
     #: For a column placed before the exposure: what the table's own records say against being
     #: able to know it (one cross-section, the exposure's questionnaire, a concurrent timeline).
     facts: Callable[[str], Sequence[str]] = lambda column: ()
+    #: Called with the context, the workspace and the statements just recorded, so the stage can
+    #: build again whatever it derived from the records they replace.
+    recorded: Callable[[Any, Workspace, Sequence[Any]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -617,6 +620,8 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         ctx, key, read(ctx, text, frame), frame, of_workspace(ws, frame.upstream(ws))
     )
     written = record(ws, confirmed, frame, key) if confirmed else []
+    if written and frame.recorded is not None:
+        frame.recorded(ctx, ws, confirmed)
     told: dict[str, Any] = {}
     if written:
         told["recorded_as_researcher"] = written

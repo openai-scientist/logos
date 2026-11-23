@@ -12,6 +12,7 @@ from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import APPROVE
+from logos_engine.harness.loop import WORDS_LEFT
 from logos_engine.i18n.catalog import NO_CHANGE, NOT_LOCKED
 from pydantic import BaseModel, Field
 
@@ -628,16 +629,23 @@ def lock_records(_args: Any) -> dict[str, Any]:
     return {"records": ledger.plan_records(ws, order_columns(ws)[0])}
 
 
-def record_objection(_ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:
-    """Keep the researcher's typed reply as an objection to each record of the plan it names."""
-    named = ledger.object_to(current_workspace(), text)
-    if not named:
-        return None
-    return {
-        "objected": named,
-        "next": "the researcher objects to these records in their own words; choose each part "
-        "again with its tool, and the record of the new choice is theirs",
-    }
+def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:
+    """Apply the lines of the reply that set a part (``margin H1: 0.3``), then keep the rest as an
+    objection to each record of the plan it names. The lines applied are not given to the reader of
+    the words: ``WORDS_LEFT`` holds what stays for it."""
+    ws = current_workspace()
+    told: dict[str, Any] = {}
+    if reason := folded.apply(ctx, ws, text):
+        told["not_applied"] = reason
+    left = folded.without_lines(text)
+    told[WORDS_LEFT] = left
+    if left and (named := ledger.object_to(ws, left)):
+        told["objected"] = named
+        told["next"] = (
+            "the researcher objects to these records in their own words; choose each part "
+            "again with its tool, and the record of the new choice is theirs"
+        )
+    return told
 
 
 OBJECT = "object"

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -28,6 +27,7 @@ from logos_contract.handoff_decisions import LedgerEntry
 from logos_engine.harness import Workspace
 from logos_engine.harness.contract import Actor
 from logos_engine.harness.stage_review import RESEARCHER_NOTES
+from logos_engine.typed_words import plain as _plain
 
 __all__ = [
     "EXPLORATORY",
@@ -66,12 +66,6 @@ class Addition(NamedTuple):
     kind: str
     text: str  # what follows the prefix
     quote: str  # the line as typed, whole
-
-
-def _plain(text: str) -> str:
-    text = text.replace("đ", "d").replace("Đ", "D")
-    stripped = unicodedata.normalize("NFD", text)
-    return "".join(c for c in stripped if not unicodedata.combining(c)).casefold()
 
 
 def _match(line: str) -> Addition | None:
