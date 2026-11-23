@@ -27,7 +27,8 @@ from logos_engine.harness.tool_rules import ToolRule, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff
-from logos_execution.report.judge import metric_mismatch
+from logos_execution.report.judge import REPORTED_ONLY, metric_mismatch
+from logos_execution.report.render import _method_words
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
@@ -156,6 +157,23 @@ def _three_states(found: dict[str, Any], assessment: dict[str, Any]) -> str:
     )
 
 
+def _reported_check_line(ws: Workspace, found: dict[str, Any]) -> str:
+    """The checks of the main program that found a problem and bear on no claim, each with its p
+    and the standard errors the interval uses, read from the same result row the package reads;
+    empty when there is none."""
+    result = handoff.all_results(ws).get(found["experiment_id"]) or {}
+    lines = []
+    for d in result.get("diagnostics") or []:
+        if d.get("bad") and d.get("check") in REPORTED_ONLY:
+            p = "" if d.get("value") is None else f", p {d['value']}"
+            used = _method_words(result) or "as the result states"
+            lines.append(
+                f"Check reported, bears on no claim: {str(d['check']).replace('_', ' ')}{p}; the "
+                f"interval uses standard errors {used}."
+            )
+    return " ".join(lines)
+
+
 def _claim_words(ws: Workspace, hid: str) -> str:
     """The claim in plain words for the question: the statement of the hypothesis, the headline
     (the estimate, its interval, the size against the margin and the single strongest reason to
@@ -170,10 +188,12 @@ def _claim_words(ws: Workspace, hid: str) -> str:
     assessment = found.get("assessment") or {}
     read = (found.get("headline") or {}).get("text")
     bound = _bound_line(ws, hypothesis, found)
+    reported = _reported_check_line(ws, found)
     return (
         f"{head} "
         + (f"What the data show: {read} " if read else "")
         + (f"{bound} " if bound else "")
+        + (f"{reported} " if reported else "")
         + f"({_three_states(found, assessment)}) "
         "Say in your own words what this claim means and what it does not mean."
     )

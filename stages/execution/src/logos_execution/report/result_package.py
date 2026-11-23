@@ -2234,9 +2234,15 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
 
 def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     """The package as the engine publishes it: with its next steps listed, the limit that no blind
-    check ran before the unseal when none did, and each quoted fact printed."""
+    check ran before the unseal when none did (else how many ran and which hypotheses they
+    covered), and each quoted fact printed."""
     package = built.model_dump(mode="json", by_alias=True)
     package["results"]["next_steps"] = _next_steps(package)
-    if not investigation.report(ws)["checks"]:
-        package["quality"]["assurance"]["conditions"].append("0 blind checks ran before unseal")
+    checks = investigation.report(ws)["checks"]
+    if checks:
+        covered = ", ".join(dict.fromkeys(str(c["hypothesis_id"]) for c in checks))
+        line = f"{len(checks)} blind checks ran before the unseal and covered {covered}"
+    else:
+        line = "0 blind checks ran before unseal"
+    package["quality"]["assurance"]["conditions"].append(line)
     return resolve_marks(package)
