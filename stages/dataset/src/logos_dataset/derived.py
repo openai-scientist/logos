@@ -931,7 +931,7 @@ def lowered_share_line(
 ) -> str:
     """The decided line that says the exploration share was lowered: the share, why (the smaller
     exposure group, named when its level is known, and the difference the confirming rows detect
-    at the default share) and how to undo it. The difference aimed at is the default level of the
+    at the default share). The difference aimed at is the default level of the
     setting: the researcher has stated no threshold at this stage. It reads group sizes only."""
     default = float(decision.exploration_default or 0)
     share = min(arms) / sum(arms)
@@ -956,7 +956,7 @@ def lowered_share_line(
             if still
             else ""
         )
-        + ". To use every row instead, write `split: every row` at the lock."
+        + "."
     )
 
 

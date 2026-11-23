@@ -56,6 +56,7 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A wrong answer makes every later analysis weight or group the rows wrongly. "
         "Without an answer, analyses do not use this column as part of the design and the data "
         "card says so.",
+        yours=True,
     ),
     "dataset.set_provenance": Checkpoint(
         decides="Confirm or correct where your data came from: who collected it, when, where and "
@@ -68,6 +69,7 @@ _WORDS: dict[str, Checkpoint] = {
         "snapshot, and the statements about the source shown with them are confirmed. A part you "
         "leave out is recorded as not stated by you and is listed as a limit of the data.",
         risk="A wrong answer puts a false statement about the origin of the data on the card.",
+        yours=True,
     ),
     "dataset.state_blank_meaning": Checkpoint(
         decides="Say what an empty cell of a column means, from a sentence of your documents.",
@@ -86,6 +88,7 @@ _WORDS: dict[str, Checkpoint] = {
         "difference between groups, not a property of the group.",
         risk="A wrong answer leaves a sensitive column unmarked, or marks a harmless column. "
         "Without an answer, the code's mark stays and the card says it is not confirmed.",
+        yours=True,
     ),
     "dataset.propose_check": Checkpoint(
         decides="Add a check that the data must pass.",
@@ -240,6 +243,7 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A column that only looks like the right one can narrow the question to the wrong "
         "people.",
         otherwise="Take the first option, and the run records that you did not confirm it.",
+        yours=True,
     ),
     "dataset.define_outcome": Checkpoint(
         idea=(
