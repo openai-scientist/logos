@@ -237,9 +237,43 @@ def finding_entries(
     return found
 
 
+#: The keys of a hypothesis node's value that say how a test came out.
+_OUTCOME_KEYS = frozenset({"status", "verdict", "outcome", "result", "supported", "tested"})
+#: The ledger id of the root of the question's tree.
+QUESTION = "question:root"
+
+
+def _question(ws: Workspace) -> list[LedgerEntry]:
+    case = (getattr(ws.ctx, "params", None) or {}).get("case") or {}
+    text = str((case.get("problem") or {}).get("text") or "").strip()
+    if not text:
+        return []
+    return [
+        LedgerEntry(
+            id=QUESTION,
+            kind="question",
+            subject=QUESTION,
+            value=text,
+            source="student",
+            state="confirmed",
+            by="researcher",
+            quote=text,
+        )
+    ]
+
+
 def _sealed(ws: Workspace, e: LedgerEntry) -> bool:
     """S2: whether ``e`` rests on a confirmatory result no valid Unseal has opened."""
     return e.subject.partition(":")[0] in SEALED_KINDS and ws.get(UNSEAL) is None
+
+
+def _guarded(ws: Workspace, e: LedgerEntry) -> LedgerEntry:
+    """S2: a hypothesis node's text travels, but a field that says how its test came out does
+    not until a valid Unseal."""
+    if e.kind == "hypothesis" and isinstance(e.value, Mapping) and ws.get(UNSEAL) is None:
+        kept = {k: v for k, v in e.value.items() if k not in _OUTCOME_KEYS}
+        return e.model_copy(update={"value": kept})
+    return e
 
 
 def entries(
@@ -259,9 +293,17 @@ def entries(
         *_open_questions(ws),
         *_limits(ws, limits),
         *case,
+        *_question(ws),
     ]
     merged = {e.id: e for e in [*carried, *own]}
-    return [e for e in merged.values() if not _sealed(ws, e)]
+    root = QUESTION in merged
+    return [
+        _guarded(ws, e.model_copy(update={"parent": QUESTION}))
+        if root and e.kind == "hypothesis" and e.parent is None
+        else _guarded(ws, e)
+        for e in merged.values()
+        if not _sealed(ws, e)
+    ]
 
 
 def known(ws: Workspace, kind: str, subject: str) -> LedgerEntry | None:

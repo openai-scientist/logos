@@ -540,7 +540,7 @@ class Decision(ContractModel):
 
 
 LedgerKind = Literal[
-    "fact", "decision", "open_question", "limit", "words", "hypothesis", "finding"
+    "fact", "decision", "open_question", "limit", "words", "hypothesis", "finding", "question"
 ]
 LedgerSource = Literal["data", "document", "student", "agent"]
 LedgerState = Literal["confirmed", "suggested", "none"]
