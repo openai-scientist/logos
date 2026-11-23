@@ -25,10 +25,10 @@ from logos_engine.ask_text import IN_REPORT, YOURS_TAG
 from logos_engine.challenges import FULL_IN_CARD
 from logos_engine.context import (
     ANSWER_LABEL,
-    ASK_MORE_DOES,
-    ASK_MORE_LABEL,
     ASKED_LABEL,
     OTHER_OPTION,
+    TYPE_OR_ASK_DOES,
+    TYPE_OR_ASK_LABEL,
     AskOption,
     Shown,
 )
@@ -213,8 +213,8 @@ def _vietnamese() -> Catalog:
     phrases = {
         OTHER_OPTION.label: "Không chọn cái nào: tự gõ câu trả lời",
         OTHER_OPTION.description: "Viết câu trả lời bằng lời của bạn.",
-        ASK_MORE_LABEL: "Hỏi thêm: gõ câu hỏi của bạn",
-        ASK_MORE_DOES: "Gõ một câu hỏi; agent trả lời rồi hỏi lại quyết định này.",
+        TYPE_OR_ASK_LABEL: "Tự gõ câu trả lời hoặc hỏi thêm",
+        TYPE_OR_ASK_DOES: "Gõ câu trả lời; một câu hỏi được agent trả lời rồi hỏi lại quyết định.",
         YOURS_TAG: "(quyết định của bạn)",
         IN_REPORT: "Phần còn lại nằm trong báo cáo của bước này.",
         ASKED_LABEL: "Bạn hỏi: ",
