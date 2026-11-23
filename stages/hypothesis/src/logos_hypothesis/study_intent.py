@@ -64,6 +64,22 @@ def stated(ws: Workspace) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
+_PIECE = re.compile(r"(?<=[.;!?])\s+|\n")
+_MARKER = re.compile(r"^\W*(?:\d{1,2}|[A-Za-z])?\W*$")
+
+
+def took(ws: Workspace, unit: str) -> str:
+    """Read the intent in a unit of words code could not place, as soon as it is read: the
+    decided line is written now, and the pieces of the unit that state it are taken from it. The
+    rest of the unit is returned; the whole unit when the words state no one intent."""
+    pieces = [p for p in _PIECE.split(unit) if p.strip()]
+    said = [p for p in pieces if intent_of(p) is not None]
+    if not said or note(ws) is None or {intent_of(p) for p in said} != {stated(ws)}:
+        return unit
+    rest = " ".join(p for p in pieces if p not in said)
+    return "" if _MARKER.match(rest) else rest
+
+
 def note(ws: Workspace) -> str | None:
     """Keep the stated intent and say so once among what the stage decided; the intent, or None
     when the researcher stated none."""

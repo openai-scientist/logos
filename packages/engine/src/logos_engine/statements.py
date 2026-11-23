@@ -108,6 +108,10 @@ class Frame:
     #: Called with the context, the workspace and the statements just recorded, so the stage can
     #: build again whatever it derived from the records they replace.
     recorded: Callable[[Any, Workspace, Sequence[Any]], None] | None = None
+    #: Called with the workspace and each unit of the words code could not place; gives back what
+    #: the stage did not take from it (a stage reads on its own what the words say of the study,
+    #: such as what the analysis is for), so a taken part is no longer listed as not placed.
+    took: Callable[[Workspace, str], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -629,14 +633,28 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
     return written
 
 
+def _left(ws: Workspace, frame: Frame, reading: Reading) -> Reading:
+    """``reading`` without what the stage took from the words not placed (``Frame.took``): a unit
+    it took whole is gone, one it took a part of keeps the rest."""
+    if frame.took is None or not reading.unplaced:
+        return reading
+    rest = (frame.took(ws, unit).strip() for unit in reading.unplaced)
+    return replace(reading, unplaced=tuple(dict.fromkeys(u for u in rest if u)))
+
+
 def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str, Any]:
     """Read ``text``, ask the researcher to confirm what was read, and record what they confirm.
     What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
     the words not placed, the columns left open and the requests, as the last question showed
     them."""
     confirmed, shown = confirm(
-        ctx, key, read(ctx, text, frame), frame, of_workspace(ws, frame.upstream(ws))
+        ctx,
+        key,
+        _left(ws, frame, read(ctx, text, frame)),
+        frame,
+        of_workspace(ws, frame.upstream(ws)),
     )
+    shown = _left(ws, frame, shown)
     written = record(ws, confirmed, frame, key) if confirmed else []
     if written and frame.recorded is not None:
         frame.recorded(ctx, ws, confirmed)
