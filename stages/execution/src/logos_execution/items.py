@@ -116,6 +116,8 @@ def check_investigation(ws: Workspace) -> CheckResult:
     """Coverage only: each hypothesis has a check or a recorded reason, or the checks the settings
     allow are spent, or the investigation is closed. It reads no value and has no boundary, so an
     unmet item is a stated limit and never holds the unseal back."""
+    if not limits_of(ws).investigation_on:
+        return CheckResult(True, "the investigation is off for this run", not_applicable=True)
     if all_rows_chosen(ws):
         return CheckResult(True, "no confirmation rows to look at", not_applicable=True)
     if investigation.closed(ws):
@@ -143,7 +145,7 @@ def investigation_task(ws: Workspace) -> str:
 
 def coverage_gaps(ws: Workspace) -> list[str]:
     """One limit line when the investigation covered fewer hypotheses than the plan has."""
-    if ws.get("blind_end") or all_rows_chosen(ws):
+    if not limits_of(ws).investigation_on or ws.get("blind_end") or all_rows_chosen(ws):
         return []
     missing = uncovered(ws)
     if not missing:
