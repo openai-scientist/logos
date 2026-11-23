@@ -128,7 +128,8 @@ class ScriptedModel:
             answer = interpretation_answer(messages[1]["content"])
             call = ToolCall("call-interpretation", "finish", json.dumps(answer))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
-        item = re.search(r"^Task of contract item (\w+)\.", messages[1]["content"], re.MULTILINE).group(1)
+        opening = messages[1]["content"]
+        item = re.search(r"^Task of contract item (\w+)\.", opening, re.MULTILINE).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
             self.tasks[item] += 1
