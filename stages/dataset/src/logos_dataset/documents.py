@@ -527,6 +527,21 @@ def passages_about(
     return result
 
 
+def prose_of(ws: Workspace, columns: list[str], *, max_chars: int) -> str:
+    """The prose of the documentation that is about the dataset as a whole, as written, at most
+    ``max_chars`` long: the blocks of text (set apart by a blank line) in which no line opens the
+    entry of a column. The attribute list is left out; prose that merely names columns stays."""
+    heads = [h for c in columns if (h := _head(ws, c)) is not None]
+    blocks: list[str] = []
+    for document in documents_of(ws):
+        for page in document["text"].split(PAGE_BREAK):
+            for block in _BLANK_LINE.split(page):
+                lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                if lines and not any(h.match(_flat(ln)) for ln in lines for h in heads):
+                    blocks.append("\n".join(lines))
+    return "\n\n".join(dict.fromkeys(blocks))[:max_chars]
+
+
 _SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")
 
 

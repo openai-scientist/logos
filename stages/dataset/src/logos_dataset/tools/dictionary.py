@@ -230,7 +230,8 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
         log.merge(part)
     if not card.get("unit_of_observation"):
         ctx.checkpoint()
-        describe.dataset_fields(ctx, client, card, log)
+        prose = documents.prose_of(ws, names, max_chars=ctx.settings.describe_prose_chars)
+        describe.dataset_fields(ctx, client, card, log, prose)
     by_name = {v["name"]: v for v in card["variables"]}
     numeric = numeric_columns(ws)
     described = []

@@ -700,7 +700,14 @@ def _dataset_check(repair: str):
     return validate
 
 
-def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> None:
+NO_PROSE = "none: the documentation has no text about the dataset as a whole"
+
+
+def dataset_request(
+    ctx: Any, client: Any, data: dict[str, Any], prose: str | None = None
+) -> dict[str, Any]:
+    """The arguments of the call that writes the dataset-level fields (all but the system prompt):
+    the title, the variables, and the prose of the documentation about the dataset (``prose``)."""
     template = load("describe")
     nonce = nonce_for(ctx, "describe-dataset")
     views = [
@@ -713,25 +720,38 @@ def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> Non
             prompt_json({"title": data["title"], "description": data.get("description")}), nonce
         ),
         n_rows=data["n_rows"],
+        documentation=frame(prose or NO_PROSE, nonce),
         variables=frame(prompt_json(views), nonce),
     )
-    result = call_blocking(
-        ctx,
-        DATASET_CALL,
-        whole=True,
-        role="stage",
-        system=template["dataset_system"],
-        task=user,
-        finish=Finish(
+    return {
+        "whole": True,
+        "role": "stage",
+        "task": user,
+        "finish": Finish(
             DatasetAnswer,
             lambda output, trace: [],
             validate=_dataset_check(template["repair"]),
             parameters=DATASET_SCHEMA,
         ),
-        repairs=REPAIRS,
-        finish_name=SUBMIT,
-        llm=client,
+        "repairs": REPAIRS,
+        "finish_name": SUBMIT,
+        "llm": client,
+    }
+
+
+def dataset_fields(
+    ctx: Any, client: Any, data: dict[str, Any], log: Log, prose: str | None = None
+) -> None:
+    result = call_blocking(
+        ctx,
+        DATASET_CALL,
+        system=load("describe")["dataset_system"],
+        **dataset_request(ctx, client, data, prose),
     )
+    _record_dataset(result, data, log)
+
+
+def _record_dataset(result: Any, data: dict[str, Any], log: Log) -> None:
     if result is None:  # the call ran out of time
         log.gaps.append("describe: dataset: unit of observation and description not written")
         return
