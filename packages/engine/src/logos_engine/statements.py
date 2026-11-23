@@ -44,6 +44,7 @@ from logos_contract.handoff_decisions import (
 )
 from pydantic import BaseModel
 
+from logos_engine import researcher_additions as additions
 from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.context import Answer, AskOption
 from logos_engine.decisions import DecisionRefused, note, of_workspace, value_words
@@ -136,7 +137,7 @@ class Reading:
 
 
 READ_SYSTEM = """You read what a researcher typed in answer to a question about their study. \
-Split the words into items. Each item is one of:
+Split the words into items; quote whole sentences or numbered parts. Each item is one of:
 - order: the words say when a column was fixed relative to the exposure: before it (fixed or \
 recorded before the exposure happened) or after it (the exposure could have changed it, or it \
 was recorded later). That the outcome came after the exposure is an order item on the outcome \
@@ -295,13 +296,82 @@ def read(ctx: Any, text: str, frame: Frame) -> Reading:
     return _checked(result.output.items if result.output else [], words, frame)
 
 
+#: A numbered part that starts after whitespace or at the start: ``(1)``, ``(a)``.
+_PART = re.compile(r"(?:(?<=\s)|^)\((?:\d{1,2}|[A-Za-z])\)", re.MULTILINE)
+#: A numbered part that starts a line: ``1.``, ``1)``, ``a)``.
+_LINE_PART = re.compile(r"^[ \t]*(?:\d{1,2}[.)]|[A-Za-z]\))(?=\s)", re.MULTILINE)
+#: The end of a sentence: ``.``, ``?`` or ``!`` followed by whitespace or the end (so not ``0.5``).
+_SENTENCE_END = re.compile(r"[.?!…]+[\"')\]”’]*(?=\s|$)")
+_MARKER_ONLY = re.compile(r"^\W*(?:\d{1,2}|[A-Za-z])?\W*$")
+
+
+def units(text: str) -> list[tuple[int, int]]:
+    """The spans of ``text`` that are one unit each, by code alone: a numbered part, a line, or
+    otherwise a sentence. A span is the unit's words as typed, without the whitespace around it."""
+    cuts = {0, len(text)}
+    parts = [m.start() for m in _PART.finditer(text)]
+    parts += [m.start() for m in _LINE_PART.finditer(text)]
+    cuts.update(parts)
+    cuts.update(m.end() for m in re.finditer(r"\n", text))
+    if "\n" not in text.strip():
+        # sentences cut a text only where no numbered part or line break already does
+        stop = min(parts, default=len(text))
+        cuts.update(m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= stop)
+    edges = sorted(cuts)
+    spans: list[tuple[int, int]] = []
+    for lo, hi in zip(edges, edges[1:], strict=False):
+        piece = text[lo:hi]
+        if not piece.strip():
+            continue
+        lo += len(piece) - len(piece.lstrip())
+        hi -= len(piece) - len(piece.rstrip())
+        spans.append((lo, hi))
+    merged: list[tuple[int, int]] = []
+    carry: int | None = None
+    for lo, hi in spans:
+        # a marker alone ("1." before its sentence) belongs to the unit after it
+        if _MARKER_ONLY.match(text[lo:hi]) and (lo, hi) != spans[-1]:
+            carry = lo if carry is None else carry
+            continue
+        merged.append((lo if carry is None else carry, hi))
+        carry = None
+    if carry is not None:
+        merged.append((carry, spans[-1][1]))
+    return merged
+
+
+def _touched(text: str, quote: str, spans: Sequence[tuple[int, int]]) -> set[int]:
+    """The indexes of the units of ``text`` that ``quote`` touches; empty when it is not found."""
+    chars: list[str] = []
+    where: list[int] = []
+    for i, ch in enumerate(text):
+        if ch.isspace():
+            if chars and chars[-1] != " ":
+                chars.append(" ")
+                where.append(i)
+            continue
+        for c in ch.casefold():
+            chars.append(c)
+            where.append(i)
+    at = "".join(chars).find(_plain(quote))
+    if at < 0 or not quote.strip():
+        return set()
+    first, last = where[at], where[at + len(_plain(quote)) - 1]
+    return {n for n, (lo, hi) in enumerate(spans) if lo <= last and hi > first}
+
+
 def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
     """The reading of ``items``: a candidate stands only on the researcher's own words, once per
-    record; the rest is a part to ask about or a request."""
+    record; the rest is a part to ask about or a request. A request is one whole unit of the
+    words (``units``), however many quotes the model gave in it; a unit no quote touches is a
+    part to ask about, whole."""
     own = _plain(text)
+    spans = units(text)
     statements: dict[tuple[str, str], Statement] = {}
     unplaced: list[str] = []
-    requests: list[str] = []
+    asked_units: set[int] = set()
+    touched: set[int] = set()
+    loose: list[str] = []
     open_: dict[str, str] = {}
     dropped = 0
     for item in items:
@@ -309,8 +379,13 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
         if not quote or _plain(quote) not in own:
             dropped += 1
             continue
+        hit = _touched(text, quote, spans)
+        touched |= hit
         if item.kind == "request":
-            requests.append(quote)
+            if hit:
+                asked_units |= hit
+            else:
+                loose.append(quote)
             continue
         if item.kind == "open":
             if item.column in frame.columns and COLUMN_TIME in frame.kinds:
@@ -329,10 +404,21 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
             continue
         statements.setdefault(key, found)
     placed = {s.quote for s in statements.values()}
+    requests = [" ".join(text[spans[n][0] : spans[n][1]].split()) for n in sorted(asked_units)]
+    kept: list[str] = []
+    for quote in unplaced:
+        if quote in placed:
+            continue
+        hit = _touched(text, quote, spans)
+        kept += [" ".join(text[spans[n][0] : spans[n][1]].split()) for n in sorted(hit)] or [quote]
+    for n, (lo, hi) in enumerate(spans):
+        whole = " ".join(text[lo:hi].split())
+        if n not in touched and any(c.isalnum() for c in whole):
+            kept.append(whole)
     return Reading(
         statements=tuple(statements.values()),
-        unplaced=tuple(dict.fromkeys(q for q in unplaced if q not in placed)),
-        requests=tuple(dict.fromkeys(requests)),
+        unplaced=tuple(dict.fromkeys(kept)),
+        requests=tuple(dict.fromkeys(requests + loose)),
         dropped=dropped,
         open=tuple((c, q) for c, q in open_.items() if (COLUMN_TIME, c) not in statements),
     )
@@ -471,9 +557,10 @@ def confirm(
     unasked. ``records`` are the records in force, for the lines that say what a statement would
     replace. A question the frame refuses confirms nothing."""
     shown = against(reading, records, frame)
-    if owed(ctx) and shown.statements and not shown.differs and not shown.unplaced:
+    if owed(ctx) and (shown.statements or shown.unplaced) and not shown.differs:
         # every statement carries a quote code found in the researcher's own text and replaces
-        # no record: it is recorded with the quote, and no click confirms it
+        # no record: it is recorded with the quote, and no click confirms it; the words not
+        # placed are kept whole in the ledger (``take``), not asked about
         return shown.statements, shown
     for round_ in range(ROUNDS + 1):
         if not shown:
@@ -537,6 +624,8 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         told["not_confirmed"] = [s.line for s in shown.statements]
     if shown.unplaced:
         told["not_placed"] = list(shown.unplaced)
+        for unit in additions.keep_unplaced(ws, shown.unplaced):
+            ws.note_decided(f"{additions.UNPLACED_LINE}{unit}{additions.UNPLACED_TAIL}")
     if shown.open:
         told["left_open"] = [c for c, _ in shown.open]
     if shown.requests:

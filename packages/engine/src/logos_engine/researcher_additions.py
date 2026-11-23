@@ -20,14 +20,25 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from logos_contract.handoff_decisions import LedgerEntry
 
 from logos_engine.harness import Workspace
+from logos_engine.harness.contract import Actor
 from logos_engine.harness.stage_review import RESEARCHER_NOTES
 
-__all__ = ["EXPLORATORY", "KINDS", "OWNERS", "Addition", "after_lock", "entries", "read"]
+__all__ = [
+    "EXPLORATORY",
+    "KINDS",
+    "OWNERS",
+    "Addition",
+    "after_lock",
+    "entries",
+    "keep_unplaced",
+    "read",
+]
 
 HYPOTHESIS, RIVAL, APPROACH, OBJECTION = "hypothesis", "rival", "approach", "objection"
 #: The kind a hypothesis or a rival has after the Lock.
@@ -43,6 +54,11 @@ PREFIXES = {
 #: The stage that acts on a kind (an objection is acted on where it is made).
 OWNERS = {HYPOTHESIS: "hypothesis", RIVAL: "hypothesis", APPROACH: "experiment_design"}
 _LOCK = "lock"
+#: Where the units of the researcher's words that code could not place are kept.
+UNPLACED = "unplaced_words"
+#: The line of the review for one of them (the catalog translates it by these words).
+UNPLACED_LINE = 'Not placed, kept word for word: "'
+UNPLACED_TAIL = '" - if needed, say it again in your note'
 _PLAIN_LEADING = re.compile(r"^[\s\-*•>\d.)]*")
 
 
@@ -112,11 +128,39 @@ def _entry(ws: Workspace, a: Addition, at: str) -> LedgerEntry:
     )
 
 
+def keep_unplaced(ws: Workspace, units: Iterable[str]) -> list[str]:
+    """Keep each unit of the researcher's words that code could not place, verbatim, once; the
+    units kept now. ``entries`` carries them to the ledger as open questions."""
+    held = [dict(u) for u in (ws.get(UNPLACED) or {}).get("units") or []]
+    known = {u["text"] for u in held}
+    now = datetime.now(UTC).date().isoformat()
+    fresh = [t for t in dict.fromkeys(" ".join(u.split()) for u in units) if t and t not in known]
+    if fresh:
+        ws.put(UNPLACED, {"units": [*held, *({"text": t, "at": now} for t in fresh)]}, Actor.code)
+    return fresh
+
+
 def entries(ws: Workspace) -> list[LedgerEntry]:
-    """The ledger lines for every addition the researcher typed in this stage, once each."""
+    """The ledger lines for every addition the researcher typed in this stage, once each, and
+    for each unit of their words that was not placed."""
     found: dict[str, Any] = {}
     for words, at in _typed(ws):
         for a in read(words):
             e = _entry(ws, a, at)
             found.setdefault(e.id, e)
+    stage = str(getattr(ws.ctx, "engine_key", "") or "")
+    for unit in (ws.get(UNPLACED) or {}).get("units") or []:
+        e = LedgerEntry(
+            id=f"addition:unplaced:{_digest(unit['text'])}",
+            kind="open_question",
+            subject="addition:unplaced",
+            value=unit["text"],
+            source="student",
+            state="none",
+            by="researcher",
+            at=unit["at"],
+            quote=unit["text"],
+            stage=stage,
+        )
+        found.setdefault(e.id, e)
     return list(found.values())

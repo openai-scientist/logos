@@ -38,6 +38,7 @@ from logos_engine.harness.questions import (
     WHY,
 )
 from logos_engine.harness.stage_review import CHANGED_FROM_NOTE, CHANGED_UNDO, RECOMMENDED_MARK
+from logos_engine.researcher_additions import UNPLACED_LINE, UNPLACED_TAIL
 
 __all__ = ["CATALOGS", "Catalog", "bind_sentence"]
 
@@ -176,6 +177,16 @@ def _vietnamese() -> Catalog:
             lambda m: (
                 f'{m[1]}Từ ghi chú của bạn "{m[2]}": {m[3]} Muốn đổi, hãy trả lời ở câu hỏi kế '
                 "tiếp hoặc trong ghi chú review của stage sau."
+            ),
+        ),
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(UNPLACED_LINE)}(.*?){re.escape(UNPLACED_TAIL)}$",
+                re.M | re.S,
+            ),
+            lambda m: (
+                f'{m[1]}Chưa xếp được, đã ghi lại nguyên văn: "{m[2]}" — nếu cần, viết lại '
+                "trong ghi chú"
             ),
         ),
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
