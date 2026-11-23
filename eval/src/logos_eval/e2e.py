@@ -366,7 +366,11 @@ def endorses(row: dict[str, Any], answers: Sequence[dict[str, Any]]) -> tuple[bo
     """Whether the scripted researcher takes the PI's advice on a consultation, and the rule. A
     student who approved the lock of a stage does not send that stage back on the PI's word; every
     other piece of advice is taken."""
-    decision = (row.get("result") or {}).get("decision") or {}
+    # the Platform stores the PI's result as dumped, so the action is `result.decision.action`
+    action = ((row.get("result") or {}).get("decision") or {}).get("action")
+    if not action:
+        return True, "endorse PI (action not readable)"
+    decision = {"action": action}
     stage = row.get("stage_key")
     locked = any(
         a.get("stage") == stage and str(a.get("rule", "")).startswith(f"{LOCK_PLAN}: approve")
