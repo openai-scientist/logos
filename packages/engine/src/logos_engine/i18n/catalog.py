@@ -213,14 +213,16 @@ def _vietnamese() -> Catalog:
         ),
         (
             re.compile(
-                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?){re.escape(typed_words.ECHO_APPLIED)}$",
+                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"
+                rf"{re.escape(typed_words.ECHO_APPLIED)}$",
                 re.M,
             ),
             lambda m: f'{m[1]}Dòng "{m[2]}" trong câu trả lời khóa: đã áp dụng.',
         ),
         (
             re.compile(
-                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?){re.escape(typed_words.ECHO_NOT_READ)}"
+                rf"^((?:- )?){re.escape(typed_words.ECHO_HEAD)}(.*?)"
+                rf"{re.escape(typed_words.ECHO_NOT_READ)}"
                 rf"{re.escape(typed_words.NOT_A_LOCK_LINE)}\.$",
                 re.M,
             ),
