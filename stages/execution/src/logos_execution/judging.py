@@ -15,12 +15,12 @@ from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
 from logos_analysis.verdict import direction_of
-from logos_contract.artifacts import AnalysisFamily, IndexedExperiment, program_claim_key
+from logos_contract.artifacts import AnalysisFamily, program_claim_key
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, investigation, names, programs, rivals, search
+from logos_execution import branches, handoff, names, programs, rivals, search
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import (
     incomplete_rows_notes,
@@ -71,7 +71,6 @@ from logos_execution.report.judge import (
     verdict_moves,
 )
 from logos_execution.report.package import replicator_report
-from logos_execution.screening import screen_exposures
 from logos_execution.shape import LINE_POOR, describe_shape, line_is_poor, note_of
 from logos_execution.table_one import describe_exposure_groups
 from logos_execution.validation import prepared, renames, validation_card
@@ -554,8 +553,7 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
     again = [s for s in programs.slots(plan, sensitivity=True) if s.entry_id in receipts]
-    amendments = investigation.amendments(ws)
-    total = len(again) + len(amendments)
+    total = len(again)
     for place, slot in enumerate(again, start=1):
         programs.say_progress(
             ctx, programs.RERUN, place, total, slot.entry_id, slot.hypothesis_id, slot.kind
@@ -567,22 +565,6 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
             # other program that fails now has no result now and is not equal.
             if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
                 reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
-    for place, record in enumerate(amendments, start=len(again) + 1):
-        amendment = record["amendment"]
-        program = IndexedExperiment.model_validate(amendment["program"])
-        programs.say_progress(
-            ctx,
-            programs.RERUN,
-            place,
-            total,
-            amendment["entry_id"],
-            program.hypothesis_ids[0],
-            "amendment",
-        )
-        try:
-            reruns[amendment["entry_id"]] = programs.compute_amended(ctx, ws, program, amendment)
-        except Exception:  # noqa: BLE001 - an amended program that cannot be computed again
-            continue
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 
@@ -640,7 +622,6 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
         rerun(ctx, ws)
     if ws.get(rivals.KEY) is None:
         rivals.run_rival_tests(ctx, ws)
-    screen_exposures(ctx, ws)
     describe_exposure_groups(ctx, ws)
 
 

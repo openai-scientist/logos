@@ -458,12 +458,6 @@ _LEVEL_PROBLEMS = (
 )
 
 
-def _levels_refusal(r: Requirement, listed: dict[str, list[str]], outcomes: set[str]) -> str | None:
-    """Why the levels of a requirement cannot stand: only a label the data card lists is one, and
-    the refusal hands the real labels back so the model can name them."""
-    return next((p for check in _LEVEL_PROBLEMS if (p := check(r, listed, outcomes))), None)
-
-
 def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], str | None]:
     """The check of a rule that each requirement may break: the first problem found."""
 

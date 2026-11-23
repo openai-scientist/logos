@@ -19,34 +19,10 @@ class ExecutionSettings(BaseModel):
     sensitivity_imputations: int = Field(20, ge=2)  # imputed tables behind the sensitivity pool
     # shifts of the imputed outcome, in standard deviations of the observed outcome
     sensitivity_deltas: list[float] = [-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]
-    explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
-    explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
-    explore_max_failed_share: float = Field(0.2, ge=0, le=1)  # failed permuted fits that void a bar
-    explore_noise_streak: int = Field(3, ge=1)  # procedures in a row under their bar end it
     explore_max_candidates: int = Field(5, ge=0)  # most candidate cards of a run
-    explore_max_modifiers: int = Field(8, ge=1)  # most modifiers of one procedure
-    scan_fdr: float = Field(0.05, gt=0, lt=1)  # false discovery rate of the exposure screen
-    # a screened pair is a candidate only above this effect, in standard deviations of the outcome
-    scan_margin: float = Field(0.2, ge=0)
-    scan_min_rows: int = Field(30, ge=5)  # complete rows a screened test needs
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
-    # Whether the blind investigation of the confirmation rows is part of the run: off, the item is
-    # not applicable, no coverage line is written and the Engineer is not told to investigate.
-    investigation_on: bool = Field(
-        False,
-        description="Off by default: the investigation item is not applicable and the Engineer is "
-        "not asked to run blind checks. On, each main hypothesis is looked at before the unseal.",
-    )
-    # blind checks the Engineer may run on the confirmation rows before the unseal; once spent, no
-    # new check runs, the findings of the checks that ran are still recorded and the unseal goes on
-    investigation_max_checks: int = Field(12, ge=0)
-    # model checks (residuals, influence, spread, form) the Engineer may run on the exploration
-    # rows before the unseal, apart from the blind checks above; once spent no new one runs
-    diagnostic_max_checks: int = Field(12, ge=0)
-    # how long a blind check of a table held on the researcher's machine may wait for its runner
-    table_job_timeout_seconds: int = Field(1800, ge=1)
     # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
     # the items still red are open gaps of the stage, never a silent stop
     enforce_budgets: bool = True

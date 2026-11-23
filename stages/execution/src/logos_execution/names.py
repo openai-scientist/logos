@@ -46,5 +46,4 @@ STORY_FILE = "story.json"
 
 #: The parts of the split a program or a procedure runs on.
 CONFIRMATION = "confirmation"
-EXPLORATION = "exploration"
 RESERVE = "reserve"

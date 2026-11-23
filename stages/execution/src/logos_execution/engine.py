@@ -2,7 +2,7 @@
 common stage harness. Read this file to know the whole flow.
 
     lock check -> rehearsal -> dry runs -> confirmatory and robustness results posted to the
-    envelope -> unseal -> judge, validate, rerun -> exploration -> candidates -> bundle
+    envelope -> unseal -> judge, validate, rerun -> rival tests -> bundle
 
 Code runs the prelude (``prelude.py``): it reads the snapshot, the plan and the lock, checks that
 the plan is the locked plan on the data it was planned for, asks the data again what the design
@@ -14,15 +14,15 @@ item is red or the budget is spent; what is still open is published as a gap.
 
 ``request_unseal`` opens the results. Code then judges each hypothesis by the locked
 interpretation table, flags and grades it, runs the external validation and reruns every program
-to compare hashes (``judging.py``). After the unseal the Engineer explores subgroups against noise
-bars, proposes candidates, and code confirms them on the reserve rows. ``handoff.py`` builds the
-published files: the evidence bundle with one finding per hypothesis, ``records.json`` and
-``results.md``.
+to compare hashes (``judging.py``). ``handoff.py`` builds the published files: the evidence bundle
+with one finding per hypothesis, ``records.json`` and ``results.md``.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
 Code grows an experiment tree on the exploration rows (``explore.py``, ``tree.py``) in the prelude,
 and the stage publishes the bundle with ``research_tree``, ``research_tree.json`` and
-``research_tree.md``; ``tree.tree_summary`` gives the kept nodes to the gate that follows.
+``research_tree.md``. The round ends with ``choose_findings``: the researcher chooses 0 to 2
+findings to confirm, and with none the files it wrote (``records.json``, ``results.md``,
+``finding.md``, labelled exploratory) are the package.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_eng
 from logos_execution import (
     explore,
     handoff,
-    investigation,
     judging,
     names,
     prelude,
@@ -45,7 +44,7 @@ from logos_execution import (
 )
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
-from logos_execution.items import CONTRACT, coverage_gaps
+from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
 from logos_execution.report import result_package
 from logos_execution.review import BEFORE_CLAIM, SKEPTIC, decisions_of
@@ -53,7 +52,7 @@ from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
 from logos_execution.tools.acceptance import ACCEPT_CLAIM
 from logos_execution.tools.interpret import CALL as INTERPRET_CALL
-from logos_execution.workspace import AGENT_VIEWS, limits_of
+from logos_execution.workspace import AGENT_VIEWS
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -68,39 +67,13 @@ The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", 
 "dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
 never an estimate or a diagnostic), "branches" (the if-then branches that fired), "drift"
 (programs whose rows differ from the plan by more than the tolerance),
-"envelope" (one receipt per posted program, or an error), "deviations", "investigation" (the
-blind checks and the findings before the unseal), and after the unseal
+"envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"screen", "ledger", "candidates", "redesigns", "post_hoc", "rival_tests", "interpretation" and
-"claim_acceptances". Read with
-read_object only what the item at hand needs; contract_status tells what is missing.
+"redesigns", "post_hoc", "rival_tests", "interpretation" and "claim_acceptances". In an explore
+round the object "tree" is the experiment tree and "finding_choice" the researcher's choice. Read
+with read_object only what the item at hand needs; contract_status tells what is missing.
 
 Order of work:"""
-_FIRST_STEP = " the first step is the investigation, before the results open."
-#: The part of the order of work that holds only when the run's settings turn the investigation on.
-_INVESTIGATION = """
-- Before the unseal, investigate the data blind, as a blind review does. Look at each main
-  hypothesis at least once, or say why one cannot be looked at: a hypothesis with no check is a
-  limit the results carry. investigate runs one
-  check on the confirmation rows for a hypothesis: marginals, balance, positivity, sparsity,
-  missing_by, reliability (the items of a scale, at least two) or collinearity. A check reads an
-  outcome only alone or through its empty cells, never with the exposure or a covariate; the seal
-  withholds any answer that would. The settings cap the checks (investigation_max_checks); once
-  they are spent no new check runs: record the findings of the checks that ran, then call
-  request_unseal. Look where the plan's validity is at stake: arms that do not overlap, covariates
-  out of balance, sparse levels, empty cells that differ between arms, a scale that does not hold
-  together, units or ranges that do not fit. record_finding states what a check shows: it names
-  the id of that check, run for the same hypothesis, and one id the investigate answer lists, a
-  condition of the hypothesis or a rung of the if-then tree; its text may hold no number except in
-  a plan identifier such as H1. Code classifies it: within_plan when the plan registered that rung
-  (code already ran its locked rule), else a limitation the results carry as a gap.
-  propose_amendment proposes, for a limitation, one change of the hypothesis's main program:
-  drop_covariate or trim_to_overlap, on a covariate of that program, with a reason under the same
-  number rule; a hypothesis is amended once. The researcher approves it; code computes the amended
-  analysis and seals it beside the locked result, which is never overwritten. After the unseal the
-  amended result leads and the locked one is a sensitivity analysis. You never change the plan
-  yourself or run a confirmatory analysis. request_unseal closes the investigation with a hash; the
-  investigation never holds the run back."""
 _REST = """
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
   posted result is final. A plan that is not the locked plan ends the run in code before any post
@@ -128,48 +101,7 @@ _REST = """
   claim as supported, unsupported, inconclusive or invalid, from the run status of its program,
   its verdict, the timing of its covariates, its flags and the freshness of its rows; nothing you
   write changes a run status, a verdict or an assessment.
-- Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
-  the plan on every other column of the exploration rows that is a number or has two values (not
-  an identifier, not an outcome, not a column the dictionary places after the outcome), with the
-  same adjustment for every column: the covariates of that outcome. It holds the false discovery
-  rate at scan_fdr across all its tests (Benjamini-Hochberg). The level is divided by one more
-  than the number of procedures (screens and scans) the project already tried on the same rows:
-  a conservative bar that lowers false findings, not a guarantee for the project's false
-  discovery rate. A pair the plan already tests is listed, never a
-  candidate. When adjusting also for up to five other columns tied to both sides at least halves
-  the estimate of a pair, code says so and the reserve and validation tests adjust for them too:
-  such a column may be a common cause or a step on the way.
-  Code proposes every other pair under that level with an effect above scan_margin
-  standard deviations of the outcome as a candidate while the settings leave room, and you cannot
-  drop one. Read the object "screen" and its candidates first. Its candidates take the same
-  confirm_candidates test as the others, and they are post hoc: never a verdict.
-- After the unseal, explore. Scan each hypothesis of a linear family once without modifiers
-  first (a hypothesis of another family has no scan): code then scans
-  up to explore_max_modifiers categorical covariates of its main program (not its exposure,
-  outcome or population filters), and the streak rule below does not end the exploration before
-  every hypothesis has a scan. Then name other modifiers only where the plan or the first
-  scans give a reason: no number of scans is required, and each further scan is another look at
-  the same rows. Each explore call scans one hypothesis for subgroups: the signal is
-  the largest interaction of the exposure with a level of the modifiers, and the noise bar is
-  what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
-  bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
-  population filter of the program, and that the dictionary does not place after the exposure;
-  only linear families are scanned. A scan takes at most
-  explore_max_modifiers modifiers. A scan already in the ledger is refused. Stop when the tool
-  says to stop: the settings cap the procedures
-  and end the exploration after a streak of procedures under their bar.
-- Propose every surprising ledger entry as a candidate: the reserve rows decide, not you. Code
-  takes the modifier, level and direction from the entry; your sentence may hold no number that is
-  not in the entry, and it may state a caution (a best cell that merges many small levels, a
-  modifier the exposure itself changes). Only once the run has as many candidates as the settings
-  allow, set a further surprise aside with a reason, under the same number rule; the reason is
-  published in the tried ledger. Then call confirm_candidates: code tests each candidate on the
-  reserve rows, then on the validation source, and sets its tier.
-  The adjusted p of a candidate is its one-sided p times explore_max_candidates (Bonferroni over
-  the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
-  the tier says the rows were already unsealed. Code also rates each confirmed candidate's
-  credibility with an adaptation of the ICEMAN form; the rating changes no verdict and no tier.
-- Right after the unseal code also tests each rival explanation the plan names ("rival_tests"):
+- Right after the unseal code tests each rival explanation the plan names ("rival_tests"):
   the main program without the columns of a rival the plan adjusts for, or with them added, the
   E-value for a cause no column measures, and why the rows cannot test the order of time,
   selection or measurement error. Each test is post hoc and computed once.
@@ -182,7 +114,7 @@ _REST = """
   code and is never a verdict. Its adjusted p is its one-sided p times the tests the reserve rows
   may see: explore_max_candidates plus redesigns_on_reserve plus the earlier runs' tests.
 - interpret writes a scientific reading of each main result in one model call. Code calls it
-  once the exploration is done; call it yourself only when code has not. The reference of an
+  once the results are judged; call it yourself only when code has not. The reference of an
   explanation names a record of its own hypothesis, and no explanation holds a number outside a
   mark of a fact. It changes no verdict, grade or tier.
 - accept_claim proposes that the researcher accepts the final claim of a main hypothesis, once the
@@ -215,13 +147,7 @@ the outcome you were given is met: an outcome is met when each of its items is g
 applicable. In a task for an outcome, finish also when code has a call ready for a red item
 of it: code makes that call next, not you."""
 
-SYSTEM_PROMPT = _HEAD + _FIRST_STEP + _INVESTIGATION + _REST
-SYSTEM_PROMPT_NO_INVESTIGATION = _HEAD + _REST
-
-
-def system_prompt_for(ws: Workspace) -> str:
-    """The prompt of this run: the investigation is part of it only when the settings turn it on."""
-    return SYSTEM_PROMPT if limits_of(ws).investigation_on else SYSTEM_PROMPT_NO_INVESTIGATION
+SYSTEM_PROMPT = _HEAD + _REST
 
 
 def _version() -> str:
@@ -234,8 +160,6 @@ def _version() -> str:
 def _gaps(ws: Workspace) -> list[str]:
     return [
         *prelude.blind_gaps(ws),
-        *investigation.gaps(ws),
-        *coverage_gaps(ws),
         *result_package.package_gaps(ws),
     ]
 
@@ -286,7 +210,6 @@ def build_spec() -> EngineSpec:
         answer_with_tools=False,
         activity_types=[programs.PROGRESS, search.DROPPED, explore.NODE_ADDED],
         system_prompt=SYSTEM_PROMPT,
-        system_prompt_for=system_prompt_for,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=explore.build_bundle,
         input_schemas=[

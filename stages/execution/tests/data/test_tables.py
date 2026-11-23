@@ -7,7 +7,6 @@ from logos_tables.ops import answer
 from logos_tables.split import CONFIRMATION, RESERVE, mask_digest, split_labels
 
 from logos_execution.data.tables import load_primary, part_labels, split_unit
-from logos_execution.exploration import crossing_gap
 
 SHA = "ab" * 32
 
@@ -65,8 +64,6 @@ def test_the_labels_of_a_split_by_unit_keep_every_unit_in_one_part(clustered_csv
     by_row = part_labels(frame, _snapshot([]))  # positive control: the row draw splits units
     assert pd.Series(by_row).groupby(frame["site"].to_numpy()).nunique().max() == 2
     assert split_unit(snapshot) == "site" and split_unit(_snapshot([])) is None
-    assert crossing_gap(frame, labels) is None
-    assert crossing_gap(frame, by_row) is not None
 
 
 def test_the_labels_leave_out_the_outcomes_the_dataset_stage_left_out(tmp_path):

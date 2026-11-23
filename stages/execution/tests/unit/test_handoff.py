@@ -5,7 +5,7 @@ from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
 
 from logos_execution import handoff
-from logos_execution.workspace import limits_of, lock_of, snapshot_of
+from logos_execution.workspace import lock_of, snapshot_of
 from tests.support import world
 
 
@@ -13,9 +13,6 @@ from tests.support import world
 def done(tmp_path_factory):
     ctx, ws = world.prepared(world.build(tmp_path_factory.mktemp("handoff")))
     world.call(ctx, ws, "request_unseal")
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
-    world.call(ctx, ws, "confirm_candidates")
     world.call(ctx, ws, "post_hoc", hypothesis_id="H1", reason="no covariate", covariates=[])
     return ctx, ws
 
@@ -33,7 +30,7 @@ def test_the_bundle_validates_and_pins_the_three_inputs(done):
     assert bundle.next_step not in ("write_paper", "collect_more_data", "explore_signal")
 
 
-def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(done):
+def test_the_records_validate_and_cover_mains_forks_and_validation(done):
     _, ws = done
     body = handoff.build_records(ws)
     assert body["schema"] == "evidence.records/v1"
@@ -44,25 +41,16 @@ def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(do
         "H1-fork-1",
         "H2-fork-1",
         "H1-validation",
-        "C1",
-        "C1-validation",
     ]
     assert {r.round for r in records.records} == {1}
     by_id = {r.analysis_id: r for r in records.records}
-    assert by_id["H1-main"].confirmatory and not by_id["C1"].confirmatory
-    assert by_id["C1"].e_value is not None and by_id["H1-fork-1"].e_value is None
+    assert by_id["H1-main"].confirmatory and by_id["H1-fork-1"].e_value is None
     split = lock_of(ws).split_digest
     primary = handoff.primary_digest(snapshot_of(ws))
     assert primary and len(primary) == 64
-    assert by_id["C1"].evidence_rows == f"reserve:{primary}:{split}"
     assert by_id["H1-main"].evidence_rows == f"confirmatory:{primary}:{split}"
     assert by_id["H1-fork-1"].evidence_rows == f"confirmatory:{primary}:{split}"
-    (candidate,) = handoff.build_bundle(ws).candidates
-    one_sided = candidate.details["card"]["confirmation"]["test"]["p_one_sided"]
-    family = limits_of(ws).explore_max_candidates + limits_of(ws).redesigns_on_reserve
-    assert by_id["C1"].e_value == pytest.approx(0.5 * one_sided**-0.5 / family)
-    assert by_id["C1-validation"].evidence_rows == by_id["H1-validation"].evidence_rows
-    assert by_id["C1-validation"].evidence_rows.startswith("validation:")
+    assert by_id["H1-validation"].evidence_rows.startswith("validation:")
 
 
 def test_a_run_that_never_unsealed_still_builds_its_files(tmp_path):

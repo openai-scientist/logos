@@ -1,4 +1,4 @@
-"""The fourteen contract items: one check per item, each over the workspace only.
+"""The contract items: one check per item, each over the workspace only.
 
 A check never reads a table or the Platform's settings. It compares what the prelude and the tools
 stored with what the plan implies; a cap of the run (the checks the settings allow) is a fact the
@@ -13,11 +13,10 @@ from dataclasses import replace
 
 from logos_engine.harness import CheckResult, ContractItem, Workspace
 
-from logos_execution import exploration, handoff, investigation, programs, tree
-from logos_execution.data.subgroups import LINEAR_FAMILIES
+from logos_execution import handoff, programs, tree
 from logos_execution.tools import acceptance, choose
 from logos_execution.tools.interpret import NoArgs, check_interpretation, interpretation_call
-from logos_execution.workspace import all_rows_chosen, limits_of, listing, mapping, plan_of
+from logos_execution.workspace import all_rows_chosen, listing, mapping, plan_of
 
 _SHOWN = 3
 
@@ -98,64 +97,6 @@ def check_unseal(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def uncovered(ws: Workspace) -> dict[str, str]:
-    """The hypotheses of the plan that no investigation check was run for, each with the reason
-    recorded for it (``reasons`` of the investigation report), else the fact that none was
-    recorded. Only ids and recorded text: it reads no value."""
-    done = investigation.report(ws)
-    covered = {c["hypothesis_id"] for c in done["checks"]}
-    reasons = done.get("reasons") or {}
-    return {
-        h["id"]: reasons.get(h["id"]) or "no check was recorded for it"
-        for h in plan_of(ws).hypotheses
-        if h["id"] not in covered
-    }
-
-
-def check_investigation(ws: Workspace) -> CheckResult:
-    """Coverage only: each hypothesis has a check or a recorded reason, or the checks the settings
-    allow are spent, or the investigation is closed. It reads no value and has no boundary, so an
-    unmet item is a stated limit and never holds the unseal back."""
-    if not limits_of(ws).investigation_on:
-        return CheckResult(True, "the investigation is off for this run", not_applicable=True)
-    if all_rows_chosen(ws):
-        return CheckResult(True, "no confirmation rows to look at", not_applicable=True)
-    if investigation.closed(ws):
-        return CheckResult(True)
-    if len(investigation.report(ws)["checks"]) >= limits_of(ws).investigation_max_checks:
-        return CheckResult(True, "the checks the settings allow are spent")
-    reasons = investigation.report(ws).get("reasons") or {}
-    return _red(
-        [
-            f"{hid} has no check yet; call investigate for it"
-            for hid in uncovered(ws)
-            if hid not in reasons
-        ]
-    )
-
-
-def investigation_task(ws: Workspace) -> str:
-    return (
-        "Look at the plan's models on the data before the results open. For each main hypothesis, "
-        "run investigate on the check that fits its main program, read the answer, and ask what "
-        "it shows and what could limit the plan; record_finding states a limit. The task is done "
-        "when every main hypothesis has been looked at, or when a reason says why one cannot be."
-    )
-
-
-def coverage_gaps(ws: Workspace) -> list[str]:
-    """One limit line when the investigation covered fewer hypotheses than the plan has."""
-    if not limits_of(ws).investigation_on or ws.get("blind_end") or all_rows_chosen(ws):
-        return []
-    missing = uncovered(ws)
-    if not missing:
-        return []
-    hypotheses = [h["id"] for h in plan_of(ws).hypotheses]
-    covered = [h for h in hypotheses if h not in missing]
-    start = f"model checks covered {', '.join(covered)}" if covered else "model checks covered none"
-    return [start + "; " + "; ".join(f"{h} not covered: {why}" for h, why in missing.items())]
-
-
 def unseal_call(ws: Workspace) -> tuple[str, NoArgs] | None:
     """The call that opens the results of a plan with no confirmation part, once its programs are
     posted; None for a plan that holds a confirmation part, whose results open when the agent
@@ -190,44 +131,6 @@ def check_replication(ws: Workspace) -> CheckResult:
             if not (done.get(hid) or {}).get("result") and not (done.get(hid) or {}).get("reason")
         ]
     )
-
-
-def check_exploration(ws: Workspace) -> CheckResult:
-    scanned = {f.value for f in LINEAR_FAMILIES}
-    if not any((h["program"].get("family") or "") in scanned for h in plan_of(ws).hypotheses):
-        return CheckResult(
-            True,
-            "no main program uses a family the subgroup scan accepts ("
-            + ", ".join(sorted(scanned))
-            + ")",
-            not_applicable=True,
-        )
-    ledger = listing(ws, "ledger")
-    stopped = exploration.stop_reason(ws)
-    problems: list[str] = []
-    if (missing := exploration.unscanned(ws)) and not stopped:
-        problems.append(
-            "hypotheses "
-            + ", ".join(missing)
-            + " have no procedure yet; call explore with each (no modifiers scans every "
-            "categorical covariate of its main program)"
-        )
-    open_entries = [i for i in exploration.surprising(ledger) if i not in exploration.decided(ws)]
-    if open_entries:
-        problems.append(
-            "ledger entries "
-            + ", ".join(str(i) for i in open_entries)
-            + " passed their noise bar and have no candidate or reason; call propose_candidate or "
-            "set_aside"
-        )
-    unconfirmed = [
-        c["id"] for c in mapping(ws, "candidates").get("cards", []) if c.get("confirmation") is None
-    ]
-    if unconfirmed:
-        problems.append(
-            "candidates " + ", ".join(unconfirmed) + " have no tier; call confirm_candidates"
-        )
-    return _red(problems)
 
 
 def check_packaging(ws: Workspace) -> CheckResult:
@@ -279,35 +182,27 @@ _ITEMS = [
     ),
     ContractItem("robustness", "envelope", check_robustness, requires=("dry_run",)),
     ContractItem(
-        "investigation",
-        "investigation",
-        check_investigation,
-        requires=("lock", "rehearsal", "confirmatory", "robustness"),
-        task=investigation_task,
-    ),
-    ContractItem(
         "unseal",
         "unseal",
         check_unseal,
-        requires=("lock", "rehearsal", "confirmatory", "robustness", "investigation"),
+        requires=("lock", "rehearsal", "confirmatory", "robustness"),
         boundary="S2",
         by_code=unseal_call,
     ),
     ContractItem("verdicts", "verdicts", check_verdicts, requires=("unseal",)),
     ContractItem("replication", "replication", check_replication, requires=("unseal",)),
-    ContractItem("exploration", "ledger", check_exploration, requires=("unseal",)),
     ContractItem(
         "packaging",
         "candidates",
         check_packaging,
-        requires=("verdicts", "replication", "exploration"),
+        requires=("verdicts", "replication"),
     ),
     ContractItem("replicator", "replicator", check_replicator, requires=("unseal",), boundary="S5"),
     ContractItem(
         "interpretation",
         "interpretation",
         check_interpretation,
-        requires=("verdicts", "replication", "exploration"),
+        requires=("verdicts", "replication"),
         by_code=interpretation_call,
     ),
     ContractItem(

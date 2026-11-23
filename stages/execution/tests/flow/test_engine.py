@@ -56,14 +56,6 @@ def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "unseal": [[turn(("request_unseal", {}))]],
-    "exploration": [
-        [
-            turn(("explore", {"hypothesis_id": "H1", "modifiers": ["site"]})),
-            turn(("propose_candidate", {"ledger_index": 0, "statement": "Site s differs."})),
-            turn(("confirm_candidates", {})),
-            turn(("explore", {"hypothesis_id": "H2", "modifiers": ["site"]})),
-        ]
-    ],
 }
 
 
@@ -149,7 +141,6 @@ async def start(
     *,
     tampered: bool = False,
     masked: bool = False,
-    investigation_on: bool = False,
 ) -> tuple[EngineHarness, ScriptedModel, world.World]:
     made = world.build(tmp_path / "world", masked=masked)
     if tampered:
@@ -159,7 +150,7 @@ async def start(
         build_spec(),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        settings={**world.FAST, "investigation_on": investigation_on},
+        settings=world.FAST,
     )
     return await h.start(), model, made
 
@@ -215,19 +206,8 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("execution.item")}
 
 
-async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
-    looked = {
-        **SCRIPT,
-        "investigation": [
-            [
-                turn(
-                    ("investigate", {"hypothesis_id": "H1", "check": "marginals"}),
-                    ("investigate", {"hypothesis_id": "H2", "check": "marginals"}),
-                )
-            ]
-        ],
-    }
-    h, model, made = await start(tmp_path, ScriptedModel(looked), investigation_on=True)
+async def test_a_full_run_posts_unseals_judges_and_publishes(tmp_path):
+    h, model, made = await start(tmp_path, ScriptedModel(SCRIPT))
     asked: list[str] = []
     async with h:
         state = await drive(h, made, asked=asked)
@@ -273,9 +253,6 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "H1",
             "H2",
         }
-        (candidate,) = bundle.candidates
-        assert candidate.confirmation_tier.value == "replicated"
-        assert bundle.tried_ledger[0]["surprise"] is True
         assert bundle.replicator_report["all_equal"] is True
         # the researcher accepted each main claim with the sentence they typed
         assert {
@@ -288,15 +265,13 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert bundle.replication_package["envelope_result_sha256"] == envelope_hashes
         records = EvidenceRecords.model_validate(json.loads(files["records.json"][1]))
         assert files["records.json"][0].schema_id == names.RECORDS
-        assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation", "C1"}
+        assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation"}
         assert files["results.md"][0].schema_id == names.RESULTS
         results_text = files["results.md"][1].decode()
         assert "H1" in results_text
         # the package lists the sibling files with the digest of the bytes the Platform got, and
         # not itself
-        listed = {
-            a["uri"]: a for a in json.loads(files["experiment_result.json"][1])["artifacts"]
-        }
+        listed = {a["uri"]: a for a in json.loads(files["experiment_result.json"][1])["artifacts"]}
         assert set(listed) == {
             "evidence_bundle.json",
             "records.json",
@@ -601,52 +576,3 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
         assert not [n for n in numbers if _holds_number(seen, n)]
-
-
-async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estimate(tmp_path):
-    investigate = [
-        ("investigate", {"hypothesis_id": "H1", "check": check})
-        for check in ("marginals", "balance", "positivity", "missing_by", "sparsity")
-    ]
-    finding = {
-        "hypothesis_id": "H1",
-        "check_id": "C2",
-        "refers_to": "positivity",
-        "observation": "The arms differ in age.",
-    }
-    script = {
-        **SCRIPT,
-        "unseal": [
-            [
-                turn(*investigate),
-                turn(("record_finding", finding)),
-                turn(("read_object", {"name": "investigation"})),
-                turn(("request_unseal", {})),
-                turn(("read_object", {"name": "results"})),
-            ]
-        ],
-    }
-    h, model, made = await start(tmp_path, ScriptedModel(script), investigation_on=True)
-    async with h:
-        state = await drive(h, made)
-        assert state["phase"] == "published", state
-        numbers = _estimate_texts(h.platform.envelope)
-        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
-    assert numbers
-    before, after = [], []
-    for seen in model.seen:
-        messages = json.loads(seen)
-        if "Task of contract item unseal" in messages[1]["content"]:
-            turns = sum(m["role"] == "assistant" for m in messages)
-            (before if turns <= 4 else after).append(seen)
-    # the checks reached the model, and the same matchers find the estimates once it opened them
-    assert any('marginals\\"' in seen and 'balance\\"' in seen for seen in before)
-    assert any(_holds_number(seen, n) for seen in after for n in numbers)
-    for seen in before:
-        assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
-        assert not [n for n in numbers if _holds_number(seen, n)]
-    # the finding is a limitation the results carry, and the report was closed with a hash
-    assert any("limitation found before the unseal (F1, H1, positivity)" in g for g in gaps), gaps
-    reports = sorted((tmp_path / "runs").rglob("investigation.v*.json"))
-    closed = [json.loads(p.read_text(encoding="utf-8"))["closed"] for p in reports]
-    assert any(c and c["ended_by"] == "unseal" and len(c["sha256"]) == 64 for c in closed)

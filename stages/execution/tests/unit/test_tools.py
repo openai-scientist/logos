@@ -10,7 +10,6 @@ from logos_contract.handoff import content_hash
 
 from logos_execution import handoff, prelude
 from logos_execution.data import lockcheck
-from logos_execution.workspace import mapping
 from tests.support import world
 
 
@@ -37,14 +36,10 @@ SEALED = "results are sealed until request_unseal succeeds"
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
-        ("explore", {"hypothesis_id": "H1", "modifiers": ["site"]}),
-        ("propose_candidate", {"ledger_index": 0, "statement": "x"}),
-        ("set_aside", {"ledger_index": 0, "reason": "x"}),
-        ("confirm_candidates", {}),
         ("post_hoc", {"hypothesis_id": "H1", "reason": "x", "covariates": []}),
     ],
 )
-def test_the_exploration_tools_refuse_while_the_results_are_sealed(sealed, tool, args):
+def test_post_hoc_refuses_while_the_results_are_sealed(sealed, tool, args):
     ctx, ws = sealed
     assert world.call(ctx, ws, tool, **args) == {"error": SEALED}
 
@@ -84,47 +79,6 @@ def test_a_released_result_that_is_not_its_receipt_is_not_used(w):
     verdict = next(v for v in ws.get("verdicts") if v["experiment_id"] == "H2-main")
     assert verdict["verdict"] == "not_computed"
     assert any("does not match the receipt" in d["why"] for d in ws.get("deviations"))
-
-
-def test_a_candidate_needs_a_surprising_entry_and_numbers_from_it(unsealed):
-    ctx, ws = unsealed
-    assert (
-        "no entry 0"
-        in world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="x")["error"]
-    )
-    world.call(ctx, ws, "explore", hypothesis_id="H2", modifiers=["site"])
-    assert (
-        "stayed under its noise bar"
-        in world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="x")["error"]
-    )
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    refused = world.call(
-        ctx, ws, "propose_candidate", ledger_index=1, statement="The effect is 42 points larger."
-    )
-    assert "number 42 is not taken from a computed value" in refused["error"]
-    entry = ws.get("ledger")[1]
-    z = f"{entry['best_cell']['z']:.2f}"
-    accepted = world.call(
-        ctx, ws, "propose_candidate", ledger_index=1, statement=f"Site s differs, z about {z}."
-    )
-    assert accepted["candidate"] == "C1"
-    card = mapping(ws, "candidates")["cards"][0]
-    assert (card["modifier"], card["level"], card["direction"]) == ("site", "s", "positive")
-    assert card["tier"] is None and ws.get("ledger")[1]["candidate"] == "C1"
-    again = world.call(ctx, ws, "propose_candidate", ledger_index=1, statement="Site s differs.")
-    assert "has a candidate or a reason already" in again["error"]
-
-
-def test_confirm_needs_a_candidate_and_sets_the_tier_from_the_reserve_and_the_validation(unsealed):
-    ctx, ws = unsealed
-    assert "no candidate waits" in world.call(ctx, ws, "confirm_candidates")["error"]
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
-    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "replicated"}}
-    card = mapping(ws, "candidates")["cards"][0]
-    assert card["confirmation"]["part"] == "reserve"
-    assert card["confirmation"]["test"]["p_adjusted"] < 0.05
-    assert ws.get("ledger")[0]["candidate_outcome"] == "tier replicated"
 
 
 def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifier(unsealed):

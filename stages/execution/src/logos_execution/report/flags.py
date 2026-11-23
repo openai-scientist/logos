@@ -110,12 +110,6 @@ def words_of(flag: str) -> str:
     return entry.words if entry else flag
 
 
-def plain_of(flag: str) -> str:
-    """The plain line for a flag: its ``plain`` words, else its report line."""
-    entry = FLAGS.get(flag)
-    return (entry.plain or entry.words) if entry else flag
-
-
 #: Flags that say a robustness check or a diagnostic of the result failed.
 ROBUSTNESS_FLAGS = tuple(name for name, f in FLAGS.items() if f.robustness)
 #: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.

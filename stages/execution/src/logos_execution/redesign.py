@@ -15,10 +15,12 @@ import pandas as pd
 from logos_analysis.program import significant
 from logos_contract.artifacts import DataCard, IndexedExperiment
 
-from logos_execution.data.candidates import RESERVE_TIER
 from logos_execution.data.results import program_result
 from logos_execution.report.records import directional_p, p_kind_of
 from logos_execution.settings import ExecutionSettings
+
+#: The tier of a test that held on the reserve rows.
+RESERVE_TIER = "reserve"
 
 KIND = "redesign"
 #: The decision-rule directions that give a valid p value for the reserve test.

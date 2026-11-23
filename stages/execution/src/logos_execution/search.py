@@ -446,10 +446,6 @@ def run_node(
 # -- commit and confirm --------------------------------------------------------------------------
 
 
-def commit_of(ws: Workspace, node_id: str) -> dict[str, Any] | None:
-    return next((c for c in state(ws)["commits"] if c["node_id"] == node_id), None)
-
-
 def _spent_commits(ws: Workspace) -> bool:
     """Whether every commit made so far was confirmed and failed: only then may another follow."""
     commits = state(ws)["commits"]

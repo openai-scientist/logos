@@ -28,7 +28,7 @@ from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, screening, search, shape, table_one
+from logos_execution import names, programs, search, shape, table_one
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -297,8 +297,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     found, _ = candidates_of(ws)
     package = package_of(ws)
     post_hoc = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
-    verdicts, screened = layered_verdicts(ws), screening.summary(ws)
-    checks = [c["check"] for c in mapping(ws, "investigation").get("checks") or []]
+    verdicts = layered_verdicts(ws)
     bundle = assemble_bundle(
         bundle_id=BUNDLE_ID,
         version=ws.ctx.request.round,
@@ -315,7 +314,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             *table_one.figure_entries(ws),
             *shape.figure_entries(ws),
             *specification_entries(plan, results, post_hoc),
-            *reference_entries(plan, results, verdicts, screened, checks),
+            *reference_entries(plan, results, verdicts),
         ],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
@@ -324,7 +323,6 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         tried_ledger=listing(ws, "ledger"),
         candidates=found,
         post_hoc=post_hoc,
-        screen=screened,
         claim_acceptances=listing(ws, "claim_acceptances"),
     )
     if (written := ws.get("interpretation")) is not None:

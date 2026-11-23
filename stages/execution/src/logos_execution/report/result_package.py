@@ -37,7 +37,7 @@ from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff, investigation, search
+from logos_execution import handoff, search
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.artifact_records import artifact_records
@@ -2381,20 +2381,10 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
 
 def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     """The package as the engine publishes it: with its next steps listed, the limit that no blind
-    check ran before the unseal when none did (else how many ran and which hypotheses they
-    covered), and each quoted fact printed."""
+    check ran before the unseal, and each quoted fact printed."""
     package = built.model_dump(mode="json", by_alias=True)
     package["results"]["next_steps"] = _next_steps(package)
     lang = ws.ctx.language
-    checks = investigation.report(ws)["checks"]
-    if checks:
-        line = say(
-            "condition_blind_checks",
-            lang,
-            n=len(checks),
-            covered=", ".join(dict.fromkeys(str(c["hypothesis_id"]) for c in checks)),
-        )
-    else:
-        line = say("condition_no_blind_checks", lang)
+    line = say("condition_no_blind_checks", lang)
     package["quality"]["assurance"]["conditions"].append(line)
     return resolve_marks(package, lang=lang)

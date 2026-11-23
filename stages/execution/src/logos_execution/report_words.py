@@ -238,10 +238,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "a text quotes a fact that is not recorded: {named}",
         "một văn bản trích một dữ kiện chưa được ghi nhận: {named}",
     ),
-    "condition_blind_checks": (
-        "{n} blind checks ran before the unseal and covered {covered}",
-        "{n} kiểm tra mù đã chạy trước khi mở niêm phong và bao phủ {covered}",
-    ),
     "condition_no_blind_checks": (
         "0 blind checks ran before unseal",
         "0 kiểm tra mù đã chạy trước khi mở niêm phong",

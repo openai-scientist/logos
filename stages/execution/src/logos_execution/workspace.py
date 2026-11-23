@@ -5,11 +5,10 @@ Code writes: ``snapshot``, ``plan``, ``lock`` (the inputs as JSON), ``files``, `
 ``lock_check``, ``rehearsal``, ``skipped``, ``dry_runs``, ``drift``, ``envelope`` (receipts
 only), ``envelope_log``, ``run_record`` (the start, the runs, their attempts and the environment),
 and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
-``grades``, ``evalues``, ``replication``, ``replicator``, ``rival_tests`` and ``screen``. The tools
-write
-``ledger``, ``candidates``, ``post_hoc``, ``deviations``, ``claim_acceptances`` (the claims the
-researcher accepted) and, before the unseal, ``investigation``
-(the blind checks and the findings, closed with a hash). Every value is JSON-able. No data row
+``grades``, ``evalues``, ``replication``, ``replicator`` and ``rival_tests``. The tools write
+``redesigns``, ``post_hoc``, ``deviations``, ``claim_acceptances`` (the claims the researcher
+accepted) and ``finding_choice`` (the findings chosen to confirm, in an explore round). Every
+value is JSON-able. No data row
 is ever in one: a frame lives in the cache below, outside the workspace, and the result of a
 confirmatory or robustness program is posted to the Platform and kept in the workspace only after
 the unseal.
@@ -124,7 +123,6 @@ AGENT_VIEWS = {
             "evalues",
             "replication",
             "replicator",
-            "screen",
             "ledger",
             "candidates",
             "post_hoc",
@@ -134,7 +132,6 @@ AGENT_VIEWS = {
             "interpretation",
             "claim_acceptances",
             "finding_choice",
-            "investigation",
             "table_one",
             "exposure_shape",
             "blind_end",
@@ -184,9 +181,8 @@ def lock_of(ws: Workspace) -> Lock:
 
 def base_seed(lock: Lock) -> int:
     """The seed every random step of the run counts from: the first eight hex digits of the spec
-    hash. Program ``i`` permutes with ``base + i``, exploration procedure ``j`` with ``base + 1000 +
-    j``, a reserve confirmation uses ``base + 2000``, a replication ``base + 3000`` and post hoc
-    analysis ``n`` ``base + 4000 + n``."""
+    hash. Program ``i`` permutes with ``base + i``, a reserve confirmation uses ``base + 2000``, a
+    replication ``base + 3000`` and post hoc analysis ``n`` ``base + 4000 + n``."""
     return int(lock.spec_hash[:8], 16)
 
 

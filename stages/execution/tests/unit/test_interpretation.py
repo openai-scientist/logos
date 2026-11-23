@@ -19,12 +19,9 @@ from tests.support import world
 
 @pytest.fixture(scope="module")
 def done(tmp_path_factory):
-    """A run after the unseal and one confirmed candidate."""
+    """A run after the unseal."""
     ctx, ws = world.prepared(world.build(tmp_path_factory.mktemp("interpretation")))
     world.call(ctx, ws, "request_unseal")
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
-    world.call(ctx, ws, "confirm_candidates")
     return ctx, ws
 
 
