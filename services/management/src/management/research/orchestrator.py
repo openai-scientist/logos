@@ -951,6 +951,23 @@ async def answer_gate_for_researcher(app_state, stage_id, gate_id) -> None:
                 },
                 actor="system",
             )
+            record_audit(
+                db,
+                actor_user_id=None,
+                actor_kind="system",
+                action="run.writing_gate_auto_answered",
+                resource_type="run",
+                resource_id=run.id,
+                project_id=run.project_id,
+                details={
+                    "stage_run_id": str(stage_id),
+                    "gate_id": gate_id,
+                    "option_id": taken.option_id,
+                    "event_seq": run.last_seq,
+                    "event_type": "writing.decided",
+                },
+                source_event_id=f"writing.decided:{run.id}:{gate_id}",
+            )
             await db.commit()
         except Exception:
             logger.exception("Could not answer gate %s of stage run %s", gate_id, stage_id)
