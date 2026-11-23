@@ -205,6 +205,9 @@ _REST = """
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.
+- In an explore round code grows the experiment tree on the exploration rows. Once the tree has
+  ended, call choose_findings exactly once: it asks the researcher to choose 0 to 2 findings to
+  confirm, and the round ends only after that choice exists. You never choose for them.
 
 When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
 say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
@@ -301,9 +304,21 @@ def build_spec() -> EngineSpec:
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         gaps=explore.gaps_for(_gaps),
         outputs=[
-            (names.RECORDS_FILE, names.RECORDS, explore.output_for(handoff.build_records)),
-            (names.RESULTS_FILE, names.RESULTS, explore.output_for(handoff.build_results_md)),
-            (names.FINDING_FILE, names.FINDING, explore.output_for(handoff.build_finding_md)),
+            (
+                names.RECORDS_FILE,
+                names.RECORDS,
+                explore.output_for(handoff.build_records, explore.build_records),
+            ),
+            (
+                names.RESULTS_FILE,
+                names.RESULTS,
+                explore.output_for(handoff.build_results_md, explore.build_results_md),
+            ),
+            (
+                names.FINDING_FILE,
+                names.FINDING,
+                explore.output_for(handoff.build_finding_md, explore.build_finding_md),
+            ),
             (names.STORY_FILE, names.STORY, explore.output_for(story.build_story)),
             (
                 result_package.PACKAGE_FILE,

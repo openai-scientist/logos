@@ -31,6 +31,7 @@ import random
 from typing import Any, Literal
 
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.events import EXPLORATION_NODE_ADDED
 from logos_contract.handoff import EvidenceBundle, content_hash
 from logos_contract.language import NAMES
@@ -43,6 +44,9 @@ from logos_execution import handoff, search, tree
 from logos_execution.data.results import FORK, program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.names import ENGINE_KEY
+from logos_execution.report.finding_md import finding_markdown
+from logos_execution.report.render import results_md
+from logos_execution.report_words import say
 from logos_execution.tools.search import TryArgs
 from logos_execution.tree import (
     CODE,
@@ -924,9 +928,46 @@ def gaps_for(confirm_gaps):
     return lambda ws: tree.gaps(ws) if explore_round(ws) else confirm_gaps(ws)
 
 
-def output_for(confirm_build):
-    """An output of a confirm round: an explore round writes none of it."""
-    return lambda ws: None if explore_round(ws) else confirm_build(ws)
+def output_for(confirm_build, explore_build=None):
+    """An output of a confirm round, as ever; an explore round writes ``explore_build``'s, or
+    nothing when it has none."""
+
+    def build(ws: Workspace):
+        if not explore_round(ws):
+            return confirm_build(ws)
+        return explore_build(ws) if explore_build is not None else None
+
+    return build
+
+
+def _labelled(text: str, ws: Workspace) -> str:
+    """``text`` with the sentence that says the numbers are exploratory under its title."""
+    title, _, rest = text.partition("\n")
+    return f"{title}\n\n{say('f_exploratory', ws.ctx.language)}\n{rest}"
+
+
+def build_records(ws: Workspace) -> dict[str, Any]:
+    """``records.json`` of an explore round: no confirmatory record, and the findings the researcher
+    chose to confirm when there are any."""
+    empty = EvidenceRecords(engine_run_id=ws.ctx.run_id)
+    return handoff.with_choice(empty.model_dump(mode="json", by_alias=True), ws)
+
+
+def build_results_md(ws: Workspace) -> str:
+    """``results.md`` of an explore round: the record of the search, labelled exploratory."""
+    split = snapshot_of(ws).split
+    text = results_md(build_bundle(ws), plan_of(ws), split, None, ws.ctx.language)
+    return _labelled(text, ws)
+
+
+def build_finding_md(ws: Workspace) -> str:
+    """``finding.md`` of an explore round: the search in words and what it kept, labelled
+    exploratory; a search that kept nothing says so, so the page is never empty."""
+    bundle = build_bundle(ws).model_dump(mode="json", by_alias=True)
+    text = finding_markdown(bundle, ws.ctx.language) or ""
+    if not tree.tree_summary(ws)["kept"]:
+        text = f"{text.rstrip()}\n\n{say('f_no_tree_nodes', ws.ctx.language)}\n"
+    return _labelled(text, ws)
 
 
 def build_bundle(ws: Workspace):

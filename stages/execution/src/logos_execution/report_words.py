@@ -1047,6 +1047,16 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_tree_kept": ("Kept:", "Được giữ:"),
     "f_tree_lost": ("Dropped or failed, with the reason:", "Bị bỏ hoặc lỗi, kèm lý do:"),
     "f_tree_more": ("- and {more} more", "- và {more} hướng nữa"),
+    "f_exploratory": (
+        "Every number below is exploratory: it comes from the exploration rows only, after many "
+        "tries, and no finding here is confirmed on sealed rows.",
+        "Mọi con số bên dưới chỉ là khám phá: chúng đến từ các dòng khám phá sau nhiều lần thử, "
+        "và chưa phát hiện nào ở đây được xác nhận trên các dòng được niêm phong.",
+    ),
+    "f_no_tree_nodes": (
+        "The search kept no direction that computed an estimate.",
+        "Quá trình tìm không giữ lại hướng nào có ước lượng.",
+    ),
     # the gate that chooses the findings to confirm
     "choose_decision": (
         "Choose 0-2 findings to confirm on the sealed rows.",

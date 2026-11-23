@@ -26,6 +26,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel
 
+from logos_execution import tree
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import mapping, now, put
@@ -39,25 +40,13 @@ TOOL = "choose_findings"
 #: The most findings one round confirms, and the most the question lists.
 MAX_CHOSEN, MAX_LISTED = 2, 6
 NONE, ALL, TYPE = "none", "all", "type"
-_KEPT = ("good", "open", "chosen")
 _LINE_MAX = 150
 
 
 def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
     """The kept candidate nodes of the research tree, as the search lists them (``tree_summary``);
     only a node with a hypothesis can be confirmed."""
-    try:
-        from logos_execution.tree import tree_summary  # the search's own view of its tree
-
-        summary = tree_summary(ws) or {}
-    except ImportError:
-        summary = {}
-    nodes = summary.get("kept")
-    if nodes is None:
-        tree = ws.get("research_tree") or {}
-        nodes = [
-            n for n in summary.get("nodes") or tree.get("nodes") or [] if n.get("status") in _KEPT
-        ]
+    nodes = tree.tree_summary(ws)["kept"]
     return [dict(n) for n in nodes if n.get("hypothesis_id")][:MAX_LISTED]
 
 
@@ -93,9 +82,9 @@ def node_line(i: int, node: dict[str, Any], lang: str) -> str:
 
 def _text(ws: Workspace, nodes: list[dict[str, Any]], retry: bool) -> str:
     lang = ws.ctx.language
-    tree = ws.get("research_tree") or {}
-    counts = tree.get("counts") or {}
-    tests = (tree.get("multiplicity") or {}).get("tests")
+    shown = tree.research_tree(ws)
+    counts = shown["counts"]
+    tests = shown["multiplicity"]["tests"]
     lines = [say("choose_decision", lang)]
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
@@ -241,6 +230,7 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
         _put(ws, nodes, [], "researcher", "no valid choice of 1 or 2 findings was typed")
         return {"ok": True, "chosen": []}
     _put(ws, nodes, picked, "researcher", "the researcher chose these findings to confirm")
+    tree.mark_chosen(ws, chosen_ids(ws))
     return {"ok": True, "chosen": chosen_of(ws), "next": "send_back_to_experiment_design"}
 
 
@@ -260,6 +250,6 @@ def choose_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CHOOSE_FINDINGS.name,
-            writes=(KEY,),
+            writes=(KEY, tree.KEY),
         )
     ]

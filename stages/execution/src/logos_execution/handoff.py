@@ -541,11 +541,15 @@ def build_records(ws: Workspace) -> dict[str, Any]:
             "records": [r.model_copy(update={"round": ws.ctx.request.round}) for r in built.records]
         }
     )
-    wire = rounded.model_dump(mode="json", by_alias=True)
+    return with_choice(rounded.model_dump(mode="json", by_alias=True), ws)
+
+
+def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
+    """``records.json`` with the findings the researcher chose to confirm (``chosen_findings``, at
+    the top level: the Platform's send-back reads them there) and the stage's request to go back
+    to the design stage with them. With none chosen the wire stays as it is."""
     chosen = list(mapping(ws, "finding_choice").get("chosen") or [])
     if chosen:
-        # the researcher chose findings to confirm: the stage asks to go back to the design stage
-        # with them, and the Platform puts them on that stage's next request
         wire["next_step"] = {
             "suggestion": "refine",
             "action": "send_back",

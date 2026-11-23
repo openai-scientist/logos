@@ -15,7 +15,7 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_execution import exploration, handoff, investigation, programs, tree
 from logos_execution.data.subgroups import LINEAR_FAMILIES
-from logos_execution.tools import acceptance
+from logos_execution.tools import acceptance, choose
 from logos_execution.tools.interpret import NoArgs, check_interpretation, interpretation_call
 from logos_execution.workspace import all_rows_chosen, limits_of, listing, mapping, plan_of
 
@@ -349,9 +349,34 @@ def check_tree(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def check_choice(ws: Workspace) -> CheckResult:
+    """The end of an explore round: the researcher's choice of 0 to 2 findings to confirm exists
+    (``choose_findings``). A choice of none is a choice, so the round always ends with one."""
+    if not tree.explore_round(ws):
+        return CheckResult(True, "a confirm round chooses no findings", not_applicable=True)
+    if ws.get(choose.KEY) is None:
+        return CheckResult(False, "the findings to confirm are not chosen; call choose_findings")
+    return CheckResult(True)
+
+
+def choice_call(ws: Workspace):
+    """The choice question, once the tree ended: code asks it and the researcher answers."""
+    if not tree.explore_round(ws) or not tree.ended(ws) or ws.get(choose.KEY) is not None:
+        return None
+    return choose.TOOL, choose.ChooseArgs()
+
+
 CONTRACT = [
     *[replace(item, check=_unless_ended(item.check)) for item in _ITEMS],
     ContractItem("tree", "tree", check_tree, label="the experiment tree"),
+    ContractItem(
+        "choice",
+        choose.KEY,
+        check_choice,
+        requires=("tree",),
+        by_code=choice_call,
+        label="the findings to confirm",
+    ),
 ]
 
 
