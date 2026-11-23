@@ -46,6 +46,7 @@ __all__ = [
     "COLUMN_TIME",
     "COLUMN_TYPE",
     "COLUMN_UNIT",
+    "CLAIM_PART",
     "COVARIATE_ROLE",
     "COVARIATE_ROLES",
     "DERIVED_ROLES",
@@ -85,6 +86,7 @@ __all__ = [
     "RIVAL",
     "SENSITIVE",
     "STATUS_RANK",
+    "STUDENT_FORECAST",
     "TIME_TIERS",
     "UNMEASURED_CAUSE",
     "ground_words",
@@ -118,6 +120,10 @@ COLUMN_ROLE = "column_role"
 COLUMN_TIME = "column_time"
 #: Which column covers one requirement of the question; the subject is ``<kind>:<requirement>``.
 QUESTION_COLUMN = "question_column"
+#: One part of the claim the researcher stated (``question``, ``exposure`` or ``outcome``, the
+#: subject); the value is their words or the column. A part taken from the data step cites that
+#: step's record in ``evidence_refs``; a part they typed cites nothing.
+CLAIM_PART = "claim_part"
 #: The kind of sensitive attribute a column holds, or None when it holds none.
 SENSITIVE = "sensitive"
 #: The verdict of the table for the question; the subject is ``table``.
@@ -163,6 +169,9 @@ RIVAL = "rival"
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
 MARGIN = "margin"
+#: The probability the student gave, before the lock, that the verdict of a hypothesis will be
+#: ``supported``; the subject is its id. Only the researcher writes it.
+STUDENT_FORECAST = "student_forecast"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"

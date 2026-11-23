@@ -17,6 +17,9 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from logos_contract.handoff_decisions import CLAIM_PART
+from logos_contract.words import DECISION_KIND_WORDS
+
 from logos_engine import typed_words
 from logos_engine.context import OTHER_OPTION, AskOption, Shown
 from logos_engine.harness import requests, stage_review
@@ -126,7 +129,19 @@ _TIME_REASONS_VI = {
 }
 
 
-NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
+#: The parts of the claim the researcher stated, as a record's words name them.
+_CLAIM_PARTS_VI = {
+    "question": "câu hỏi trong khẳng định của bạn",
+    "exposure": "yếu tố nghiên cứu trong khẳng định của bạn",
+    "outcome": "kết quả trong khẳng định của bạn",
+}
+#: The stages as a researcher calls them, in a line about what an earlier stage left.
+_STEP_VI = {
+    "dataset": "dữ liệu",
+    "hypothesis": "giả thuyết",
+    "experiment_design": "thiết kế thí nghiệm",
+}
+NOT_DONE_BUDGET_VI ="chưa làm: hết ngân sách của lượt sửa"
 
 
 def _request_state(reply: str, done_by: Callable[[str], str]) -> str:
@@ -170,6 +185,10 @@ def _vietnamese() -> Catalog:
             "Việc này đã được làm và được giữ nguyên. Muốn đổi, hãy gửi stage lại kèm ghi chú ở "
             "cuối stage."
         ),
+        **{
+            DECISION_KIND_WORDS[CLAIM_PART].format(subject=part): said
+            for part, said in _CLAIM_PARTS_VI.items()
+        },
         WHY: "Đây là quyết định của bạn, nên hệ thống không quyết thay.",
         WHY[0].lower() + WHY[1:]: "đây là quyết định của bạn, nên hệ thống không quyết thay.",
         accept.label: "Chấp nhận stage như hiện tại (khuyến nghị)",
@@ -210,7 +229,22 @@ def _vietnamese() -> Catalog:
             f"{m[5]} Muốn đổi, hãy nói trong ghi chú ở bước duyệt này."
         )
 
+    def left_of_step(m: re.Match[str]) -> str:
+        step = _STEP_VI.get(m[3], m[3])
+        extra = f", {m[6]} đã trả lời bằng lời của agent" if m[6] else ""
+        return f"{m[1]}{m[2]} yêu cầu ở bước {step}: {m[4]} đã xong, {m[5]} chưa làm{extra}"
+
+    step_line = (
+        re.escape(stage_review.STEP_LINE)
+        .replace(r"\{n\}", r"(\d+)")
+        .replace(r"\{stage\}", r"(\S+)")
+        .replace(r"\{done\}", r"(\d+)")
+        .replace(r"\{left\}", r"(\d+)")
+    )
+    step_words = re.escape(stage_review.STEP_LINE_WORDS).replace(r"\{words\}", r"(\d+)")
+
     anchored = [
+        (re.compile(rf"^((?:- )?){step_line}(?:{step_words})?$", re.M), left_of_step),
         (
             re.compile(
                 rf"^((?:- )?){re.escape(DECIDED_TOPIC)}(.*?){re.escape(DECIDED_TOOK)}(.*?)\""

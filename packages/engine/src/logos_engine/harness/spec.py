@@ -68,6 +68,7 @@ from .stage_review import (
     NOTE_REPLY,
     ask_stage_review,
     asks_at_the_end,
+    collapse_earlier,
 )
 from .timing import span
 
@@ -755,7 +756,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         if carried:
             ws.put(AGENT_CHANGES_SHOWN, [*shown, *(e["id"] for e in carried)], Actor.code)
         kept = [x for x in journal.state.decided if x not in {e["value"] for e in carried}]
-        decided_lines = [*(e["value"] for e in carried), *kept]
+        # what an earlier stage left of the requests is one line for that stage
+        earlier = collapse_earlier(
+            [(e["value"], str(e.get("stage") or "")) for e in carried], h.engine_key
+        )
+        decided_lines = [*earlier, *kept]
         decided = [DECIDED_LABEL, *(f"- {x}" for x in decided_lines)]
         lines = [*(decided if decided_lines else []), *summary]
         return "\n".join(x for x in ("\n".join(lines), words) if x)

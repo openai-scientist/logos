@@ -174,6 +174,7 @@ def _one(ctx: RunContext, ws: Workspace, line: str) -> str | None:
             return "is not a number from 0.01 to 0.99, or a percentage"
         held = ws.get(student_forecast.KEY) or {}
         put(ws, student_forecast.KEY, {**held, hid: probability}, Actor.user)
+        student_forecast.remember(ws, hid, probability)
         return None
     event = margin.event_share(ctx, ws, hid)
     word = value.strip().lower()
