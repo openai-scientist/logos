@@ -30,6 +30,7 @@ from logos_execution.data.missingness import (
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.figure_sets import describe_figure_sets
 from logos_execution.report.assessment import second_path_differs, second_path_unproven
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
@@ -623,6 +624,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get(rivals.KEY) is None:
         rivals.run_rival_tests(ctx, ws)
     describe_exposure_groups(ctx, ws)
+    describe_figure_sets(ctx, ws)
 
 
 def finish_derivation(ctx: RunContext, ws: Workspace) -> None:

@@ -57,6 +57,10 @@ def test_the_freedman_lane_row_of_a_planted_effect_has_a_small_p():
     assert body["status"] == "computed" and body["permutations"] == 199
     assert body["p_value"] == pytest.approx(1 / 200) and body["permutation_floor"] == 1 / 200
     assert body["n_used"] == 300
+    # the null the p reads against: one count per permutation, and the observed t beyond them all
+    null = body["null"]
+    assert sum(b["count"] for b in null["bins"]) == 199
+    assert null["observed"] == body["t"] and null["bins"][-1]["bin_high"] == body["t"] > 0
 
 
 def test_on_null_tables_the_freedman_lane_p_is_above_005_about_95_percent_of_the_time():

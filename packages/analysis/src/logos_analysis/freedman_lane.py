@@ -28,12 +28,14 @@ _BLOCK_CELLS = 4_000_000
 @dataclass(frozen=True)
 class FreedmanLane:
     """``t`` is the observed t statistic, ``p_value`` the permutation p and ``permutations`` the
-    number of permutations drawn."""
+    number of permutations drawn. ``draws`` holds the t of each permutation, the observed fit not
+    included, so that a caller can show the null the p value reads against."""
 
     t: float
     p_value: float
     permutations: int
     n_used: int
+    draws: tuple[float, ...] = ()
 
 
 def t_statistics(y: np.ndarray, x: np.ndarray, z: np.ndarray, orders: np.ndarray) -> np.ndarray:
@@ -97,4 +99,6 @@ def freedman_lane(analysis: Analysis, k: int, seed: int) -> FreedmanLane:
     rng = np.random.default_rng(seed)
     orders = np.array([rng.permutation(len(x)) for _ in range(k)])
     found = t_statistics(outcome.to_numpy(dtype=float), x, z, orders)
-    return FreedmanLane(float(found[0]), p_value(found), k, len(x))
+    return FreedmanLane(
+        float(found[0]), p_value(found), k, len(x), tuple(float(t) for t in found[1:])
+    )

@@ -58,6 +58,7 @@ from logos_execution.report.figure_rows import (
     estimate_figures,
     outcome_figures,
     sensitivity_figures,
+    set_figures,
     tree_figures,
 )
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
@@ -72,12 +73,13 @@ from logos_execution.report.paper_facts import (
     timing_item,
     timing_words,
 )
+from logos_execution.report.plain_names import PlainNames
 from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.replication_code import independence_words, replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
-from logos_execution.report_words import say
+from logos_execution.report_words import TEMPLATES, say
 from logos_execution.sensitive import FLAG as SENSITIVE_FLAG
 from logos_execution.sensitive import FRAMING
 from logos_execution.workspace import (
@@ -1380,9 +1382,11 @@ def _figures(
     run_ids: set[str],
     units: Mapping[str, str],
     hypothesis_of: Mapping[str, str],
+    snapshot: DatasetSnapshot,
     lang: str = "en",
 ) -> list[dict[str, Any]]:
     questions = {s["id"]: s.get("question") or s["id"] for s in plan.figure_slots}
+    plain = PlainNames(snapshot.dictionary, lang=lang)
     found: list[dict[str, Any]] = []
     for figure in bundle.tables_and_figures:
         key, data = figure.get("chart_key"), figure.get("data") or {}
@@ -1422,16 +1426,39 @@ def _figures(
     labels = {
         c["comparison_id"]: say("figure_primary", lang)
         if c["role"] == "primary"
-        else str(c["label"])
+        else _fork_label(str(c["label"]), lang)
         for c in comparisons
+    }
+    sets = {
+        hid: record
+        for figure in bundle.tables_and_figures
+        if figure.get("chart_key") == "figure_sets"
+        for hid, record in (figure["data"].get("hypotheses") or {}).items()
     }
     return [
         *found,
-        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
-        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels),
-        *tree_figures(tree),
+        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids, plain),
+        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels, lang),
+        *tree_figures(tree, lang),
         *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
+        *set_figures(
+            sets,
+            bundle.robustness,
+            comparisons,
+            analyses,
+            hypothesis_of,
+            run_ids,
+            units,
+            plain,
+            lang,
+        ),
     ]
+
+
+def _fork_label(name: str, lang: str) -> str:
+    """The words for a comparison design the plan names by a code, else its name with spaces."""
+    key = f"figure_fork_{name}"
+    return say(key, lang) if key in TEMPLATES else name.replace("_", " ")
 
 
 def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -2106,7 +2133,9 @@ def result_package(
             run_ids,
             units,
             hypothesis_of,
-            lang,
+            snapshot,
+            # the manuscript is English, so its figures are; the Platform translates a download
+            "en",
         ),
         "provenance": {
             "data": data,

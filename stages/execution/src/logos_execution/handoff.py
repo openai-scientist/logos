@@ -29,7 +29,7 @@ from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, search, shape, table_one, tree
+from logos_execution import figure_sets, names, programs, search, shape, table_one, tree
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -313,6 +313,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         figures=[
             *figure_data(plan, results, dry_runs, snapshot.split.get("parts")),
             *table_one.figure_entries(ws),
+            *figure_sets.figure_entries(ws),
             *shape.figure_entries(ws),
             *specification_entries(plan, results, post_hoc),
             *reference_entries(plan, results, verdicts),
