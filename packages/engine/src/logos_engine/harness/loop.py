@@ -772,7 +772,9 @@ def _agent_value(spec: "HarnessSpec", ws: Workspace, name: str) -> Any:
     """What an agent is shown of object ``name``: the one way a stored value reaches an agent.
     None when the object is not written or the agent may not read it."""
     value = ws.get(name) if _may_read(spec, name) else None
-    view = spec.agent_views.get(name)
+    view = spec.agent_views.get(name) or (
+        (lambda _ws, held: requests.agent_view(held)) if name == requests.REQUESTS else None
+    )
     return value if value is None or view is None else view(ws, value)
 
 
