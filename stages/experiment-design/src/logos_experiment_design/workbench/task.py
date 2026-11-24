@@ -41,9 +41,9 @@ cannot_repair with the reason, then finish."""
 def still_open(ws: Workspace) -> dict[str, str]:
     """What can still be put right before the lock, by name: a question nobody put to the
     researcher, a design that gave no answer on real rows, a population the question names and no
-    design reads, a power not measured. It informs and orders nothing. The first round asks the
-    researcher nothing and measures no power for a test, so only a design that gave no first
-    answer is named."""
+    design reads, a power not measured. It informs and orders nothing. The first round
+    leaves its questions to the next one and measures no power for a test, so only a design that
+    gave no first answer is named."""
     found = _open(ws)
     if exploring(ws):
         return {k: v for k, v in found.items() if k.startswith("first answer")}
@@ -114,10 +114,11 @@ EXPLORE_TASK = """\
 This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
 Code built a complete first design for every hypothesis; the programs read the exploration rows \
 only. Judge the design as a methodologist would and improve it where it helps this question, with \
-your tools. Ask the researcher nothing in this round: timing, the smallest effect, the comparison, \
-forecasts and the prior look stay gaps the plan states, and the next round asks them before a test \
-is locked. Then call lock_plan: it asks one short question, the direction to try. If your tools \
-cannot finish, call cannot_repair with the reason, then finish."""
+your tools. Timing, the smallest effect, the comparison, forecasts and the prior look can wait: \
+they stay gaps the plan states, and the next round asks them before a test is locked, so a \
+question put now costs the researcher a second answer. Ask one now only when its answer changes \
+what this round computes. Then call lock_plan: it asks one short question, the direction to try. \
+If your tools cannot finish, call cannot_repair with the reason, then finish."""
 
 
 def lock_task(ws: Workspace) -> str:

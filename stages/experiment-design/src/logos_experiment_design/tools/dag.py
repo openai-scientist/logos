@@ -254,23 +254,23 @@ def limitations(
 def _answer_problems(ws: Workspace, dag: dict[str, Any], exposure: str) -> list[str]:
     """A diagram may not contradict the researcher's recorded words: a column the exposure could
     have changed is no cause of the exposure, and a column placed before the exposure is not caused
-    by it, directly or through other nodes. Read at every set_dag and at the check before the
-    lock."""
+    by it, directly or through other nodes. Read at every set_dag (code's) and at the check before
+    the lock."""
     found = []
     for name, word in _words_on_exposure(ws, exposure).items():
         if word == AFTER and (path := directed_path(dag, name, exposure)):
             found.append(
                 f"the researcher said {exposure} could have changed {name}, so the diagram may not "
                 f"draw {name} as a cause of {exposure}, directly or through other nodes, and it "
-                f"draws {' -> '.join(path)}: redraw it so that no such path is left and call "
-                "set_dag again"
+                f"draws {' -> '.join(path)}: code draws the diagram again from the answers on "
+                "record when the design is rebuilt"
             )
         elif word == BEFORE and (path := directed_path(dag, exposure, name)):
             found.append(
                 f"the researcher placed {name} before {exposure}, so the diagram may not draw "
                 f"{exposure} as a cause of {name}, directly or through other nodes, and it draws "
-                f"{' -> '.join(path)}: redraw it so that no such path is left and call set_dag "
-                "again"
+                f"{' -> '.join(path)}: code draws the diagram again from the answers on record "
+                "when the design is rebuilt"
             )
     return found
 
@@ -312,7 +312,10 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
         and "limitations" in dag
         and dag["limitations"] != limitations(ws, hid, dag, exposure, outcome)
     ):
-        found = ["the diagram was drawn for an earlier estimand; call set_dag again"]
+        found = [
+            "the diagram was drawn for an earlier estimand; code draws it again when the design "
+            "is rebuilt"
+        ]
     return [f"{hid}: {problem}" for problem in found]
 
 

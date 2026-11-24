@@ -1007,15 +1007,16 @@ def timing_tools() -> list[HarnessTool]:
                 "no family that adjusts fits. "
                 "An answer that the exposure could have changed a column takes it out of the "
                 "planned set, and an answer that it did not adds a column that was left out, "
-                "except on a causal claim with a diagram, where you draw it in yourself; a "
+                "except on a causal claim with a diagram, where the diagram decides the set; a "
                 "not-knowing, an auto answer and a column over the question's limit leave the "
                 "timing unconfirmed, and code adds a comparison fork for it and lists the "
                 "decision in the plan. On a snapshot with a timeline it also asks the order of "
                 "each exposure and outcome the timeline leaves open; an order nobody confirms "
-                "holds the claim at an association. A recorded answer binds your diagram: when it "
-                "draws, directly or through other nodes, as a cause of the exposure, a column the "
-                "exposure could have changed, or the exposure as a cause of a column placed before "
-                "it, call set_dag again before lock_plan.",
+                "holds the claim at an association. A recorded answer binds the diagram: code "
+                "draws it again from the answers on record when the design is rebuilt, and a "
+                "diagram that still draws, directly or through other nodes, a column the exposure "
+                "could have changed as a cause of the exposure, or the exposure as a cause of a "
+                "column placed before it, is a gap the plan states.",
                 TimingArgs,
                 _record,
                 mutates=True,

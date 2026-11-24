@@ -215,8 +215,8 @@ def repeated_units(
 def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None = None) -> str:
     named = (
         f" The covariates {', '.join(constant)} hold one value in the rows of the program, so "
-        "they adjust for nothing: remove them from the program (for a causal claim, from the "
-        "adjustment set with set_dag) or widen the population."
+        "they adjust for nothing: remove them from the program (for a causal claim, the "
+        "diagram follows) or widen the population."
         if constant
         else ""
     )

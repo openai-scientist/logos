@@ -41,7 +41,7 @@ from logos_experiment_design.ledger import records, statement_frame
 from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
-from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools import ACTIONS, agent_tools
 from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.workbench import build
@@ -85,7 +85,7 @@ def harness_spec() -> HarnessSpec:
         contract=CONTRACT,
         outcomes=OUTCOMES,
         prelude=[*PRELUDE, prelude_workbench],
-        tools=design_tools(),
+        tools=agent_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
