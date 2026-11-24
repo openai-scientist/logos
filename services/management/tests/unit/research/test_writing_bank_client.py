@@ -28,6 +28,7 @@ async def test_a_body_is_read_once_per_release_with_the_bearer_key(bank, clock):
         "notes": fixture("release.json")["notes"],
         "includes_drafts": True,
         "content_hash": fixture("release.json")["contentHash"],
+        "bank_commit": "unknown",
     }
     assert not first.stale and not again.stale
     assert bank.asked(JOURNALS_PATH) == 1 and bank.asked(RELEASE) == 1

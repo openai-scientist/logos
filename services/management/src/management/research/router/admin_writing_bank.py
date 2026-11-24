@@ -6,9 +6,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.responses import ok
-from management.core.sessions import Principal, require_active_csrf, require_platform_admin
+from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
 from management.research.models import WRITING_BANK_ID_LENGTH
 from management.research.writing_bank import service

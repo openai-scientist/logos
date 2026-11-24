@@ -86,19 +86,15 @@ class Settings(BaseSettings):
     # The pipeline a manuscript asked for on a completed run starts, from that run's research
     # package. Not in `pipelines`: no manuscript can be asked for.
     manuscript_pipeline: str = "manuscript"
-    # A pipeline that starts from an experiment's results, asked for without them, takes the
-    # sample results of the student-dropout study (its case and literature cards with it), so
-    # the writing stage can be shown without an experiment. For development only: off, such a
-    # run is refused.
-    writing_sample_input: bool = False
-    # Which sample such a run takes: a folder of research/samples ("dropout" or "bike").
-    writing_sample: str = "dropout"
     # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
     # templates and writing content; the Platform reads it server to server. Without a URL or a
     # key the admin pages for it answer "not configured".
     writing_bank_url: str | None = "https://writingbank-worker.hyperdatalab.workers.dev"
     writing_bank_key: SecretStr | None = None
     writing_bank_timeout_seconds: float = Field(default=20, ge=1, le=120)
+    #: Whether the writing stage waits for the researcher to pick a writing frame (logos spec 11,
+    #: WB-106). Unset: it waits whenever a writing bank is configured.
+    writing_bank_required: bool | None = None
     # How long the known bank release is trusted before the bank is asked for it again. Bodies
     # read for one release never change, so they are kept until the release moves on.
     writing_bank_release_ttl_seconds: int = Field(default=600, ge=0, le=86_400)

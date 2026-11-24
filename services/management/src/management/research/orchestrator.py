@@ -47,6 +47,7 @@ from logos_contract.artifacts import (
     SignalSeverity,
     signal_id,
 )
+from logos_contract.artifacts.writing_bank import PLATFORM_WRITING_BANK_FRAME
 from logos_contract.tree import ChosenFinding
 from sqlalchemy import func, or_, select, text, update
 
@@ -158,12 +159,6 @@ from management.research.project_record import (
     record_stage_tests,
 )
 from management.research.reviews import validate_gate_action
-from management.research.sample_input import (
-    attach_sample,
-    sample_artifacts,
-    sample_charter,
-    sample_refs,
-)
 from management.research.seal import (
     data_card,
     latest_seal,
@@ -184,6 +179,7 @@ from management.research.stage_runs import (
     recompute_run_tokens,
     sync_run_status,
 )
+from management.research.writing_bank.frame import frame_required, run_frame
 from management.runners.models import Runner
 from management.runners.service import cloud_worker_online, is_online
 
@@ -215,6 +211,9 @@ EVENT_PAGE = 500
 AWAITS_CHARTER = "awaits_charter"
 #: `config_snapshot` key of a PENDING row that waits for a free slot of its engine.
 QUEUED = "queued_for_engine"
+#: `config_snapshot` key of a PENDING row that waits for its run's writing frame (logos spec 11,
+#: WB-106): the researcher picks a journal and a research context of the writing bank first.
+AWAITS_FRAME = "awaits_frame"
 
 DECISION_ACTION = {"answer": "answer_gate", "approve": "approve", "comment": "comment"}
 
@@ -264,11 +263,9 @@ async def start_research_run(
     dataset_version=None,
     validation_version=None,
     documentation_files=(),
-    sample_input=False,
 ):
     """Start a run from its draft research case. Without a dataset there is nothing to wait
-    for, so the case is settled here. A run from sample results is settled here too, on the
-    sample's charter: it was approved on the run that produced the results.
+    for, so the case is settled here.
 
     No charter is requested and nothing waits for one: the first stage starts at once."""
     settings = app_state.settings
@@ -291,7 +288,7 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
-    if dataset_version is None and not sample_input:
+    if dataset_version is None:
         case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
@@ -314,10 +311,6 @@ async def start_research_run(
     db.add(run)
     await db.flush()
     await admit(db, run)
-    if sample_input:
-        await attach_sample(db, app_state, run, settings.writing_sample)
-        # The results come with the charter of the run that produced them: none is asked for.
-        settle(run, charter=sample_charter(settings.writing_sample))
     await start_stage(
         db,
         app_state,
@@ -330,16 +323,7 @@ async def start_research_run(
 
 
 async def first_stage_inputs(db, app_state, run) -> Inputs:
-    """What the first stage gets besides the case (`start_stage` adds that): the dataset, or
-    the sample results a run without results of its own was given."""
-    sample = await sample_artifacts(db, run)
-    if sample:
-        engine_key = app_state.settings.pipelines[run.pipeline_key][0].engine
-        return Inputs(
-            artifacts=sample_refs(
-                sample, lambda a, primary: artifact_ref(app_state, engine_key, a, primary=primary)
-            )
-        )
+    """What the first stage gets besides the case (`start_stage` adds that): the dataset."""
     if run.dataset_version_id is None:
         return Inputs()
     version = await db.get(DatasetVersion, run.dataset_version_id)
@@ -641,6 +625,12 @@ async def start_stage(
         )
         return row
     caps = await engine_capabilities(app_state, stage.engine)
+    if _takes_frame(caps):
+        inputs, missing = await _with_frame(db, app_state, run, stage, inputs)
+        if missing:
+            return await _hold_for_frame(
+                db, run, stage, inputs, prior_stage_run_id, origin_decision_id, pending_row
+            )
     inputs = with_case(inputs, run)
     inputs = await _with_run_seal(db, app_state, run, stage, inputs)
     if stage.engine in LABELLED_ENGINES:
@@ -734,7 +724,7 @@ async def start_stage(
         kept = {
             k: v
             for k, v in (row.config_snapshot or {}).items()
-            if k not in ("start_after", AWAITS_CHARTER, QUEUED)
+            if k not in ("start_after", AWAITS_CHARTER, QUEUED, AWAITS_FRAME)
         }
         row.config_snapshot = {**kept, **snapshot}
     if remaining <= 0:
@@ -1700,6 +1690,89 @@ async def start_manuscript_run(
     await start_stage(db, app_state, run, first, inputs=inputs)
     await refresh_project_status(db, project)
     return run
+
+
+def _takes_frame(caps) -> bool:
+    return parse_schema_id(PLATFORM_WRITING_BANK_FRAME) in {
+        parse_schema_id(schema) for schema in caps.input_schemas
+    }
+
+
+async def _with_frame(db, app_state, run, stage, inputs: Inputs) -> tuple[Inputs, bool]:
+    """The stage's inputs with the run's writing frame, and whether a frame it needs is missing.
+    A stage that already has one (a rerun, a revision) keeps it: the run is written to the
+    snapshot it started on, never to a newer read of the bank (WB-107, WB-108)."""
+    if any(ref.schema_id == PLATFORM_WRITING_BANK_FRAME for ref in inputs.artifacts):
+        return inputs, False
+    frame = await run_frame(db, run.id)
+    if frame is None:
+        return inputs, frame_required(app_state.settings, getattr(app_state, "writing_bank", None))
+    ref = artifact_ref(app_state, stage.engine, frame, primary=False)
+    return inputs.model_copy(update={"artifacts": [*inputs.artifacts, ref]}), False
+
+
+async def _hold_for_frame(
+    db, run, stage, inputs, prior_stage_run_id, origin_decision_id, pending_row
+) -> StageRun:
+    """Keep the stage waiting, with its inputs, until the researcher confirms a frame."""
+    row = pending_row or StageRun(
+        research_run_id=run.id,
+        iteration=run.iteration,
+        stage_key=stage.stage_key,
+        engine_key=stage.engine,
+        prior_stage_run_id=prior_stage_run_id,
+        origin_decision_id=origin_decision_id,
+        status="PENDING",
+        config_snapshot={},
+    )
+    # A row the engine queue started waits for a person now, not for a slot: without its queue
+    # keys the sweep never starts it again, and it takes no place ahead of others in the queue.
+    kept = {
+        k: v for k, v in (row.config_snapshot or {}).items() if k not in ("start_after", QUEUED)
+    }
+    row.config_snapshot = {
+        **kept,
+        "inputs": inputs.model_dump(mode="json", by_alias=True),
+        AWAITS_FRAME: True,
+    }
+    run.current_stage_key = stage.stage_key
+    if pending_row is None:
+        db.add(row)
+        await db.flush()
+        append_run_event(
+            db, run, row, "stage.status_changed", {"status": "PENDING", "stage_run_id": str(row.id)}
+        )
+    append_run_event(
+        db, run, row, "writing.frame_needed", {"stage_run_id": str(row.id)}, actor="system"
+    )
+    await db.flush()
+    return row
+
+
+def awaits_frame(row) -> bool:
+    return (
+        row.status == "PENDING"
+        and row.engine_run_id is None
+        and bool((row.config_snapshot or {}).get(AWAITS_FRAME))
+    )
+
+
+async def stage_awaiting_frame(db, run) -> StageRun | None:
+    """The stage row that waits for the run's writing frame, if any."""
+    rows = await db.scalars(
+        select(StageRun).where(StageRun.research_run_id == run.id, StageRun.status == "PENDING")
+    )
+    return next((row for row in rows if awaits_frame(row)), None)
+
+
+async def begin_after_frame(db, app_state, run) -> StageRun | None:
+    """The researcher confirmed a frame: start the stage that waited for it, if one did."""
+    waiting = await stage_awaiting_frame(db, run)
+    if waiting is None:
+        return None
+    config, _, _ = _pipeline_config(app_state, run, waiting.stage_key)
+    inputs = Inputs.model_validate(waiting.config_snapshot["inputs"])
+    return await start_stage(db, app_state, run, config, inputs=inputs, pending_row=waiting)
 
 
 def _awaits_charter(row) -> bool:

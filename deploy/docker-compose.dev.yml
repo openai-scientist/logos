@@ -71,10 +71,6 @@ services:
          "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}],
          "writing_draft":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft"}}],
          "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}]}
-      # A writing run asked for without an experiment's results takes the sample ones (dev only).
-      WRITING_SAMPLE_INPUT: "true"
-      # Which sample: dropout (classification) or bike (regression, time-ordered split).
-      WRITING_SAMPLE: "${WRITING_SAMPLE:-dropout}"
       # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
       # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
       PI_SERVICE: >-

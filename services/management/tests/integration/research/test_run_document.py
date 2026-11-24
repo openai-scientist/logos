@@ -2,9 +2,17 @@
 latest one, a stale save is refused, an earlier version is restored as a new one, and a change is
 checked again by the engine's own tool."""
 
-from tests.helpers.identity import mutation_headers
-from tests.helpers.projects import PROJECTS
-from tests.integration.research.test_sample_input import _env, _start
+from contextlib import asynccontextmanager
+
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
+from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
+
+from tests.fakes.engines import seed_models
+from tests.fakes.fake_engine import FakeEngine
+from tests.helpers.harness import open_harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import PROJECTS, create_project
+from tests.helpers.writing_runs import ENGINES, PIPELINES, install, start_writing
 
 PAPER = {
     "title": "First-semester records and dropout",
@@ -46,9 +54,27 @@ def _edited(text: str) -> dict:
     return paper
 
 
+@asynccontextmanager
+async def _env(tmp_path):
+    async with open_harness(tmp_path, engines=ENGINES, pipelines=PIPELINES) as h:
+        fake = FakeEngine(
+            engine_key="writing",
+            stage_keys=["writing"],
+            input_schemas=[PLATFORM_EXPERIMENT_RESULT, HYPOTHESIS_EVIDENCE],
+            output_schema="writing.manuscript_tree/v1",
+            callback_transport=h.transport,
+        )
+        fakes = install(h, fake)
+        async with h.client() as client:
+            session = await login(h, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(h, session["user"]["id"])
+            yield h, client, session, project, fake, fakes
+
+
 async def test_saves_are_versions_from_the_latest_and_a_change_is_checked_by_the_engine(tmp_path):
-    async with _env(tmp_path, writing_sample_input=True) as (h, client, session, project, fake):
-        run = (await _start(client, session, project, pipeline="writing_outline")).json()["data"]
+    async with _env(tmp_path) as (h, client, session, project, fake, fakes):
+        run = await start_writing(h, client, session, project, fakes)
         base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/document"
         headers = mutation_headers(session["csrf_token"])
 

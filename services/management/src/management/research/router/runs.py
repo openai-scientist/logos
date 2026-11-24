@@ -6,7 +6,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_contract import Intent, InteractionMode, Reference, ResearchCase
+from logos_contract import (
+    PLATFORM_EXPERIMENT_RESULT,
+    Intent,
+    InteractionMode,
+    Reference,
+    ResearchCase,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,7 +73,6 @@ from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.quality import run_quality
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
-from management.research.sample_input import sample_artifacts, sample_case, starts_from_results
 from management.research.schemas.runs import (
     RUN_ERRORS,
     ConfigSnapshotItem,
@@ -95,7 +100,6 @@ router = APIRouter(prefix="/projects/{project_id}/runs", tags=["runs"])
 
 async def _item(db: AsyncSession, run: ResearchRun, app_state) -> RunItem:
     item = await _base_item(db, run)
-    item.sample_input = bool(await sample_artifacts(db, run))
     item.quality = await run_quality(db, app_state, run)
     item.recovery = await recovery_for(db, run)
     item.recovery.advice = await run_advice(db, run)
@@ -180,7 +184,6 @@ class _Admission:
     project: Project
     case: ResearchCase
     budget: int
-    sample_input: bool
     cleaned_domains: list[str]
     dataset_version: DatasetVersion | None
     dataset: Dataset | None
@@ -227,47 +230,36 @@ async def _admit(
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
 
-    sample_input = False
     if body.pipeline is not None:
         pipeline = settings.pipelines.get(body.pipeline)
         if not pipeline:
             raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
         caps = await engine_capabilities(request.app.state, pipeline[0].engine)
-        if starts_from_results(caps):
-            # No upload of results exists yet: the run takes the sample's, where allowed.
-            if not settings.writing_sample_input:
-                raise APIError(
-                    422,
-                    "ERP_REQUIRED",
-                    "This pipeline starts from an experiment's results, and none were given",
-                )
-            if body.dataset_version_id is not None:
-                raise APIError(
-                    422, "VALIDATION_ERROR", "A run from sample results takes no dataset"
-                )
-            sample_input = True
-    if sample_input:
-        case = sample_case(settings.writing_sample)
-        cleaned_domains = list(case.domains)
-    else:
-        if body.intent is None:
-            raise APIError(422, "VALIDATION_ERROR", "State what the run is for (intent)")
-        cleaned_domains = []
-        for domain in body.domains:
-            domain = domain.strip()
-            if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
-                cleaned_domains.append(domain)
-        case = new_case(
-            intent=Intent(kind=body.intent.kind, text=body.intent.text),
-            problem=body.problem,
-            context=body.context,
-            constraints=body.constraints,
-            references=[Reference(citation=r.citation, note=r.note) for r in body.references],
-            domains=cleaned_domains,
-            dataset_version_id=body.dataset_version_id,
-        )
-        if not cleaned_domains and body.dataset_version_id is None:
-            raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
+        if PLATFORM_EXPERIMENT_RESULT in caps.input_schemas:
+            # A manuscript is started from a completed run's research package, not here.
+            raise APIError(
+                422,
+                "ERP_REQUIRED",
+                "This pipeline starts from an experiment's results, and none were given",
+            )
+    if body.intent is None:
+        raise APIError(422, "VALIDATION_ERROR", "State what the run is for (intent)")
+    cleaned_domains = []
+    for domain in body.domains:
+        domain = domain.strip()
+        if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
+            cleaned_domains.append(domain)
+    case = new_case(
+        intent=Intent(kind=body.intent.kind, text=body.intent.text),
+        problem=body.problem,
+        context=body.context,
+        constraints=body.constraints,
+        references=[Reference(citation=r.citation, note=r.note) for r in body.references],
+        domains=cleaned_domains,
+        dataset_version_id=body.dataset_version_id,
+    )
+    if not cleaned_domains and body.dataset_version_id is None:
+        raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
 
     dataset_version = dataset = None
     if body.dataset_version_id is not None:
@@ -354,7 +346,6 @@ async def _admit(
         project=project,
         case=case,
         budget=budget,
-        sample_input=sample_input,
         cleaned_domains=cleaned_domains,
         dataset_version=dataset_version,
         dataset=dataset,
@@ -435,7 +426,7 @@ async def create_run(
     request_id = getattr(request.state, "request_id", None)
     admitted = await _admit(db, request, principal, project_id, body, lock=True)
     project, case, budget = admitted.project, admitted.case, admitted.budget
-    sample_input, cleaned_domains = admitted.sample_input, admitted.cleaned_domains
+    cleaned_domains = admitted.cleaned_domains
     dataset_version, dataset = admitted.dataset_version, admitted.dataset
     validation_version = admitted.validation_version
     documentation_files = admitted.documentation_files
@@ -453,7 +444,6 @@ async def create_run(
         interaction_mode=interaction_mode,
         token_budget=budget,
         pipeline_key=body.pipeline,
-        sample_input=sample_input,
     )
     record_audit(
         db,

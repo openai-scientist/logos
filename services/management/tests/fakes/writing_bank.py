@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from logos_contract.artifacts.writing_bank import FRAME_COLLECTIONS
 from pydantic import SecretStr
 
 from management.research.writing_bank.client import WritingBankClient
@@ -17,8 +18,11 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "writing_bank"
 BASE_URL = "https://bank.example.com"
 KEY = "test-only-writing-bank-key"
 RELEASE_FIELDS = ("release", "date", "notes", "includesDrafts", "contentHash")
+#: What a Worker deployed without its commit says (logos spec 11, WB-915).
+UNKNOWN_COMMIT = "unknown"
 _JOURNAL = re.compile(r"^/logos/v1/journals/([^/]+)$")
 _CONTEXT = re.compile(r"^/logos/v1/journals/([^/]+)/contexts/([^/]+)$")
+COLLECTIONS = set(FRAME_COLLECTIONS)
 _LIBRARY = re.compile(r"^/logos/v1/library(?:/([^/]+))?(?:/([^/]+))?$")
 
 
@@ -43,14 +47,20 @@ class FakeWritingBank:
 
     def __init__(self) -> None:
         self.release = {key: fixture("release.json")[key] for key in RELEASE_FIELDS}
+        self.release["bankCommit"] = UNKNOWN_COMMIT
         self.down: str | None = None
         #: Fields a test adds to every context body, as a newer bank release would send them.
         self.context_extra: dict[str, Any] = {}
         self.requests: list[httpx.Request] = []
         self.transport = httpx.MockTransport(self._answer)
 
-    def publish(self, release: str) -> None:
-        self.release = {**self.release, "release": release, "contentHash": f"hash-{release}"}
+    def publish(self, release: str, bank_commit: str | None = None) -> None:
+        self.release = {
+            **self.release,
+            "release": release,
+            "contentHash": f"hash-{release}",
+            **({"bankCommit": bank_commit} if bank_commit else {}),
+        }
 
     def asked(self, path: str) -> int:
         return sum(request.url.path == path for request in self.requests)
@@ -80,6 +90,12 @@ class FakeWritingBank:
         if found := _LIBRARY.match(path):
             parts = [part for part in (found[1], found[2]) if part]
             name = ".".join(["library", *parts]) + ".json"
+            if not (FIXTURES / name).exists() and len(parts) == 1 and parts[0] in COLLECTIONS:
+                # A bank with no saved answer for it: one entry, enough to stand for the bank.
+                return {
+                    "collection": parts[0],
+                    "items": [{"id": f"{parts[0]}.example", "status": "approved"}],
+                }
         elif found := _JOURNAL.match(path):
             name = f"journal.{found[1]}.json"
         else:

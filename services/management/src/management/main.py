@@ -109,6 +109,7 @@ from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
+from management.research.router.writing_frames import router as writing_frames_router
 from management.research.run_event_stream import RunEventHub
 from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
@@ -164,6 +165,7 @@ v1_router.include_router(engine_commands_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)
+v1_router.include_router(writing_frames_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(engine_jobs_router)

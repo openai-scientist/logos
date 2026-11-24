@@ -21,7 +21,7 @@ from management.core.errors import APIError
 RELEASE_PATH = "/logos/v1/release"
 JOURNALS_PATH = "/logos/v1/journals"
 #: The release fields every bank body starts with.
-RELEASE_FIELDS = ("release", "date", "notes", "includesDrafts", "contentHash")
+RELEASE_FIELDS = ("release", "date", "notes", "includesDrafts", "contentHash", "bankCommit")
 # While the bank fails, the release it last gave is trusted this long before it is asked again,
 # so a bank that is down costs one timeout per window instead of one per admin request.
 RETRY_AFTER_FAILURE_SECONDS = 30
@@ -88,6 +88,9 @@ def release_view(body: dict[str, Any] | None) -> dict[str, Any] | None:
         "notes": body.get("notes"),
         "includes_drafts": body.get("includesDrafts"),
         "content_hash": body.get("contentHash"),
+        # The bank commit the Worker was built from: parity cases are tied to it (logos spec 11,
+        # WB-915). None from a bank that does not say.
+        "bank_commit": body.get("bankCommit"),
     }
 
 
