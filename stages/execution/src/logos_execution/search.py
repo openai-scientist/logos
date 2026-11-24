@@ -20,6 +20,7 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
+from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
@@ -263,9 +264,14 @@ def _first(value: Any) -> str | None:
 
 
 def columns_of(program: dict[str, Any]) -> list[str]:
-    """The columns an approach is given: the variables of the hypothesis's main program."""
+    """The columns an approach is given: the variables of the hypothesis's main program, as the
+    file holds them. An outcome a transform of the program makes ("Target = Dropout") is not a
+    column of the file: the approach is given the columns it is made from, and its code makes it."""
     found: list[str] = []
-    for key in ("outcome", "exposure", "covariates"):
+    for name in outcome_sources(program):
+        if name and str(name) not in found:
+            found.append(str(name))
+    for key in ("exposure", "covariates"):
         value = program.get(key)
         for name in value if isinstance(value, list) else [value]:
             if name and str(name) not in found:
