@@ -24,6 +24,7 @@ from logos_contract.artifacts import PROJECT_VIEWS
 from logos_contract.base import InteractionMode
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
+from logos_contract.tree import ChosenFinding
 from logos_engine import Answer, InputFile
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.harness.journal import Journal
@@ -289,10 +290,17 @@ class StubCtx:
         params: dict[str, Any],
         inputs,
         prior_unseals: list[PriorUnseal] | None = None,
+        chosen: tuple[str, ...] = (),
     ):
         self.run_id = f"stub-run-{next(_runs)}"
         self.request = SimpleNamespace(
-            inputs=Inputs(prior_unseals=prior_unseals or []),
+            inputs=Inputs(
+                prior_unseals=prior_unseals or [],
+                chosen_findings=[
+                    ChosenFinding(node_id=f"n-{hid}", hypothesis_id=hid, line=f"finding of {hid}")
+                    for hid in chosen
+                ],
+            ),
             permission_policy=PermissionPolicy(presets={self.engine_key: Preset.co_work}),
             interaction_mode=InteractionMode.light,
             stage_key=self.engine_key,
@@ -429,6 +437,7 @@ def world(
     frame: pd.DataFrame | None = None,
     platform_frame: pd.DataFrame | None = None,
     prior_unseals: list[PriorUnseal] | None = None,
+    chosen: tuple[str, ...] = (),
     journal: Journal | None = None,
     jobs: Callable[[JobRequest], JobResult] | None = None,
     keep_defaults: bool = False,
@@ -437,7 +446,9 @@ def world(
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
     Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs.
-    ``views`` is the project views file the Platform sends a run that has earlier answers.
+    ``views`` is the project views file the Platform sends a run that has earlier answers. With
+    ``chosen`` (hypothesis ids) the run is the confirmation round of those findings; without, it is
+    the first round, which reads the exploration rows only.
 
     Code gives every claim all the columns the timeline orders before its exposure. H3 is an anova,
     which ignores covariates, on an exposure of three levels; with a default its plan states that
@@ -463,7 +474,11 @@ def world(
         "dataset": {"dataset_version_id": "dv-1", "sha256": sha256, "original_filename": "so.csv"}
     }
     ctx = StubCtx(
-        ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files, prior_unseals
+        ExperimentDesignSettings(**{**FAST, **(settings or {})}),
+        params,
+        files,
+        prior_unseals,
+        chosen,
     )
     ctx.jobs = jobs or (
         no_data_host

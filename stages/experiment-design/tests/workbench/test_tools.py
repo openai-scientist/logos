@@ -177,7 +177,7 @@ def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path
 
 
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
-    ctx, ws, _ = _built(tmp_path)
+    ctx, ws, _ = _built(tmp_path, chosen=("H1", "H2"))
     result = world.call(ctx, ws, "lock_plan")
     assert result["error"] == TEACH_BACK_MISSING
     assert ws.get("lock") is None

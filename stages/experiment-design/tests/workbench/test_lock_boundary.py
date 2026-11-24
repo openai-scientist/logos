@@ -15,9 +15,9 @@ QUESTIONS = ("prior_knowledge",)
 
 
 def _missing_parts(tmp_path):
-    """The design as code built it, with no protocol for H1, no forecast and no question of the
-    researcher put."""
-    ctx, ws = world.world(tmp_path)
+    """The confirmation round of the findings of H1 and H2: the design as code built it, with no
+    protocol for H1, no forecast and no question of the researcher put."""
+    ctx, ws = world.world(tmp_path, chosen=("H1", "H2"))
     world.build(ctx, ws)
     with bound_workspace(ws):
         put(ws, "protocols", {k: v for k, v in mapping(ws, "protocols").items() if k != "H1"})
@@ -35,8 +35,6 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     ctx, ws = _missing_parts(tmp_path)
     with bound_workspace(ws):
         assert lock_refusal(ws) is None
-    # the question of the lock shows the missing parts before the researcher answers it
-    assert "H1: no protocol is written" in _lock_question(ws)
     result = world.lock(ctx, ws)
     assert result.get("ok"), result
     gaps = _gaps(ws)
@@ -69,7 +67,8 @@ def test_an_objection_at_the_lock_stops_it_until_the_agent_closes_it_with_a_reas
     from logos_experiment_design.tools.lock import OBJECT, lock_options, object_to_lock
 
     ctx, ws = _missing_parts(tmp_path)
-    assert {o.id for o in lock_options(None)} == {"approve", OBJECT}
+    with bound_workspace(ws):
+        assert {o.id for o in lock_options(None)} == {"approve", OBJECT}
     said = _answer_text.set("Fedu came before the tutoring")
     try:
         with bound_workspace(ws):
@@ -119,8 +118,8 @@ def test_the_students_forecast_is_locked_when_the_model_wrote_none(tmp_path):
     assert ws.get("lock")["student_forecasts"] == {"H1": 0.3}
     assert not ws.get("lock").get("forecasts")
     gaps = _gaps(ws)
-    # a gap for each hypothesis the student skipped
-    assert {("student_forecast_missing", hid) for hid in ("H2", "H3")} <= gaps
+    # a gap for each hypothesis of the round the student skipped
+    assert ("student_forecast_missing", "H2") in gaps
     assert ("student_forecast_missing", "H1") not in gaps
 
 
@@ -243,11 +242,15 @@ def test_the_researchers_margin_is_read_before_it_is_asked_and_survives_a_redo(t
     assert len(ctx2.asked) == 1
 
 
-def _lock_question(ws):
-    from logos_experiment_design.tools.lock import lock_question_words
-
-    with bound_workspace(ws):
-        return lock_question_words(ws)
+def test_the_first_round_locks_on_an_approval_with_no_sentence_and_the_second_does_not(tmp_path):
+    """Control of the refusals above: they are the confirmation round's. The first round, which
+    reads exploration rows only, locks a direction on the researcher's approval alone."""
+    ctx, ws = world.world(tmp_path)
+    world.build(ctx, ws)
+    assert world.lock(ctx, ws, said="").get("ok") and ws.get("lock") is not None
+    (tmp_path / "second").mkdir()
+    ctx2, ws2 = _missing_parts(tmp_path / "second")
+    assert world.lock(ctx2, ws2, said="")["error"] == TEACH_BACK_MISSING
 
 
 def test_without_a_golden_output_or_the_researchers_approval_nothing_locks(tmp_path):

@@ -28,13 +28,17 @@ def _snapshot(fractions: dict | None = SPLIT, **options) -> dict:
     return snapshot
 
 
-def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=()):
-    """A workbench run after its prelude; ``pick`` is the model's answer of the family call."""
+def _built(
+    tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=(), chosen=()
+):
+    """A workbench run after its prelude; ``pick`` is the model's answer of the family call and
+    ``chosen`` the hypotheses of the findings a confirmation round tests (none: the first round)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     ctx, ws = world.world(
         tmp_path,
         snapshot=snapshot or _snapshot(),
         hypothesis_set=hypothesis_set,
+        chosen=chosen,
     )
     for hid in drop_default:
         world.clear_default(ws, hid)
