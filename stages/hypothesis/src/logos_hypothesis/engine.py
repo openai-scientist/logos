@@ -1,270 +1,664 @@
-"""The hypothesis engine: what it does, step by step. Read this file to know the whole flow.
+"""The hypothesis engine: a rapid review on the common stage harness. Read this file to know the
+whole flow.
 
-    understand -> search -> screen -> extract -> synthesize -> hypothesize
-                                                                  |
-                          critique <-> critique  (revise while the review finds flaws)
-                                                                  |
-                                       verify -> lock             v
+    protocol -> search -> screen -> extract cards -> appraise -> evidence map -> choose gaps
+                                                         (brief: what the field says of each pair)
+                                                                                   |
+                                                                              hypotheses
+                                                                                   |
+                                                                            select the set
 
-Gates (opened in ``light`` mode only; ``auto`` opens none):
+Code runs the prelude (the question, the dataset snapshot and a one-call draft of the protocol);
+the agent then drives the review and the hypotheses with the tools of ``evidence/`` and
+``hypotheses.py``: it writes and locks the protocol, runs the review rounds (one tool, whose steps
+code fixes: search, screen, extract, appraise, count; the agent chooses the queries and when to
+stop), maps, proposes the gaps, writes the hypotheses and their rivals and selects the set. Each
+contract item is a check on the workspace, shown as feedback; the run ends when none is red or the
+budget is spent, and what is still open is published as a gap. Code makes a call itself only where
+no judgment is left (the student's own claim, a set no larger than the least a selection holds).
+``handoff.py`` builds the published artifacts.
 
-    shortlist    after screen       light    approve, drop papers, or search again
-    hypotheses   after verify       light    approve (drop/keep) or comment (revise)
-
-The science of each step is in ``steps/``; the files the steps share are described in
-``workspace.py``. Wire names are in ``names.py``.
+The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
+English strings aimed at the confounding, mechanism and size of each pair, one screener, and then
+the brief of ``evidence/brief.py``; once the map exists it goes on to another round, refining the
+terms, while a cell holds fewer than ``min_studies_per_cell`` studies (the stop rule its protocol
+states) and fewer than ``brief_search_rounds`` rounds ran. A
+``systematic`` review runs two screeners and the stopping rule over more rounds, and writes no
+brief.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import json
+from dataclasses import replace
 from typing import Any
 
-from logos_contract import (
-    REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
-    SELECTION_HYPOTHESIS_IDS,
-    GateAnswer,
-    GateKind,
-    GateOption,
-    GateSelection,
-    InteractionMode,
-    Phase,
-)
+from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
-from logos_engine import (
-    REVIEW_FINDINGS_FILE,
-    REVISION_DIFF_FILE,
-    REVISION_RESPONSE_FILE,
-    EngineSpec,
-    GateSpec,
-    RunContext,
-    Step,
-    StepError,
-    StepResult,
+from logos_contract.handoff import DatasetSnapshot
+from logos_engine import EngineSpec, RunContext, Step, StepError, decisions, research_ledger
+from logos_engine.harness import (
+    Actor,
+    Budgets,
+    CheckResult,
+    ContractItem,
+    ContractOutcome,
+    HarnessSpec,
+    Workspace,
+    agent_fix,
+    earlier_orders,
+    to_engine_spec,
 )
+from pydantic import BaseModel
 
-from logos_hypothesis import __version__, names
-from logos_hypothesis.kit import Kit
-from logos_hypothesis.pipeline import gates
-from logos_hypothesis.settings import HypothesisSettings
-from logos_hypothesis.steps import (
-    CRITIQUE,
-    EXTRACT,
-    HYPOTHESIZE,
-    LOCK,
-    SCREEN,
-    SEARCH,
-    SYNTHESIZE,
-    UNDERSTAND,
-    VERIFY,
-    critique,
-    extract,
-    hypothesize,
-    lock,
-    screen,
-    search,
-    synthesize,
-    understand,
-    verify,
+from logos_hypothesis import (
+    __version__,
+    adjustment_evidence,
+    covariate_roles,
+    earlier,
+    entry,
+    exploration,
+    inquiry,
+    ledger,
+    names,
+    refutation,
+    snapshot_view,
 )
-from logos_hypothesis.workspace import (
-    FEEDBACK,
-    SCREEN_DECISION,
-    feedback_findings,
-    read_doc,
-    read_rows,
-    replay,
+from logos_hypothesis.add_rival import ADD_RIVAL
+from logos_hypothesis.add_rival import tools as add_rival_tools
+from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
+from logos_hypothesis.checkpoints import CHECKPOINTS
+from logos_hypothesis.covariate_roles import CONFIRM_ROLES
+from logos_hypothesis.covariate_roles import tools as covariate_role_tools
+from logos_hypothesis.evidence import brief
+from logos_hypothesis.evidence.appraisal import APPRAISE_PROGRESS, check_appraisal
+from logos_hypothesis.evidence.cards import CARD_PROGRESS, check_cards
+from logos_hypothesis.evidence.evidence_map import (
+    BUILD_MAP,
+    check_cell_support,
+    check_map,
+    map_tools,
+)
+from logos_hypothesis.evidence.protocol import (
+    DRAFT_PROTOCOL,
+    check_protocol,
+    draft_first_protocol,
+    frozen_after_selection,
+    protocol_draft,
+    protocol_tools,
+)
+from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_tools
+from logos_hypothesis.evidence.screening import (
+    SCREEN_PROGRESS,
+    check_screening,
+    not_screened_gaps,
+)
+from logos_hypothesis.evidence.search import (
+    SEARCH_PROGRESS,
+    check_one_round,
+    check_search_log,
+    check_stopping,
+    search_limit,
+)
+from logos_hypothesis.exploration import exploration_scan, scan_gaps
+from logos_hypothesis.gap_choice import (
+    RECORD_GAPS,
+    SELECT_GAPS,
+    anatomy_findings,
+    gap_draft,
+    gap_tools,
+)
+from logos_hypothesis.gaps import SELECTED as SELECTED_GAPS
+from logos_hypothesis.gaps import check_selected_gaps
+from logos_hypothesis.handoff import (
+    build_evidence,
+    build_hypotheses,
+    build_hypothesis_set,
+    build_literature_base,
+)
+from logos_hypothesis.hypotheses import (
+    CHECK_PRIOR_ART,
+    DICTIONARY_COLUMNS,
+    EXPLORATION_SCANS,
+    GUARDS,
+    PROPOSE,
+    SELECT_SET,
+    approve_handed_set,
+    assume_handed_set,
+    check_hypotheses,
+    check_selected_set,
+    handed_set_lines,
+    hypotheses_view,
+    hypothesis_tools,
+    selected_gaps_view,
+    selection_at_limit,
+    selection_call,
+    selection_gaps,
+    set_awaits_approval,
+)
+from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
+from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
+from logos_hypothesis.review_lines import review_lines
+from logos_hypothesis.settings import HypothesisSettings
+from logos_hypothesis.story import build_story
+from logos_hypothesis.student_claim import (
+    RECORD_CLAIM,
+    STATE_CLAIM,
+    ask_claim,
+    claim_call,
+    student_tools,
 )
 
 ENGINE_KEY = names.ENGINE_KEY
-GATE_SHORTLIST, GATE_HYPOTHESES = "shortlist", "hypotheses"
+SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+#: The most turns of a repair task: a contract item or a blocking review finding.
+REPAIR_TURNS = 12
+LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
+HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/v1"
 
-#: Passes through each back edge (an exhausted edge continues with the current
-#: result; the run ends, incomplete).
-#: The review revises at most ``review_policy.max_auto_revisions`` (default 2) times.
-MAX_REVISIONS = 2
-MAX_RESEARCHER_ROUNDS = 3
+SYSTEM_PROMPT = """\
+You turn the researcher's question and the evidence into hypotheses worth testing. You drive the
+work yourself with your tools: write and lock the review protocol, run the rounds of the review,
+build the evidence map, write the brief, propose the gaps to work on, propose the hypotheses with
+their rivals and select the set. Each step reads what the one before it wrote. A round is one
+call, review_round: code sends the queries, screens, fills the evidence cards and appraises, and
+reports counts and what the stopping rule says. You choose the queries of each round, from the
+protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
+contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
+of yours can repair an item, call cannot_repair with the reason; the researcher sees it. A thin
+review is a stated limit, not a reason to search again and again. In a task for an outcome, name
+the item.
 
-ANSWER = frozenset({InteractionMode.light})
+Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
+"snapshot" (each column and what the question asks of the table; no value, no statistic) with
+read_object before you write the protocol. A first protocol drafted by one model call may be shown
+with the task: edit it, write it and lock it. The project brief may list next research from the
+last run: those are proposals, and the question is the object "question", never a proposal.
+
+What you must keep:
+- Every number comes from a tool; you write none. Code computes the size of an effect, the counts
+  and the map. A hypothesis rests on cards whose effect is about its own exposure and outcome
+  columns, and its population is the people the question's map names, never a wider group
+  silently.
+- The literature is searched in English whatever language the run speaks. A rapid review draws on
+  indirect evidence: the population criterion of the protocol admits the target population and
+  comparable ones, the appraisal judges the match and the map shows it as a gap. Write
+  kind_of_person as the field's, and the table's own place or course in stratum, a comment that
+  never excludes.
+- The earlier results of this file (the object "earlier_results"), when it exists, are unsealed:
+  decide what this run does with each claim (replicate it, sharpen it or ask a new question) and
+  never propose one again only because the review finds it again. A claim chosen after those
+  results is labelled exploratory by the design stage; the statement says what is true of the
+  people studied, never what kind of test this run is.
+- The researcher's own claim (the object "student_claim", or a first hypothesis with origin
+  student) is theirs: you never write, change or drop it. Read their question and the documents
+  for what it asks, as the tools say.
+- The gaps are your proposal with a reason, and the researcher may change it. The hypotheses
+  follow the chosen gaps; no count is asked for, and you never invent a hypothesis to make the set
+  larger. When the researcher refused a selection with words, those words rule.
+- A hypothesis may be revised when a review finding, the earlier results or any evidence against it
+  show the claim is wrong; the researcher's own claim is never replaced. A result of this file's
+  own earlier runs outweighs a study on other people, and a study outweighs an abstract. The
+  predicted direction is yours to judge and defend: say what speaks for it and against it.
+- A causal claim on observational data is an effect under stated assumptions: state them. You do
+  not choose the covariates. Argue a third variable only from its parts (can the exposure change
+  it, can the outcome change it, can it change the exposure, can it change the outcome, and when
+  it is fixed relative to the exposure), each from how the column is made or from a card, or say
+  you assume it; cannot_tell is a valid answer. Rivals hold the causes no column measures, and
+  the researcher says what a third column is.
+- The object "exploration_notes" holds what the researcher asked of the exploration rows, and
+  "exploration_scans" the pairs that clear the false discovery rate, with their rank and direction
+  and never their size. A hypothesis built from either says so and stays exploratory. Propose none
+  when you judge none worth testing.
+- A rival the researcher asks for goes in with add_rival, with the request's id and their words
+  exactly. When the researcher rejects the set and asks to change an answer code used (their claim
+  or their gaps), call ask_again with that topic. A column that is in no concept has no cell: amend
+  the protocol, lock it and run the review again before the selection is approved; after approval,
+  propose with basis question or theory.
+
+Finish when the item or the outcome you were given is met: an outcome is met when each of its
+items is green or not applicable. A red search_log or a failed source does not stop a task for
+"hypotheses": call propose_hypothesis."""
 
 
-# -- gates --------------------------------------------------------------------------------
+def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
+    job = read_job(ctx)
+    ws.put(
+        "question",
+        {"topic": job.topic, "domains": list(job.domains), "constraints": list(job.constraints)},
+        Actor.code,
+    )
+    # The stopping check reads the limit from the workspace: a check sees no settings.
+    ws.put(
+        "limits",
+        {
+            "saturation_k": ctx.settings.saturation_k,
+            "min_screened": ctx.settings.min_screened,
+            "max_search_rounds": ctx.settings.search_rounds(),
+            "source_retries": ctx.settings.source_retries,
+            "review_depth": ctx.settings.review_depth,
+            "search_budget_share": ctx.settings.search_budget_share,
+            "max_screened_per_round": ctx.settings.max_screened_per_round,
+        },
+        Actor.code,
+    )
 
 
-def _ids(value: Any) -> list[str]:
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+def _prelude_protocol(ctx: RunContext, ws: Workspace) -> None:
+    """The first protocol comes from one model call under the rules of the stage."""
+    draft_first_protocol(ctx, ws, SYSTEM_PROMPT)
 
 
-def _send_back(ctx: RunContext, **fields: Any) -> None:
-    """Tell the rerun why: ``gate_feedback`` shows it only to the pass right after this one."""
-    ctx.write(FEEDBACK, {"attempt": ctx.attempt, **fields})
+def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
+    file = ctx.input(SNAPSHOT_SCHEMA)
+    if file is None:
+        return
+    try:
+        snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
+    except ValueError as exc:  # JSON errors and pydantic's ValidationError
+        raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
+    ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
+    research_ledger.seed(ws, snapshot.ledger)
+    _seed_earlier_orders(ctx, ws, snapshot)
 
 
-def _shortlist_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
-    prompt = gates.screen_prompt(read_rows(ctx, SCREEN, 5, "shortlist.jsonl"))
-    options = [
-        GateOption(option_id=gates.APPROVE, label="Approve"),
-        GateOption(option_id=gates.DROP, label="Drop selected papers"),
+def _seed_earlier_orders(ctx: RunContext, ws: Workspace, snapshot: DatasetSnapshot) -> None:
+    """Take back the orders of columns the researcher typed in an earlier run of the project, for
+    the exposure the dataset question names (the hypotheses do not exist yet): their own records,
+    which they change by typing another order."""
+    exposure = [
+        str(row["column"])
+        for row in snapshot.question_map
+        if row.get("kind") == "exposure" and row.get("column")
     ]
-    if ctx.passes_left(SEARCH):  # past the last pass a reject would go forward unseen
-        options.append(GateOption(option_id=gates.REJECT, label="Reject"))
-    return prompt, options
-
-
-def _shortlist_selection(ctx: RunContext) -> GateSelection:
-    papers = read_rows(ctx, SCREEN, 5, "shortlist.jsonl")
-    return GateSelection(
-        key="paper_ids",
-        noun_singular="paper",
-        noun_plural="papers",
-        valid_ids=[str(r["paper_id"]) for r in papers],
-    )
-
-
-def _shortlist_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-    if answer.option_id == gates.REJECT:
-        summary = read_doc(ctx, SCREEN, 5, "review.json")["summary"]
-        queries = read_doc(ctx, SEARCH, 3, "queries.json")["queries"]
-        _send_back(ctx, text=gates.screen_feedback(answer.text or "", summary, queries))
-        return SEARCH
-    known = {str(r["paper_id"]) for r in read_rows(ctx, SCREEN, 5, "shortlist.jsonl")}
-    asked = _ids(answer.params.get("dropped"))
-    dropped = [d for d in asked if d in known]
-    if len(dropped) < len(asked):
-        text = f"dropped papers are not in the shortlist: {sorted(set(asked) - known)}"
-        ctx.emit(names.WARNING, {"stage": 5, "text": text}, summary=text[:240])
-    if dropped and len(set(dropped)) == len(known):
-        raise StepError("EMPTY_SHORTLIST", "the reviewer dropped every shortlisted paper")
-    ctx.write(SCREEN_DECISION, {"dropped": dropped, "note": answer.text or ""})
-    return None
-
-
-def _hypotheses_payload(ctx: RunContext) -> tuple[str, list[str]]:
-    return gates.HYPOTHESES_PROMPT, [names.HYPOTHESES_FILE]
-
-
-def _hypotheses_selection(ctx: RunContext) -> GateSelection:
-    shown = ctx.read_json(VERIFY, names.HYPOTHESES_FILE)["hypotheses"]
-    return GateSelection(
-        key=SELECTION_HYPOTHESIS_IDS,
-        noun_singular="hypothesis",
-        noun_plural="hypotheses",
-        valid_ids=[str(h["id"]) for h in shown],
-    )
-
-
-def _final_selection(ctx: RunContext) -> GateSelection:
-    """What the Platform accepts: the published set, with a kept candidate under its new id."""
-    published = ctx.read_json(LOCK, names.HYPOTHESES_FILE)["hypotheses"]
-    return GateSelection(
-        key=SELECTION_HYPOTHESIS_IDS,
-        noun_singular="hypothesis",
-        noun_plural="hypotheses",
-        valid_ids=[str(h["id"]) for h in published],
-    )
-
-
-def _hypotheses_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-    if answer.action == "approve":
-        ctx.write(
-            lock.DECISION,
-            {
-                "dropped": _ids(answer.params.get("dropped")),
-                "kept": _ids(answer.params.get("kept")),
-                "note": answer.text or "",
-            },
+    columns = {str(row["column"]) for row in snapshot.dictionary if "column" in row}
+    earlier = [r for r in earlier_orders(ctx, [exposure]) if r.subject in columns]
+    if earlier:
+        ws.put(
+            decisions.OBJECT,
+            [*ledger.upstream(ws), *(r.model_dump(mode="json") for r in earlier)],
+            Actor.code,
         )
+
+
+#: The end of the reason of a stopping rule that a stage limit left unmet.
+STOPPING_GAP = "no round can run, so the rule stays a gap of the review"
+
+
+def _brief_stopping(ws: Workspace) -> CheckResult:
+    """A brief stops when its round is screened and every cell of the map holds the studies the
+    protocol's stop rule asks for, or a limit keeps another round from running."""
+    result = check_one_round(ws)
+    return result if not result.ok else check_cell_support(ws)
+
+
+def _stopping(ws: Workspace) -> CheckResult:
+    """The stopping rule. Once a limit keeps every further round from running, an unmet rule is
+    not applicable: no repair can meet it, so it opens no repair task (one would only rewrite the
+    protocol and screen again what no round can add to), and ``_stopping_gaps`` records it."""
+    limits: dict[str, Any] = ws.get("limits") or {}
+    defaults = HypothesisSettings()
+    result = (
+        _brief_stopping(ws)
+        if brief.depth(ws) == "brief"
+        else check_stopping(
+            ws,
+            limits.get("saturation_k", defaults.saturation_k),
+            limits.get("min_screened", defaults.min_screened),
+            limits.get("max_search_rounds", defaults.max_search_rounds),
+            limits.get("search_budget_share", defaults.search_budget_share),
+        )
+    )
+    reached = _stopping_limit(ws)
+    if result.ok or not reached:
+        return result
+    named = result.reason if reached in result.reason else f"{result.reason}; {reached}"
+    return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
+
+
+def _stopping_gaps(ws: Workspace) -> list[str]:
+    """The stopping rule a limit left unmet, as a gap of the stage."""
+    result = _stopping(ws)
+    return [f"stopping: {result.reason}"] if result.not_applicable else []
+
+
+def _stopping_limit(ws: Workspace) -> str:
+    limits: dict[str, Any] = ws.get("limits") or {}
+    defaults = HypothesisSettings()
+    return search_limit(
+        ws,
+        limits.get("max_search_rounds", defaults.max_search_rounds),
+        limits.get("search_budget_share", defaults.search_budget_share),
+    )
+
+
+def _review_settled(ws: Workspace) -> bool:
+    """Whether every item of the literature review is met or out of reach of any repair. While
+    one is red its repair can search, screen and map again, which changes the cells and the cards
+    the hypotheses stand on."""
+    for item in CONTRACT:
+        if item.outcome == REVIEW:
+            result = item.check(ws)
+            if not (result.ok or result.not_applicable):
+                return False
+    return True
+
+
+def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The claim the student stated in the question once the map exists, else the claim of the
+    case, which needs no review."""
+    return claim_call(ws) or entry.case_claim_call(ws)
+
+
+def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The call code makes once the agent has proposed and the literature review is settled: the
+    choice of the set, when no judgment is left. The researcher is asked about the set only on the
+    evidence it will be handed over with."""
+    if not _review_settled(ws):
         return None
-    _send_back(ctx, findings=feedback_findings(answer.findings), note=answer.text or "")
-    return CRITIQUE
+    ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
+    return selection_call(ws)
 
 
-# -- the engine ---------------------------------------------------------------------------
+def _hypotheses_check(ws: Workspace) -> CheckResult:
+    """The check of the hypotheses. Once they stand, what the agent still owes (rivals, the
+    researcher's word on the roles of third columns) shows as advice in the reason of the green
+    item: it blocks nothing, and the hand-off states it as a limit."""
+    result = check_hypotheses(ws)
+    if not result.ok or result.not_applicable:
+        return result
+    notes = [*inquiry.feedback(ws), *covariate_roles.feedback(ws)]
+    return CheckResult(True, "advice, not a block: " + "; ".join(notes)) if notes else result
 
 
-def build_spec(kit: Kit) -> EngineSpec:
-    """The engine spec; ``kit`` carries the test seams into every step."""
+#: The items of the literature review: one repair task owns them, so a red item whose repair needs
+#: another item's object (a new search term for a thin cell) is reachable. The gaps stay alone:
+#: they are the researcher's or code's choice.
+REVIEW = "evidence_review"
+#: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
+#: claims and selects, so a finding of the review reaches the author of the claim.
+CLAIMS = "hypothesis_set"
+OUTCOMES = (
+    ContractOutcome(
+        REVIEW,
+        "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
+        "the evidence map and, in a brief, what the field says of each pair",
+    ),
+    ContractOutcome(
+        CLAIMS,
+        "hypotheses that stand against the evidence and the review, and the set the researcher "
+        "approves",
+    ),
+)
+CONTRACT = [
+    ContractItem(
+        "protocol",
+        "protocol",
+        check_protocol,
+        draft=protocol_draft,
+        label="the plan for the literature review",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "search_log",
+        "search_log",
+        check_search_log,
+        label="the record of the searches",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "stopping",
+        "search_log",
+        _stopping,
+        label="the check that the search found enough",
+        limit_reached=_stopping_limit,
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "screening",
+        "screening",
+        check_screening,
+        label="the screening of papers, including how well two screeners agree",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "cards",
+        "cards",
+        check_cards,
+        label="the evidence cards",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "appraisal",
+        "appraisals",
+        check_appraisal,
+        label="the quality rating of the cards",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "evidence_map",
+        "evidence_map",
+        check_map,
+        label="the map of the evidence",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "brief",
+        brief.OBJECT,
+        brief.check_brief,
+        label="the brief: what the field says of each pair (third columns, direction, size)",
+        outcome=REVIEW,
+    ),
+    ContractItem(
+        "selected_gaps",
+        "selected_gaps",
+        check_selected_gaps,
+        draft=gap_draft,
+        label="the choice of gaps to work on",
+    ),
+    ContractItem(
+        "hypotheses",
+        "hypotheses",
+        _hypotheses_check,
+        by_code=_claim_by_code,
+        label="the hypotheses",
+        draft=earlier.evidence_draft,
+        outcome=CLAIMS,
+    ),
+    ContractItem(
+        "selected_set",
+        "selected_set",
+        check_selected_set,
+        by_code=_set_by_code,
+        at_time_limit=selection_at_limit,
+        label="the choice of hypotheses",
+        outcome=CLAIMS,
+        boundary="S4",
+    ),
+]
+ACTIONS = {
+    a.name: a
+    for a in (
+        DRAFT_PROTOCOL,
+        REVIEW_ROUND,
+        BUILD_MAP,
+        brief.WRITE_BRIEF,
+        PROPOSE,
+        CHECK_PRIOR_ART,
+        DICTIONARY_COLUMNS,
+        STATE_CLAIM,
+        RECORD_CLAIM,
+        SELECT_GAPS,
+        RECORD_GAPS,
+        ASK_AGAIN,
+        CONFIRM_ROLES,
+        ADD_RIVAL,
+        refutation.TEST_IMPLICATION,
+        WRITE_RIVALS,
+    )
+}
 
-    def bind(
-        label: str, key: str, phase: Phase, run: Callable[[RunContext, Kit], Awaitable[StepResult]]
-    ) -> Step:
-        async def step(ctx: RunContext) -> StepResult:
-            return await run(ctx, kit)
 
-        return Step(key, label, phase, step)
+def _stage_gaps(ws: Workspace) -> list[str]:
+    return [
+        *_stopping_gaps(ws),
+        *not_screened_gaps(ws),
+        *brief.brief_gaps(ws),
+        *entry.gaps(ws),
+        *selection_gaps(ws),
+        *anatomy_findings(ws),
+        *scan_gaps(ws),
+        *adjustment_evidence.gaps(ws),
+        *rival_findings(ws),
+        *covariate_roles.unconfirmed_gaps(ws),
+    ]
 
-    return EngineSpec(
+
+#: The time limits of the stage in seconds, held when the run's ``enforce_budgets`` setting is on.
+#: The 21 saved runs that completed, when code ran the review's calls, took 488 to 1742 s from the
+#: first task to the end (median 1090 s) and each model call took 60 to 125 s. The agent now writes
+#: the protocol, the map sides, the brief, the gaps and the rivals itself, which adds its own turns
+#: (one model call each) to those, so a stage may take 3000 s and one task 900 s: a review round
+#: (search, screening, cards, appraisal) runs inside one tool call and takes minutes, and the time
+#: limit is read between the agent's turns. A stage past its limit starts no task, and the items
+#: of the literature review it left red are gaps of the stage.
+BUDGETS = Budgets(stage_s=3000, call_s=120, task_s=900)
+
+
+def build_harness(kit: Kit | None = None) -> HarnessSpec:
+    """The harness of the stage; ``kit`` carries the test seams into the tools."""
+    kit = kit or Kit()
+
+    def literature(ctx: RunContext):
+        return kit.literature_of(ctx)
+
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         version=__version__,
-        steps=[
-            bind("Understand", UNDERSTAND, Phase.drafting, understand.run),
-            bind("Search", SEARCH, Phase.drafting, search.run),
-            bind("Screen", SCREEN, Phase.drafting, screen.run),
-            bind("Extract", EXTRACT, Phase.drafting, extract.run),
-            bind("Synthesize", SYNTHESIZE, Phase.drafting, synthesize.run),
-            bind("Hypothesize", HYPOTHESIZE, Phase.drafting, hypothesize.run),
-            bind("Critique & Refine", CRITIQUE, Phase.reviewing, critique.run),
-            bind("Novelty & argument map", VERIFY, Phase.reviewing, verify.run),
-            bind("Lock", LOCK, Phase.drafting, lock.run),
+        contract=CONTRACT,
+        outcomes=OUTCOMES,
+        prelude=[
+            _prelude_question,
+            entry.prelude_entry,
+            _prelude_snapshot,
+            exploration_scan,
+            adjustment_evidence.prelude,
+            earlier.prelude_earlier,
+            ask_claim,
+            _prelude_protocol,
         ],
-        edges={
-            SCREEN: [SEARCH],
-            CRITIQUE: [CRITIQUE],
-            VERIFY: [CRITIQUE],
-        },
-        max_loops={
-            (SCREEN, SEARCH): MAX_RESEARCHER_ROUNDS,
-            (CRITIQUE, CRITIQUE): MAX_REVISIONS,
-            (VERIFY, CRITIQUE): MAX_RESEARCHER_ROUNDS,
-        },
-        gates=[
-            GateSpec(
-                GATE_SHORTLIST,
-                GateKind.question,
-                SCREEN,
-                ANSWER,
-                _shortlist_payload,
-                _shortlist_apply,
-                _shortlist_selection,
-            ),  # fmt: skip
-            GateSpec(
-                GATE_HYPOTHESES,
-                GateKind.artifact_review,
-                VERIFY,
-                ANSWER,
-                _hypotheses_payload,
-                _hypotheses_apply,
-                _hypotheses_selection,
-            ),  # fmt: skip
+        tools=[
+            *protocol_tools(),
+            *review_tools(literature, _stopping, _stopping_limit),
+            *map_tools(),
+            *brief.brief_tools(),
+            *student_tools(),
+            *entry.tools(),
+            *gap_tools(),
+            *ask_again_tools(),
+            *covariate_role_tools(),
+            *add_rival_tools(),
+            *inquiry.tools(),
+            *hypothesis_tools(literature),
+            *refutation.tools(),
         ],
-        # Both are optional: only a dataset run sends them (read in ``dataset_inputs``).
-        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD],
-        primary_artifact=names.HYPOTHESES_FILE,
-        output_schemas={
-            names.HYPOTHESES_FILE: names.HYPOTHESES,
-            names.EVIDENCE_FILE: names.EVIDENCE,
-            names.ARGUMENT_MAP_FILE: names.ARGUMENT_MAP,
-            REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
-            REVISION_DIFF_FILE: REVISION_DIFF,
-            REVISION_RESPONSE_FILE: REVISION_RESPONSE,
-        },
-        optional_integrations=["semantic_scholar", "openalex", "typesafe"],
-        activity_types=[
-            names.PROGRESS,
-            names.WARNING,
-            names.ADVISORY,
-            names.REVIEW_FINDING,
-            names.DECISION,
-            names.DECISION_USAGE_ASSUMED,
-            names.USAGE_ASSUMED,
-            *names.CONTENT,
-        ],
-        auto_revision=True,
-        reuses_prior_run=True,
-        revise_entry=CRITIQUE,
+        actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
+        stage_review=True,
+        stage_review_summary=review_lines,
+        stage_review_gate_lines=handed_set_lines,
+        on_stage_approved=approve_handed_set,
+        stage_review_owes=set_awaits_approval,
+        # only owed gates are asked: the counts and the agent-decided lines join the set question
+        review_in_ask=True,
+        # the counts of the search and the evidence map the researcher accepts open first
+        review_reads=(names.STORY_FILE,),
+        budgets=BUDGETS,
+        gaps=_stage_gaps,
+        before_item=inquiry.before_item,
+        before_handoff=_before_handoff,
+        guards=[*GUARDS, frozen_after_selection],
+        activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
+        reviewers=[SKEPTIC],
+        statements=ledger.statement_frame,
+        system_prompt=SYSTEM_PROMPT,
+        handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
+        build_handoff=build_hypotheses,
+        # The dataset inputs of a run without a snapshot are read by ``read_job``.
+        input_schemas=[SNAPSHOT_SCHEMA, DATASET_BRIEF, DATASET_DATA_CARD, PLATFORM_DATASET],
+        # A run that starts here has no dataset stage and no card; one that follows the dataset
+        # stage needs the card that stage made.
+        reads_from_previous=[DATASET_DATA_CARD],
         settings_model=HypothesisSettings,
-        final_selection=_final_selection,
-        replay=lambda ctx, step_key: replay(ctx, kit, step_key),
+        review_object=OBJECT,
+        agent_views={
+            "snapshot": snapshot_view.agent_view,
+            # each served exploration estimate of a pair is logged (``ledger.exploration_seen``)
+            EXPLORATION_SCANS: exploration.served(
+                EXPLORATION_SCANS, exploration.agent_view, exploration.scan_pairs
+            ),
+            adjustment_evidence.OBJECT: exploration.served(
+                adjustment_evidence.OBJECT,
+                adjustment_evidence.agent_view,
+                adjustment_evidence.pairs_shown,
+            ),
+            refutation.OBJECT: refutation.agent_view,
+            OBJECT: hypotheses_view,
+            SELECTED_GAPS: selected_gaps_view,
+            earlier.EARLIER: earlier.agent_view,
+            entry.NOTES: entry.notes_view,
+        },
+        # the candidates are reviewed before the researcher picks the set from them
+        reviewed_actions={SELECT_SET: OBJECT},
+        # a confirmed blocking finding goes back to the agent once before the researcher is asked
+        repair_before_ask=True,
+        # each confirmed finding is a challenge on the record it names; the agent answers it
+        # before the selection question
+        review_records=ledger.held,
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
+        # a note of several parts is one request each; a request is closed before the stage
+        # finishes, or by code as not done when the revision runs out of budget
+        split_note=True,
+        repair_turns=REPAIR_TURNS,
+        handoff_items={HYPOTHESIS_SET_FILE: "hypotheses"},  # experiment design needs the set
+        outputs=[
+            (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),
+            (names.STORY_FILE, names.STORY, build_story),
+            (LITERATURE_BASE_FILE, LITERATURE_BASE, build_literature_base),
+            (HYPOTHESIS_SET_FILE, HYPOTHESIS_SET, build_hypothesis_set),
+        ],
+    )
+
+
+def _closes_search(step: Step, kit: Kit, last: bool) -> Step:
+    """``step``, closing the search of the run when the step ends the run or stops it. The search
+    stays open between two steps of a run, so its breakers keep their counts."""
+
+    async def run(ctx: RunContext) -> Any:
+        try:
+            result = await step.run(ctx)
+        except BaseException:
+            await kit.close_literature(ctx.run_id)
+            raise
+        if last:
+            await kit.close_literature(ctx.run_id)
+        return result
+
+    return replace(step, run=run)
+
+
+def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
+    inquiry.before_handoff(ctx, ws)
+    assume_handed_set(ctx, ws)
+
+
+def build_spec(kit: Kit | None = None) -> EngineSpec:
+    """The engine spec; ``kit`` carries the test seams into the tools."""
+    kit = kit or Kit()
+    spec = to_engine_spec(build_harness(kit))
+    return replace(
+        spec,
+        steps=[_closes_search(step, kit, step is spec.steps[-1]) for step in spec.steps],
+        optional_integrations=["semantic_scholar", "openalex", "typesafe"],
     )

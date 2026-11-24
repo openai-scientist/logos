@@ -1,0 +1,314 @@
+"""What the dataset stage states about a table, each statement with its origin.
+
+A ``Claim`` says where a value comes from, how far it is settled and what backs it. A ``Timeline``
+holds one claim per column on an ordered list of tiers, and ``precedes`` is the only way a later
+stage reads time order: a guess of a model never orders two columns.
+
+A ``Finding`` is a fact code measured about the table. ``PairFitness`` says how far one exposure
+and outcome pair can carry a claim.
+
+The categories of a finding are those of Kahn et al. 2016, "A harmonized data quality assessment
+terminology and framework" (eGEMs 4(1):1244, doi:10.13063/2327-9214.1244)."""
+
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal, Self
+
+from pydantic import ConfigDict, Field, model_validator
+
+from logos_contract.base import ContractModel, Severity
+
+__all__ = [
+    "ASSOCIATION",
+    "CAUSAL",
+    "CEILING_RANK",
+    "Claim",
+    "ClaimCeiling",
+    "ClaimEvidence",
+    "ClaimSource",
+    "ClaimStatus",
+    "Confirmation",
+    "ConfirmationKind",
+    "Lead",
+    "DESCRIPTIVE",
+    "FLOOR_CEILING",
+    "Finding",
+    "FindingCategory",
+    "FindingStatistic",
+    "INTERNAL_DIMENSIONS",
+    "LEAKAGE_FLAG",
+    "MEASURE_ASSUMED",
+    "MIXED_UNIT",
+    "NEAR_COPY",
+    "NO_TIMELINE",
+    "OUTSIDE_SCOPE",
+    "PairDimension",
+    "DataLimit",
+    "PairFitness",
+    "RARE_EVENT",
+    "SCALE_OUTSIDE",
+    "SCALE_SHIFT",
+    "SensitivityKind",
+    "SensitivityRequest",
+    "TIME_TIERS",
+    "Timeline",
+    "UNIT_BREAK",
+]
+
+ClaimSource = Literal["file", "codebook", "document", "researcher", "code", "model"]
+ClaimStatus = Literal["confirmed", "proposed", "unknown"]
+FindingCategory = Literal["conformance", "completeness", "plausibility"]
+ClaimCeiling = Literal["causal", "association", "descriptive"]
+SensitivityKind = Literal[
+    "missing_not_at_random", "suspect_code", "extreme_values", "unconfirmed_rule"
+]
+
+CAUSAL: ClaimCeiling = "causal"
+ASSOCIATION: ClaimCeiling = "association"
+DESCRIPTIVE: ClaimCeiling = "descriptive"
+#: The kinds of finding a later stage reads by name, each the ``check_id`` of its ``Finding``.
+FLOOR_CEILING = "floor_ceiling"
+NEAR_COPY = "near_copy"
+RARE_EVENT = "rare_event"
+SCALE_SHIFT = "scale_shift"
+UNIT_BREAK = "unit_break"
+MIXED_UNIT = "mixed_unit"
+OUTSIDE_SCOPE = "outside_scope"
+MEASURE_ASSUMED = "measure_assumed"
+SCALE_OUTSIDE = "scale_outside"
+#: The ``kind`` of a data check that says a column may leak the outcome.
+LEAKAGE_FLAG = "leakage_flag"
+#: The tiers of the timeline the dataset stage publishes, earliest first.
+TIME_TIERS = ("before", "concurrent", "after")
+#: How far each ceiling lets a claim go; a higher rank goes further.
+CEILING_RANK: dict[str, int] = {DESCRIPTIVE: 0, ASSOCIATION: 1, CAUSAL: 2}
+#: The sides of a ``PairFitness`` that must all be ``ok`` for a causal ceiling. ``generalisation``
+#: is not one of them: it says who a result reaches, not whether it holds.
+INTERNAL_DIMENSIONS = (
+    "timing",
+    "measurement",
+    "sample_strength",
+    "missing",
+    "positivity",
+    "cluster",
+)
+
+
+class _Fact(ContractModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+
+
+class ClaimEvidence(_Fact):
+    """The passage that backs a claim and where it stands in its source."""
+
+    quote: str = Field(min_length=1)
+    locator: str = Field(min_length=1)  # "codebook.pdf, page 4", "variable label of age"
+
+
+class Claim(_Fact):
+    """One attribute of a table, with its origin. A model's reading is never confirmed; a claim
+    that cites a document shows the passage."""
+
+    value: str | int | float | bool | None = None
+    source: ClaimSource
+    status: ClaimStatus
+    evidence: ClaimEvidence | None = None
+
+    @model_validator(mode="after")
+    def _honest(self) -> Self:
+        if self.source == "model" and self.status == "confirmed":
+            raise ValueError("a claim whose source is a model is never confirmed")
+        if self.status == "unknown" and self.value is not None:
+            raise ValueError("an unknown claim has no value")
+        if self.status != "unknown" and self.value is None:
+            raise ValueError("a confirmed or proposed claim has a value")
+        if self.source == "document" and self.evidence is None:
+            raise ValueError("a claim from a document quotes the document")
+        return self
+
+
+class Timeline(_Fact):
+    """When each column was fixed: ``tiers`` from earliest to latest, one tier claim per column."""
+
+    tiers: list[str] = Field(min_length=1)
+    columns: dict[str, Claim] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _known_tiers(self) -> Self:
+        if len(set(self.tiers)) != len(self.tiers):
+            raise ValueError("tiers must be distinct")
+        for name, claim in self.columns.items():
+            if claim.value is not None and claim.value not in self.tiers:
+                raise ValueError(f"{name}: tier {claim.value} is not one of the tiers")
+        return self
+
+    def precedes(self, first: str, second: str) -> bool:
+        """Whether ``first`` was fixed before ``second``: true only when both claims are confirmed
+        and the tier of ``first`` is the earlier one."""
+        a, b = self.columns.get(first), self.columns.get(second)
+        if a is None or b is None or a.status != "confirmed" or b.status != "confirmed":
+            return False
+        return self.tiers.index(str(a.value)) < self.tiers.index(str(b.value))
+
+    def after_any(self, column: str, others: Iterable[str]) -> bool:
+        """Whether a confirmed order puts ``column`` after one of ``others``."""
+        return any(self.precedes(other, column) for other in others)
+
+    @classmethod
+    def of_snapshot(cls, snapshot: Mapping[str, Any]) -> "Timeline":
+        """The timeline a saved snapshot carries; a snapshot without one orders nothing."""
+        raw = snapshot.get("timeline")
+        return cls.model_validate(raw) if raw else NO_TIMELINE
+
+
+#: What a snapshot without a timeline says of time: no column is ordered before another.
+NO_TIMELINE = Timeline(tiers=["unordered"])
+
+
+class FindingStatistic(_Fact):
+    """The number a check rests on: a share, an index or a test statistic."""
+
+    name: str = Field(min_length=1)
+    value: float
+    df: float | None = None
+    p_value: float | None = Field(default=None, ge=0, le=1)
+
+
+class Finding(_Fact):
+    """A fact code measured about the table. A count between 1 and ``min_cell - 1`` is None."""
+
+    id: str = Field(min_length=1)
+    check_id: str = Field(min_length=1)
+    category: FindingCategory
+    columns: list[str] = Field(default_factory=list)
+    severity: Severity = Severity.minor
+    counts: dict[str, int | None] = Field(default_factory=dict)
+    statistic: FindingStatistic | None = None
+    # The three below are left out when empty, so a finding saved before they existed keeps the
+    # hash its lock pinned.
+    #: The sentence code wrote about the finding, for a report to print.
+    text: str = Field(default="", exclude_if=lambda value: not value)
+    #: A ``scale_shift``: the levels of the second column that mark the rows in another unit. A
+    #: ``gated_missing``: the levels of the second column at which the first never has a value.
+    levels: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: A ``unit_break``: the value of the second column where the first one changes.
+    cut: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: A ``gated_missing``: a model's plain reading of why the first column is empty at those
+    #: levels. It is a reading, never a fact; code checked that it names both columns and the
+    #: levels and holds no number the finding lacks.
+    explanation: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class PairDimension(_Fact):
+    """One side of the fitness of a pair."""
+
+    status: Literal["ok", "limited", "unknown"]
+    reason: str = ""
+
+
+class DataLimit(_Fact):
+    """One limit of the data as a record: the rule that raised it, its ``kind`` (``measurement``,
+    ``covariates``, ``allocation``), what it is about (``subject``: columns, a pair as
+    ``exposure/outcome``, ``allocation``), its default ``text`` and ``settled_by``, the later
+    record that settles or rewords it (``measurement``, ``plan.covariates``,
+    ``split.allocation``). A reader that holds that record re-evaluates the limit. ``arms`` are
+    the row counts of the two groups of the weakest comparison, on an allocation limit."""
+
+    rule: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    settled_by: str = Field(min_length=1)
+    arms: list[int] | None = None
+
+
+class PairFitness(_Fact):
+    """How far one exposure and outcome pair can carry a claim."""
+
+    exposure: str = Field(min_length=1)
+    outcome: str = Field(min_length=1)
+    timing: PairDimension
+    measurement: PairDimension
+    sample_strength: PairDimension
+    missing: PairDimension
+    positivity: PairDimension
+    cluster: PairDimension
+    generalisation: PairDimension
+    claim_ceiling: ClaimCeiling
+    # the smallest effect the rows that confirm detect for this pair, at the alpha and power of the
+    # split, in the unit named by ``mde_unit``; None while no count of the pair's rows is recorded
+    mde: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    mde_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _order_before_cause(self) -> Self:
+        if self.claim_ceiling == "causal" and self.timing.status != "ok":
+            raise ValueError("a pair whose time order is not settled has no causal ceiling")
+        return self
+
+
+ConfirmationKind = Literal[
+    "na_word", "key_meaning", "order_coding", "column_order", "column_time", "outcome_floor"
+]
+
+
+class Confirmation(_Fact):
+    """An answer the researcher gave that only confirms a suggestion: what a word read as missing
+    means in a column, what a key column means, the numbers of ordered labels, whether a column's
+    labels have an order and which, when a column was recorded relative to the exposure. It names
+    the file
+    it was given on (``sha256`` of the primary source), so a later run on the same file reuses it
+    and a run on another file asks again."""
+
+    kind: ConfirmationKind
+    column: str = Field(min_length=1)
+    #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}``, ``{"labels"}`` or, for a
+    #: ``column_order``, ``{"status": "confirmed", "labels": [...]}`` (lowest first) or
+    #: ``{"status": "not_ordered"}``; for a ``column_time``, ``{"tier": ...}``, one of the tiers
+    #: of the timeline or ``unknown``; for an ``outcome_floor``, ``{"status": "keep" | "exclude",
+    #: "earlier": [...]}``: whether the 0s of an outcome that an earlier column of its group
+    #: measured above 0 are real scores (keep) or missing values (exclude).
+    answer: dict[str, Any] = Field(default_factory=dict)
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    at: str = Field(min_length=1)  # the day it was given, ISO 8601
+    #: True when this run reused the answer an earlier run on the same file recorded.
+    earlier: bool = False
+
+
+class Lead(_Fact):
+    """A relation found while exploring, for the hypothesis stage to weigh: a column whose relation
+    with the column of a finding beats the noise bar of shuffles on the exploration rows. It is
+    exploratory: it changes no verdict and no value, and the confirmation rows never shaped it.
+    ``call`` is the table operation that computes it again from the snapshot."""
+
+    id: str = Field(min_length=1)
+    kind: Literal["relation"] = "relation"
+    label: Literal["exploratory"] = "exploratory"
+    finding_id: str = Field(min_length=1)  # the finding whose column the search started from
+    target: str = Field(min_length=1)
+    column: str = Field(min_length=1)
+    p_value: float = Field(ge=0, le=1)
+    noise_bar: float = Field(ge=0, le=1)  # the p value chance gives the best of the candidates
+    n: int = Field(ge=0)  # exploration rows that hold both columns
+    candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
+    call: dict[str, Any] = Field(default_factory=dict)
+
+
+class SensitivityRequest(_Fact):
+    """A doubt about the values of a column that code cannot settle: the values stay, and the later
+    stages run the analysis both ways."""
+
+    id: str = Field(min_length=1)
+    column: str = Field(min_length=1)
+    kind: SensitivityKind
+    reason: str = Field(min_length=1)
+    anomaly_id: str | None = None
+    # a suspect_code doubt: the code, in the digits the dataset stage found it (a negative code
+    # with its sign), so a later stage finds its rows without the anomaly list
+    value: str | None = None
+    # an extreme_values doubt: robust spreads from the median beyond which a value counts as far,
+    # the distance the dataset stage's check used, so a later stage leaves out the same rows
+    distance: float | None = Field(default=None, gt=0)
+    # an unconfirmed_rule doubt: the kind and the params of the range or levels rule, so a later
+    # stage leaves out the rows that break it; left out when empty, so a request saved before this
+    # field existed keeps the hash its lock pinned
+    rule: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from logos_writing.evidence import Evidence, ceiling_of_package
+from logos_writing.evidence import Evidence, ceiling_of_package, chosen_directions
 from logos_writing.journal import deviation_analyses, verdict_free
 from logos_writing.paper import TO_COMPLETE, DraftParagraph, Sentence, WrittenSection
 from logos_writing.sources import Source, names_source
@@ -578,6 +578,45 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
     analysis.append(_end(spec.decision_rule))
     multiplicity = dict.fromkeys(a.multiplicity for a in pkg.analyses() if a.multiplicity)
     analysis += [f"On multiplicity: {_end(_lower(m))}" for m in multiplicity]
+    if "tree.tried" in ledger and "tree.tests" in ledger:
+        # the search that came before the confirmation is disclosed with its counts
+        method = (pkg.model_extra.get("research_tree") or {}).get("multiplicity") or {}
+        analysis.append(
+            "The search tried {{tree.tried}} and ran {{tree.tests}}"
+            + (
+                ", with p-values adjusted by the Benjamini-Hochberg procedure across all of them"
+                if method.get("method") == "BH"
+                else ""
+            )
+        )
+        if "tree.chosen" in ledger:
+            # what the search chose, with its exploratory estimates, and why they are not the
+            # evidence for the claim the confirmation tests
+            where = (
+                " in round {{tree.round}} on {{tree.rows}}"
+                if "tree.round" in ledger and "tree.rows" in ledger
+                else ""
+            )
+            picks = _join(
+                [f"{n} {{{{tree.{n}}}}} ({{{{tree.{n}.ci}}}})" for n, _ in chosen_directions(pkg)]
+            )
+            analysis.append(
+                f"Of these, the researcher chose {{{{tree.chosen}}}} to confirm; their estimates"
+                f"{where} were exploratory, computed on the rows the search used: {picks}"
+            )
+            # the method that ran for each chosen direction, as the package's analyses name it
+            ran = [
+                f"{node} by {_lower(a.method)}"
+                for a in pkg.analyses()
+                for node in (a.model_extra or {}).get("node_ids") or []
+            ]
+            analysis.append(
+                "The tested method was chosen out of these tries, so those estimates are not "
+                "evidence for the claim; the confirmation"
+                + (" in round {{tree.confirm_round}}" if "tree.confirm_round" in ledger else "")
+                + " tests the chosen direction on rows no try touched"
+                + (f": {_join(ran)}" if ran else "")
+            )
     exploratory = [a for a in spec.analyses if a.analysis_class == "exploratory"]
     if exploratory:
         analysis.append(

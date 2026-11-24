@@ -18,11 +18,15 @@ class PipelineStage(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
-def validate_pipelines(engines, pipelines, default_pipeline, callback_base) -> None:
+def validate_pipelines(
+    engines, pipelines, default_pipeline, dataset_pipeline, callback_base
+) -> None:
     if not engines:
         return
     if not pipelines.get(default_pipeline):
         raise ValueError("default_pipeline must name a nonempty pipeline")
+    if not pipelines.get(dataset_pipeline):
+        raise ValueError("dataset_pipeline must name a nonempty pipeline")
     if not callback_base:
         raise ValueError("public_base_url or engine_callback_base_url is required")
     for name, stages in pipelines.items():

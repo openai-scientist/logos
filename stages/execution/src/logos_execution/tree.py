@@ -1,0 +1,641 @@
+"""The experiment tree of an explore round as data: the nodes the run kept in the workspace, the
+statuses and adjusted p-values code derives from them, the contract's ``ResearchTree`` and the
+readable file.
+
+A node is stored with what the runner computed (estimate, held-out diagnostics, error type and
+phase) and nothing a model wrote but a digit-free note. Status, ``p_bh`` and the one-line sentence
+of a node are derived from the stored nodes each time they are read, so they always agree with the
+whole tree: ``p_bh`` is Benjamini-Hochberg over every test tried, and a node that a better one of
+its hypothesis outranks is dropped with that reason."""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+from logos_engine.harness import Workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
+
+from logos_execution import names, search
+from logos_execution.workspace import limits_of, mapping, put
+
+KEY = "tree"
+INITIAL, TUNE, EXPLORE, ROBUST = "initial", "tune", "explore", "robust"
+STAGES = (INITIAL, TUNE, EXPLORE, ROBUST)
+DRAFT, DEBUG, IMPROVE, DIRECTION, ROBUSTNESS = (
+    "draft",
+    "debug",
+    "improve",
+    "direction",
+    "robustness",
+)
+GOOD, BUGGY, DROPPED, OPEN, CHOSEN = "good", "buggy", "dropped", "open", "chosen"
+#: How a node computes: the plan's program through the registry, the model's code, or a standard
+#: model code wrote when no model answered.
+REGISTRY, CODE, TEMPLATE = "registry", "code", "template"
+NO_CODE = "the model gave no code"
+Z95 = 1.959963984540054
+
+_WORDS = {
+    "en": {
+        "header": "Tried {tried} directions, {tests} tests; kept {good}; dropped {dropped}; "
+        "{buggy} failed; {open} still open. Estimates come from the exploration rows only and "
+        "are exploratory, adjusted for {tests} tests (Benjamini-Hochberg).",
+        "rows_all": "all rows",
+        "rows_part": "exploration rows",
+        "registry": "the planned analysis (baseline)",
+        "code": "own code",
+        "template": "a standard linear model",
+        "robustness": "sensitivity check",
+        "estimate": "estimate {v} (95% interval {lo} to {hi}, {n} rows)",
+        "p": "adjusted p {p}",
+        "failed": "failed: {error}",
+        "idea": "idea not run (the node cap was reached)",
+        "outranked": "outranked by {by}",
+        "no_fit": "no held-out fit was computed for it",
+        "above": "does not pass the false discovery level",
+        "status": {
+            GOOD: "kept",
+            BUGGY: "failed",
+            DROPPED: "dropped",
+            OPEN: "open",
+            CHOSEN: "chosen",
+        },
+        "stage": {
+            INITIAL: "first approaches",
+            TUNE: "tuning",
+            EXPLORE: "directions",
+            ROBUST: "sensitivity",
+        },
+    },
+    "vi": {
+        "header": "Đã thử {tried} hướng, {tests} phép kiểm định; giữ {good}; bỏ {dropped}; "
+        "{buggy} lỗi; {open} còn mở. Ước lượng chỉ tính trên hàng khám phá, mang tính thăm dò, "
+        "đã hiệu chỉnh cho {tests} phép kiểm định (Benjamini-Hochberg).",
+        "rows_all": "toàn bộ hàng",
+        "rows_part": "hàng khám phá",
+        "registry": "phân tích theo kế hoạch (mốc so sánh)",
+        "code": "mã tự viết",
+        "template": "mô hình tuyến tính chuẩn",
+        "robustness": "kiểm tra độ nhạy",
+        "estimate": "ước lượng {v} (khoảng 95% từ {lo} đến {hi}, {n} hàng)",
+        "p": "p hiệu chỉnh {p}",
+        "failed": "lỗi: {error}",
+        "idea": "ý tưởng chưa chạy (đã hết số nút cho phép)",
+        "outranked": "kém hơn {by}",
+        "no_fit": "chưa tính được độ khớp trên hàng giữ lại cho nút này",
+        "above": "không qua mức kiểm soát khám phá sai",
+        "status": {
+            GOOD: "giữ",
+            BUGGY: "lỗi",
+            DROPPED: "bỏ",
+            OPEN: "còn mở",
+            CHOSEN: "chọn",
+        },
+        "stage": {
+            INITIAL: "hướng đầu tiên",
+            TUNE: "tinh chỉnh",
+            EXPLORE: "hướng khám phá",
+            ROBUST: "độ nhạy",
+        },
+    },
+}
+
+
+#: What the researcher reads when a node is added: the head names the try and its hypothesis, the
+#: rest says whether it ran and how its held-out fit compares with the earlier tries.
+add_sentences(
+    {
+        "en": {
+            "execution.node.draft": "Draft {n} for {hid}: {how}",
+            "execution.node.debug": "Repair {n} for {hid}: {how}",
+            "execution.node.improve": "Improvement {n} for {hid}: {how}",
+            "execution.node.direction": "New direction for {hid}: {how}",
+            "execution.node.robustness": "Sensitivity check for {hid}: {how}",
+            "execution.node.ran": "it ran",
+            "execution.node.failed": "it did not run ({error})",
+            "execution.node.open": "not run, the cap on tries was reached",
+            "execution.node.fit_better": "it fits the held-out rows better than the earlier tries",
+            "execution.node.fit_worse": "it fits the held-out rows worse than the best earlier try",
+            "execution.node.outranked": "a better try of this hypothesis exists",
+            "execution.node.above_fdr": "it does not pass the false discovery level",
+        },
+        "vi": {
+            "execution.node.draft": "Nháp {n} cho {hid}: {how}",
+            "execution.node.debug": "Bản sửa lỗi {n} cho {hid}: {how}",
+            "execution.node.improve": "Bản cải tiến {n} cho {hid}: {how}",
+            "execution.node.direction": "Hướng mới cho {hid}: {how}",
+            "execution.node.robustness": "Kiểm tra độ nhạy cho {hid}: {how}",
+            "execution.node.ran": "chạy được",
+            "execution.node.failed": "chưa chạy được ({error})",
+            "execution.node.open": "chưa chạy vì đã hết số lần thử cho phép",
+            "execution.node.fit_better": "độ khớp trên hàng giữ lại tốt hơn các bản trước",
+            "execution.node.fit_worse": "độ khớp trên hàng giữ lại kém hơn bản tốt nhất trước đó",
+            "execution.node.outranked": "đã có bản khác của giả thuyết này tốt hơn",
+            "execution.node.above_fdr": "không qua mức kiểm soát khám phá sai",
+        },
+    }
+)
+
+
+def words(language: str) -> dict[str, Any]:
+    return _WORDS["vi" if language == "vi" else "en"]
+
+
+# -- the stored state ----------------------------------------------------------------------------
+
+
+def explore_round(ws: Workspace) -> bool:
+    """Whether the plan says this round explores: the experiment tree runs on the exploration rows
+    and nothing is posted to the envelope or unsealed."""
+    return ws.get("row_mode") == "explore"
+
+
+def state(ws: Workspace) -> dict[str, Any]:
+    found = mapping(ws, KEY)
+    return {
+        "nodes": list(found.get("nodes") or []),
+        "stages": dict(found.get("stages") or {}),
+        "rows": dict(found.get("rows") or {}),
+        "language": found.get("language") or "en",
+        "chosen": list(found.get("chosen") or []),
+        "ended": found.get("ended"),
+        "limits": list(found.get("limits") or []),
+    }
+
+
+def save(ws: Workspace, found: dict[str, Any]) -> None:
+    put(ws, KEY, found)
+
+
+def started(ws: Workspace) -> bool:
+    return bool(mapping(ws, KEY))
+
+
+def ended(ws: Workspace) -> bool:
+    return state(ws)["ended"] is not None
+
+
+def node_of(found: dict[str, Any], node_id: str) -> dict[str, Any] | None:
+    return next((n for n in found["nodes"] if n["node_id"] == node_id), None)
+
+
+def new_node(found: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """A node of the stored state with the fields every node has; the caller adds it."""
+    index = len(found["nodes"]) + 1
+    return {
+        "node_id": f"n{index:02d}",
+        "index": index,
+        "stage": fields.pop("stage"),
+        "kind": fields.pop("kind"),
+        "hypothesis_id": fields.pop("hypothesis_id", None),
+        "parent_id": fields.pop("parent_id", None),
+        "approach": fields.pop("approach", CODE),
+        "ran": False,
+        "ok": False,
+        "error": None,
+        "reason": None,
+        "estimate": None,
+        "p_raw": None,
+        "diagnostics": {},
+        "fit": None,
+        "code": None,
+        "code_sha256": None,
+        "program": None,
+        "extra_columns": [],
+        "direction": None,
+        "note": "",
+        **fields,
+    }
+
+
+# -- derived: p-values, statuses ----------------------------------------------------------------
+
+
+def wald_p(estimate: dict[str, Any]) -> float | None:
+    """The two-sided p of an estimate from its 95% interval (normal approximation), or None when
+    the interval has no width. The runner returns no p-value for code, so code derives it."""
+    try:
+        se = (float(estimate["ci_high"]) - float(estimate["ci_low"])) / (2 * Z95)
+        value = float(estimate["value"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not se > 0 or not math.isfinite(se) or not math.isfinite(value):
+        return None
+    return float(min(1.0, math.erfc(abs(value / se) / math.sqrt(2))))
+
+
+def bh_adjust(p_values: list[float]) -> list[float]:
+    """Benjamini-Hochberg adjusted p-values, in the order given."""
+    count = len(p_values)
+    order = sorted(range(count), key=lambda i: p_values[i])
+    adjusted = [0.0] * count
+    running = 1.0
+    for rank in range(count, 0, -1):
+        i = order[rank - 1]
+        running = min(running, p_values[i] * count / rank)
+        adjusted[i] = running
+    return adjusted
+
+
+#: The rule that chose the best node of a hypothesis: the lowest held-out loss among the nodes
+#: whose held-out fit was computed inside the locked bounds; else the planned analysis; else the
+#: earliest node whose held-out folds did not all fail.
+HELD_OUT_FIT, PLANNED_ANALYSIS, PARTIAL_FIT = "held_out_fit", "planned_analysis", "partial_fit"
+NO_FIT = "no_held_out_fit"
+
+
+def _fit_diagnostics(node: dict[str, Any]) -> dict[str, Any]:
+    return (node.get("fit") or {}).get("diagnostics") or {}
+
+
+def has_fit(node: dict[str, Any], settings: Any) -> bool:
+    """Whether the node has a held-out fit inside the locked bounds: it scored, every fold fitted
+    and the outcome loss is a number."""
+    fit = node.get("fit") or {}
+    return search.eligible(
+        {"status": fit.get("status"), "diagnostics": fit.get("diagnostics")}, settings
+    )
+
+
+def _folds_all_failed(node: dict[str, Any]) -> bool:
+    """Whether every held-out fold of the node failed, so its fit says nothing."""
+    diag = _fit_diagnostics(node)
+    return bool(diag.get("folds")) and diag.get("fold_failures") == diag.get("folds")
+
+
+def best_choice(
+    found: dict[str, Any], hid: str, settings: Any
+) -> tuple[dict[str, Any], str] | None:
+    """The best node of a hypothesis among the first approaches and their improvements, with the
+    rule that chose it. One rule, read from the held-out fit alone (no estimate, no p-value):
+    among the nodes whose held-out fit was computed inside the locked bounds, the lowest outcome
+    loss (``held_out_fit``); when none has one, the planned analysis if it ran
+    (``planned_analysis``); else the earliest node whose folds did not all fail
+    (``partial_fit``). A node whose folds all failed is never the best."""
+    pool = [
+        n
+        for n in found["nodes"]
+        if n["hypothesis_id"] == hid and n["ok"] and n["stage"] in (INITIAL, TUNE)
+    ]
+    if fitted := [n for n in pool if has_fit(n, settings)]:
+        top = min(fitted, key=lambda n: (_fit_diagnostics(n)["outcome_cv_loss"], n["index"]))
+        return top, HELD_OUT_FIT
+    if planned := [n for n in pool if n["approach"] == REGISTRY]:
+        return min(planned, key=lambda n: n["index"]), PLANNED_ANALYSIS
+    if rest := [n for n in pool if not _folds_all_failed(n)]:
+        return min(rest, key=lambda n: n["index"]), PARTIAL_FIT
+    return None
+
+
+def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
+    """The best node of a hypothesis (see ``best_choice``), or None when none qualifies."""
+    chosen = best_choice(found, hid, settings)
+    return chosen[0] if chosen else None
+
+
+def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
+    """The best node of each hypothesis of the tree and the rule that chose it, in hypothesis
+    order: ``{hypothesis_id, node_id, rule}``."""
+    found, settings = state(ws), limits_of(ws)
+    out = []
+    for hid in sorted({n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}):
+        if chosen := best_choice(found, hid, settings):
+            out.append({"hypothesis_id": hid, "node_id": chosen[0]["node_id"], "rule": chosen[1]})
+    return out
+
+
+def _debug_children(found: dict[str, Any], node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [n for n in found["nodes"] if n["parent_id"] == node["node_id"] and n["kind"] == DEBUG]
+
+
+def _fixed_by(found: dict[str, Any], node: dict[str, Any]) -> str | None:
+    for child in _debug_children(found, node):
+        if child["ok"]:
+            return child["node_id"]
+        if (deeper := _fixed_by(found, child)) is not None:
+            return deeper
+    return None
+
+
+def resolved(ws: Workspace) -> list[dict[str, Any]]:
+    """The nodes as the contract's ``TreeNode`` dicts, with the status, the reason and the adjusted
+    p of the whole tree as it stands now."""
+    found, settings = state(ws), limits_of(ws)
+    nodes = found["nodes"]
+    tested = [n for n in nodes if n["ok"] and n["p_raw"] is not None]
+    adjusted = dict(
+        zip(
+            (n["node_id"] for n in tested),
+            bh_adjust([n["p_raw"] for n in tested]),
+            strict=True,
+        )
+    )
+    best = {
+        hid: (b[0]["node_id"], b[1])
+        for hid in {n["hypothesis_id"] for n in nodes if n["hypothesis_id"]}
+        if (b := best_choice(found, hid, settings)) is not None
+    }
+    out = []
+    for node in nodes:
+        status, reason = BUGGY, node["reason"]
+        if not node["ran"]:
+            status, reason = OPEN, "cap_reached"
+        elif not node["ok"]:
+            if node["reason"] is None:
+                fixed = _fixed_by(found, node)
+                reason = f"fixed_by:{fixed}" if fixed else "not_fixed"
+        else:
+            status, reason = GOOD, None
+            p_bh = adjusted.get(node["node_id"])
+            if node["stage"] in (INITIAL, TUNE):
+                top = best.get(node["hypothesis_id"])
+                if top is not None and top[0] == node["node_id"]:
+                    reason = f"best:{top[1]}"
+                elif node["approach"] == REGISTRY:
+                    reason = "baseline"
+                elif top is not None and top[1] == HELD_OUT_FIT:
+                    status, reason = DROPPED, f"outranked:{top[0]}"
+                else:  # no node has a held-out fit to rank by: the nodes stay, and say so
+                    reason = NO_FIT
+            elif node["approach"] == REGISTRY:
+                reason = "baseline"
+            elif node["stage"] == EXPLORE:
+                if p_bh is None or p_bh > settings.tree_keep_fdr:
+                    status, reason = DROPPED, "above_fdr"
+            else:
+                reason = f"sensitivity_of:{node['parent_id']}" if node["parent_id"] else None
+        if node["node_id"] in found["chosen"] and status == GOOD:
+            status = CHOSEN
+        out.append(
+            {
+                "node_id": node["node_id"],
+                "parent_id": node["parent_id"],
+                "stage": node["stage"],
+                "kind": node["kind"],
+                "hypothesis_id": node["hypothesis_id"],
+                "status": status,
+                "reason_code": reason,
+                "estimate": node["estimate"],
+                "p_raw": node["p_raw"],
+                "p_bh": adjusted.get(node["node_id"]),
+                "diagnostics": node["diagnostics"],
+                "error": node["error"],
+                "line": "",
+            }
+        )
+    for public, node in zip(out, nodes, strict=True):
+        public["line"] = line_of(public, node, found["language"])
+    return out
+
+
+def _number(value: Any) -> str:
+    return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+
+def line_of(public: dict[str, Any], node: dict[str, Any], language: str) -> str:
+    """The one plain sentence of a node: its hypothesis, how it computes and what it found. Every
+    number in it is a computed value; the model's note joins it only when it holds no digit."""
+    w = words(language)
+    how = (
+        node["direction"]["title"]
+        if node.get("direction")
+        else w[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
+    )
+    head = f"{public['hypothesis_id'] or '-'} · {how}"
+    if public["status"] == OPEN:
+        return f"{head}: {w['idea']}"
+    if public["status"] == BUGGY:
+        return f"{head}: {w['failed'].format(error=public['error'] or NO_CODE)}"
+    estimate = public["estimate"] or {}
+    text = w["estimate"].format(
+        v=_number(estimate.get("value")),
+        lo=_number(estimate.get("ci_low")),
+        hi=_number(estimate.get("ci_high")),
+        n=estimate.get("n_used"),
+    )
+    if public["p_bh"] is not None:
+        text += f", {w['p'].format(p=_number(public['p_bh']))}"
+    reason = public["reason_code"] or ""
+    if reason.startswith("outranked:"):
+        text += f"; {w['outranked'].format(by=reason.split(':', 1)[1])}"
+    elif reason == "above_fdr":
+        text += f"; {w['above']}"
+    elif reason == NO_FIT:
+        text += f"; {w['no_fit']}"
+    note = (node.get("note") or "").strip()
+    if note and not any(c.isdigit() for c in note):
+        text += f" ({note[:120]})"
+    return f"{head}: {text}"
+
+
+def _cv_loss(node: dict[str, Any]) -> float | None:
+    loss = ((node.get("fit") or {}).get("diagnostics") or {}).get("outcome_cv_loss")
+    return float(loss) if isinstance(loss, int | float) and math.isfinite(loss) else None
+
+
+def _ordinal(found: dict[str, Any], node: dict[str, Any]) -> int:
+    """The place of a draft, a repair or an improvement among the tries of its kind: a repair
+    counts the repairs in a row above it, the others the tries of the same hypothesis so far."""
+    if node["kind"] == DEBUG:
+        depth, parent = 1, node_of(found, node["parent_id"]) if node["parent_id"] else None
+        while parent is not None and parent["kind"] == DEBUG:
+            depth += 1
+            parent = node_of(found, parent["parent_id"]) if parent["parent_id"] else None
+        return depth
+    return sum(
+        n["kind"] == node["kind"]
+        and n["hypothesis_id"] == node["hypothesis_id"]
+        and n["index"] <= node["index"]
+        for n in found["nodes"]
+    )
+
+
+def narration_of(public: dict[str, Any], node: dict[str, Any], found: dict[str, Any]) -> str:
+    """The sentence the researcher reads when ``node`` is added, in the run language: which try it
+    is, how it computes, whether it ran and whether its held-out fit beat the earlier tries. A
+    comparison is made only when both fits were computed; no estimate or p-value is in it."""
+    language = found["language"]
+    how = (
+        node["direction"]["title"]
+        if node.get("direction")
+        else words(language)[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
+    )
+    head = narrate(
+        language,
+        f"execution.node.{node['kind']}",
+        public["line"],
+        n=_ordinal(found, node),
+        hid=public["hypothesis_id"] or "-",
+        how=how,
+    )
+    status, reason = public["status"], public["reason_code"] or ""
+    if status == OPEN:
+        tail = ["open"]
+    elif status == BUGGY:
+        tail = ["failed"]
+    else:
+        tail = ["ran"]
+        loss = _cv_loss(node)
+        earlier = [
+            v
+            for n in found["nodes"]
+            if n["hypothesis_id"] == node["hypothesis_id"] and n["index"] < node["index"]
+            if (v := _cv_loss(n)) is not None
+        ]
+        if loss is not None and earlier:
+            tail.append("fit_better" if loss < min(earlier) else "fit_worse")
+        if reason.startswith("outranked:"):
+            tail.append("outranked")
+        elif reason == "above_fdr":
+            tail.append("above_fdr")
+    error = public["error"] or ("mô hình không đưa ra mã" if language == "vi" else NO_CODE)
+    phrases = [narrate(language, f"execution.node.{t}", "", error=error) for t in tail]
+    return ", ".join([head, *(p for p in phrases if p)])
+
+
+# -- the contract shape --------------------------------------------------------------------------
+
+
+def counts_of(nodes: list[dict[str, Any]]) -> dict[str, int]:
+    by = {s: sum(n["status"] == s for n in nodes) for s in (GOOD, BUGGY, DROPPED, OPEN, CHOSEN)}
+    return {"tried": len(nodes) - by[OPEN], **by}
+
+
+def research_tree(ws: Workspace) -> dict[str, Any]:
+    """The whole tree as the contract's ``ResearchTree`` dump (by alias), or the same keys as a
+    plain dict when the contract's model refuses it."""
+    found, nodes = state(ws), resolved(ws)
+    tests = sum(n["ok"] and n["p_raw"] is not None for n in found["nodes"])
+    body = {
+        "schema": "logos.research_tree/v1",
+        "rows": found["rows"],
+        "round": ws.ctx.request.round,
+        "nodes": nodes,
+        "counts": counts_of(nodes),
+        "multiplicity": {"method": "BH", "tests": tests},
+    }
+    try:
+        from logos_contract.tree import ResearchTree
+        from pydantic import ValidationError
+
+        try:
+            return ResearchTree.model_validate(body).model_dump(mode="json", by_alias=True)
+        except ValidationError:
+            return body
+    except ImportError:
+        return body
+
+
+def explored_tree(ws: Workspace) -> dict[str, Any] | None:
+    """The tree of the explore round the Platform handed to this confirm round, as the contract's
+    ``ResearchTree`` dump; None when none came or the file is not a tree."""
+    file = ws.ctx.input(names.TREE) if hasattr(ws.ctx, "input") else None
+    if file is None:
+        return None
+    try:
+        from logos_contract.tree import ResearchTree
+
+        found = json.loads(file.path.read_bytes())
+        return ResearchTree.model_validate(found).model_dump(mode="json", by_alias=True)
+    except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+        return None
+
+
+def tree_summary(ws: Workspace) -> dict[str, Any]:
+    """What the end-of-tree gate reads: the kept candidate nodes (kept, with an estimate, not a
+    sensitivity check), the best node of each hypothesis with the rule that chose it, the counts,
+    the number of tests and the header sentence."""
+    tree = research_tree(ws)
+    language = state(ws)["language"]
+    baseline = {n["node_id"] for n in state(ws)["nodes"] if n["approach"] == REGISTRY}
+    kept = [
+        n
+        for n in tree["nodes"]
+        if n["status"] in (GOOD, CHOSEN) and n["stage"] != ROBUST and n["estimate"] is not None
+    ]
+    kept.sort(key=lambda n: n["node_id"] not in baseline)  # the baselines first, tree order kept
+    return {
+        "kept": kept,
+        "best": best_nodes(ws),
+        "counts": tree["counts"],
+        "tests": tree["multiplicity"]["tests"],
+        "rows": tree["rows"],
+        "header": header_of(tree, language),
+        "limits": gaps(ws),
+    }
+
+
+def mark_chosen(ws: Workspace, node_ids: list[str]) -> None:
+    """Record the nodes the researcher chose; only a kept node of the tree can be chosen."""
+    found = state(ws)
+    kept = {n["node_id"] for n in tree_summary(ws)["kept"]}
+    found["chosen"] = [i for i in node_ids if i in kept]
+    save(ws, found)
+
+
+# -- the readable file ---------------------------------------------------------------------------
+
+
+def header_of(tree: dict[str, Any], language: str) -> str:
+    c = tree["counts"]
+    return words(language)["header"].format(
+        tried=c["tried"],
+        tests=tree["multiplicity"]["tests"],
+        good=c["good"] + c["chosen"],
+        dropped=c["dropped"],
+        buggy=c["buggy"],
+        open=c["open"],
+    )
+
+
+def render_md(ws: Workspace) -> str:
+    """The tree as a file: the header, then the nodes indented under their parent, one line each.
+    Vietnamese unless the run language is English."""
+    found = state(ws)
+    language = "en" if found["language"] == "en" else "vi"
+    w = words(language)
+    tree = research_tree(ws)
+    rows = tree["rows"]
+    where = w["rows_all"] if rows.get("part") == "all" else w["rows_part"]
+    out = [f"# {header_of(tree, language)}", "", f"{where}: {rows.get('n')}", ""]
+    children: dict[str | None, list[dict[str, Any]]] = {}
+    for node in tree["nodes"]:
+        children.setdefault(node["parent_id"], []).append(node)
+
+    def walk(parent: str | None, depth: int) -> None:
+        for node in children.get(parent, []):
+            status = w["status"][node["status"]]
+            out.append(
+                f"{'  ' * depth}- {node['node_id']} [{w['stage'][node['stage']]}, {status}] "
+                f"{node['line']}"
+            )
+            walk(node["node_id"], depth + 1)
+
+    walk(None, 0)
+    if limits := gaps(ws):
+        out += ["", *[f"- {g}" for g in limits]]
+    return "\n".join(out) + "\n"
+
+
+def gaps(ws: Workspace) -> list[str]:
+    """The limits of the tree the package states: a stage that ended on its cap or for a reason,
+    ideas never run, a hypothesis with no good node."""
+    found = state(ws)
+    if not found["nodes"] and not found["limits"]:
+        return []
+    out = list(found["limits"])
+    for stage in STAGES:
+        why = (found["stages"].get(stage) or {}).get("reason")
+        if why:
+            out.append(f"tree stage {stage}: {why}")
+    nodes = resolved(ws)
+    if opened := [n["node_id"] for n in nodes if n["status"] == OPEN]:
+        out.append("tree ideas never run, node cap reached: " + ", ".join(opened))
+    hypotheses = {n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}
+    for hid in sorted(hypotheses):
+        if not any(n["hypothesis_id"] == hid and n["status"] in (GOOD, CHOSEN) for n in nodes):
+            out.append(f"tree: {hid} has no node that computed an estimate")
+    return out

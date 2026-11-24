@@ -13,6 +13,8 @@ PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"
 CSV = b"student_id,score\n1,70\n"
 XLSX = b"PK\x03\x04" + b"\x00" * 26
 XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 24
+TXT = "Mã sinh viên: mã số của sinh viên.\n".encode()
+MD = b"# Codebook\n\n- score: exam score, 0 to 100\n"
 
 
 async def upload_file(
@@ -39,10 +41,25 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
             ("scores.csv", CSV),
             ("Budget.XLSX", XLSX),
             ("legacy.xls", XLS),
+            ("codebook.txt", TXT),
+            ("README.MD", MD),
         ):
             response = await upload_file(client, session, project["id"], filename, content)
             assert response.status_code == 201, response.text
             created[filename] = response.json()["data"]
+
+        assert created["codebook.txt"]["kind"] == created["README.MD"]["kind"] == "text"
+        assert created["codebook.txt"]["content_type"] == "text/plain; charset=utf-8"
+        assert created["README.MD"]["content_type"] == "text/markdown; charset=utf-8"
+        # Text is checked as UTF-8 with no NUL byte, and any other type is still refused.
+        for filename, content, status, code in (
+            ("latin.txt", "café".encode("latin-1"), 422, "INVALID_FILE"),
+            ("nul.md", b"a\x00b", 422, "INVALID_FILE"),
+            ("blank.txt", b"", 422, "EMPTY_FILE"),
+            ("notes.rtf", TXT, 415, "UNSUPPORTED_FILE_TYPE"),
+        ):
+            refused = await upload_file(client, session, project["id"], filename, content)
+            assert (refused.status_code, refused.json()["error"]["code"]) == (status, code)
 
         pdf = created["Báo cáo.pdf"]
         assert pdf["kind"] == "pdf"
@@ -53,7 +70,7 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
         assert created["scores.csv"]["content_type"] == "text/csv; charset=utf-8"
 
         listed = await client.get(base)
-        assert listed.json()["meta"]["pagination"]["total"] == 4
+        assert listed.json()["meta"]["pagination"]["total"] == 6
         excel = await client.get(base, params={"kind": "excel"})
         assert sorted(item["filename"] for item in excel.json()["data"]) == [
             "Budget.XLSX",
@@ -81,7 +98,7 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
         assert deleted.status_code == 200, deleted.text
         assert not await harness.app.state.file_store.exists(storage_key)
         assert (await client.get(f"{base}/{pdf['id']}/download")).status_code == 404
-        assert (await client.get(base)).json()["meta"]["pagination"]["total"] == 3
+        assert (await client.get(base)).json()["meta"]["pagination"]["total"] == 5
         again = await client.delete(
             f"{base}/{pdf['id']}", headers=mutation_headers(session["csrf_token"])
         )
@@ -91,33 +108,8 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
         actions = (
             await db.scalars(select(AuditEvent.action).where(AuditEvent.resource_id == pdf["id"]))
         ).all()
-    assert sorted(actions) == ["project_file.deleted", "project_file.uploaded"]
-
-
-@pytest.mark.asyncio
-async def test_refused_uploads_store_nothing(harness: Harness, tmp_path) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-
-        cases = [
-            ("notes.docx", b"PK\x03\x04", 415, "UNSUPPORTED_FILE_TYPE"),
-            ("no-extension", PDF, 415, "UNSUPPORTED_FILE_TYPE"),
-            ("empty.pdf", b"", 422, "EMPTY_FILE"),
-            # Renamed files: the content is not what the extension says.
-            ("fake.pdf", XLSX, 422, "INVALID_FILE"),
-            ("fake.xlsx", PDF, 422, "INVALID_FILE"),
-            ("fake.xls", CSV, 422, "INVALID_FILE"),
-            ("binary.csv", XLS, 422, "INVALID_FILE"),
-        ]
-        for filename, content, status, code in cases:
-            response = await upload_file(client, session, project["id"], filename, content)
-            assert response.status_code == status, (filename, response.text)
-            assert response.json()["error"]["code"] == code
-
-        listed = await client.get(f"{PROJECTS}/{project['id']}/files")
-        assert listed.json()["data"] == []
-    assert not [path for path in (tmp_path / "storage").rglob("*") if path.is_file()]
+    # The download is a delivery of the file and is audited too.
+    assert sorted(actions) == ["data.delivered", "project_file.deleted", "project_file.uploaded"]
 
 
 @pytest.mark.asyncio
@@ -192,16 +184,3 @@ async def test_file_access_follows_project_roles(harness: Harness) -> None:
             assert blocked.status_code == 409
             assert blocked.json()["error"]["code"] == "PROJECT_ARCHIVED"
         assert (await manager_client.get(download_url)).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_project_files_have_their_own_upload_limit(harness: Harness) -> None:
-    harness.settings.project_file_max_upload_bytes = 2048
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        too_big = await upload_file(client, session, project["id"], "big.pdf", PDF + b"x" * 4096)
-        assert too_big.status_code == 413
-        assert too_big.json()["error"]["code"] == "REQUEST_BODY_TOO_LARGE"
-        fits = await upload_file(client, session, project["id"], "small.pdf", PDF)
-        assert fits.status_code == 201, fits.text

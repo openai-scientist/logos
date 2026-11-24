@@ -2,9 +2,15 @@
 **/__pycache__
 **/.pytest_cache
 **/.ruff_cache
+**/.import_linter_cache
+**/.cache
 **/node_modules
 **/runs
+**/var
+plans
+.claude
 **/.env
 **/.env.*
+**/*.env.local
 !**/.env.example
 .git

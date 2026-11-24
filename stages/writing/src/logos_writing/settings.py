@@ -56,6 +56,11 @@ class WritingSettings(BaseModel):
     #: what it becomes in the paper), and the researcher's own objections in the debate. Off: the
     #: run stops only at decisions. Auto mode never stops.
     stage_reviews: bool = False
+
+    #: In a light run, approve a checkpoint without asking when the way built is the way code
+    #: recommends and no hard rule of it fails. The approval is recorded as the policy's, never
+    #: the researcher's, with how to reverse it. False asks at every checkpoint.
+    light_policy_approval: bool = True
     #: Independent readings of each part of the paper: two (criteria first, then text first)
     #: unless the run is cut to one.
     review_passes: int = Field(default=2, ge=1, le=2)

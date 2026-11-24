@@ -1,60 +1,56 @@
-"""The experiment-design engine: six steps, their loops and gates, and the artifacts they make.
+"""The experiment design engine: turn the selected hypotheses into an analysis plan whose program
+already ran on a twin of the data, on the common stage harness. Read this file to know the whole
+flow.
 
-    understand -> ground -> design -> critique -> verify -> lock
+    snapshot + hypothesis set -> prelude -> design built by code (estimand, protocol, causal
+         diagram, program, golden output on a twin, first answer on the exploration rows)
+         -> the agent and the researcher change parts of it -> lock
 
-Read this file to know what the engine does; the science of each step is in ``steps/``.
+Code runs the prelude (``prelude.py``, then ``workbench/prelude.py``): it reads the dataset snapshot
+and the hypothesis set, has the model pick a family for each hypothesis, and builds a complete
+first design. The agent judges and improves that design with the tools of ``tools/``; code keeps
+each choice and builds the design again with it. The lock stands on three things only: an estimand
+of each hypothesis, a program the registry accepts with a golden output on the twin
+(``items.py``), and the researcher's approval with a teach-back sentence. Every other part that is
+missing is a named gap of the plan (``AnalysisPlan.open_gaps``), which the lock question and the
+result state as a limit.
+
+The program of a hypothesis is a row of the analysis registry. Its golden output runs on a twin
+built only from aggregates the data host releases through one table job (``releases.py``); no
+aggregate that relates a variable to an outcome is ever asked, so the result stays open until the
+plan is locked. Code builds the family structure, the interpretation table and the renders
+(``plan.py``, ``report/``).
+
+``handoff.py`` builds the published files: ``exp_plan.md`` (the statistical analysis plan, the
+primary artifact), the experiment index, the analysis plan, the lock when locked and the story.
 """
 
-from functools import partial
+from __future__ import annotations
+
 from importlib import metadata
-from pathlib import Path
 
-from logos_contract import (
-    EXPERIMENT_DESIGN_EXP_PLAN,
-    EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
-    EXPERIMENT_DESIGN_RESOURCES,
-    HYPOTHESIS_HYPOTHESES,
-    REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
-    GateAnswer,
-    GateKind,
-    InteractionMode,
-    Phase,
-    ResearchProfile,
-)
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, HYPOTHESIS_EVIDENCE
-from logos_engine import (
-    REVIEW_FINDINGS_FILE,
-    REVISION_DIFF_FILE,
-    REVISION_RESPONSE_FILE,
-    EngineSpec,
-    GateSpec,
-    RunContext,
-    Step,
-)
+from logos_contract import PLATFORM_DATASET
+from logos_engine import EngineSpec
+from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design.config import ExperimentDesignSettings
-from logos_experiment_design.data_card import is_analysis
-from logos_experiment_design.publication.findings import (
-    PLAN_DRAFT,
-)
-from logos_experiment_design.publication.plan import open_findings_summary
-from logos_experiment_design.steps import critique, design, ground, lock, understand, verify
-from logos_experiment_design.steps.common import record_reply, refine_reserve
-from logos_experiment_design.vocabulary import (
-    ACTIVITY_TYPES,
-    INTEGRATIONS,
-    OPTIONAL_INTEGRATIONS,
-    PROFILES,
-)
-from logos_experiment_design.workspace import Workspaces, reuse_workspace
+from logos_experiment_design import handoff, names, story, words_vi  # noqa: F401
+from logos_experiment_design.checkpoints import CHECKPOINTS
+from logos_experiment_design.guards import GUARDS
+from logos_experiment_design.items import CONTRACT, OUTCOMES, locked
+from logos_experiment_design.ledger import records, statement_frame
+from logos_experiment_design.prelude import PRELUDE
+from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
+from logos_experiment_design.settings import ExperimentDesignSettings
+from logos_experiment_design.tools import ACTIONS, agent_tools
+from logos_experiment_design.tools.aside import aside_gaps
+from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.workbench import build
+from logos_experiment_design.workbench import state as workbench
+from logos_experiment_design.workbench.prelude import prelude_workbench
+from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
+from logos_experiment_design.workspace import AGENT_VIEWS
 
-ENGINE_KEY = "experiment_design"
-PLAN = "exp_plan.md"
-RESOURCES = "resources.json"
-INDEX = "experiment_index.json"
-REVIEW_MODES = frozenset({InteractionMode.light})
+ENGINE_KEY = names.ENGINE_KEY
 
 
 def _version() -> str:
@@ -64,174 +60,71 @@ def _version() -> str:
         return "0+unknown"
 
 
-def _comment_text(answer: GateAnswer) -> str:
-    lines = [
-        f"- [{f.anchor.locator}] {f.issue}" + (f" - {f.suggestion}" if f.suggestion else "")
-        for f in answer.findings
-    ]
-    return "\n".join(
-        [*([answer.text.strip()] if answer.text and answer.text.strip() else []), *lines]
-    )
+#: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
+#: wait for an answer 415 s); they are held while the run's ``enforce_budgets`` setting is on.
+BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=300)
 
 
-def _who(answer: GateAnswer) -> str:
-    named = answer.decided_by and answer.decided_by.strip()
-    return named if answer.actor == "user" and named else "system"
+def _gaps(ws) -> list[str]:
+    """The gaps of the stage: the hypotheses set aside, and each part of the design that stays
+    open."""
+    return aside_gaps(ws) + [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
 
 
-def build_spec(
-    workspace_root: Path,
-    *,
-    max_refinements: int = 2,
-) -> EngineSpec:
-    """``workspace_root`` is the engine ``runs_root``: each run keeps its science workspace
-    in ``<runs_root>/<engine_run_id>/workspace``. ``max_refinements`` bounds each revision and
-    reframe edge; the request limit ``max_auto_revisions`` is the finer limit inside the steps."""
-    spaces = Workspaces(workspace_root)
-
-    def resources_payload(ctx: RunContext):
-        names = [RESOURCES] if ctx.exists("ground", RESOURCES) else []
-        prompt = "Review the proposed datasets, benchmarks and baselines before the design starts."
-        return prompt, names
-
-    def resources_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-        text = _comment_text(answer) if answer.action == "comment" else ""
-        if not text.strip():
-            return None
-        run = spaces.open(ctx, listen=False)
-        with run.store.execution():
-            run.store.event("resources.comment", {"text": text})
-        return "ground"
-
-    def plan_payload(ctx: RunContext):
-        run = spaces.open(ctx, listen=False)
-        store = run.store
-        if store.state.review_complete and store.valid(5) and not run.stopped:
-            return "Review the experiment plan", [PLAN_DRAFT]
-        prompt = (
-            "The independent review did not pass. Approve the plan with its open findings "
-            "or request changes.\nOpen findings:\n" + open_findings_summary(store)
-        )
-        return prompt, [PLAN_DRAFT]
-
-    def plan_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
-        run = spaces.open(ctx, listen=False)
-        who = _who(answer)
-        with run.store.execution():
-            store = run.store
-            if answer.action != "comment":
-                record_reply(
-                    run, action="APPROVE", text="Approved on the platform.", researcher=who
-                )
-                store.update(approval="approved")
-                return None
-            text = _comment_text(answer)
-            if not text.strip():
-                return None
-            if not ctx.passes_left("critique"):
-                # The runner declines the back edge: keep the plan the researcher reviewed.
-                store.event(
-                    "workflow.stop",
-                    {
-                        "reason": "the researcher asked for changes but the revision allowance "
-                        "is used up: " + text
-                    },
-                )
-                return None
-            reserve = refine_reserve("REQUEST_CHANGES", run.cfg.task_max_tokens, profiled=True)
-            if run.cfg.budget.remaining < reserve:
-                reason = (
-                    "the researcher asked for changes but the token allowance does not cover "
-                    "a revision"
-                )
-                store.event("workflow.stop", {"reason": reason})
-                return None
-            record_reply(run, action="REQUEST_CHANGES", text=text, researcher=who)
-            store.archive_from(4)
-            store.update(stage=4)
-            return "critique"
-
-    loops = max_refinements
-    return EngineSpec(
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
-        settings_model=ExperimentDesignSettings,
+        repair_turns=20,
+        # the answers of the releases: read by code only, so no agent reads an aggregate directly
+        hidden=frozenset({"release_answers"}),
+        agent_views=AGENT_VIEWS,
+        views_only=True,
+        budgets=BUDGETS,
+        activity_types=[build.PROGRESS],
         version=_version(),
-        steps=[
-            Step("understand", "Understand", Phase.drafting, partial(understand.run, spaces)),
-            Step("ground", "Ground", Phase.drafting, partial(ground.run, spaces)),
-            Step("design", "Design", Phase.drafting, partial(design.run, spaces)),
-            Step("critique", "Critique & Refine", Phase.reviewing, partial(critique.run, spaces)),
-            Step("verify", "Verify", Phase.reviewing, partial(verify.run, spaces)),
-            Step("lock", "Lock", Phase.reviewing, partial(lock.run, spaces)),
-        ],
-        edges={
-            "ground": ["ground"],
-            "critique": ["critique", "understand"],
-            "verify": ["critique", "understand"],
-        },
-        max_loops={
-            ("ground", "ground"): 2,
-            ("critique", "critique"): loops,
-            ("critique", "understand"): loops,
-            # One more than the automatic bound: a researcher change request at the last gate.
-            ("verify", "critique"): loops + 1,
-            ("verify", "understand"): loops,
-        },
-        gates=[
-            GateSpec(
-                key="resources_review",
-                kind=GateKind.artifact_review,
-                after_step="ground",
-                modes=REVIEW_MODES,
-                payload=resources_payload,
-                apply=resources_apply,
-                # One dataset the researcher uploaded (data role "analysis") needs no review.
-                when=lambda ctx: ctx.exists("ground", RESOURCES) and not is_analysis(ctx),
-            ),
-            GateSpec(
-                key="plan_review",
-                kind=GateKind.artifact_review,
-                after_step="verify",
-                modes=REVIEW_MODES,
-                payload=plan_payload,
-                apply=plan_apply,
-            ),
-        ],
-        primary_artifact=PLAN,
-        output_schemas={
-            PLAN: EXPERIMENT_DESIGN_EXP_PLAN,
-            PLAN_DRAFT: EXPERIMENT_DESIGN_EXP_PLAN,
-            RESOURCES: EXPERIMENT_DESIGN_RESOURCES,
-            INDEX: EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
-            REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
-            REVISION_DIFF_FILE: REVISION_DIFF,
-            REVISION_RESPONSE_FILE: REVISION_RESPONSE,
-        },
+        contract=CONTRACT,
+        outcomes=OUTCOMES,
+        prelude=[*PRELUDE, prelude_workbench],
+        tools=agent_tools(),
+        actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
+        # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
+        guards=[*GUARDS, snapshot_guard],
+        reviewers=[METHODOLOGIST],
+        statements=statement_frame,
+        system_prompt=WORKBENCH_PROMPT,
+        keep_findings_as_risks=lambda ws: True,
+        # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
+        handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
+        build_handoff=handoff.build_exp_plan,
         input_schemas=[
-            HYPOTHESIS_HYPOTHESES,
-            HYPOTHESIS_EVIDENCE,
-            REVIEW_FINDINGS,
-            DATASET_DATA_CARD,
-            DATASET_BRIEF,
+            names.SNAPSHOT,
+            names.HYPOTHESIS_SET,
+            names.HYPOTHESES,
+            PLATFORM_DATASET,
+            names.RESEARCH_TREE,
         ],
-        profiles=[ResearchProfile(**p) for p in PROFILES],
-        integrations=list(INTEGRATIONS),
-        optional_integrations=list(OPTIONAL_INTEGRATIONS),
-        activity_types=[
-            *ACTIVITY_TYPES,
-            f"{ENGINE_KEY}.assumption",
-            f"{ENGINE_KEY}.step_retry",
-            f"{ENGINE_KEY}.decision",
-            f"{ENGINE_KEY}.decision.usage_assumed",
-            f"{ENGINE_KEY}.agent.turn",
-            f"{ENGINE_KEY}.agent.tool",
-            f"{ENGINE_KEY}.agent.done",
-            f"{ENGINE_KEY}.agent.usage_assumed",
-            f"{ENGINE_KEY}.ask_user",
-            f"{ENGINE_KEY}.ask_user_answered",
+        required_input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
+        settings_model=ExperimentDesignSettings,
+        review_object=OBJECT,
+        reviewed_actions={LOCK_PLAN: OBJECT},
+        repair_before_ask=True,
+        gaps=_gaps,
+        # see review.py: a confirmed finding is a challenge on the record it names, which the
+        # agent answers before the lock question; a blocking finding is also kept as a known risk
+        review_records=records,
+        # the lock hashes the records with the plan: once it holds, no review writes to them
+        records_pinned=locked,
+        fix=no_fix,
+        handoff_items={names.LOCK_FILE: "lock"},  # the execution stage cannot start without it
+        outputs=[
+            (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
+            (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),
+            (names.LOCK_FILE, names.LOCK, handoff.build_lock),
+            (names.STORY_FILE, names.STORY, story.build_story),
         ],
-        auto_revision=True,
-        reuses_prior_run=True,
-        reuse_prior=reuse_workspace,
-        revise_entry="critique",
     )
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

@@ -1,4 +1,4 @@
-; Rules between the projects of the workspace (monorepo spec 4.3). Each project keeps its own
+; Rules between the projects of the workspace. Each project keeps its own
 ; internal rules (management: services/management/pyproject.toml). Run: uv run lint-imports
 [importlinter]
 root_packages =
@@ -10,6 +10,11 @@ root_packages =
     logos_oversight
     logos_contract
     logos_engine
+    logos_tables
+    logos_analysis
+    logos_discovery
+    logos_connectors
+    logos_recompute
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -47,3 +52,75 @@ forbidden_modules =
     logos_dataset
     logos_writing
     logos_oversight
+
+[importlinter:contract:tables-is-a-leaf]
+name = The tables package imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_tables
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_oversight
+    logos_engine
+
+; Discovery runs inside the dataset stage engine, so it may import the engine skeleton; the
+; connector core must reach no further than the contract.
+[importlinter:contract:discovery-is-a-leaf]
+name = The discovery package imports no service or stage
+type = forbidden
+source_modules =
+    logos_discovery
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+
+[importlinter:contract:connectors-is-a-leaf]
+name = The connector core imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_connectors
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_engine
+
+[importlinter:contract:analysis-is-a-leaf]
+name = The analysis package imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_analysis
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_oversight
+    logos_engine
+
+[importlinter:contract:recompute-is-independent]
+name = The recompute package imports no other package of the workspace, so it shares no code with the pipeline
+type = forbidden
+source_modules =
+    logos_recompute
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_contract
+    logos_engine
+    logos_tables
+    logos_analysis

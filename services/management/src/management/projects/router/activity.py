@@ -48,7 +48,7 @@ async def read_activity(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[ActivityItem]]:
     if any(value is not None and value.utcoffset() is None for value in (from_time, to_time)):

@@ -695,6 +695,8 @@ VARIANTS = [
 TERM_NUMBER = re.compile(r"\d+(?:\.\d+)?%?")
 #: How many more words than its own a term's words may spread over and still be the term.
 TERM_SPREAD = 2
+#: The stems of the function words, which never make a term.
+FUNCTION_STEMS = frozenset(stems(" ".join(FUNCTION_WORDS)))
 
 
 def _folded(text: str) -> str:
@@ -754,7 +756,7 @@ def has_term(text: str, term: str) -> bool:
     results at the end of the first semester" does not), with every number the term holds
     ("recall at 10% flagged" is not "recall at 20% flagged")."""
     term, text = _folded(term), _folded(text)
-    function = stems(" ".join(FUNCTION_WORDS))
+    function = FUNCTION_STEMS
     want = list(dict.fromkeys(stem(w) for w in re.findall(r"[a-z]{3,}", term)))
     want = [w for w in want if w not in function]
     if not want or not set(TERM_NUMBER.findall(term)) <= set(TERM_NUMBER.findall(text)):
@@ -826,7 +828,7 @@ def stress_links(texts: list[str]) -> int:
 
 
 def _content(text: str) -> set[str]:
-    return stems(text) - stems(" ".join(FUNCTION_WORDS))
+    return stems(text) - FUNCTION_STEMS
 
 
 def _stress(text: str) -> str:
@@ -1236,7 +1238,7 @@ def paragraph_issues(
         later = [stems(_bare(t)) for t in texts[2:]]
         head = stems(_bare(" ".join(texts[:2])))
         developed = {s for s in set.union(*later) if sum(s in x for x in later) >= 2}
-        content = {s for s in developed if len(s) > 4} - stems(" ".join(FUNCTION_WORDS))
+        content = {s for s in developed if len(s) > 4} - FUNCTION_STEMS
         if content and not content & head:
             out.append(
                 Issue(

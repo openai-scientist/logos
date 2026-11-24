@@ -8,7 +8,7 @@ from logos_dataset.client import make_client_factory as dataset_factory
 from logos_dataset.settings import DatasetSettings
 from logos_engine import LLMConfig, OpenAIClient, ProviderUnavailable, UsageMeter
 from logos_experiment_design.client import make_client_factory as design_factory
-from logos_experiment_design.config import ExperimentDesignSettings
+from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_hypothesis.llm.factory import client_factory as hypothesis_factory
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -43,6 +43,10 @@ def engine_client(name, usage, transport, **extra):
 def run(name, answers, monkeypatch, **extra):
     """(calls made, charged tokens, whether the call raised ProviderUnavailable)."""
     monkeypatch.setattr("logos_engine.llm.time.sleep", lambda _s: None)
+    # the waits are skipped, so a clock that runs on a busy machine must not spend the deadline
+    monkeypatch.setattr("logos_engine.llm.time.monotonic", lambda: 0.0)
+    # the backoff has a random 0.8-1.2 jitter, and four jittered waits can pass the retry budget
+    monkeypatch.setattr("logos_engine.llm.random.uniform", lambda low, high: (low + high) / 2)
     queue, calls = list(answers), []
 
     def handler(request):

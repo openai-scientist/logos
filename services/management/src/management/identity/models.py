@@ -6,10 +6,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,11 +24,38 @@ class UserStatus(StrEnum):
     SUSPENDED = "suspended"
 
 
+#: The tenant of a single-organisation deployment; created by the migration that adds tenants.
+DEFAULT_TENANT_ID = UUID("00000000-0000-4000-8000-000000000001")
+
+
+class Tenant(Base):
+    """An organisation: every user and project belongs to exactly one, and nothing crosses."""
+
+    __tablename__ = "tenants"
+    __table_args__ = (CheckConstraint("state IN ('active', 'suspended')", name="ck_tenants_state"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    data_region: Mapped[str] = mapped_column(String(40), nullable=False, default="default")
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (CheckConstraint("status IN ('active', 'suspended')", name="ck_users_status"),)
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     email_normalized: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(200))
@@ -74,6 +103,8 @@ class AuthSession(Base):
     idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The last time the person entered a re-authentication code in this session.
+    reauthenticated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class EmailOtp(Base):
@@ -85,7 +116,7 @@ class EmailOtp(Base):
     __tablename__ = "email_otps"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('sign_in')",
+            "purpose IN ('sign_in', 'reauth')",
             name="ck_email_otps_purpose",
         ),
         UniqueConstraint("user_id", "purpose", name="uq_email_otps_user_purpose"),
@@ -130,3 +161,39 @@ class UserPlatformRole(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class TenantMembership(Base):
+    """A person's membership of a tenant with a tenant role: `admin` (Tenant Admin: users,
+    tenant members, sign-outs in the tenant) or `member`. Ending one keeps the row; joining
+    again is a new row, so at most one is active per person and tenant."""
+
+    __tablename__ = "tenant_memberships"
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'member')", name="ck_tenant_memberships_role"),
+        CheckConstraint("status IN ('active', 'ended')", name="ck_tenant_memberships_status"),
+        Index(
+            "uq_tenant_memberships_active",
+            "tenant_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    #: Who granted it: a Tenant Admin, or the Platform Operator naming the first one.
+    granted_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -5,10 +5,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import require_platform_admin
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, paginated
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_platform_admin
+from management.core.sessions import Principal
 from management.db.session import get_db
 from management.projects.models import Project
 from management.research.models import ResearchRun
@@ -49,7 +50,7 @@ async def project_usage(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ProjectUsageItem]]:
     if any(value is not None and value.utcoffset() is None for value in (from_time, to_time)):
         raise APIError(422, "TIMEZONE_REQUIRED", "Time filters must include a timezone")

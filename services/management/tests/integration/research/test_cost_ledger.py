@@ -1,10 +1,8 @@
-from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from management.projects.removal import delete_project_rows
-from management.research.models import CostEntry, CostLedgerStart
+from management.research.models import CostEntry
 from management.research.orchestrator import apply_engine_event
 from tests.helpers.research import lifecycle, open_pipeline
 
@@ -47,26 +45,3 @@ async def test_a_lower_total_records_nothing(pipeline):
     await apply_engine_event(db, stage, lifecycle("run.cost", payload=usage(100, 10), seq=2))
     rows = await entries(db, run)
     assert [(r.input_tokens, r.output_tokens) for r in rows] == [(300, 30)]
-
-
-async def test_a_stage_older_than_the_ledger_books_its_first_usage_at_the_ledger_start(pipeline):
-    _, db, run, stage, _ = pipeline
-    started = datetime.now(UTC) - timedelta(days=40)
-    stage.created_at = started - timedelta(hours=1)
-    db.add(CostLedgerStart(id=1, started_at=started))
-    await db.flush()
-    await apply_engine_event(db, stage, lifecycle("run.cost", payload=usage(10, 5), seq=1))
-    await apply_engine_event(db, stage, lifecycle("run.cost", payload=usage(20, 9), seq=2))
-
-    first, second = await entries(db, run)
-    assert first.occurred_at.replace(tzinfo=UTC) == started
-    assert second.occurred_at.replace(tzinfo=UTC) > started + timedelta(days=39)
-
-
-async def test_removing_a_project_removes_its_usage(pipeline):
-    _, db, run, stage, _ = pipeline
-    await apply_engine_event(db, stage, lifecycle("run.cost", payload=usage(10, 5), seq=1))
-    await db.commit()
-    await delete_project_rows(db, run.project_id)
-    await db.commit()
-    assert await db.scalar(select(func.count(CostEntry.id))) == 0

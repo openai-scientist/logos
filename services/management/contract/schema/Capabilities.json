@@ -73,7 +73,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.4.0:Capabilities",
+  "$id": "urn:research-contract:Capabilities",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "activity_types": {
@@ -148,6 +148,20 @@
         "type": "string"
       },
       "title": "Providers",
+      "type": "array"
+    },
+    "reads_from_previous": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Reads From Previous",
+      "type": "array"
+    },
+    "required_input_schemas": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Required Input Schemas",
       "type": "array"
     },
     "reuses_prior_run": {

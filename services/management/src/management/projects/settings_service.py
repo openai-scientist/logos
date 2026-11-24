@@ -1,18 +1,20 @@
-"""Reads and saves project settings. Fields missing from the stored row use the defaults."""
+"""Reads and publishes project settings. Fields missing from a version use the defaults.
 
-from datetime import UTC, datetime
+Each save publishes the project's next configuration version; the newest is in force."""
+
 from typing import Any
 from uuid import UUID
 
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.authority.service import apply_policy
+from management.configuration import store
+from management.configuration.models import ConfigVersion
 from management.core.config import Settings
 from management.core.errors import APIError
-from management.projects.models import ProjectSetting
 from management.projects.schemas.settings import (
     SECTIONS,
     Capability,
@@ -23,6 +25,10 @@ from management.projects.schemas.settings import (
 # but changes nothing yet, and says so in `capabilities`.
 SUPPORTED_FIELDS = frozenset(
     {
+        "general.language",
+        "general.timezone",  # the month of the spending report
+        "runs.token_budget",  # a new run's budget when it names none
+        "runs.stage_limit",  # a stage that works longer is asked to finish
         "access.inviters",
         "access.default_role",
         "access.expiry_days",
@@ -42,6 +48,7 @@ SUPPORTED_FIELDS = frozenset(
         "notifications.members",
         "notifications.budget",
         "notifications.integrations",
+        "review.before_lock",
     }
 )
 
@@ -75,20 +82,18 @@ def capabilities() -> dict[str, Capability]:
     }
 
 
-async def _row(db: AsyncSession, project_id: UUID) -> ProjectSetting | None:
-    return await db.scalar(
-        select(ProjectSetting)
-        .where(ProjectSetting.project_id == project_id)
-        .execution_options(populate_existing=True)
-    )
+async def _row(db: AsyncSession, project_id: UUID) -> ConfigVersion | None:
+    return await store.head(db, "project", str(project_id))
 
 
-def _snapshot(row: ProjectSetting | None) -> ProjectSettingsData:
-    stored = row.sections if row else {}
+def _snapshot(row: ConfigVersion | None) -> ProjectSettingsData:
+    stored = row.values if row else {}
     return ProjectSettingsData(
         version=row.version if row else 0,
-        updated_at=row.updated_at if row else None,
-        updated_by_user_id=str(row.updated_by_user_id) if row and row.updated_by_user_id else None,
+        updated_at=row.created_at if row else None,
+        updated_by_user_id=(
+            str(row.published_by_user_id) if row and row.published_by_user_id else None
+        ),
         sections={section: _section_values(stored, section) for section in SECTIONS},
         capabilities=capabilities(),
     )
@@ -145,7 +150,7 @@ async def patch_section(
             "Someone else saved these settings. Reload the page to see their changes.",
         )
 
-    stored = row.sections if row else {}
+    stored = row.values if row else {}
     before = _section_values(stored, section)
     try:
         # Objects merge field by field; a list in `values` replaces the stored list.
@@ -156,18 +161,19 @@ async def patch_section(
         ) from exc
 
     changed = sorted(field for field in after if after[field] != before[field])
-    if not changed:
-        # Saving the same form again keeps the version, so other open tabs stay current.
+    if not changed and section in stored:
+        # Saving the same form again keeps the version, so other open tabs stay current. A first
+        # save of a section is kept even at its defaults: the project then chose them, and a run
+        # does not fall back to guessing (the language of its problem).
         return _snapshot(row)
-    now = datetime.now(UTC)
-    if row is None:
-        row = ProjectSetting(project_id=project_id, version=0, sections={}, created_at=now)
-        db.add(row)
-    # Assign a new dict: an in-place change to a JSON column is not saved.
-    row.sections = {**stored, section: after}
-    row.version = current_version + 1
-    row.updated_by_user_id = actor_user_id
-    row.updated_at = now
+    row = await store.publish(
+        db,
+        "project",
+        str(project_id),
+        {**stored, section: after},
+        parent_version=current_version,
+        user_id=actor_user_id,
+    )
     record_audit(
         db,
         actor_user_id=actor_user_id,
@@ -186,6 +192,123 @@ async def patch_section(
             },
         },
     )
+    await _push_policy(db, project_id, stored, row, actor_user_id)
+    await db.flush()
+    return _snapshot(row)
+
+
+async def _push_policy(
+    db: AsyncSession, project_id: UUID, before: dict, row: ConfigVersion, actor_user_id: UUID
+) -> None:
+    """The approval policy is the configuration's; the authority module holds a copy of each
+    version that changes it."""
+    asks = _section_values(row.values, "review")["before_lock"]
+    if asks != _section_values(before, "review")["before_lock"]:
+        await apply_policy(
+            db,
+            project_id=project_id,
+            config_version_id=row.id,
+            version=row.version,
+            rules={"review_before_lock": asks},
+            actor_user_id=actor_user_id,
+        )
+
+
+async def _version_values(db: AsyncSession, project_id: UUID, version: int) -> dict[str, Any]:
+    """The stored values of one published version; version 0 is the defaults."""
+    if version == 0:
+        return {}
+    row = await store.at(db, "project", str(project_id), version)
+    if row is None:
+        raise APIError(404, "NOT_FOUND", "This settings version does not exist")
+    return row.values
+
+
+async def list_versions(db: AsyncSession, project_id: UUID) -> list[ConfigVersion]:
+    return await store.history(db, "project", str(project_id))
+
+
+async def version_snapshot(db: AsyncSession, project_id: UUID, version: int) -> ProjectSettingsData:
+    """One past version as it applied then, defaults filled in; every version stays readable."""
+    if version == 0:
+        return _snapshot(None)
+    row = await store.at(db, "project", str(project_id), version)
+    if row is None:
+        raise APIError(404, "NOT_FOUND", "This settings version does not exist")
+    return _snapshot(row)
+
+
+def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each field whose effective value differs; private free-text fields name no values."""
+    changes = []
+    for section in SECTIONS:
+        old, new = _section_values(before, section), _section_values(after, section)
+        for field in old:
+            if old[field] != new[field]:
+                private = field in PRIVATE_FIELDS
+                changes.append(
+                    {
+                        "section": section,
+                        "field": field,
+                        "from": None if private else old[field],
+                        "to": None if private else new[field],
+                    }
+                )
+    return changes
+
+
+async def compare_versions(
+    db: AsyncSession, project_id: UUID, from_version: int, to_version: int
+) -> list[dict[str, Any]]:
+    return _differences(
+        await _version_values(db, project_id, from_version),
+        await _version_values(db, project_id, to_version),
+    )
+
+
+async def rollback(
+    db: AsyncSession,
+    *,
+    project_id: UUID,
+    to_version: int,
+    version: int,
+    actor_user_id: UUID,
+    request_id: str | None,
+) -> ProjectSettingsData:
+    """Publish the values of an earlier version as the next version; nothing is rewritten, so
+    every version stays readable. The caller holds the project lock (`_manage_project`)."""
+    row = await _row(db, project_id)
+    current_version = row.version if row else 0
+    if version != current_version:
+        raise APIError(
+            409,
+            "SETTINGS_VERSION_CONFLICT",
+            "Someone else saved these settings. Reload the page to see their changes.",
+        )
+    stored = row.values if row else {}
+    target = await _version_values(db, project_id, to_version)
+    changes = _differences(stored, target)
+    if not changes:
+        return _snapshot(row)
+    row = await store.publish(
+        db,
+        "project",
+        str(project_id),
+        target,
+        parent_version=current_version,
+        user_id=actor_user_id,
+    )
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="project.settings_rolled_back",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        request_id=request_id,
+        details={"from_version": current_version, "to_values_of": to_version, "changes": changes},
+    )
+    await _push_policy(db, project_id, stored, row, actor_user_id)
     await db.flush()
     return _snapshot(row)
 
@@ -193,7 +316,7 @@ async def patch_section(
 async def effective_section(db: AsyncSession, project_id: UUID, section: str) -> dict[str, Any]:
     """One section as the Platform applies it now: stored values over the defaults."""
     row = await _row(db, project_id)
-    return _section_values(row.sections if row else {}, section)
+    return _section_values(row.values if row else {}, section)
 
 
 def invite_ttl_hours(access: dict[str, Any], settings: Settings) -> int:

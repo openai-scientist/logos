@@ -9,7 +9,7 @@ from tests.fakes.fake_engine import FakeEngine
 
 
 async def seed_models(harness, user_id):
-    from management.research.models import ModelProfile
+    from management.research.models import CredentialVersion, ModelProfile
 
     async with harness.factory() as db:
         for role in ("stage", "review"):
@@ -19,11 +19,16 @@ async def seed_models(harness, user_id):
                     scope="global",
                     provider="openai_compatible",
                     model=role,
-                    api_key_encrypted=harness.app.state.secret_box.seal(
-                        {"api_key": "model-test-secret"}
-                    ),
                     extra={},
                     updated_by_user_id=UUID(str(user_id)),
+                )
+            )
+            db.add(
+                CredentialVersion(
+                    role=role,
+                    version=1,
+                    ciphertext=harness.app.state.secret_box.seal({"api_key": "model-test-secret"}),
+                    state="active",
                 )
             )
         await db.commit()
@@ -31,6 +36,8 @@ async def seed_models(harness, user_id):
 
 def engine_overrides():
     return dict(
+        default_pipeline="default",
+        dataset_pipeline="default",
         engines={
             key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"}
             for key in ("hypothesis", "experiment_design")
@@ -81,14 +88,14 @@ def install_fake_engines(harness):
     fakes = {
         "hypothesis": FakeEngine(
             engine_key="hypothesis",
-            output_schema="hypothesis.hypotheses/v1",
+            output_schema="hypothesis.hypotheses/v2",
             auto_revision=False,
             callback_transport=harness.transport,
         ),
         "experiment_design": FakeEngine(
             engine_key="experiment_design",
             stage_keys=["experiment_design"],
-            input_schemas=["hypothesis.hypotheses/v1"],
+            input_schemas=["hypothesis.hypotheses/v2"],
             output_schema="experiment_design.exp_plan/v1",
             callback_transport=harness.transport,
         ),

@@ -24,13 +24,15 @@ from logos_contract.artifacts.experiment_result import (
 )
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
 
-Verdict = Literal["supported", "not_shown", "contradicted", "deferred", "untested"]
+Verdict = Literal[
+    "supported", "not_shown", "contradicted", "equivalent", "trivial", "deferred", "untested"
+]
 Kind = Literal["number", "estimate", "interval", "bound", "count", "share", "word"]
 #: The words a count is printed with when nothing better names its unit.
 RECORDS = "records"
 
 #: The verdicts a test can reach; deferred and untested hypotheses were never tested.
-TESTED = ("supported", "not_shown", "contradicted")
+TESTED = ("supported", "not_shown", "contradicted", "equivalent", "trivial")
 #: Beyond this many tested hypotheses, the abstract and the conclusion name the primary ones and
 #: count the rest together ("two of the five planned hypotheses were not shown").
 MAX_NAMED_VERDICTS = 3
@@ -39,6 +41,8 @@ VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
     "not_shown": "not shown",
     "contradicted": "contradicted",
+    "equivalent": "equivalent",
+    "trivial": "trivial",
     "deferred": "deferred",
     "untested": "not tested",
 }
@@ -460,7 +464,72 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
     }
     for key, (value, label, noun) in counts.items():
         _add(ledger, Entry(key, value, "count", label, pkg.design.matrix_id, noun=noun))
+    # the search tree of the execution stage, when the package carries one: how many directions
+    # were tried and how many tests the multiplicity adjustment covers
+    tree = (pkg.model_extra or {}).get("research_tree") or {}
+    found = {
+        "tree.tried": ((tree.get("counts") or {}).get("tried"), "directions tried", "directions"),
+        "tree.tests": ((tree.get("multiplicity") or {}).get("tests"), "tests run", "tests"),
+    }
+    for key, (value, label, noun) in found.items():
+        if isinstance(value, int) and not isinstance(value, bool):
+            _add(ledger, Entry(key, value, "count", label, "research_tree", noun=noun))
+    # the round that searched, the rows it searched and the exploratory estimate of each direction
+    # the researcher chose to confirm: chosen out of many tries, so never the evidence for it
+    if explored := chosen_directions(pkg):
+        rows = tree.get("rows") or {}
+        if isinstance(rows.get("n"), int) and rows.get("part") == "exploration":
+            _add(
+                ledger,
+                Entry(
+                    "tree.rows",
+                    rows["n"],
+                    "count",
+                    "exploration rows searched",
+                    "research_tree",
+                    noun="exploration rows",
+                ),
+            )
+        if isinstance(tree.get("round"), int):
+            rounds = {
+                "tree.round": (str(tree["round"]), "round of the exploration"),
+                "tree.confirm_round": (str(pkg.version), "round of the confirmation"),
+            }
+            for key, (value, label) in rounds.items():
+                _add(ledger, Entry(key, value, "word", label, "research_tree"))
+        chosen = Entry(
+            "tree.chosen",
+            len(explored),
+            "count",
+            "directions the researcher chose",
+            "research_tree",
+            noun="directions",
+        )
+        _add(ledger, chosen)
+        for node_id, estimate in explored:
+            _estimate_entries(
+                ledger,
+                f"tree.{node_id}",
+                f"exploratory estimate of direction {node_id}",
+                "research_tree",
+                estimate["value"],
+                estimate.get("ci_low"),
+                estimate.get("ci_high"),
+                None,
+            )
     return ledger
+
+
+def chosen_directions(pkg: ExperimentResultPackage) -> list[tuple[str, dict[str, Any]]]:
+    """The directions of the package's research tree that the researcher chose, each with its
+    exploratory estimate; empty when the package carries no tree or none was chosen."""
+    nodes = ((pkg.model_extra or {}).get("research_tree") or {}).get("nodes") or []
+    return [
+        (n["node_id"], n["estimate"])
+        for n in nodes
+        if n.get("status") == "chosen"
+        and isinstance((n.get("estimate") or {}).get("value"), int | float)
+    ]
 
 
 def judge_hypotheses(
@@ -468,6 +537,7 @@ def judge_hypotheses(
 ) -> tuple[list[Judgement], list[str]]:
     spec = pkg.protocol.specification
     primary = {c.analysis_id: c for c in pkg.results.comparisons if c.role == "primary"}
+    declared = {v.hypothesis_id: v for v in pkg.results.verdicts}
     judgements: list[Judgement] = []
     assumed: list[str] = []
     for h in spec.hypotheses:
@@ -481,6 +551,20 @@ def judge_hypotheses(
                     [],
                     [],
                     f"deferred: {h.reason}",
+                )
+            )
+            continue
+        if (row := declared.get(h.hypothesis_id)) is not None:
+            # The producer decided this verdict under the rule it locked; it is not decided again.
+            judgements.append(
+                Judgement(
+                    h.hypothesis_id,
+                    h.statement,
+                    h.priority,
+                    row.verdict,
+                    row.analysis_ids,
+                    row.comparison_ids,
+                    row.reason,
                 )
             )
             continue

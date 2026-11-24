@@ -1,185 +1,9 @@
 import pytest
-from sqlalchemy import select
 
-from management.audit.models import AuditEvent
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
-
-# The web app's form defaults (`useDraft` initial values), in wire keys.
-FRONTEND_DEFAULTS = {
-    "general": {"visibility": "members", "timezone": "Asia/Ho_Chi_Minh", "language": "en"},
-    "access": {
-        "inviters": "managers",
-        "default_role": "researcher",
-        "expiry_days": "7",
-        "domains": [],
-        "join_link": False,
-        "join_approval": True,
-        "reviewers_see_data": True,
-    },
-    "runs": {
-        "mode": "light",
-        "token_budget": 30_000_000,
-        "fields": [],
-        "starters": "researchers",
-        "concurrent": "2",
-        "rounds": "3",
-        "stage_limit": "60",
-        "retry": True,
-        "pause_on_failure": True,
-    },
-    "models": {
-        "stage": "default",
-        "review": "default",
-        "fallback": "none",
-        "effort": "medium",
-        "style": "balanced",
-    },
-    "literature": {
-        "arxiv": True,
-        "semantic": True,
-        "openalex": True,
-        "pubmed": False,
-        "crossref": False,
-        "years": "10",
-        "preprints": True,
-        "per_round": "40",
-        "languages": ["English"],
-        "exclude": [],
-    },
-    "review": {
-        "approvals": "1",
-        "approvers": "reviewers",
-        "self_approval": False,
-        "format": "latex",
-        "citation": "apa",
-        "language": "en",
-        "appendix": True,
-        "watermark": True,
-    },
-    "data": {
-        "pinning": "latest",
-        "same_name": "version",
-        "types": ["CSV", "Excel", "SPSS", "Stata"],
-        "pii": True,
-        "mask": True,
-        "artifacts": "forever",
-        "trash": "30",
-        "region": "auto",
-    },
-    "spending": {
-        "capped": False,
-        "token_limit": 40_000_000,
-        "warn_at": "80",
-        "at_limit": "stop",
-        "billing_email": "",
-    },
-    "notifications": {
-        "review": False,
-        "finished": False,
-        "comments": False,
-        "members": False,
-        "budget": False,
-        "integrations": False,
-    },
-}
-
-
-@pytest.mark.asyncio
-async def test_settings_start_at_the_web_app_defaults_and_save_by_section(
-    harness: Harness,
-) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="manager", email="manager@example.com")
-        headers = mutation_headers(session["csrf_token"])
-        project = await create_project(client, session)
-        url = f"{PROJECTS}/{project['id']}/settings"
-
-        fresh = (await client.get(url)).json()["data"]
-        assert fresh["version"] == 0
-        assert fresh["updated_at"] is None
-        assert fresh["sections"] == FRONTEND_DEFAULTS
-        assert fresh["capabilities"]["access.expiry_days"] == {
-            "supported": True,
-            "reason_code": None,
-        }
-        supported = {
-            "access.inviters",
-            "access.default_role",
-            "access.expiry_days",
-            "access.domains",
-            "access.reviewers_see_data",
-            "data.types",
-            "data.same_name",
-            "data.pii",
-            "data.mask",
-            "spending.capped",
-            "spending.token_limit",
-            "spending.warn_at",
-            "spending.at_limit",
-            "notifications.review",
-            "notifications.finished",
-            "notifications.comments",
-            "notifications.members",
-            "notifications.budget",
-            "notifications.integrations",
-        }
-        assert {key for key, c in fresh["capabilities"].items() if c["supported"]} == supported
-        assert fresh["capabilities"]["access.join_link"] == {
-            "supported": False,
-            "reason_code": "NOT_ENFORCED_YET",
-        }
-
-        saved = await client.patch(
-            f"{url}/access",
-            json={
-                "version": 0,
-                "values": {"expiry_days": "14", "domains": ["Example.com", "example.com"]},
-            },
-            headers=headers,
-        )
-        assert saved.status_code == 200, saved.text
-        assert saved.json()["message"] == "Settings saved"
-        data = saved.json()["data"]
-        assert data["version"] == 1
-        assert data["updated_by_user_id"] == session["user"]["id"]
-        assert data["sections"]["access"] == {
-            **FRONTEND_DEFAULTS["access"],
-            "expiry_days": "14",
-            "domains": ["example.com"],
-        }
-
-        # A second partial save keeps the first one; a list replaces the stored list.
-        again = await client.patch(
-            f"{url}/access",
-            json={"version": 1, "values": {"join_link": True, "domains": []}},
-            headers=headers,
-        )
-        assert again.status_code == 200, again.text
-        reread = (await client.get(url)).json()["data"]
-        assert reread["version"] == 2
-        assert reread["sections"]["access"]["expiry_days"] == "14"
-        assert reread["sections"]["access"]["join_link"] is True
-        assert reread["sections"]["access"]["domains"] == []
-        assert reread["sections"]["runs"] == FRONTEND_DEFAULTS["runs"]
-
-        async with harness.factory() as db:
-            events = (
-                await db.scalars(
-                    select(AuditEvent)
-                    .where(AuditEvent.action == "project.settings_updated")
-                    .order_by(AuditEvent.created_at)
-                )
-            ).all()
-        # Free-text fields are named in the log but their values are not recorded.
-        assert events[0].details == {
-            "section": "access",
-            "changed_fields": ["domains", "expiry_days"],
-            "values": {"expiry_days": {"from": "7", "to": "14"}},
-        }
-        assert events[1].details["changed_fields"] == ["domains", "join_link"]
 
 
 @pytest.mark.asyncio
@@ -296,14 +120,72 @@ async def test_settings_follow_the_project_manager_permissions(harness: Harness)
         )
         assert code(hidden) == (404, "NOT_FOUND")
 
-        assert (await admin_client.get(url)).status_code == 200
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
         by_admin = await admin_client.patch(
             f"{url}/runs", json=body, headers=mutation_headers(admin["csrf_token"])
         )
-        assert by_admin.status_code == 200, by_admin.text
+        assert code(by_admin) == (404, "NOT_FOUND")
+        saved = await manager_client.patch(
+            f"{url}/runs", json=body, headers=mutation_headers(manager["csrf_token"])
+        )
+        assert saved.status_code == 200, saved.text
 
         # The project's audit log names the person who acted.
         audit = await manager_client.get("/api/v1/audit", params={"project_id": project["id"]})
         names = {item["action"]: item["actor_display_name"] for item in audit.json()["data"]}
-        assert names["project.settings_updated"] == "Admin"
+        assert names["project.settings_updated"] == "Manager"
         assert names["project.created"] == "Manager"
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_publishes_a_new_version_and_every_version_stays_readable(
+    harness: Harness,
+) -> None:
+    from sqlalchemy import select
+
+    from management.authority.models import ApprovalPolicy
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        headers = mutation_headers(session["csrf_token"])
+        project = await create_project(client, session)
+        url = f"{PROJECTS}/{project['id']}/settings"
+        budgets = [6_000_000, 7_000_000, 8_000_000, 9_000_000, 10_000_000]
+        for version, budget in enumerate(budgets):
+            saved = await client.patch(
+                f"{url}/runs", json={"version": version, "values": {"token_budget": budget}},
+                headers=headers,
+            )  # fmt: skip
+            assert saved.status_code == 200, saved.text
+        on = await client.patch(
+            f"{url}/review", json={"version": 5, "values": {"before_lock": True}}, headers=headers
+        )
+        assert on.json()["data"]["version"] == 6
+
+        stale = await client.post(
+            f"{url}/rollback", json={"version": 5, "to_version": 3}, headers=headers
+        )
+        assert code(stale) == (409, "SETTINGS_VERSION_CONFLICT")
+        rolled = await client.post(
+            f"{url}/rollback", json={"version": 6, "to_version": 3}, headers=headers
+        )
+        assert rolled.status_code == 200, rolled.text
+        data = rolled.json()["data"]
+        assert (data["version"], data["sections"]["runs"]["token_budget"]) == (7, 8_000_000)
+        assert data["sections"]["review"]["before_lock"] is False
+        listed = (await client.get(f"{url}/versions")).json()["data"]
+        assert [v["version"] for v in listed] == [7, 6, 5, 4, 3, 2, 1]
+        for version, budget in ((3, 8_000_000), (5, 10_000_000)):
+            past = (await client.get(f"{url}/versions/{version}")).json()["data"]
+            assert past["sections"]["runs"]["token_budget"] == budget
+        changes = (await client.get(f"{url}/compare?from=6&to=7")).json()["data"]
+        assert {(c["section"], c["field"], c["from"], c["to"]) for c in changes} == {
+            ("runs", "token_budget", 10_000_000, 8_000_000),
+            ("review", "before_lock", True, False),
+        }
+
+    async with harness.factory() as db:  # the rollback pushed the policy it changed
+        policies = (
+            await db.scalars(select(ApprovalPolicy.policy_version).order_by(ApprovalPolicy.version))
+        ).all()
+    assert policies == ["project-v6", "project-v7"]

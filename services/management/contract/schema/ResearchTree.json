@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "TreeNode": {
+      "description": "One try of the search. Also the payload of the ``exploration.node_added`` event.",
+      "properties": {
+        "diagnostics": {
+          "additionalProperties": true,
+          "title": "Diagnostics",
+          "type": "object"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimate"
+        },
+        "hypothesis_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis Id"
+        },
+        "kind": {
+          "enum": [
+            "draft",
+            "debug",
+            "improve",
+            "direction",
+            "robustness"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "line": {
+          "default": "",
+          "title": "Line",
+          "type": "string"
+        },
+        "node_id": {
+          "title": "Node Id",
+          "type": "string"
+        },
+        "p_bh": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Bh"
+        },
+        "p_raw": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Raw"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Id"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason Code"
+        },
+        "stage": {
+          "enum": [
+            "initial",
+            "tune",
+            "explore",
+            "robust"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "good",
+            "buggy",
+            "dropped",
+            "open",
+            "chosen"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "stage",
+        "kind",
+        "status"
+      ],
+      "title": "TreeNode",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:ResearchTree",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every node of a run, the counts by status and the multiplicity the search paid for.",
+  "properties": {
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "multiplicity": {
+      "additionalProperties": true,
+      "title": "Multiplicity",
+      "type": "object"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/TreeNode"
+      },
+      "title": "Nodes",
+      "type": "array"
+    },
+    "round": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round"
+    },
+    "rows": {
+      "additionalProperties": true,
+      "title": "Rows",
+      "type": "object"
+    },
+    "schema": {
+      "const": "logos.research_tree/v1",
+      "default": "logos.research_tree/v1",
+      "title": "Schema",
+      "type": "string"
+    }
+  },
+  "title": "ResearchTree",
+  "type": "object"
+}

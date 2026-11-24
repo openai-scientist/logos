@@ -37,6 +37,80 @@
       "title": "Amendment",
       "type": "object"
     },
+    "CaseDataset": {
+      "description": "The dataset snapshot a case is bound to.",
+      "properties": {
+        "card_sha256": {
+          "title": "Card Sha256",
+          "type": "string"
+        },
+        "connection_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connection Kind"
+        },
+        "dataset_version_id": {
+          "title": "Dataset Version Id",
+          "type": "string"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "enum": [
+                "table",
+                "query",
+                "timeseries"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection"
+        },
+        "snapshot_sha256": {
+          "title": "Snapshot Sha256",
+          "type": "string"
+        },
+        "storage": {
+          "enum": [
+            "platform",
+            "local"
+          ],
+          "title": "Storage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dataset_version_id",
+        "snapshot_sha256",
+        "card_sha256",
+        "storage"
+      ],
+      "title": "CaseDataset",
+      "type": "object"
+    },
     "Charter": {
       "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
       "properties": {
@@ -190,6 +264,22 @@
     },
     "Reference": {
       "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "researcher",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
         "citation": {
           "maxLength": 500,
           "minLength": 3,
@@ -200,6 +290,15 @@
           "default": "",
           "maxLength": 500,
           "title": "Note",
+          "type": "string"
+        },
+        "role": {
+          "default": "literature",
+          "enum": [
+            "literature",
+            "data"
+          ],
+          "title": "Role",
           "type": "string"
         }
       },
@@ -240,7 +339,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.4.0:ResearchCase",
+  "$id": "urn:research-contract:ResearchCase",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "amendments": {
@@ -282,6 +381,17 @@
       "maxLength": 4000,
       "title": "Context",
       "type": "string"
+    },
+    "dataset": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CaseDataset"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "dataset_version_id": {
       "anyOf": [

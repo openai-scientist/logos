@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from ..runtime.app import create_app
 from ..runtime.manager import RunManager
 from ..runtime.settings import Settings
 from ..spec import EngineSpec
+from .backoff import Backoff
 from .fake_llm import FakeLLMFactory
 from .fake_platform import FakePlatform
 
@@ -102,9 +104,15 @@ class EngineHarness:
             await self._stack.aclose()
             self._stack = None
 
-    async def restart(self) -> EngineHarness:
-        """Stop the process without touching any run, then start a new one on the same disk."""
+    async def restart(self, *, killed: bool = False) -> EngineHarness:
+        """Stop the process without touching any run, then start a new one on the same disk.
+        ``killed``: the process dies without a clean shutdown (for example out of memory)."""
         await self.stop()
+        if killed:
+            for path in self.runs_root.glob("*/run.json"):
+                record = json.loads(path.read_text(encoding="utf-8"))
+                record.pop("clean_stop", None)
+                path.write_text(json.dumps(record), encoding="utf-8")
         return await self.start()
 
     async def __aenter__(self) -> EngineHarness:
@@ -172,18 +180,20 @@ class EngineHarness:
         return await self.post(ENGINE_RUN_CANCEL, run_id)
 
     async def wait_phase(self, run_id: str, phase: str, timeout: float = 5.0) -> dict[str, Any]:
+        pause = Backoff()
         async with asyncio.timeout(timeout):
             while True:
                 state = await self.state(run_id)
                 if state["phase"] == phase:
                     return state
-                await asyncio.sleep(0.01)
+                await pause()
 
     async def wait_delivered(self, run_id: str) -> None:
         """Until the Platform holds every event the engine has."""
         await self.manager.outbox.wait_idle()
+        pause = Backoff()
         async with asyncio.timeout(5):
             while (self.platform.events[-1].source_seq if self.platform.events else 0) < (
                 await self.state(run_id)
             )["last_source_seq"]:
-                await asyncio.sleep(0.01)
+                await pause()

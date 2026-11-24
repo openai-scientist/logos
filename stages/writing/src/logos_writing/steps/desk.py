@@ -109,7 +109,11 @@ def _ask(
     ctx: RunContext, question: str, options: list[tuple[str, str]], recommended: str, why: str
 ) -> tuple[str, str, str]:
     answer = ctx.ask(
-        question, [AskOption(id=i, label=label) for i, label in options], recommended, why
+        question,
+        [AskOption(id=i, label=label) for i, label in options],
+        recommended,
+        why,
+        action="desk_decision",
     )
     return answer.option_id, answer.by, getattr(answer, "text", "") or ""
 

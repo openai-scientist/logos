@@ -3,18 +3,15 @@
     "ConsultationKind": {
       "enum": [
         "charter",
-        "gate_question",
-        "gate_review",
         "stage_outcome",
         "failure",
-        "close",
-        "stage_review"
+        "close"
       ],
       "title": "ConsultationKind",
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:4.4.0:PICapabilities",
+  "$id": "urn:research-contract:PICapabilities",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "contract_version": {

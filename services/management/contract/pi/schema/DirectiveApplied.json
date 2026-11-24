@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.4.0:DirectiveApplied",
+  "$id": "urn:research-contract:DirectiveApplied",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "entry_id": {

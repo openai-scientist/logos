@@ -1,0 +1,122 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_tables.firewall import screened_call
+from logos_tables.screening import screening
+from logos_tables.screening.distribution import expected_zero_share, whipple
+from tests.screening_args import build
+
+REFERENCE = json.loads(
+    (Path(__file__).parent / "fixtures" / "screening_reference.json").read_text(encoding="utf-8")
+)["shape"]
+TABLE = pd.DataFrame(REFERENCE["table"])
+NUMERIC = ["inflated", "overdispersed", "capped", "heaped", "plain", "likert"]
+
+
+def call(**more) -> dict:
+    return build(**{"numeric": NUMERIC, **more})
+
+
+def answer(frame=TABLE, args=None) -> dict:
+    return screening(frame, args or call())["screening"]
+
+
+def hits(check_id: str, frame=TABLE, args=None) -> dict:
+    found = answer(frame, args)["findings"]
+    return {f["columns"][0]: f for f in found if f["check_id"] == check_id}
+
+
+@pytest.mark.parametrize("column", ["inflated", "overdispersed"])
+def test_the_share_of_zeros_expected_from_the_values_above_zero_matches_r(column):
+    got = expected_zero_share(TABLE[column].to_numpy(dtype=float))
+    assert got == pytest.approx(REFERENCE[f"{column}_expected"], abs=2e-3)
+
+
+def test_the_ceiling_share_matches_r_and_a_threshold_above_it_reports_nothing():
+    found = answer()["findings"]
+    [ceiling] = [
+        f for f in found if f["check_id"] == "floor_ceiling" and f["columns"] == ["capped"]
+    ]
+    assert ceiling["statistic"]["name"] == "ceiling_share"
+    assert ceiling["statistic"]["value"] == pytest.approx(REFERENCE["ceiling_share"], abs=1e-6)
+    above = call(floor_ceiling_share=REFERENCE["ceiling_share"] + 0.01)
+    assert "capped" not in hits("floor_ceiling", args=above)
+
+
+def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_none():
+    rng = np.random.default_rng(3)
+    grade = rng.integers(5, 20, 650)
+    grade[:15] = 0
+    frame = pd.DataFrame({"grade": grade, "other": rng.integers(5, 20, 650)})
+    both = call(numeric=["grade", "other"], outcomes=["grade"])
+    found = answer(frame, both)["findings"]
+    [floor] = [
+        f
+        for f in found
+        if f["check_id"] == "floor_ceiling"
+        and f["columns"] == ["grade"]
+        and f["statistic"]["name"] == "floor_share"
+    ]
+    assert floor["counts"]["n_at_end"] == 15
+    plain = call(numeric=["grade", "other"])
+    assert "grade" not in hits("floor_ceiling", frame, plain)
+
+
+def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_nothing_else_is():
+    rng = np.random.default_rng(5)
+    first = rng.integers(8, 18, 400)
+    last = first.copy()
+    last[:20] = 0
+    first[12:20] = 0  # control: a 0 beside an earlier 0 is no missing value
+    frame = pd.DataFrame({"first": first, "last": last})
+    args = call(numeric=["first", "last"], outcomes=["last"], earlier={"last": ["first"]})
+    found = answer(frame, args)["findings"]
+    [named] = [f for f in found if f["check_id"] == "outcome_zero_missing"]
+    assert named["columns"] == ["last", "first"]
+    assert named["counts"]["n_zero"] == 12
+    bare = call(numeric=["first", "last"], outcomes=["last"])  # control: no earlier column
+    assert "last" not in hits("outcome_zero_missing", frame, bare)
+
+
+def test_the_whipple_index_matches_r_and_finds_only_the_heaped_column():
+    index, _ = whipple(TABLE["heaped"].to_numpy(dtype=float))
+    assert index == pytest.approx(REFERENCE["whipple_heaped"], abs=1e-6)
+    plain, _ = whipple(TABLE["plain"].to_numpy(dtype=float))
+    assert plain == pytest.approx(REFERENCE["whipple_plain"], abs=1e-6)
+    assert set(hits("rounding")) == {"heaped"}
+
+
+def test_a_rare_class_matches_r_and_a_small_count_is_hidden():
+    [rare] = list(hits("rare_event").values())
+    assert rare["columns"] == ["event"]
+    assert rare["statistic"]["value"] == pytest.approx(REFERENCE["event_share"], abs=1e-6)
+    frame = pd.DataFrame({"flag": ["yes"] * 3 + ["no"] * 197})
+    hidden = hits("rare_event", frame, call(numeric=[]))["flag"]
+    assert hidden["counts"]["n_minor"] is None
+    assert hidden["statistic"]["value"] == pytest.approx(5 / 200, abs=1e-6)
+    assert hits("rare_event", args=call(rare_event_share=0.001)) == {}
+
+
+def test_the_answer_passes_the_output_firewall():
+    args = call()
+    seen = screened_call(TABLE, "screening", args)
+    assert seen == screening(TABLE, args)
+    assert {f["check_id"] for f in seen["screening"]["findings"]} >= {
+        "zero_inflation",
+        "floor_ceiling",
+        "rounding",
+        "rare_event",
+        "sparse_levels",
+    }
+
+
+def test_the_share_of_a_small_count_at_an_end_cannot_be_multiplied_back_into_it():
+    values = [float(v) for v in range(1, 18)] + [17.0, 17.0]  # 3 of 19 rows at the ceiling
+    found = hits("floor_ceiling", pd.DataFrame({"score": values}), call(numeric=["score"]))
+    ceiling = found["score"]
+    assert ceiling["counts"]["n_at_end"] is None and ceiling["counts"]["n_rows"] == 19
+    assert ceiling["statistic"]["value"] == pytest.approx(5 / 19, abs=1e-4)

@@ -17,6 +17,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
     Principal,
+    ensure_recent_auth,
     require_active_csrf,
     require_active_principal,
 )
@@ -35,6 +36,7 @@ from management.research.quality import stage_quality
 from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
 from management.research.schemas.runs import RUN_ERRORS, CurrentStage, Quality
+from management.research.seal import plan_explores, seals_on_accept
 from management.research.service import current_stage_item, get_run
 from management.research.stage_runs import previous_published_artifact
 
@@ -69,6 +71,14 @@ class GateAnswerIn(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
     reason: str | None = Field(default=None, max_length=2000)
+    gate_digest: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        description="`open_gate.digest` of the gate you answer. When the gate changed since, the "
+        "answer is refused with 409 RECEIPT_STALE. Required for the lock of a plan (a gate whose "
+        "`data` holds `records`): 422 M05.GATE_DIGEST_REQUIRED without it.",
+    )
 
 
 class AcceptIn(BaseModel):
@@ -154,7 +164,7 @@ async def list_stages(
     request: Request,
     iteration: int | None = Query(default=None, ge=1),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[StageItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -190,14 +200,31 @@ async def answer_stage_gate(
     body: GateAnswerIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
     stage = await _stage(db, run, stage_run_id, lock=True)
-    payload = await normalize_comment(db, stage, body.model_dump(mode="json", exclude={"reason"}))
+    gate = stage.open_gate or {}
+    if (
+        gate.get("gate_id") == gate_id
+        and "records" in (gate.get("data") or {})
+        and body.gate_digest is None
+    ):
+        # The lock of a plan binds the researcher to exactly the records they read.
+        raise APIError(
+            422,
+            "VALIDATION_FAILED",
+            "Send gate_digest, the open_gate.digest you read, to answer the lock of a plan",
+            reason="M05.GATE_DIGEST_REQUIRED",
+        )
+    if gate.get("gate_id") == gate_id and "records" in (gate.get("data") or {}):
+        ensure_recent_auth(request, principal)
+    payload = await normalize_comment(
+        db, stage, body.model_dump(mode="json", exclude={"reason", "gate_digest"})
+    )
     try:
         answer = GateAnswer(**payload, actor="user", decided_by=str(principal.user.id))
     except ValidationError:
@@ -211,16 +238,7 @@ async def answer_stage_gate(
         user_id=principal.user.id,
         reason=body.reason,
         gate_id=gate_id,
-    )
-    await mark_overridden(
-        db,
-        request.app.state,
-        run,
-        kinds=("gate_question", "gate_review"),
-        stage_run_id=stage.id,
-        gate_id=gate_id,
-        what=f"{body.action} at the gate",
-        reason=body.reason,
+        gate_digest=body.gate_digest,
     )
     return ok({"gate_id": gate_id, "status": "applied"}, "Answer recorded")
 
@@ -231,7 +249,7 @@ async def list_reviews(
     run_id: UUID,
     stage_run_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ReviewRoundItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -251,7 +269,7 @@ async def accept(
     body: AcceptIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -260,6 +278,10 @@ async def accept(
     stage = await _stage(db, run, stage_run_id, lock=True)
     if stage.status != "COMPLETED":
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
+    if await seals_on_accept(db, run, stage) and not await plan_explores(
+        db, request.app.state, stage
+    ):
+        ensure_recent_auth(request, principal)  # the accept locks the plan
     validate_selection(stage, body.selection)
     next_stage = await accept_stage(
         db,
@@ -275,7 +297,7 @@ async def accept(
         db,
         request.app.state,
         run,
-        kinds=("stage_outcome", "stage_review"),
+        kinds=("stage_outcome",),
         stage_run_id=stage.id,
         what="accepted the stage",
         reason=body.reason,
@@ -313,7 +335,7 @@ async def send_back_stage(
     body: SendBackIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -337,7 +359,7 @@ async def send_back_stage(
         db,
         request.app.state,
         run,
-        kinds=("stage_outcome", "stage_review"),
+        kinds=("stage_outcome",),
         stage_run_id=stage.id,
         what=f"sent the stage back to {body.target_stage_key}",
         reason=body.reason,
@@ -368,7 +390,7 @@ async def rerun(
     body: RerunIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)

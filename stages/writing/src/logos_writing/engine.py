@@ -56,7 +56,7 @@ from logos_engine import (
     Step,
 )
 
-from logos_writing import checkpoints, decisions
+from logos_writing import checkpoints, decisions, gate_words, words_vi  # noqa: F401
 from logos_writing import desk as editor
 from logos_writing.feedback import Feedback
 from logos_writing.settings import WritingSettings
@@ -188,6 +188,7 @@ ACTIVITY_TYPES = [
         "checkpoint_opened",
         "gate_evaluated",
         "gate_reopened",
+        "policy_approved",
         "step_progress",
         "section_brief",
         "section_written",
@@ -261,8 +262,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
 
     def lock_payload(ctx: RunContext):
         return (
-            "Lock the claims and freeze the graph? Once frozen, any sentence that says more than "
-            "these claims is caught by the read-back and sent back.",
+            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS)),
             [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
         )
 
@@ -287,23 +287,20 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
     def sign_payload(ctx: RunContext):
         report = ctx.read_json("signoff", c.VERIFICATION)
         todo = [r["message"] for r in report["reasons"] if r["gate"] != "signature"]
-        prompt = (
-            "Sign the manuscript? It becomes submission-ready only when nothing else is open; "
-            "it is never submitted for you."
-        )
+        prompt = gate_words.SIGN_ASK
         if todo:
-            prompt += "\nStill open besides your signature:\n- " + "\n- ".join(todo)
+            prompt += f"\n{gate_words.STILL_OPEN}\n- " + "\n- ".join(todo)
+        by_policy = checkpoints.policy_lines(checkpoints.load_state(ctx, feedback))
+        if by_policy:
+            prompt += f"\n{gate_words.BY_POLICY}\n- "
+            prompt += "\n- ".join(by_policy)
         if ctx.exists("review", c.ISSUES):
             backlog = ctx.read_json("review", c.ISSUES)["issues"]
             open_ = decisions.undecided(
                 decisions.apply(backlog, decisions.entries(feedback, ctx)), []
             )
             if open_:
-                prompt += (
-                    "\nDecide each open major review issue (params.issues: {id: {decision, "
-                    "reason}}), even to leave it open; the paper is not signed while one is "
-                    "undecided:"
-                )
+                prompt += f"\n{gate_words.DECIDE_ISSUES}"
                 for kind, choices in decisions.CHOICES.items():
                     mine = [i for i in open_ if i.get("decision_class", "other") == kind]
                     if mine:
@@ -312,7 +309,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                         )
         concerns = editor.open_items(feedback.load(ctx, editor.STATE))["concerns"]
         if concerns:
-            prompt += "\nThe editor raised, not verified (confirm or dismiss in a comment):\n- "
+            prompt += f"\n{gate_words.EDITOR}\n- "
             prompt += "\n- ".join(concerns)
         names = [c.PAPER, c.VERIFICATION, c.OPEN_ISSUES, c.DISCLOSURE]
         return prompt, names + ([c.PDF] if ctx.exists("signoff", c.PDF) else [])
@@ -506,6 +503,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 modes=LIGHT,
                 payload=lock_payload,
                 apply=lock_apply,
+                action="lock_claims",
             ),
             GateSpec(
                 key=SIGN,
@@ -514,6 +512,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 modes=LIGHT,
                 payload=sign_payload,
                 apply=sign_apply,
+                action="signoff",
             ),
         ],
         primary_artifact=c.PAPER,
@@ -529,6 +528,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         # The hypothesis stage's artifacts are optional: without them the paper is written from
         # the experiment result alone, and the run says the cards are missing.
         input_schemas=[PLATFORM_EXPERIMENT_RESULT, HYPOTHESIS_HYPOTHESES, HYPOTHESIS_EVIDENCE],
+        required_input_schemas=[PLATFORM_EXPERIMENT_RESULT],
         activity_types=ACTIVITY_TYPES,
         # A run set to stop after the contracts publishes the manuscript tree; after the draft,
         # the draft as it stands, marked unchecked.

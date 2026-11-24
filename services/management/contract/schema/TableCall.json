@@ -1,0 +1,56 @@
+{
+  "$id": "urn:research-contract:TableCall",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "args": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Args",
+      "type": "object"
+    },
+    "op": {
+      "enum": [
+        "quality",
+        "keys",
+        "hash",
+        "missingness",
+        "text_variants",
+        "checks",
+        "order_candidates",
+        "recipe",
+        "complete",
+        "leakage",
+        "overlap",
+        "relations",
+        "covariate_screen",
+        "collinearity",
+        "unit_icc",
+        "dominance",
+        "screening",
+        "cross_rules",
+        "exposure_scan",
+        "lead_scan",
+        "marginals",
+        "balance",
+        "positivity",
+        "sparsity",
+        "missing_by",
+        "reliability",
+        "estimate",
+        "partial_association",
+        "leverage",
+        "residuals",
+        "influence",
+        "spread",
+        "form"
+      ],
+      "title": "Op",
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "title": "TableCall",
+  "type": "object"
+}

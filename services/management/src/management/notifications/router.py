@@ -45,6 +45,10 @@ NotificationKind = Literal[
     # This month's model spend reached the warning share or the limit (Project Managers).
     "budget_warning",
     "budget_exceeded",
+    # A request for authority waits for the recipient's vote; the inbox lists it.
+    "approval_requested",
+    # A release of a project was shared with the recipient, who may not be a member.
+    "release_shared",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -81,8 +85,8 @@ class MarkedRead(BaseModel):
 def _mine(user_id: UUID) -> list:
     """The user's notifications that still concern them.
 
-    Those of projects they are a member of, an invitation while it is open, and the
-    notice that they were removed from a project.
+    Those of projects they are a member of, an invitation while it is open, the notice that
+    they were removed from a project, and the notice of a release shared with them.
     """
 
     def has_row(status: str):
@@ -98,7 +102,7 @@ def _mine(user_id: UUID) -> list:
         or_(
             and_(has_row("active"), ~is_invitation),
             and_(has_row("invited"), is_invitation),
-            Notification.kind == "removed_from_project",
+            Notification.kind.in_(("removed_from_project", "release_shared")),
         ),
     ]
 
@@ -145,7 +149,7 @@ async def list_notifications(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[NotificationItem]]:
     filters = _mine(principal.user.id)
@@ -269,7 +273,7 @@ async def stream_notifications(
 )
 async def unread_count(
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[UnreadCount]:
     count = await db.scalar(
         select(func.count())
@@ -286,7 +290,7 @@ async def unread_count(
 )
 async def mark_all_read(
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MarkedRead]:
     result = await db.execute(
         update(Notification)
@@ -308,7 +312,7 @@ async def mark_all_read(
 async def mark_read(
     notification_id: UUID,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NotificationItem]:
     row = (

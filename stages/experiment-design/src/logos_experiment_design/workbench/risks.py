@@ -1,0 +1,97 @@
+"""The risks the independent reviewer raised that are still open when the plan is locked.
+
+A blocking finding of the reviewer does not hold the lock: it joins the lock
+question and the plan as a named gap, and the researcher decides."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine.harness import Workspace
+from logos_engine.harness.review import reviewed_record
+
+from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
+
+#: The workspace object the review of the plan is stored under.
+PLAN_OBJECT = "plan"
+LABEL = "Rủi ro reviewer nêu"
+
+
+def open_findings(ws: Workspace) -> list[dict[str, Any]]:
+    """The blocking findings of the review of the current version of the plan that stay open:
+    each with its anchor (the field) and the scenario that fails."""
+    record = reviewed_record(ws, PLAN_OBJECT)
+    return list((record or {}).get("known_risks") or [])
+
+
+def risk_lines(ws: Workspace) -> list[str]:
+    return [f"{LABEL}: {r['anchor']}: {r['failure_scenario']}" for r in open_findings(ws)]
+
+
+def record_gaps(ws: Workspace) -> None:
+    """Make each open finding a gap of the plan, named ``review_finding_open``, with its field and
+    its words; findings that are no longer open leave no gap."""
+    state.drop_gaps(ws, state.REVIEW_FINDING_OPEN)
+    for risk in open_findings(ws):
+        state.add_gap(ws, state.REVIEW_FINDING_OPEN, risk["anchor"], risk["failure_scenario"])
+
+
+#: The gaps of the parts the plan locks without; code records them again from state each time the
+#: lock is asked, so a part made since leaves the list.
+PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED = (
+    "protocol_missing",
+    "student_forecast_missing",
+    "question_not_asked",
+)
+
+
+def record_missing(ws: Workspace) -> None:
+    """Make each part the plan still lacks a gap it states: a hypothesis with no protocol, a
+    student who gave no forecast, and a question nobody put to the researcher (whom to compare with
+    whom, what they have already seen of the data). The lock waits for none of them."""
+    from logos_experiment_design.tools import comparison, prior  # noqa: PLC0415
+    from logos_experiment_design.workspace import (  # noqa: PLC0415
+        hypotheses_of,
+        mapping,
+        prior_knowledge_of,
+    )
+
+    for kind in (PROTOCOL_MISSING, STUDENT_FORECAST_MISSING, NOT_ASKED):
+        state.drop_gaps(ws, kind)
+    protocols = mapping(ws, "protocols")
+    # a student asked for a forecast who gave none: before they are asked, the gap of the part not
+    # done says so
+    student = ws.get("student_forecasts")
+    not_built = {g["field"] for g in state.stored_gaps(ws) if g["kind"] == "protocol_not_built"}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        if not protocols.get(hid) and hid not in not_built:
+            state.add_gap(
+                ws,
+                PROTOCOL_MISSING,
+                hid,
+                say("protocol_missing", hid=hid),
+            )
+        if student is not None and hid not in student:
+            state.add_gap(
+                ws,
+                STUDENT_FORECAST_MISSING,
+                hid,
+                say("student_forecast_missing", hid=hid),
+            )
+    asked = (
+        (
+            "comparison",
+            bool(comparison.unanswered(ws)),
+            say("comparison_not_asked"),
+        ),
+        (
+            prior.KEY,
+            prior_knowledge_of(ws)["status"] == "not_recorded",
+            "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa",
+        ),
+    )
+    for field, missing, text in asked:
+        if missing:
+            state.add_gap(ws, NOT_ASKED, field, text)

@@ -199,6 +199,12 @@ def test_each_number_a_hypothesis_relies_on_gets_its_rationale():
                 {
                     "id": "H1",
                     "statement": "GB-ES1 beats GB-E.",
+                    "prediction": "> 0",
+                    "falsify": {
+                        "text": "No gain above zero",
+                        "zone": [None, 0.0],
+                        "unit": "recall",
+                    },
                     "quantities": [
                         {
                             "name": "minimum gain",

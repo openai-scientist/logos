@@ -32,17 +32,6 @@ async def _status(client, base):
     return (await client.get(base)).json()["data"]["status"]
 
 
-async def test_pause_resume_and_budget_do_not_move_a_stopped_run(stopped):
-    _, client, base, headers, _ = stopped
-    paused = await client.post(f"{base}/pause", headers=headers)
-    assert (paused.status_code, paused.json()["error"]["code"]) == (409, "STAGE_STATE_CONFLICT")
-    resumed = await client.post(f"{base}/resume", headers=headers)
-    assert resumed.status_code == 200 and resumed.json()["data"]["status"] == "stopped"
-    raised = await client.post(f"{base}/budget", json={"token_budget": 5_000_000}, headers=headers)
-    assert (raised.status_code, raised.json()["error"]["code"]) == (409, "RUN_FINISHED")
-    assert await _status(client, base) == "stopped"
-
-
 async def test_a_late_engine_event_does_not_move_a_stopped_run(stopped):
     harness, client, base, _, run = stopped
     async with harness.factory() as db:

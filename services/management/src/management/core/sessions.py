@@ -10,7 +10,12 @@ from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.security import csrf_matches, csrf_token, token_digest
 from management.db.session import get_db
-from management.identity.models import AuthSession, User, UserPlatformRole, UserStatus
+from management.identity.models import AuthSession, User, UserStatus
+
+#: A session's last-seen time and idle expiry are written at most this often. Writing them on
+#: every request would hold the session row until each request commits, so one browser's
+#: parallel requests would wait on each other.
+TOUCH_EVERY = timedelta(minutes=1)
 
 
 @dataclass(slots=True)
@@ -64,7 +69,7 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
 
 async def get_principal(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Principal:
     return await _get_principal(request, db, touch_session=True)
 
@@ -105,7 +110,9 @@ async def _get_principal(
         raise APIError(
             401, "USER_SUSPENDED", "This account is suspended", clear_session_cookie=True
         )
-    if touch_session:
+    if touch_session and (
+        session.last_seen_at is None or now - as_utc(session.last_seen_at) >= TOUCH_EVERY
+    ):
         session.last_seen_at = now
         idle_expiry = now + timedelta(minutes=settings.session_idle_minutes)
         session.idle_expires_at = min(idle_expiry, as_utc(session.absolute_expires_at))
@@ -116,18 +123,6 @@ async def require_active_principal(
     principal: Principal = Depends(get_principal),
 ) -> Principal:
     # get_principal already rejects suspended users, the only non-active status.
-    return principal
-
-
-async def require_platform_admin(
-    request: Request,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
-) -> Principal:
-    role = await db.get(UserPlatformRole, principal.user.id)
-    if role is None:
-        raise APIError(403, "ROLE_REQUIRED", "Platform Admin role is required")
-    request.state.actor_user_id = str(principal.user.id)
     return principal
 
 
@@ -154,6 +149,33 @@ async def require_active_csrf(
     principal: Principal = Depends(require_active_principal),
 ) -> Principal:
     return _validate_csrf(request, principal)
+
+
+def last_authenticated_at(session: AuthSession) -> datetime:
+    """When the person last proved who they are in this session: sign-in or re-authentication."""
+    times = [as_utc(session.created_at)]
+    if session.reauthenticated_at is not None:
+        times.append(as_utc(session.reauthenticated_at))
+    return max(times)
+
+
+def ensure_recent_auth(request: Request, principal: Principal) -> None:
+    """A sensitive action needs a sign-in or a re-authentication inside the window."""
+    window = timedelta(seconds=request.app.state.settings.reauth_window_seconds)
+    if datetime.now(UTC) - last_authenticated_at(principal.session) > window:
+        raise APIError(
+            403,
+            "REAUTH_REQUIRED",
+            "Confirm it is you: ask for a code with POST /auth/reauth/start, then send it.",
+            reason="M01.REAUTH_REQUIRED",
+        )
+
+
+async def require_recent_auth(
+    request: Request, principal: Principal = Depends(require_active_csrf)
+) -> Principal:
+    ensure_recent_auth(request, principal)
+    return principal
 
 
 def csrf_for_principal(principal: Principal, settings: Settings) -> str:

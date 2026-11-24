@@ -1,0 +1,204 @@
+"""The research package of a run as it stands: its members read from durable storage.
+
+The pure parts (manifest, report, figures) live in `research.package`; this module chooses the
+members from the run's accepted artifacts and reads their bytes and the researcher's answers.
+"""
+
+import json
+from typing import Any
+
+from logos_contract.artifacts import StatedLimit
+from logos_contract.handoff_decisions import ANSWER_SELECTED
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.infra.file_store import FileStore, safe_filename
+from management.research.case import run_posture
+from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
+from management.research.package import (
+    OBJECT_ROLES,
+    RECORDS,
+    STORY,
+    exploratory_label_missing,
+    manifest,
+)
+from management.research.project_record import run_premises
+from management.research.seal import latest_seal
+
+EXECUTION_STAGE = "execution"
+#: The only kinds of file a package holds: computed results and words. A table of rows is never
+#: one of them, whatever a stage stored under the run.
+MEMBER_SUFFIXES = (".json", ".md")
+REPORT_SCHEMAS = (RECORDS, STORY)
+
+
+def member_path(artifact: RunArtifact) -> str:
+    if artifact.schema_id in OBJECT_ROLES:
+        return f"objects/{artifact.schema_id.replace('/', '.')}.json"
+    return f"files/{safe_filename(artifact.filename, 'file')}"
+
+
+async def newest_accepted(db: AsyncSession, run: ResearchRun) -> list[tuple[RunArtifact, StageRun]]:
+    rows = (
+        await db.execute(
+            select(RunArtifact, StageRun)
+            .join(StageRun, StageRun.id == RunArtifact.stage_run_id)
+            .where(RunArtifact.run_id == run.id, StageRun.status == "ACCEPTED")
+            .order_by(
+                StageRun.iteration, StageRun.created_at, RunArtifact.version, RunArtifact.created_at
+            )
+        )
+    ).all()
+    return [(artifact, stage) for artifact, stage in rows]
+
+
+async def build_package(
+    db: AsyncSession, store: FileStore, run: ResearchRun, *, release: bool = True
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bytes]]:
+    """The objects, the file rows and the bytes of every member of the run's package.
+
+    The members are the newest accepted object of each schema and the report files of the
+    accepted Execution stage; nothing else of the run, and never a dataset. With `release` the
+    transaction ends before the files are read; without it the caller's locks stay held."""
+    found = await newest_accepted(db, run)
+    execution = [s for _, s in found if s.stage_key == EXECUTION_STAGE]
+    if not execution:
+        raise APIError(
+            404, "NOT_FOUND", "The research package is not there: Execution is not accepted"
+        )
+    last_execution = execution[-1].id
+    chosen: dict[str, RunArtifact] = {}
+    for artifact, stage in found:
+        if artifact.schema_id in OBJECT_ROLES:
+            chosen[artifact.schema_id] = artifact
+        elif stage.id == last_execution and (
+            artifact.schema_id in REPORT_SCHEMAS or artifact.filename.endswith(".md")
+        ):
+            chosen[artifact.filename] = artifact
+    members = {
+        member_path(a): a
+        for a in chosen.values()
+        if a.filename.endswith(MEMBER_SUFFIXES) and await store.exists(a.storage_key)
+    }
+    if release:
+        # End the transaction now so reading the files does not hold a database connection.
+        await db.commit()
+    blobs: dict[str, bytes] = {}
+    for path, artifact in members.items():
+        blobs[path] = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
+    objects = {
+        a.schema_id: json.loads(blobs[path])
+        for path, a in members.items()
+        if a.schema_id in OBJECT_ROLES
+    }
+    files = [
+        {
+            "path": path,
+            "schema": a.schema_id,
+            "sha256": a.sha256,
+            "size_bytes": a.size_bytes,
+            "media_type": a.content_type,
+        }
+        for path, a in members.items()
+    ]
+    return objects, files, blobs
+
+
+def _answer_words(payload: dict[str, Any]) -> str | None:
+    """What an answer said: its text or chosen option, then the word it gave each named field."""
+    said = payload.get("text") or payload.get("option_id") or payload.get("note")
+    params = payload.get("params")
+    given = (
+        [f"{k}={v.strip()}" for k, v in params.items() if isinstance(v, str) and v.strip()]
+        if isinstance(params, dict)
+        else []
+    )
+    parts = [said.strip()] if isinstance(said, str) and said.strip() else []
+    return ", ".join([*parts, *given]) or None
+
+
+async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
+    """The decisions and answers given on the run's stages, oldest first, as plain rows for the
+    report's table of who decided what. The Platform records who gave each (the researcher, the AI
+    PI or the system) and nothing finer."""
+    rows = (
+        await db.execute(
+            select(StageDecision, StageRun)
+            .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+            .where(StageRun.research_run_id == run.id, StageDecision.status == "applied")
+            .order_by(StageDecision.decided_at)
+        )
+    ).all()
+    return [
+        {
+            "stage": stage.stage_key,
+            "action": decision.action,
+            "actor": decision.actor,
+            "at": decision.decided_at.isoformat() if decision.decided_at else None,
+            "topic": (decision.payload or {}).get("topic"),
+            "question": (decision.payload or {}).get("question"),
+            "answer": _answer_words(decision.payload or {}),
+            "reason": decision.reason,
+            "selection": (decision.payload or {}).get(ANSWER_SELECTED),
+        }
+        for decision, stage in rows
+    ]
+
+
+async def answered(db: AsyncSession, run: ResearchRun) -> dict[str, Any]:
+    """What the researcher said that the package reads its findings under: the run's own
+    answers and the premises in force on its file (``findings_of``)."""
+    return {"answers": await run_answers(db, run), "premises": await run_premises(db, run)}
+
+
+async def stated_limits(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
+    """The limits the newest accepted run of each stage stated for itself, as the stage's
+    artifact carries them in its metadata. A row that is not a limit is left out."""
+    newest: dict[str, list[Any]] = {}
+    for artifact, stage in await newest_accepted(db, run):
+        rows = (artifact.artifact_metadata or {}).get("stated_limits")
+        if isinstance(rows, list):
+            newest[stage.stage_key] = rows
+    found: list[dict[str, Any]] = []
+    for rows in newest.values():
+        for row in rows:
+            try:
+                found.append(StatedLimit.model_validate(row).model_dump(mode="json"))
+            except ValueError:
+                continue
+    return found
+
+
+async def seal_is_open(db: AsyncSession, run: ResearchRun) -> bool:
+    """True when the run's stored seal holds no confirmatory part: nothing was sealed, so an
+    unseal entry opened results that were never held."""
+    seal = await latest_seal(db, run)
+    return seal is not None and seal.confirmatory is False
+
+
+async def package_now(db: AsyncSession, store: FileStore, run: ResearchRun):
+    """The package of the run now: its objects, its manifest, the bytes of each member and what
+    the researcher said. The transaction ends before the files are read."""
+    said = await answered(db, run)
+    objects, files, blobs = await build_package(db, store, run)
+    built = manifest(
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
+    )
+    return objects, built, blobs, said
+
+
+def ensure_labelled(objects, pkg, said) -> None:
+    """409 RELEASE_BLOCKED when a package of an exploratory run would leave without its label."""
+    if exploratory_label_missing(objects, pkg, **said):
+        raise APIError(
+            409,
+            "RELEASE_BLOCKED",
+            "This package comes from an exploratory run and is missing its exploratory label.",
+            reason="M07.EXPLORATORY_LABEL_MISSING",
+        )

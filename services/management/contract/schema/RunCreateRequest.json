@@ -66,6 +66,141 @@
       "title": "ArtifactRef",
       "type": "object"
     },
+    "ChosenFinding": {
+      "description": "A node the search chose, handed to the next round as the claim to lock and confirm.",
+      "properties": {
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChosenMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "node_id": {
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "hypothesis_id",
+        "line"
+      ],
+      "title": "ChosenFinding",
+      "type": "object"
+    },
+    "ChosenMethod": {
+      "description": "How a chosen node computed, as it ran on the exploration rows, so the next round tests the\nsame method. ``registry``: the family, its version, the covariates and the whole program (its\ntransforms, rows and options). ``code``: the analysis code the sandbox ran, its SHA-256, the\ncolumns it read beyond the program's and the modules it imports.",
+      "properties": {
+        "approach": {
+          "enum": [
+            "registry",
+            "code"
+          ],
+          "title": "Approach",
+          "type": "string"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "code_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code Sha256"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family"
+        },
+        "family_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family Version"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Imports",
+          "type": "array"
+        },
+        "program": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program"
+        }
+      },
+      "required": [
+        "approach"
+      ],
+      "title": "ChosenMethod",
+      "type": "object"
+    },
     "Decisions": {
       "properties": {
         "actor": {
@@ -115,6 +250,275 @@
         "actor"
       ],
       "title": "Decisions",
+      "type": "object"
+    },
+    "EarlierResult": {
+      "description": "One claim an earlier run of the same owner tested on the same data, with what its unsealed\nresult found, for the stage that chooses what to study next. Only a run whose envelope was\nunsealed is told, and only a run of the viewing run's owner: other owners' runs stay counts\nin ``prior_unseals``. The numbers are the earlier run's computed result, copied; the\nverdict fields are None when no report of that run holds a result.",
+      "properties": {
+        "assessment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessment"
+        },
+        "assessment_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assessment Codes",
+          "type": "array"
+        },
+        "assessment_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessment Reason"
+        },
+        "ci_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci High"
+        },
+        "ci_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Low"
+        },
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "claim_scope": {
+          "default": "",
+          "title": "Claim Scope",
+          "type": "string"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimate"
+        },
+        "exposure": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Exposure",
+          "type": "array"
+        },
+        "headline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headline"
+        },
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
+        "next_step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Step"
+        },
+        "next_step_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Step Note"
+        },
+        "outcome": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outcome",
+          "type": "array"
+        },
+        "population": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Population",
+          "type": "array"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "same_rows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Same Rows"
+        },
+        "statement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement"
+        },
+        "unsealed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unsealed At"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "run_id",
+        "hypothesis_id",
+        "claim_key"
+      ],
+      "title": "EarlierResult",
+      "type": "object"
+    },
+    "ExplorationNoteInput": {
+      "description": "One answered question a researcher asked of the exploration rows of the run, for the stage\nthat chooses what to study. Every number in it is exploratory: ``split_digest`` names the split\nwhose exploration rows the explorer read.",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 20,
+          "title": "Rows",
+          "type": "array"
+        },
+        "split_digest": {
+          "title": "Split Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "split_digest"
+      ],
+      "title": "ExplorationNoteInput",
       "type": "object"
     },
     "Finding": {
@@ -228,6 +632,13 @@
           "title": "Artifacts",
           "type": "array"
         },
+        "chosen_findings": {
+          "items": {
+            "$ref": "#/$defs/ChosenFinding"
+          },
+          "title": "Chosen Findings",
+          "type": "array"
+        },
         "decisions": {
           "anyOf": [
             {
@@ -238,6 +649,20 @@
             }
           ],
           "default": null
+        },
+        "earlier_results": {
+          "items": {
+            "$ref": "#/$defs/EarlierResult"
+          },
+          "title": "Earlier Results",
+          "type": "array"
+        },
+        "exploration_notes": {
+          "items": {
+            "$ref": "#/$defs/ExplorationNoteInput"
+          },
+          "title": "Exploration Notes",
+          "type": "array"
         },
         "feedback": {
           "items": {
@@ -251,6 +676,13 @@
             "$ref": "#/$defs/ArtifactRef"
           },
           "title": "History",
+          "type": "array"
+        },
+        "open_requests": {
+          "items": {
+            "$ref": "#/$defs/OpenRequestInput"
+          },
+          "title": "Open Requests",
           "type": "array"
         },
         "params": {
@@ -270,10 +702,24 @@
           "default": null,
           "title": "Prior Engine Run Id"
         },
+        "prior_unseals": {
+          "items": {
+            "$ref": "#/$defs/PriorUnseal"
+          },
+          "title": "Prior Unseals",
+          "type": "array"
+        },
         "revision": {
           "default": false,
           "title": "Revision",
           "type": "boolean"
+        },
+        "stage_models": {
+          "items": {
+            "$ref": "#/$defs/StageModelUse"
+          },
+          "title": "Stage Models",
+          "type": "array"
         }
       },
       "title": "Inputs",
@@ -285,6 +731,15 @@
         "auto"
       ],
       "title": "InteractionMode",
+      "type": "string"
+    },
+    "Level": {
+      "enum": [
+        "auto",
+        "do_then_review",
+        "must_ask"
+      ],
+      "title": "Level",
       "type": "string"
     },
     "ModelConfig": {
@@ -347,6 +802,17 @@
         },
         "stage": {
           "$ref": "#/$defs/ModelConfig"
+        },
+        "vision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -354,6 +820,82 @@
         "review"
       ],
       "title": "Models",
+      "type": "object"
+    },
+    "OpenRequestInput": {
+      "description": "One request or risk the researcher's earlier stage left open for the stage that starts: its\nfull text (never cut) and its identity. ``params.guidance`` carries only a pointer to it.",
+      "properties": {
+        "finding_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finding Id"
+        },
+        "request_id": {
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source_stage_key": {
+          "title": "Source Stage Key",
+          "type": "string"
+        },
+        "status": {
+          "default": "open",
+          "enum": [
+            "open",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target_stage_key": {
+          "title": "Target Stage Key",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "source_stage_key",
+        "target_stage_key",
+        "text"
+      ],
+      "title": "OpenRequestInput",
+      "type": "object"
+    },
+    "PermissionPolicy": {
+      "properties": {
+        "overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Level"
+          },
+          "title": "Overrides",
+          "type": "object"
+        },
+        "presence": {
+          "$ref": "#/$defs/Presence",
+          "default": "present"
+        },
+        "presets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "title": "Presets",
+          "type": "object"
+        }
+      },
+      "title": "PermissionPolicy",
       "type": "object"
     },
     "PipelineFeedback": {
@@ -394,6 +936,73 @@
         "source_stage_key"
       ],
       "title": "PipelineFeedback",
+      "type": "object"
+    },
+    "Presence": {
+      "enum": [
+        "present",
+        "away"
+      ],
+      "title": "Presence",
+      "type": "string"
+    },
+    "Preset": {
+      "enum": [
+        "co_work",
+        "milestones",
+        "autopilot"
+      ],
+      "title": "Preset",
+      "type": "string"
+    },
+    "PriorUnseal": {
+      "description": "Earlier runs on the same data that already unsealed a result for a claim: the owner's own\nruns (listed by id) and the runs of other owners (a count only). Never an estimate, a verdict\nor an interval. An empty ``claim_key`` counts runs whose locked plan could not be read.",
+      "properties": {
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "claim_scope": {
+          "title": "Claim Scope",
+          "type": "string"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Sha256"
+        },
+        "count": {
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "other_owner_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Other Owner Count",
+          "type": "integer"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim_key",
+        "claim_scope",
+        "count"
+      ],
+      "title": "PriorUnseal",
       "type": "object"
     },
     "ResearchProfile": {
@@ -446,9 +1055,41 @@
       ],
       "title": "Severity",
       "type": "string"
+    },
+    "StageModelUse": {
+      "description": "The model one role of one stage ran on. Provider and model id only: never a key, a gateway\naddress or any other setting.",
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "role": {
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "stage_key": {
+          "minLength": 1,
+          "title": "Stage Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage_key",
+        "role",
+        "provider",
+        "model"
+      ],
+      "title": "StageModelUse",
+      "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.4.0:RunCreateRequest",
+  "$id": "urn:research-contract:RunCreateRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -481,8 +1122,28 @@
       "title": "Iteration",
       "type": "integer"
     },
+    "language": {
+      "default": "en",
+      "enum": [
+        "en",
+        "vi"
+      ],
+      "title": "Language",
+      "type": "string"
+    },
     "models": {
       "$ref": "#/$defs/Models"
+    },
+    "permission_policy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PermissionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "platform_run_id": {
       "title": "Platform Run Id",
@@ -493,6 +1154,12 @@
     },
     "review_policy": {
       "$ref": "#/$defs/ReviewPolicy"
+    },
+    "round": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Round",
+      "type": "integer"
     },
     "settings": {
       "additionalProperties": true,

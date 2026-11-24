@@ -19,7 +19,7 @@ from management.identity import auth_emails
 from management.identity.avatars import adopt_avatar
 from management.identity.google_oauth import GoogleOAuth, GoogleOAuthError
 from management.identity.models import User, UserStatus
-from management.identity.service import display_name_or_local_part, start_session
+from management.identity.service import display_name_or_local_part, may_sign_up, start_session
 from management.infra.email_sender import EmailSender, get_email_sender
 from management.infra.file_store import FileStore, get_file_store
 
@@ -32,6 +32,7 @@ STATE_MAX_AGE_SECONDS = 600
 SIGN_IN_FAILED = "GOOGLE_SIGN_IN_FAILED"
 EMAIL_NOT_VERIFIED = "GOOGLE_EMAIL_NOT_VERIFIED"
 USER_SUSPENDED = "USER_SUSPENDED"
+SIGN_UP_NOT_ALLOWED = "SIGN_UP_NOT_ALLOWED"
 
 FEATURE_OFF = {
     404: {"model": ErrorResponse, "description": "Sign-in with Google is not configured"},
@@ -94,9 +95,11 @@ async def google_start(
         "answers with a redirect to the frontend (`APP_URL`): to `/` with the session "
         "cookie set, or to `/auth/login?error=CODE` with nothing changed. `CODE` is "
         "`GOOGLE_SIGN_IN_FAILED`, `GOOGLE_EMAIL_NOT_VERIFIED` (the address is not a "
-        "verified Gmail or Google Workspace one) or `USER_SUSPENDED`. An unknown address "
-        "gets a new verified account; a known one is linked to the Google account. A user "
-        "without an avatar gets the Google profile picture; an uploaded avatar is kept."
+        "verified Gmail or Google Workspace one), `SIGN_UP_NOT_ALLOWED` (an unknown address "
+        "outside the allowed sign-up domains) or `USER_SUSPENDED`. An unknown address "
+        "on an allowed domain gets a new verified account; a known one is linked to the "
+        "Google account. A user without an avatar gets the Google profile picture; an "
+        "uploaded avatar is kept."
     ),
     responses=FEATURE_OFF,
 )
@@ -106,7 +109,7 @@ async def google_callback(
     code: str | None = None,
     state: str | None = None,
     oauth: GoogleOAuth = Depends(get_google_oauth),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     sender: EmailSender = Depends(get_email_sender),
     store: FileStore = Depends(get_file_store),
 ) -> RedirectResponse:
@@ -147,6 +150,8 @@ async def google_callback(
             # The address belongs to an account that signs in with another Google account.
             return await refuse(SIGN_IN_FAILED)
     created = user is None
+    if created and not await may_sign_up(db, email):
+        return await refuse(SIGN_UP_NOT_ALLOWED)
     linked = not created and user.google_subject is None
     now = datetime.now(UTC)
     request_id = getattr(request.state, "request_id", None)

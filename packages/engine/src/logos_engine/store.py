@@ -127,6 +127,10 @@ class RunRecord(BaseModel):
     loops: dict[str, int] = Field(default_factory=dict)
     provider_pauses: int = 0  # consecutive provider pauses on the current step
     provider_step: str | None = None  # the step that paused; its completion resets the count
+    #: Engine restarts while the run was in progress since a step last completed.
+    restarts: int = 0
+    #: ``shutdown`` stopped the runner on purpose; the next startup does not count a restart.
+    clean_stop: bool = False
     pause_reason: PauseReason | None = None
     failure: FailureInfo | None = None
     open_gate: Gate | None = None
@@ -135,6 +139,11 @@ class RunRecord(BaseModel):
     gate_seq: int = 0
     pending_answer: GateAnswer | None = None
     pending_gate_key: str | None = None
+    #: The gate answered last and its answer, so the same answer sent again is a success.
+    closed_gate_id: str | None = None
+    closed_answer: GateAnswer | None = None
+    #: Every gate this run closed and the answer that closed it, by gate id.
+    closed_answers: dict[str, GateAnswer] = Field(default_factory=dict)
     usage: dict[str, dict[str, int]] = Field(default_factory=dict)
     #: Tokens this stage run may use under the run budget; None: ``request.token_budget``.
     #: A resume with a raised budget sets it to the tokens already used plus the new budget.
@@ -144,6 +153,8 @@ class RunRecord(BaseModel):
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
     incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)
+    #: The Platform asked the stage to end on its best output; the text goes into the gaps.
+    finish_gap: str | None = None
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
     revision_reused: bool = False
@@ -161,6 +172,8 @@ class RunStore:
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
         self._last_seq: int | None = None  # read from the event log on first use
+        self._log_mended = False  # a torn last line is cut before the first append
+        self._read_mark = (0, 0)  # (highest source_seq read, byte offset after it)
 
     # -- creation -----------------------------------------------------------------------
 
@@ -223,6 +236,8 @@ class RunStore:
         write_atomic(
             self.step_dir(manifest.step) / "manifest.json", manifest.model_dump_json().encode()
         )
+        if self.record.restarts:
+            self.update(restarts=0)  # a step finished: the engine is not stuck in a crash loop
 
     def valid(self, step_key: str) -> StepManifest | None:
         """The manifest when its outputs and its upstream inputs still have their recorded hashes.
@@ -327,6 +342,9 @@ class RunStore:
                 occurred_at=now(),
             )
             line = json.dumps(event.model_dump(mode="json", by_alias=True)) + "\n"
+            if not self._log_mended:
+                _cut_torn_line(self.path / "events.jsonl")
+                self._log_mended = True
             with open(self.path / "events.jsonl", "ab") as handle:
                 handle.write(line.encode())
                 handle.flush()
@@ -337,20 +355,42 @@ class RunStore:
         return event
 
     def events(self, after: int, limit: int) -> list[EventEnvelope]:
+        """The events with source_seq above ``after``, in file order, at most ``limit``.
+
+        The store remembers how far it has read: the byte offset of a line end and the highest
+        sequence before it. A read whose ``after`` is at least that sequence starts at the offset,
+        so delivering a run reads each line once instead of the whole log per batch."""
+        with self._lock:
+            top, start = self._read_mark
+        if top > after:
+            top, start = 0, 0
         try:
-            raw = (self.path / "events.jsonl").read_bytes()
+            with open(self.path / "events.jsonl", "rb") as handle:
+                handle.seek(start)
+                raw = handle.read()
         except OSError:
             return []
         found: list[EventEnvelope] = []
-        for line in raw.splitlines():
-            try:
-                event = EventEnvelope.model_validate_json(line)
-            except ValueError:
-                continue  # a torn last line from a crash
-            if event.source_seq > after:
-                found.append(event)
-                if len(found) >= limit:
-                    break
+        pos = 0
+        while pos < len(raw) and len(found) < limit:
+            end = raw.find(b"\n", pos)
+            line = raw[pos:] if end < 0 else raw[pos:end]
+            seq = _line_seq(line)
+            if seq is None or seq > after:
+                try:
+                    event = EventEnvelope.model_validate_json(line)
+                except ValueError:
+                    event = None  # a torn last line from a crash
+                if event is not None:
+                    seq = event.source_seq
+                    if seq > after:
+                        found.append(event)
+            if end < 0:
+                break  # a line still being written: read it again next time
+            top, pos = max(top, seq or 0), end + 1
+        with self._lock:
+            if start + pos > self._read_mark[1]:
+                self._read_mark = (top, start + pos)
         return found
 
     # -- assumptions --------------------------------------------------------------------
@@ -400,6 +440,37 @@ class RunStore:
             if closed is not None:
                 state["closed"] = closed
             write_atomic(self.path / "delivery.json", json.dumps(state).encode())
+
+
+_SEQ_PREFIX = b'{"source_seq": '
+
+
+def _cut_torn_line(log: Path) -> None:
+    """Cut a last line a crash left without its end, so the next event starts a line of its own
+    instead of joining the torn bytes into one line that no reader can parse."""
+    try:
+        with open(log, "r+b") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size == 0:
+                return
+            handle.seek(size - 1)
+            if handle.read(1) == b"\n":
+                return
+            handle.seek(0)
+            handle.truncate(handle.read().rfind(b"\n") + 1)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileNotFoundError:
+        return
+
+
+def _line_seq(line: bytes) -> int | None:
+    """The sequence number at the start of an event line as append_event writes it, read without
+    parsing the line; None when the line does not start that way."""
+    if not line.startswith(_SEQ_PREFIX):
+        return None
+    digits = line[len(_SEQ_PREFIX) : line.find(b",", len(_SEQ_PREFIX))]
+    return int(digits) if digits.isdigit() else None
 
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

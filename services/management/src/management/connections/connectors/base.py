@@ -1,9 +1,9 @@
-from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 
+from logos_connectors.errors import REASON_MESSAGES, ConnectorError
+from logos_connectors.types import Column, RowStream, TableRef
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -14,30 +14,33 @@ from pydantic import (
     model_validator,
 )
 
-# Fixed text per reason. Driver messages are never forwarded: they can echo credentials,
-# hostnames and server banners.
-REASON_MESSAGES = {
-    "host_not_allowed": "The host is not allowed",
-    "unreachable": "The server could not be reached or refused the connection",
-    "timeout": "The server did not answer in time",
-    "auth_failed": "The user name or password was rejected",
-    "permission_denied": "The database does not exist or the user has no access to it",
-    "tls_unavailable": "The server does not support an encrypted connection",
-    "tls_verify_failed": "The server certificate could not be verified",
-    "source_not_found": "The table does not exist or this database user cannot read it",
-    "query_failed": "The database rejected the query",
-    "query_timeout": "The query did not finish in time",
-    "scan_limit_exceeded": "The query would scan more data than this server allows",
-    "access_revoked": "Google no longer accepts the stored access. Reauthorize the connection",
-    "rate_limited": "Google is limiting requests for this account. Try again shortly",
-    "unsupported_source": "This kind of connection cannot read that kind of source",
-    "source_malformed": ("The first row must name every column that holds values, each name once"),
-    "source_too_large": "The file is larger than a dataset may be",
-    "too_many_points": (
-        "The span holds more buckets than the server answers at once. "
-        "Choose a larger bucket or a shorter span"
-    ),
-}
+# The failure vocabulary and the row shapes are the connector core's: a node reads the same
+# sources and has to name the same failures. Re-exported here because this module is what the
+# Platform's own code is written against.
+__all__ = [
+    "REASON_MESSAGES",
+    "TIME_SERIES_KINDS",
+    "Aggregate",
+    "AnySource",
+    "Bucket",
+    "Column",
+    "Connector",
+    "ConnectorError",
+    "FieldNames",
+    "FormBucket",
+    "Identifier",
+    "Moment",
+    "QuerySource",
+    "RowStream",
+    "Source",
+    "TableRef",
+    "TableSource",
+    "TagNames",
+    "TimeSeriesForm",
+    "TimeSeriesSource",
+    "check_series_names",
+    "ensure_source_supported",
+]
 
 # A NUL byte is not valid in a PostgreSQL parameter and would make the driver raise.
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00]+$")]
@@ -138,42 +141,6 @@ AnySource = TableSource | QuerySource | TimeSeriesSource
 Source = Annotated[TableSource | QuerySource | TimeSeriesForm, Field(discriminator="type")]
 
 TIME_SERIES_KINDS = frozenset({"prometheus", "influxdb"})
-
-
-@dataclass(frozen=True)
-class Column:
-    name: str
-    type: str
-    # What the column is in a time series: "time", "field" or "tag". None anywhere else.
-    role: str | None = None
-
-
-@dataclass(frozen=True)
-class TableRef:
-    schema: str
-    name: str
-    type: Literal["table", "view"]
-    # None when the source lists its tables without saying.
-    column_count: int | None
-
-
-@dataclass(frozen=True)
-class RowStream:
-    columns: list[Column]
-    # Values as the driver decoded them; `values.to_text` turns one into text.
-    rows: AsyncIterator[tuple[Any, ...]]
-
-
-class ConnectorError(Exception):
-    """A connection to an external data source failed.
-
-    `reason` is a stable machine-readable value; `message` is fixed text safe to show a user.
-    """
-
-    def __init__(self, reason: str, message: str | None = None) -> None:
-        self.reason = reason
-        self.message = message or REASON_MESSAGES[reason]
-        super().__init__(self.message)
 
 
 def ensure_source_supported(kind: str, source: AnySource) -> None:

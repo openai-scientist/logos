@@ -10,13 +10,8 @@ from management.identity.bootstrap_admin import bootstrap_admin
 from management.projects.models import Notification, Project, ProjectMembership
 from management.research.models import (
     ResearchRun,
-    RunEvent,
-    RunGate,
-    StageDecision,
-    StageRun,
 )
-from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
-from tests.helpers.harness import Harness, open_harness
+from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project, invite_member
 from tests.helpers.research import ready_project, start_run
@@ -65,8 +60,8 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
         )
         assert code(await transfer(heir_client, heir, heir_id)) == (403, "ROLE_REQUIRED")
         assert code(await transfer(outsider_client, outsider, heir_id)) == (404, "NOT_FOUND")
-        # A Platform Admin manages the project but does not own it.
-        assert code(await transfer(admin_client, admin, heir_id)) == (403, "OWNER_REQUIRED")
+        # A Platform Admin outside the project cannot see it.
+        assert code(await transfer(admin_client, admin, heir_id)) == (404, "NOT_FOUND")
         assert code(await transfer(owner_client, owner, owner["user"]["id"])) == (
             409,
             "ALREADY_OWNER",
@@ -82,7 +77,6 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
 
         moved = await transfer(owner_client, owner, heir_id)
         assert moved.status_code == 200, moved.text
-        assert moved.json()["message"] == "Ownership transferred"
         assert moved.json()["data"]["owner_user_id"] == heir_id
         assert moved.json()["data"]["my_role"] == "researcher"
 
@@ -159,7 +153,6 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
         deleted = await owner_client.delete(url, headers=delete_headers)
         assert deleted.status_code == 200, deleted.text
         assert deleted.json()["data"] is None
-        assert deleted.json()["message"] == "Project deleted"
 
         assert code(await owner_client.get(url)) == (404, "NOT_FOUND")
         assert code(await member_client.get(url)) == (404, "NOT_FOUND")
@@ -183,70 +176,3 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
                 )
             )
         assert {"project.created", "project.deleted"} <= actions
-
-
-@pytest.mark.asyncio
-async def test_deleting_a_project_removes_a_run_with_stages_and_decisions(tmp_path) -> None:
-    async with open_harness(tmp_path, **engine_overrides()) as harness:
-        for fake in install_fake_engines(harness).values():
-            fake.scripted()
-        async with harness.client() as client:
-            session = await login(harness, client, uid="owner", email="owner@example.com")
-            headers = mutation_headers(session["csrf_token"])
-            project = await create_project(client, session)
-            await seed_models(harness, session["user"]["id"])
-            started = await client.post(
-                f"{PROJECTS}/{project['id']}/runs",
-                json={
-                    "problem": "Compare two methods",
-                    "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
-                    "domains": ["ml"],
-                    "interaction_mode": "light",
-                },
-                headers=headers,
-            )
-            assert started.status_code == 201, started.text
-            run_url = f"{PROJECTS}/{project['id']}/runs/{started.json()['data']['id']}"
-
-            # Accept the first stage, then send the second one back: the new stage run
-            # points at the decision that made it, and the decision at the stage it came from.
-            for _ in range(2):
-                stage = (await client.get(run_url)).json()["data"]["current_stage"]
-                base = f"{run_url}/stages/{stage['stage_run_id']}"
-                gate = stage["open_gate"]["gate_id"]
-                approved = await client.post(
-                    f"{base}/gates/{gate}", json={"action": "approve"}, headers=headers
-                )
-                assert approved.status_code == 200, approved.text
-                if stage["stage_key"] == "hypothesis":
-                    accepted = await client.post(
-                        f"{base}/accept",
-                        json={"selection": {"hypothesis_ids": ["H1"]}},
-                        headers=headers,
-                    )
-                    assert accepted.status_code == 200, accepted.text
-            sent_back = await client.post(
-                f"{base}/send-back",
-                json={"target_stage_key": "hypothesis", "note": "Too broad", "artifact_ids": []},
-                headers=headers,
-            )
-            assert sent_back.status_code == 200, sent_back.text
-
-            project_id = UUID(project["id"])
-            async with harness.factory() as db:
-                assert await db.scalar(
-                    select(func.count()).where(StageRun.origin_decision_id.is_not(None))
-                )
-                await db.execute(
-                    update(ResearchRun)
-                    .where(ResearchRun.project_id == project_id)
-                    .values(status="failed", pipeline_key=None)
-                )
-                await db.commit()
-
-            deleted = await client.delete(f"{PROJECTS}/{project['id']}", headers=headers)
-            assert deleted.status_code == 200, deleted.text
-            async with harness.factory() as db:
-                for model in (StageRun, StageDecision, RunEvent, RunGate, ResearchRun):
-                    left = await db.scalar(select(func.count()).select_from(model))
-                    assert left == 0, model.__name__

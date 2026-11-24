@@ -17,6 +17,14 @@ class EmailCodeSignIn(BaseModel):
     code: str = Code
 
 
+class ReauthCode(BaseModel):
+    code: str = Code
+
+
+class ReauthResult(BaseModel):
+    valid_until: datetime = Field(description="Until when sensitive actions need no new code.")
+
+
 class SignInLink(BaseModel):
     token: str = Field(
         min_length=64, max_length=64, description="The token after `#token=` in the emailed link."

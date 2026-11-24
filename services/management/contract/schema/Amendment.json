@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.4.0:Amendment",
+  "$id": "urn:research-contract:Amendment",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A change the researcher made to a settled case, disclosed like a deviation from a\npre-registration. Stages started before ``version`` ran on the earlier case.",
   "properties": {

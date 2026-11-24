@@ -3,12 +3,13 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
     ensure_writable_project,
     lock_project_scope,
+    manages,
     require_project_access,
 )
 from management.audit.service import record_audit
@@ -27,15 +28,21 @@ from management.core.responses import (
     request_id_context,
 )
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    require_active_csrf,
+    require_active_principal,
+    require_recent_auth,
+)
 from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
     create_dataset_with_version,
-    dataset_by_name,
+    dataset_is_local,
     media_type_for,
     name_exists,
     name_taken,
+    upload_target,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
@@ -56,8 +63,8 @@ from management.datasets.service import (
     _get_dataset,
     _import_csv,
     _latest_versions,
-    _receive_csv,
     _version_item,
+    receive_csv,
     require_dataset_reader,
 )
 from management.db.session import get_db
@@ -67,6 +74,7 @@ from management.infra.file_store import (
     get_file_store,
 )
 from management.infra.secret_box import SecretBox, get_secret_box
+from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
 from management.research.models import ResearchRun
@@ -107,19 +115,6 @@ UPLOAD_ERRORS = {
 READ_ERRORS_403 = {403: DATASET_ERRORS[403], 404: DATASET_ERRORS[404]}
 # Raw rows and files are never kept by a browser or a proxy cache.
 NO_STORE = {"Cache-Control": "private, no-store"}
-
-
-async def _upload_target(db: AsyncSession, project_id: UUID, name: str) -> tuple[dict, UUID]:
-    """The project's data settings, and the dataset id the new file is stored under.
-
-    That is the dataset of the same name when `same_name` is `version`; the final answer is
-    given under the project lock, where this is checked again.
-    """
-    data = await effective_section(db, project_id, "data")
-    existing = await dataset_by_name(db, project_id, name)
-    if existing is not None and data["same_name"] == "version":
-        return data, existing.id
-    return data, uuid4()
 
 
 def _upload_response(
@@ -180,7 +175,7 @@ async def list_datasets(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[DatasetItem]]:
     await require_dataset_reader(db, principal, project_id)
     filters = [Dataset.project_id == project_id]
@@ -230,7 +225,7 @@ async def create_dataset(
         description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
     ),
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
@@ -239,12 +234,13 @@ async def create_dataset(
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
-    data, dataset_id = await _upload_target(db, project_id, name)
+    data, dataset_id = await upload_target(db, project_id, name)
 
     # The file is stored before any lock is taken, so a slow upload never blocks the project.
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,
@@ -288,14 +284,14 @@ async def import_dataset(
     body: ImportDataset,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> DatasetUploadResponse:
     saved = await saved_connection(db, principal, project_id, body.connection_id, box, gate)
-    _, dataset_id = await _upload_target(db, project_id, body.name)
+    _, dataset_id = await upload_target(db, project_id, body.name)
 
     csv = await _import_csv(
         request, db, store, gate, factory, project_id, dataset_id, principal, body, saved
@@ -324,7 +320,7 @@ async def get_dataset(
     project_id: UUID,
     dataset_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[DatasetItem]:
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
@@ -345,7 +341,7 @@ async def update_dataset(
     body: DatasetPatch,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[DatasetItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -379,8 +375,10 @@ async def update_dataset(
     response_model=ApiResponse[None],
     summary="Delete a dataset and all its versions",
     description=(
-        "Only a dataset no research run has used: a run must always be traceable to its input, "
-        "so `DATASET_IN_USE` (409) names how many runs use it instead."
+        "Only the member who uploaded the dataset, or a Project Manager: anyone else gets "
+        "`DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must "
+        "always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use "
+        "it instead."
     ),
     responses=DATASET_ERRORS,
 )
@@ -388,22 +386,38 @@ async def delete_dataset(
     project_id: UUID,
     dataset_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_recent_auth),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    project, membership = await require_project_access(
+        db, principal, project_id, contribute=True, lock=True
+    )
     ensure_writable_project(project)
+    await ensure_no_legal_hold(db, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
+    # Deleting data somebody else brought in is not a Researcher's call to make.
+    if dataset.created_by_user_id != principal.user.id and not manages(membership):
+        raise APIError(
+            403,
+            "DATASET_OWNER_ONLY",
+            "Only the member who uploaded this dataset or a Project Manager can delete it.",
+        )
     versions = (
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
     ).all()
+    version_ids = [version.id for version in versions]
     runs = int(
         await db.scalar(
             select(func.count())
             .select_from(ResearchRun)
-            .where(ResearchRun.dataset_version_id.in_([version.id for version in versions]))
+            .where(
+                or_(
+                    ResearchRun.dataset_version_id.in_(version_ids),
+                    ResearchRun.validation_dataset_version_id.in_(version_ids),
+                )
+            )
         )
         or 0
     )
@@ -414,7 +428,7 @@ async def delete_dataset(
             f"{dataset.name} is used by {runs} research run{'s' if runs != 1 else ''} "
             "and can't be deleted",
         )
-    storage_keys = [version.storage_key for version in versions]
+    storage_keys = [version.storage_key for version in versions if version.storage_key]
     for version in versions:
         await db.delete(version)
     await db.flush()
@@ -452,7 +466,7 @@ async def list_dataset_versions(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[DatasetVersionItem]]:
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
@@ -498,7 +512,7 @@ async def add_dataset_version(
         description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
     ),
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[DatasetVersionItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -506,8 +520,9 @@ async def add_dataset_version(
     await _get_dataset(db, project_id, dataset_id)
 
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,
@@ -546,7 +561,7 @@ async def import_dataset_version(
     body: ImportVersion,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
@@ -584,13 +599,24 @@ async def download_dataset_version(
     dataset_id: UUID,
     version_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={"what": "dataset_file", "dataset_id": str(dataset_id)},
+    )
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
     media_type = media_type_for(version.original_filename)
@@ -642,14 +668,25 @@ async def preview_dataset_version(
     response: Response,
     limit: int = Query(default=100, ge=1, le=500),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={"what": "dataset_preview", "dataset_id": str(dataset_id), "limit": limit},
+    )
     await db.commit()
     columns, rows = await read_rows(store, version.storage_key, limit)
     masking = data["pii"] and data["mask"]

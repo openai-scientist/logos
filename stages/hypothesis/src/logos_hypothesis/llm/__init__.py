@@ -1,24 +1,7 @@
-"""LLM access: provider clients behind the :class:`LLMPort` protocol."""
+"""LLM access: the client of a run's model, built from the model the Platform sent."""
 
 from logos_hypothesis.llm.factory import build_llm
-from logos_hypothesis.llm.models import (
-    ChatMessage,
-    LLMConfigError,
-    LLMError,
-    LLMPort,
-    LLMResponse,
-    LLMResponseError,
-)
-from logos_hypothesis.llm.parsing import extract_json_object, strip_thinking_tags
+from logos_hypothesis.llm.models import LLMConfigError, LLMError
+from logos_hypothesis.llm.parsing import strip_thinking_tags
 
-__all__ = [
-    "ChatMessage",
-    "LLMConfigError",
-    "LLMError",
-    "LLMPort",
-    "LLMResponse",
-    "LLMResponseError",
-    "build_llm",
-    "extract_json_object",
-    "strip_thinking_tags",
-]
+__all__ = ["LLMConfigError", "LLMError", "build_llm", "strip_thinking_tags"]

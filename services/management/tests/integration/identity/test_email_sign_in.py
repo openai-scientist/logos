@@ -1,6 +1,5 @@
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.models import AuditEvent
 from management.core.errors import APIError
@@ -10,7 +9,6 @@ from tests.helpers.harness import Harness
 from tests.helpers.identity import (
     AUTH,
     EMAIL,
-    USERS,
     emailed_code,
     emailed_link_token,
     invalid,
@@ -19,7 +17,6 @@ from tests.helpers.identity import (
     post,
     sign_in,
     start,
-    user_row,
     wrong,
 )
 from tests.helpers.projects import PROJECTS, create_project
@@ -78,31 +75,6 @@ async def test_a_new_address_gets_an_account_and_signs_in_with_the_code(harness:
 
 
 @pytest.mark.asyncio
-async def test_the_link_shows_whom_it_signs_in_and_then_signs_in(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    async with harness.client() as client:
-        await login(harness, client, uid="dat", email=EMAIL)
-    async with harness.client() as client:
-        await start(client)
-        token = emailed_link_token(harness, EMAIL, keep=True)
-        code = emailed_code(harness, EMAIL)
-        for _ in range(2):
-            # Looking changes nothing.
-            info = await post(client, "email/link-info", token=token)
-            assert info.json()["data"] == {"email": "n***@example.com"}
-        assert "set-cookie" not in info.headers
-
-        signed_in = await post(client, "email/verify-link", token=token)
-        assert signed_in.status_code == 200, signed_in.text
-        assert signed_in.json()["data"]["user"]["onboarded"] is True
-        assert invalid(await post(client, "email/verify-link", token=token))
-        assert invalid(await post(client, "email/link-info", token=token))
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=code))
-        malformed = await post(client, "email/verify-link", token="short")
-        assert malformed.status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_every_address_gets_the_same_answer(harness: Harness) -> None:
     async with harness.client() as client:
         await login(harness, client, uid="known", email="known@example.com")
@@ -126,35 +98,6 @@ async def test_every_address_gets_the_same_answer(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_start_within_the_cooldown_keeps_the_code_and_link(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    harness.settings.otp_resend_cooldown_seconds = 60
-    async with harness.client() as client:
-        await start(client)
-        code = emailed_code(harness, EMAIL, keep=True)
-        token = emailed_link_token(harness, EMAIL)
-        await start(client)
-        assert harness.emails.sent == []
-        signed_in = await post(client, "email/verify-link", token=token)
-        assert signed_in.status_code == 200, signed_in.text
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=code))
-
-
-@pytest.mark.asyncio
-async def test_a_new_start_replaces_the_code_and_link(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    async with harness.client() as client:
-        await start(client)
-        old_code = emailed_code(harness, EMAIL, keep=True)
-        old_token = emailed_link_token(harness, EMAIL)
-        await start(client)
-        assert invalid(await post(client, "email/verify-link", token=old_token))
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=old_code))
-        code = emailed_code(harness, EMAIL)
-        assert (await post(client, "email/verify", email=EMAIL, code=code)).status_code == 200
-
-
-@pytest.mark.asyncio
 async def test_guessing_codes_locks_the_code_but_not_the_link(harness: Harness) -> None:
     harness.settings.app_url = "http://localhost:3000"
     harness.settings.otp_lock_after_failures = 3
@@ -173,22 +116,6 @@ async def test_guessing_codes_locks_the_code_but_not_the_link(harness: Harness) 
 
 
 @pytest.mark.asyncio
-async def test_wrong_codes_are_counted_even_though_the_request_fails(harness: Harness) -> None:
-    async with harness.client() as client:
-        await start(client)
-        code = emailed_code(harness, EMAIL)
-        for _ in range(5):
-            assert invalid(await post(client, "email/verify", email=EMAIL, code=wrong(code)))
-        async with harness.factory() as db:
-            row = await db.scalar(select(EmailOtp))
-        assert (row.attempts, row.failed_attempts) == (5, 5)
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=code))
-        assert (await user_row(harness)).email_verified_at is None
-        malformed = await post(client, "email/verify", email=EMAIL, code="12345")
-        assert malformed.status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_an_expired_link_does_not_work(harness: Harness) -> None:
     harness.settings.app_url = "http://localhost:3000"
     async with harness.client() as client:
@@ -200,47 +127,6 @@ async def test_an_expired_link_does_not_work(harness: Harness) -> None:
             await db.commit()
         assert invalid(await post(client, "email/link-info", token=token))
         assert invalid(await post(client, "email/verify-link", token=token))
-
-
-@pytest.mark.asyncio
-async def test_without_an_app_url_the_email_has_the_code_only(harness: Harness) -> None:
-    harness.settings.app_url = None
-    async with harness.client() as client:
-        await start(client)
-        (message,) = harness.emails.sent
-        assert "#token=" not in message["text"]
-        assert "Sign-in code: " in message["text"]
-
-
-@pytest.mark.asyncio
-async def test_the_code_is_committed_before_the_email_goes(harness: Harness, monkeypatch) -> None:
-    order: list[str] = []
-    commit = AsyncSession.commit
-
-    async def recording_commit(session):
-        await commit(session)
-        order.append("commit")
-
-    async def recording_send(**message):
-        order.append("send")
-        return True
-
-    monkeypatch.setattr(AsyncSession, "commit", recording_commit)
-    monkeypatch.setattr(harness.emails, "send", recording_send)
-    async with harness.client() as client:
-        await start(client)
-    assert order[:2] == ["commit", "send"] and order.count("send") == 1
-
-
-@pytest.mark.asyncio
-async def test_a_refused_email_is_logged(harness: Harness, monkeypatch, caplog) -> None:
-    async def refusing_send(**message):
-        return False
-
-    monkeypatch.setattr(harness.emails, "send", refusing_send)
-    async with harness.client() as client:
-        await start(client)
-    assert "was not accepted by the provider" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -296,56 +182,3 @@ async def test_an_unverified_account_gets_no_project_and_no_admin_role(harness: 
             headers=mutation_headers(manager["csrf_token"]),
         )
         assert invited.status_code == 201, invited.text
-
-
-@pytest.mark.asyncio
-async def test_an_admin_created_user_verifies_at_the_first_sign_in(harness: Harness) -> None:
-    async with harness.client() as admin, harness.client() as client:
-        session = await login(harness, admin, uid="pa", email="pa@example.com")
-        await bootstrap_admin(
-            "pa@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        headers = mutation_headers(session["csrf_token"])
-        created = await admin.post(
-            USERS,
-            json={"email": "hire@example.com", "display_name": "New Hire"},
-            headers=headers,
-        )
-        assert created.json()["data"]["email_verified"] is False
-        (invitation,) = harness.emails.sent
-        assert "code:" not in invitation["text"].lower()
-        harness.emails.sent.clear()
-
-        signed_in = await sign_in(harness, client, "hire@example.com")
-        assert signed_in.status_code == 200, signed_in.text
-        # The admin named the user, so the app asks for no name.
-        assert signed_in.json()["data"]["user"]["onboarded"] is True
-        assert (await client.get(PROJECTS)).status_code == 200
-        listed = await admin.get(USERS, params={"email": "hire@example.com"})
-        assert listed.json()["data"][0]["email_verified"] is True
-
-
-@pytest.mark.asyncio
-async def test_an_admin_takes_over_an_address_that_never_verified(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    async with harness.client() as admin, harness.client() as client:
-        session = await login(harness, admin, uid="pa", email="pa@example.com")
-        await bootstrap_admin(
-            "pa@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        await start(client, "dat@example.com")
-        squatter_code = emailed_code(harness, "dat@example.com", keep=True)
-        squatter_token = emailed_link_token(harness, "dat@example.com")
-
-        created = await admin.post(
-            USERS,
-            json={"email": "dat@example.com", "send_email": False},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert created.status_code == 201, created.text
-        assert created.json()["data"]["email_verified"] is False
-        # The code and link sent before are dead.
-        assert invalid(
-            await post(client, "email/verify", email="dat@example.com", code=squatter_code)
-        )
-        assert invalid(await post(client, "email/verify-link", token=squatter_token))

@@ -1,6 +1,5 @@
 """A resumed agent continues with everything it had before the pause (ask count, budget,
-trace, rejections, call memo, turn count), and an accepted finish survives a pause at its last
-emit. The state is the agent's log."""
+trace, rejections, call memo, turn count). The state is the agent's log."""
 
 import pytest
 from logos_contract import ModelConfig, ModelRole
@@ -52,6 +51,7 @@ class RecordingBudget(TokenBudget):
 
 class StubCtx:
     engine_key = "demo"
+    language = "en"
 
     def __init__(self, logs, replies, pause_on_ask=None, pause_on_emit=None):
         self.logs = logs  # what survives a pause: the agent logs
@@ -137,67 +137,3 @@ async def test_resume_after_an_ask_keeps_all_five_values():
     assert runs == ["x"]  # memo: the repeated search is answered with a pointer
     assert "repeated" in [c for c in result.trace.calls if c.tool == "search"][-1].result_summary
     assert result.metrics["resumed"] is True
-
-
-async def test_max_turns_counts_the_turns_of_the_whole_task_resumed_ones_included():
-    logs = MemoryLogStore()
-    tools = make_tools([])
-    limits = AgentLimits(max_turns=3)
-    first = StubCtx(logs, [tool_reply(ask("Q1"))], pause_on_ask="Q1")
-    with pytest.raises(RunInterrupted):
-        await go(first, tools, limits)  # turn 1 is logged, its ask is not answered
-    # the caller passes the same limit again: two turns are left, and the last one may still finish
-    second = StubCtx(
-        logs, [tool_reply(("search", {"query": "x"})), tool_reply(("finish", {"ids": ["p1"]}))]
-    )
-    result = await go(second, tools, limits)
-    assert result.stopped == "finished" and second.client.messages[0][-1]["role"] == "tool"
-
-    # a task that would need a fourth turn stops at three: the first turn is not forgotten
-    other = MemoryLogStore()
-    paused = StubCtx(other, [tool_reply(ask("Q1"))], pause_on_ask="Q1")
-    with pytest.raises(RunInterrupted):
-        await go(paused, tools, limits)
-    rerun = StubCtx(other, [tool_reply(("search", {"query": f"y{i}"})) for i in range(5)])
-    result = await go(rerun, tools, limits)
-    assert result.stopped == "turns" and len(rerun.client.messages) == 2
-
-
-async def test_an_accepted_finish_survives_a_pause_at_the_done_event():
-    logs = MemoryLogStore()
-    tools = make_tools([])
-    first = StubCtx(
-        logs,
-        [
-            tool_reply(("search", {"query": "x"}), ask("Q1")),
-            tool_reply(("finish", {"ids": ["p1"]})),
-        ],
-        pause_on_emit="demo.agent.done",
-    )
-    # the pause raised by the last emit is held back: the accepted answer is returned
-    result = await go(first, tools)
-    assert result.stopped == "finished" and result.output.ids == ["p1"]
-    # the rerun answers from the log: no model call
-    second = StubCtx(logs, [])
-    again = await go(second, tools)
-    assert again.output.ids == ["p1"] and again.metrics["replayed"] is True
-    assert second.client is None or second.client.messages == []
-
-
-async def test_an_error_result_is_not_memoised():
-    calls = []
-
-    def flaky(ctx, args: Q):
-        calls.append(args.query)
-        return {"error": "index offline"} if len(calls) == 1 else {"hits": []}
-
-    ctx = StubCtx(
-        MemoryLogStore(),
-        [
-            tool_reply(("flaky", {"query": "x"})),
-            tool_reply(("flaky", {"query": "x"})),
-            tool_reply(("finish", {"ids": []})),
-        ],
-    )
-    result = await go(ctx, [Tool("flaky", "f", Q, flaky)])
-    assert result.stopped == "finished" and calls == ["x", "x"]

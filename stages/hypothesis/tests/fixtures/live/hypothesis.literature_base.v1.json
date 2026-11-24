@@ -1,0 +1,5324 @@
+{
+  "appraisals": [
+    {
+      "card_id": "card-p-27a96d608dc3",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "This is a survey of healthcare professionals analyzed with regression, but sample size and survey methods are not reported.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-c329cc008add",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "The 808-person cross-sectional survey of IT, finance, and insurance employees is relevant, though sampling and measurement details are not given.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-a8e4739cd292",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "This is a small pilot survey of 104 AEC professionals, with selection and measurement limitations not clarified.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-4f24086a0dc9",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "The large employee dataset studies remote work and satisfaction, but the card does not specify its data structure or analytic safeguards.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-1a036f209705",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A correlational survey of 85 full-time employees is relevant, but sampling and measurement procedures are not described.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-aa70f8c8f3c4",
+      "design": "quasi_experimental",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Nationwide survey data analyzed with propensity score matching support a quasi-experimental classification, but sample and confounding-control details are missing.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-26c15c75a5ce",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "Questionnaire and SEM suggest a cross-sectional survey, while respondent occupation and sampling details are unreported.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-48cf38a114c7",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "A small associative SEM study of startup employees lacks reported sampling and occupation details.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-4a39dbc03602",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "Survey and SEM indicate an observational study, but Korean employees are not identified as software developers and sampling details are unclear.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-cfd02d8b6d48",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The cross-sectional survey concerns aviation and university employees, with limited information on sampling and measurement.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-f0acdb853afc",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "SEM analysis of Baltic-country teleworkers lacks sample and design details, and the population is not identified as developers.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-f0a51010374b",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "Japanese workers are followed across 2020–2021, but their developer status is unreported and the card omits sample size and key bias details.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-6f86e030bf6c",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The card reports remote-work comparisons but no population, design, or sample details, so population match and risk of bias remain uncertain.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-b7ff8988645d",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The 238 participants are teachers rather than the review's developer population, and the study design is not reported.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-4f602f4bc409",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The survey includes 266 Finnish IT-company employees but does not establish they are software developers, and methodological details are limited.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-cf2dc76c897c",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A self-designed employee survey reports a setting contrast but gives no sample size or adjustment details.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-71c86b1149b8",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The online survey of 491 counselor educators is observational, with limited methodological detail and a specialized population.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-0d30db3d3bc5",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A one-time employee survey compares work locations, with regression analysis but no reported confounding or sampling details.",
+      "risk_of_bias": "some_concerns"
+    }
+  ],
+  "bibtex": "@article{p-0d30db3d3bc5,\n  title = {Comparing telework locations and traditional work arrangements},\n  year = {2010},\n  doi = {10.1108/02683941011056941}\n}\n\n@article{p-b7ff8988645d,\n  title = {Do Teacher Status, Gender, and Years of Teaching Experience Impact Job Satisfaction and Work Engagement?},\n  year = {2020},\n  doi = {10.1177/0013124520926161}\n}\n\n@article{p-f0acdb853afc,\n  title = {Telework in Baltic Countries during the Pandemic: Effects on Wellbeing, Job Satisfaction, and Work-Life Balance},\n  year = {2022},\n  doi = {10.3390/su14105778}\n}\n\n@article{p-4f24086a0dc9,\n  title = {How Do Different Remote Work Arrangements Impact Employee Job Satisfaction and Retention?},\n  year = {2022},\n  doi = {10.2139/ssrn.4016657}\n}\n\n@article{p-f0a51010374b,\n  title = {Flexibility loss and worker well-being: what happens to job satisfaction when workers lose their telework usage?},\n  year = {2024},\n  doi = {10.1093/ser/mwae009}\n}\n\n@article{p-c329cc008add,\n  title = {Prepared for Home-Based Telework? The Relation between Telework Experience and Successful Workplace Arrangements for Home-Based Telework During the COVID-19 Pandemic},\n  year = {2023},\n  doi = {10.1097/jom.0000000000002948}\n}\n\n@article{p-aa70f8c8f3c4,\n  title = {Heterogeneous effects of telework on job satisfaction across gender and employment precarity: evidence from postpandemic Japan},\n  year = {2025},\n  doi = {10.1093/ssjj/jyaf004}\n}\n\n@article{p-26c15c75a5ce,\n  title = {THE EFFECT OF TELEWORK AND SOCIAL ISOLATION ON JOB SATISFACTION MEDIATING JOB STRESS AND WORK-LIFE BALANCE IN INDONESIA},\n  year = {2023},\n  doi = {10.21009/jrmsi.014.1.05}\n}\n\n@article{p-6f86e030bf6c,\n  title = {The Impact of Work Models and Years of Work Experience on Job Satisfaction, Productivity, and Employees’ Sense of Job Security},\n  year = {2025},\n  doi = {10.1007/978-3-031-81962-9_83}\n}\n\n@article{p-48cf38a114c7,\n  title = {The Effect of Flexible Working Arrangement, Work-Life Balance, and Work Environment on Job Satisfaction Startup Employee in Tangerang},\n  year = {2024},\n  doi = {10.70895/jemba.v1i1.6}\n}\n\n@article{p-cfd02d8b6d48,\n  title = {Flexible work arrangement and job satisfaction: the mediation of work–life balance},\n  year = {2026},\n  doi = {10.1108/ebhrm-08-2025-0337}\n}\n\n@article{p-27a96d608dc3,\n  title = {Work from Home and Job Satisfaction: Differences by Disability Status among Healthcare Workers},\n  year = {2026},\n  doi = {10.1016/j.dhjo.2025.101931}\n}\n\n@article{p-1a036f209705,\n  title = {Telework and Job Satisfaction: Why Leadership Matters More Than Location},\n  year = {2026},\n  doi = {10.54093/bmra.v5i3.13295}\n}\n\n@article{p-71c86b1149b8,\n  title = {Differences in Counselor Educators’ Tenure Status, Work Experiences, and Job Satisfaction Based on Institutional Variables},\n  year = {2026},\n  doi = {10.1002/ceas.70038}\n}\n\n@article{p-a8e4739cd292,\n  title = {Beyond Demographics: BIM Engagement and Job Satisfaction Among AEC Professionals, A Machine Learning Pilot Study},\n  year = {2026}\n}\n\n@article{p-4f602f4bc409,\n  title = {Remote working intensity in knowledge work: Associations with informal workplace learning, basic psychological needs satisfaction, job satisfaction, and turnover intention},\n  year = {2025},\n  doi = {10.21203/rs.3.rs-5683479/v1}\n}\n\n@article{p-4a39dbc03602,\n  title = {Remote Work and Organizational Commitment: The Mediating Roles of Job Satisfaction and Work–Life Balance},\n  year = {2025},\n  doi = {10.52152/ypscmx94}\n}\n\n@article{p-cf2dc76c897c,\n  title = {REMOTE WORK VS. OFFICE WORK: A COMPARATIVESTUDYONEMPLOYEE STRESS LEVELS, JOB SATISFACTION, ANDPRODUCTIVITY},\n  year = {2025},\n  doi = {10.47059/ajms/v4i2/06}\n}",
+  "evidence_cards": [
+    {
+      "card_id": "card-p-27a96d608dc3",
+      "design": {
+        "quote": "We use multivariable regression analysis to examine if the ability to work from home moderates the relationship between disability and indicators related to job satisfaction.",
+        "value": "multivariable regression analysis"
+      },
+      "effects": [],
+      "population": {
+        "quote": "The dataset draws on a novel survey of healthcare professionals.",
+        "value": "healthcare professionals"
+      },
+      "record_id": "p-27a96d608dc3",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "Many workers with disabilities face negative stereotypical attitudes, pay gaps, and a lack of respect in the workplace",
+        "value": "workplace"
+      }
+    },
+    {
+      "card_id": "card-p-c329cc008add",
+      "design": {
+        "quote": "Cross-sectional survey data",
+        "value": "Cross-sectional survey"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "Organizational teleworker support",
+          "kind": "association",
+          "measure": "relationship (no numeric estimate reported)",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Organizational teleworker support is most strongly related to job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "employees in the IT, finance, and insurance sector",
+        "value": "Employees in the IT, finance, and insurance sector"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports a positive relation with job satisfaction, but names teleworker support rather than work arrangement and gives no IT, finance, or insurance population.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-c329cc008add",
+      "sample_size": {
+        "quote": "N = 808",
+        "value": "808"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "home-based telework during the COVID-19 pandemic",
+        "value": "Home-based telework during the COVID-19 pandemic"
+      }
+    },
+    {
+      "card_id": "card-p-a8e4739cd292",
+      "design": {
+        "quote": "This pilot study investigates whether BIM engagement or demographic characteristics better predict job satisfaction among AEC professionals. Survey responses from 104 participants were analyzed using Spearman rank correlations, logistic regression, and Classification and Regression Tree (CART) modeling.",
+        "value": "Pilot study using survey responses, analyzed with Spearman rank correlations, logistic regression, and CART modeling"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_experience",
+          "exposure_column": "WorkExp",
+          "exposure_text": "professional experience",
+          "kind": "association",
+          "measure": "relationship",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "age, gender, education level, and professional experience showed no significant relationships.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "among AEC professionals",
+        "value": "AEC professionals"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports professional experience had no significant relationships but does not identify job satisfaction as the outcome.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-a8e4739cd292",
+      "sample_size": {
+        "quote": "Survey responses from 104 participants were analyzed",
+        "value": "104 participants"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "across the Architecture, Engineering, and Construction (AEC) industry",
+        "value": "Architecture, Engineering, and Construction (AEC) industry"
+      }
+    },
+    {
+      "card_id": "card-p-4f24086a0dc9",
+      "design": {
+        "quote": "We study how working remotely impacts employee job satisfaction and retention using unique data",
+        "value": "study using unique data"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_column": "RemoteWork",
+          "exposure_text": "working remotely more frequently",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "the positive association between working remotely more frequently and job satisfaction diminishes substantially after controlling for employee compensation, occupation, demographics, and workplace characteristics (e.g., feeling appreciated at work).",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_column": "RemoteWork",
+          "exposure_text": "working remotely more frequently",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "higher job satisfaction",
+          "quote": "working remotely more frequently confers higher job satisfaction for employees in low-coordination roles or those who perceive their direct supervisors unfavorably",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "nearly 165,000 employees",
+        "value": "employees"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote states a positive association between more frequent remote work and job satisfaction among employees.",
+            "verdict": "supports"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote supports a positive association but only for employees in specified subgroups, not employees generally.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-4f24086a0dc9",
+      "sample_size": {
+        "quote": "nearly 165,000 employees",
+        "value": "nearly 165,000 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "the remote work arrangements of nearly 165,000 employees",
+        "value": "remote work arrangements"
+      }
+    },
+    {
+      "card_id": "card-p-1a036f209705",
+      "design": {
+        "quote": "Using a quantitative correlational design",
+        "value": "Quantitative correlational design"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_setting",
+          "exposure_text": "telework frequency",
+          "kind": "association",
+          "measure": "statistical prediction (not specified)",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "employee job satisfaction",
+          "quote": "telework frequency did not statistically predict employee job satisfaction",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "leadership perceptions",
+          "kind": "association",
+          "measure": "relationship (not specified)",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "leadership perceptions showed a significant positive relationship",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "85 full-time employees in the United States across multiple industries",
+        "value": "Full-time employees in the United States across multiple industries"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote supports no statistical prediction of job satisfaction by telework frequency, but does not state the claimed U.S. full-time multi-industry population.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote describes a positive relationship for leadership perceptions, not for work setting or work arrangement.",
+            "verdict": "no"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-1a036f209705",
+      "sample_size": {
+        "quote": "survey data were collected from 85 full-time employees",
+        "value": "85"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "across multiple industries",
+        "value": "Multiple industries in the United States; specific work setting not reported"
+      }
+    },
+    {
+      "card_id": "card-p-aa70f8c8f3c4",
+      "design": {
+        "quote": "Propensity score matching analyses based on the counterfactual framework",
+        "value": "Propensity score matching analyses based on a counterfactual framework"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "telework",
+          "kind": "contrast",
+          "measure": "average effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "the average effect of telework is substantially positive in both 2020 and 2023, but its magnitude decreases by over two-thirds during this period.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_setting",
+          "exposure_text": "telework",
+          "kind": "contrast",
+          "measure": "effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "female nonregular workers experienced a larger psychological return on telework in 2023 despite its null effect in 2020.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "telework",
+          "kind": "contrast",
+          "measure": "effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Male nonregular workers also see a high telework effect on job satisfaction in 2020 and 2023",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "mixed",
+          "exposure": "work_setting",
+          "exposure_text": "telework",
+          "kind": "contrast",
+          "measure": "effect size",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "whereas the effect size among their regular counterparts declines to near zero.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "Using the nationwide survey dataset collected by the Government of Japan’s Cabinet Office from 2020 to 2023",
+        "value": "Workers in Japan represented in a nationwide survey dataset"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports a positive average telework effect, but does not identify job satisfaction or the Japanese nationwide worker population.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote concerns telework effects for female nonregular workers, but gives a narrower subgroup and does not explicitly identify job satisfaction or Japan.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 3,
+            "reason": "The quote states a high telework effect on job satisfaction for male nonregular workers, narrower than the claimed Japanese worker population.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 4,
+            "reason": "The quote reports an effect size declining near zero for regular counterparts, but does not establish a mixed effect or specify the outcome and population.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-aa70f8c8f3c4",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "in postpandemic Japan",
+        "value": "Postpandemic Japan"
+      }
+    },
+    {
+      "card_id": "card-p-26c15c75a5ce",
+      "design": {
+        "quote": "Penelitian ini dilakukan dengan menggunakan kuesioner berbasis daring. Analisis model dilakukan dengan Structural Equation Modelling (SEM)",
+        "value": "Questionnaire-based study analyzed using Structural Equation Modelling (SEM)"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "implementasi telework",
+          "kind": "contrast",
+          "measure": "effect (no numeric estimate reported)",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Hasil penelitian menunjukkan bahwa implementasi telework berpengaruh positif terhadap job satisfaction .",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "negative",
+          "exposure": "work_setting",
+          "exposure_text": "Social isolation",
+          "kind": "association",
+          "measure": "effect (no numeric estimate reported)",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Social isolation terbukti memberikan dampak negatif terhadap job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "terhadap 280 orang responden",
+        "value": "280 respondents"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports a positive telework–job satisfaction effect, but it does not state the claimed population of 280 respondents.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote reports a negative social isolation–job satisfaction effect, but it does not state the claimed population of 280 respondents.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-26c15c75a5ce",
+      "sample_size": {
+        "quote": "280 orang responden",
+        "value": "280 respondents"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "di Indonesia",
+        "value": "Indonesia"
+      }
+    },
+    {
+      "card_id": "card-p-48cf38a114c7",
+      "design": {
+        "quote": "associative quantitative analysis, employing structural equation modeling (SEM) with Smart PLS",
+        "value": "Associative quantitative analysis using structural equation modeling (SEM) with Smart PLS"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "flexible work schedules",
+          "kind": "association",
+          "measure": "t-statistic",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "flexible work schedules significantly affect job satisfaction, as shown by a t-statistic of 8.609, which is above the threshold of 1.96, and a p-value of 0.000, which is below the threshold of 0.05.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_experience",
+          "exposure_text": "work-life balance",
+          "kind": "association",
+          "measure": "t-statistic",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "work-life balance also has a significant impact on job satisfaction, with a t-statistic of 34.877, far exceeding 1.96, and a p-value of 0.000.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "work environment",
+          "kind": "association",
+          "measure": "t-statistic",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "the work environment has a substantial impact on job satisfaction, evidenced by a t-statistic of 4.424 and a p-value of 0.000, both meeting the significance criteria.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "97 employees from Tangerang startups",
+        "value": "Employees at startups in Tangerang"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote links flexible schedules to job satisfaction and gives t=8.609, but it does not state a positive direction or the claimed population.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote concerns work-life balance and job satisfaction, not years of professional work experience.",
+            "verdict": "no"
+          },
+          {
+            "effect": 3,
+            "reason": "The quote links work environment to job satisfaction and gives t=4.424, but it does not establish the claimed direction or population.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-48cf38a114c7",
+      "sample_size": {
+        "quote": "97 employees",
+        "value": "97 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "employees at startups in Tangerang",
+        "value": "Startups in Tangerang"
+      }
+    },
+    {
+      "card_id": "card-p-4a39dbc03602",
+      "design": {
+        "quote": "Drawing on survey data from 300 Korean employees, structural equation modeling (SEM) was used to test the hypothesized relationships.",
+        "value": "Survey study using structural equation modeling"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_column": "RemoteWork",
+          "exposure_text": "remote work",
+          "kind": "association",
+          "measure": "standardized regression coefficient",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "remote work positively and significantly affects both job satisfaction (β = 0.466, p < .001)",
+          "value": 0.466
+        }
+      ],
+      "population": {
+        "quote": "survey data from 300 Korean employees",
+        "value": "Korean employees"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote gives a positive remote-work association with job satisfaction and β = 0.466, but does not identify Korean employees or specify a standardized coefficient.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-4a39dbc03602",
+      "sample_size": {
+        "quote": "survey data from 300 Korean employees",
+        "value": "300"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "remote work",
+        "value": "Remote work"
+      }
+    },
+    {
+      "card_id": "card-p-cfd02d8b6d48",
+      "design": {
+        "quote": "A cross-sectional survey",
+        "value": "Cross-sectional survey"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "flexible work schedules",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "WLB fully mediates the association between flexible work schedules and job satisfaction",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "flexible annual leave",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "partially mediates the relationship between flexible annual leave and job satisfaction",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "327 employees from the aviation sector and private Universities in South Western Nigeria",
+        "value": "Employees from the aviation sector and private Universities in South Western Nigeria"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote links flexible work schedules to job satisfaction, but gives no population and does not explicitly state a positive direction.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote links flexible annual leave to job satisfaction, but gives no population and does not explicitly state a positive direction.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-cfd02d8b6d48",
+      "sample_size": {
+        "quote": "327 employees",
+        "value": "327"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "organisations that implement flexible work arrangements",
+        "value": "Organisations implementing flexible work arrangements in the aviation sector and private universities in South Western Nigeria"
+      }
+    },
+    {
+      "card_id": "card-p-f0acdb853afc",
+      "design": {
+        "quote": "through structural equation modelling",
+        "value": "structural equation modelling"
+      },
+      "effects": [],
+      "population": {
+        "quote": "Based on the “Living, Working, and COVID-19” results for Baltic countries",
+        "value": "employees in Baltic countries"
+      },
+      "record_id": "p-f0acdb853afc",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "telework by European companies during the pandemic",
+        "value": "telework during the pandemic"
+      }
+    },
+    {
+      "card_id": "card-p-f0a51010374b",
+      "design": {
+        "quote": "Using panel data collected by the Japanese government in 2020–2021, regressions and generalized structural equation modeling",
+        "value": "Panel data study using regressions and generalized structural equation modeling"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "frequently telework",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "higher JS",
+          "quote": "workers who frequently telework exhibit higher JS in both years",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_setting",
+          "exposure_text": "losing telework",
+          "kind": "contrast",
+          "measure": "effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "JS",
+          "quote": "on average, losing telework does not affect JS",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "negative",
+          "exposure": "work_setting",
+          "exposure_text": "continue to work remotely next year",
+          "kind": "contrast",
+          "measure": "effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "lower JS",
+          "quote": "workers who experienced telework-related challenges in 2020 and continue to work remotely next year report lower JS",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "lost telework opportunities",
+          "kind": "contrast",
+          "measure": "effect",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "higher JS",
+          "quote": "those who lost telework opportunities possess higher JS",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "workers",
+        "value": "Workers"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote states that workers who frequently telework have higher job satisfaction, matching the positive association claim.",
+            "verdict": "supports"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote states that losing telework does not affect job satisfaction on average, matching a null effect among workers.",
+            "verdict": "supports"
+          },
+          {
+            "effect": 3,
+            "reason": "The quote supports a negative relationship in workers but reports lower satisfaction rather than an effect.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 4,
+            "reason": "The quote supports higher job satisfaction after losing telework opportunities but does not state an effect.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-f0a51010374b",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "Japanese government",
+        "value": "Japan"
+      }
+    },
+    {
+      "card_id": "card-p-6f86e030bf6c",
+      "design": {
+        "quote": null,
+        "value": null
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_column": "RemoteWork",
+          "exposure_text": "remote and hybrid work models",
+          "kind": "contrast",
+          "measure": "comparison",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "satisfaction",
+          "quote": "Employees in remote and hybrid work models report higher levels of satisfaction and productivity compared to those working on-site.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_experience",
+          "exposure_column": "WorkExp",
+          "exposure_text": "more than 10 years of experience",
+          "kind": "contrast",
+          "measure": "comparison",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "satisfaction",
+          "quote": "Regarding work experience, employees with more than 10 years of experience tend to show higher satisfaction and productivity levels than those with fewer years of experience.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": null,
+        "value": null
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote compares remote/hybrid with on-site employees and states higher satisfaction, matching the exposure, positive direction, and comparison measure.",
+            "verdict": "supports"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote compares employees with more than 10 years of experience with those having fewer years and states higher satisfaction.",
+            "verdict": "supports"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-6f86e030bf6c",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": null,
+        "value": null
+      }
+    },
+    {
+      "card_id": "card-p-b7ff8988645d",
+      "design": {
+        "quote": null,
+        "value": null
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "full-time teachers",
+          "kind": "contrast",
+          "measure": "group comparison",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "The findings suggested that full-time teachers’ social engagement, social engagement with students, and job satisfaction were significantly higher than those of substitute teachers",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "238 full-time and substitute teachers",
+        "value": "Teachers"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports higher job satisfaction for full-time than substitute teachers, matching a positive work-arrangement group comparison among teachers.",
+            "verdict": "supports"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-b7ff8988645d",
+      "sample_size": {
+        "quote": "The study was conducted with 238 full-time and substitute teachers.",
+        "value": "238"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": null,
+        "value": null
+      }
+    },
+    {
+      "card_id": "card-p-4f602f4bc409",
+      "design": {
+        "quote": "In this study, we surveyed Finnish employees",
+        "value": "Survey study"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_setting",
+          "exposure_text": "remote working intensity (RWI)",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Results for RQ1 were generally against our expectations as RWI was associated only with relatedness satisfaction (negatively).",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_text": "autonomy and relatedness satisfaction",
+          "kind": "association",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "autonomy and relatedness satisfaction, and work engagement were positively related to job satisfaction",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "Finnish employees ( n = 266) from an international IT sector company",
+        "value": "Finnish employees from an international IT sector company"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote reports a negative association with relatedness satisfaction, not an association between work arrangement and job satisfaction.",
+            "verdict": "no"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote links autonomy, relatedness satisfaction, and engagement to job satisfaction, but does not mention work setting or work arrangement.",
+            "verdict": "no"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-4f602f4bc409",
+      "sample_size": {
+        "quote": "n = 266",
+        "value": "266"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "from an international IT sector company",
+        "value": "International IT sector company in Finland"
+      }
+    },
+    {
+      "card_id": "card-p-cf2dc76c897c",
+      "design": {
+        "quote": "Information regarding employeestress levels, job satisfaction, and productivity was gathered through a self-designedsurveydistributed using Google Forms.",
+        "value": "survey study"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "exposure_column": "RemoteWork",
+          "exposure_text": "remote work",
+          "kind": "contrast",
+          "measure": "difference",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "remote employees express greater jobsatisfaction",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "self-reported productivity of employees",
+        "value": "employees"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote supports a positive job-satisfaction difference for remote employees, but it does not cover employees generally.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-cf2dc76c897c",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "betweenremote and office work settings",
+        "value": "remote and office work settings"
+      }
+    },
+    {
+      "card_id": "card-p-71c86b1149b8",
+      "design": {
+        "quote": "provided online survey data",
+        "value": "Online survey study"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "negative",
+          "exposure": "work_setting",
+          "exposure_text": "residential/hybrid programs",
+          "kind": "contrast",
+          "measure": "comparison in reported job satisfaction",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Counselor educators in residential/hybrid programs reported lower job satisfaction than counselor educators in programs that were either fully online or those that offered both residential/hybrid and online options",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "negative",
+          "exposure": "work_setting",
+          "exposure_text": "public institutions",
+          "kind": "contrast",
+          "measure": "comparison in reported job satisfaction",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "counselor educators at public institutions reported lower job satisfaction than counselor educators at sectarian institutions",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "Full‐time counselor educators ( n = 491)",
+        "value": "Full-time counselor educators"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote supports a negative work-arrangement/job-satisfaction comparison, but it does not specify that the counselor educators are full-time.",
+            "verdict": "partial"
+          },
+          {
+            "effect": 2,
+            "reason": "The quote compares public with sectarian institutions, not work settings or work arrangements.",
+            "verdict": "no"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-71c86b1149b8",
+      "sample_size": {
+        "quote": "n = 491",
+        "value": "491"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "Counselor educators in residential/hybrid programs",
+        "value": "Residential/hybrid, fully online, or mixed residential/hybrid and online counselor education programs; public, nonsectarian, or sectarian institutions"
+      }
+    },
+    {
+      "card_id": "card-p-0d30db3d3bc5",
+      "design": {
+        "quote": "Web‐based survey data were provided by 578 employees working at one of four locations (main office, client location, satellite office, and home). Multiple regression analyses were used",
+        "value": "web-based survey with multiple regression analyses; quasi-experimental design"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "work_setting",
+          "exposure_text": "main office and home‐based workers",
+          "kind": "contrast",
+          "measure": "level comparison",
+          "outcome": "job_satisfaction",
+          "outcome_good": "up",
+          "outcome_text": "job satisfaction",
+          "quote": "Results showed that main office and home‐based workers had similar high levels of WLB support and job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "578 employees working at one of four locations (main office, client location, satellite office, and home)",
+        "value": "employees working at one of four locations"
+      },
+      "quote_support": {
+        "checked": true,
+        "effects": [
+          {
+            "effect": 1,
+            "reason": "The quote supports a work-setting comparison of job satisfaction, but mentions only main-office and home-based workers, not employees at all four locations.",
+            "verdict": "partial"
+          }
+        ],
+        "gap": ""
+      },
+      "record_id": "p-0d30db3d3bc5",
+      "sample_size": {
+        "quote": "578 employees",
+        "value": "578 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "one of four locations (main office, client location, satellite office, and home)",
+        "value": "one organization, with work at the main office, client location, satellite office, and home"
+      }
+    }
+  ],
+  "evidence_map": {
+    "cells": [
+      {
+        "card_ids": [
+          "card-p-0d30db3d3bc5",
+          "card-p-1a036f209705",
+          "card-p-26c15c75a5ce",
+          "card-p-48cf38a114c7",
+          "card-p-4a39dbc03602",
+          "card-p-4f24086a0dc9",
+          "card-p-6f86e030bf6c",
+          "card-p-71c86b1149b8",
+          "card-p-aa70f8c8f3c4",
+          "card-p-cf2dc76c897c",
+          "card-p-cfd02d8b6d48",
+          "card-p-f0a51010374b"
+        ],
+        "certainty": "very_low",
+        "certainty_reasons": [
+          "indirectness: most cards study another population",
+          "abstracts only: no card of the cell was read from a full text"
+        ],
+        "directions": {
+          "mixed": 1,
+          "negative": 1,
+          "null": 2,
+          "positive": 8
+        },
+        "exposure": "work_setting",
+        "gaps": [],
+        "outcome": "job_satisfaction",
+        "pairs": [
+          {
+            "card_ids": [
+              "card-p-4a39dbc03602",
+              "card-p-4f24086a0dc9",
+              "card-p-6f86e030bf6c",
+              "card-p-cf2dc76c897c"
+            ],
+            "directions": {
+              "positive": 4
+            },
+            "exposure_column": "RemoteWork",
+            "gaps": [],
+            "outcome_column": "JobSat",
+            "study_count": 4
+          }
+        ],
+        "population_mismatch_share": 0.5833333333333334,
+        "risk_of_bias": {
+          "some_concerns": 12
+        },
+        "search_capped": true,
+        "sources_answered": 1,
+        "strongest_design": "quasi_experimental",
+        "study_count": 12,
+        "testable": true
+      },
+      {
+        "card_ids": [
+          "card-p-6f86e030bf6c"
+        ],
+        "certainty": "very_low",
+        "certainty_reasons": [
+          "indirectness: most cards study another population",
+          "imprecision: 1 studies, fewer than 3",
+          "abstracts only: no card of the cell was read from a full text"
+        ],
+        "directions": {
+          "positive": 1
+        },
+        "exposure": "work_experience",
+        "gaps": [
+          "only_cross_sectional",
+          "not_in_this_population",
+          "magnitude_shape"
+        ],
+        "outcome": "job_satisfaction",
+        "pairs": [
+          {
+            "card_ids": [
+              "card-p-6f86e030bf6c"
+            ],
+            "directions": {
+              "positive": 1
+            },
+            "exposure_column": "WorkExp",
+            "gaps": [
+              "only_cross_sectional",
+              "not_in_this_population",
+              "magnitude_shape"
+            ],
+            "outcome_column": "JobSat",
+            "study_count": 1
+          }
+        ],
+        "population_mismatch_share": 1.0,
+        "risk_of_bias": {
+          "some_concerns": 1
+        },
+        "search_capped": true,
+        "sources_answered": 1,
+        "strongest_design": "other",
+        "study_count": 1,
+        "testable": true
+      },
+      {
+        "card_ids": [],
+        "certainty": null,
+        "certainty_reasons": [],
+        "directions": {},
+        "exposure": "telecommuting",
+        "gaps": [
+          "no_studies"
+        ],
+        "outcome": "job_satisfaction",
+        "population_mismatch_share": null,
+        "risk_of_bias": {},
+        "search_capped": false,
+        "sources_answered": 0,
+        "strongest_design": null,
+        "study_count": 0,
+        "testable": false
+      }
+    ],
+    "population_mismatch_share": 0.6666666666666666,
+    "restrictions": [
+      "Rapid review: the methods of a systematic review were restricted to fit the time and cost of one run (model screeners, a quick appraisal, no pooled estimate).",
+      "Abstracts only: 18 of 18 evidence cards were read from the title and abstract; no full text was read.",
+      "Sources searched: arxiv returned 98 records for 24 queries; crossref returned 480 records for 24 queries; openalex returned 0 records for 24 queries, 24 of them failed (the source answered HTTP 429, a rate limit, for 1 of them: an external gap of the search, so fewer sources answered) (23 of them were never sent, because the client had stopped asking this source after its rate limits); semantic_scholar returned 0 records for 24 queries, 24 of them failed (the source answered HTTP 429, a rate limit, for 4 of them: an external gap of the search, so fewer sources answered) (20 of them were never sent, because the client had stopped asking this source after its rate limits).",
+      "Screening agreement: 28 of 60 records with an abstract had two independent screeners (both included 6; only the first included 0; only the second included 6; both excluded 16); Cohen's kappa 0.53, target 0.80, below the target.",
+      "Not screened: 277 of the 337 unique records found were never screened, 58 beyond the round cap of 200 screened records a search round (the top hits of every query were screened first) and 219 because the stage had spent its search share of tokens, so screening stopped and kept what it had screened; the stopping rule and the evidence map read only the screened records."
+    ],
+    "risk_of_bias_label": "Rapid appraisal: one quick judgment from the abstract, not a validated risk-of-bias tool.",
+    "unplaced_card_ids": [
+      "card-p-27a96d608dc3",
+      "card-p-4f602f4bc409",
+      "card-p-a8e4739cd292",
+      "card-p-b7ff8988645d",
+      "card-p-c329cc008add",
+      "card-p-f0acdb853afc"
+    ]
+  },
+  "id": "literature-base",
+  "pinned": {
+    "dataset-snapshot": "e8d20bff731ad1137b0dcd61bbc170c3bafa6d8bacfcda0341f1a98b695b9da3"
+  },
+  "prisma_flow": {
+    "coverage": [
+      {
+        "cells": [
+          {
+            "eligible_by_source": {
+              "arxiv": 1,
+              "crossref": 13,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 13,
+              "found": 14,
+              "missed": null,
+              "second": 1,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_setting",
+            "hits_by_source": {
+              "arxiv": 31,
+              "crossref": 180,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 112
+          },
+          {
+            "eligible_by_source": {
+              "arxiv": 2,
+              "crossref": 3,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 3,
+              "found": 5,
+              "missed": null,
+              "second": 2,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_experience",
+            "hits_by_source": {
+              "arxiv": 18,
+              "crossref": 180,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 105
+          }
+        ],
+        "eligible_by_source": {
+          "arxiv": 2,
+          "crossref": 16,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "estimate": {
+          "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+          "both": 0,
+          "first": 16,
+          "found": 18,
+          "missed": null,
+          "second": 2,
+          "sources": [
+            "crossref",
+            "arxiv"
+          ],
+          "total": null,
+          "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+        },
+        "hits_by_source": {
+          "arxiv": 49,
+          "crossref": 360,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "overlap": [
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "crossref"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "openalex",
+              "semantic_scholar"
+            ]
+          }
+        ],
+        "round": 1,
+        "unscreened": 198
+      },
+      {
+        "cells": [
+          {
+            "eligible_by_source": {
+              "arxiv": 1,
+              "crossref": 13,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 13,
+              "found": 14,
+              "missed": null,
+              "second": 1,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_setting",
+            "hits_by_source": {
+              "arxiv": 55,
+              "crossref": 240,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 154
+          },
+          {
+            "eligible_by_source": {
+              "arxiv": 2,
+              "crossref": 3,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 3,
+              "found": 5,
+              "missed": null,
+              "second": 2,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_experience",
+            "hits_by_source": {
+              "arxiv": 18,
+              "crossref": 180,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 105
+          }
+        ],
+        "eligible_by_source": {
+          "arxiv": 2,
+          "crossref": 16,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "estimate": {
+          "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+          "both": 0,
+          "first": 16,
+          "found": 18,
+          "missed": null,
+          "second": 2,
+          "sources": [
+            "crossref",
+            "arxiv"
+          ],
+          "total": null,
+          "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+        },
+        "hits_by_source": {
+          "arxiv": 73,
+          "crossref": 420,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "overlap": [
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "crossref"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "openalex",
+              "semantic_scholar"
+            ]
+          }
+        ],
+        "round": 2,
+        "unscreened": 239
+      },
+      {
+        "cells": [
+          {
+            "eligible_by_source": {
+              "arxiv": 1,
+              "crossref": 13,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 13,
+              "found": 14,
+              "missed": null,
+              "second": 1,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_setting",
+            "hits_by_source": {
+              "arxiv": 80,
+              "crossref": 300,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 192
+          },
+          {
+            "eligible_by_source": {
+              "arxiv": 2,
+              "crossref": 3,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "estimate": {
+              "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+              "both": 0,
+              "first": 3,
+              "found": 5,
+              "missed": null,
+              "second": 2,
+              "sources": [
+                "crossref",
+                "arxiv"
+              ],
+              "total": null,
+              "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+            },
+            "exposure": "work_experience",
+            "hits_by_source": {
+              "arxiv": 18,
+              "crossref": 180,
+              "openalex": 0,
+              "semantic_scholar": 0
+            },
+            "outcome": "job_satisfaction",
+            "overlap": [
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "crossref"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "arxiv",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "openalex"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "crossref",
+                  "semantic_scholar"
+                ]
+              },
+              {
+                "both": 0,
+                "sources": [
+                  "openalex",
+                  "semantic_scholar"
+                ]
+              }
+            ],
+            "unscreened": 105
+          }
+        ],
+        "eligible_by_source": {
+          "arxiv": 2,
+          "crossref": 16,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "estimate": {
+          "assumption": "Chapman's capture-recapture estimate assumes that the two sources search independently. Literature sources index the same journals and favour the same papers, so they do not: the estimate is a lower bound of the eligible records the search missed.",
+          "both": 0,
+          "first": 16,
+          "found": 18,
+          "missed": null,
+          "second": 2,
+          "sources": [
+            "crossref",
+            "arxiv"
+          ],
+          "total": null,
+          "undefined": "the two sources with most eligible records share none of them, so their overlap gives no estimate"
+        },
+        "hits_by_source": {
+          "arxiv": 98,
+          "crossref": 480,
+          "openalex": 0,
+          "semantic_scholar": 0
+        },
+        "overlap": [
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "crossref"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "arxiv",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "openalex"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "crossref",
+              "semantic_scholar"
+            ]
+          },
+          {
+            "both": 0,
+            "sources": [
+              "openalex",
+              "semantic_scholar"
+            ]
+          }
+        ],
+        "round": 3,
+        "unscreened": 277
+      }
+    ],
+    "duplicates_removed": 241,
+    "excluded": 42,
+    "excluded_by_reason": {
+      "language": 1,
+      "not_empirical": 4,
+      "wrong_exposure": 19,
+      "wrong_outcome": 12,
+      "wrong_population": 6
+    },
+    "identified": 578,
+    "identified_by_source": {
+      "arxiv": 98,
+      "crossref": 480,
+      "openalex": 0,
+      "semantic_scholar": 0
+    },
+    "included": 18,
+    "not_screened": 277,
+    "not_screened_by_reason": {
+      "budget": 219,
+      "round_cap": 58
+    },
+    "screened": 60
+  },
+  "protocol_versions": [
+    {
+      "amendment_reason": "",
+      "exclusion": [
+        "Studies without empirical evidence, including editorials, protocols, and purely theoretical papers.",
+        "Studies that do not examine either work arrangement or professional work experience in relation to job satisfaction or a comparable measure.",
+        "Studies focused only on outcomes unrelated to job satisfaction and with no relevant satisfaction finding."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting / work arrangement",
+          "terms": [
+            "remote work",
+            "telework"
+          ]
+        },
+        {
+          "columns": [
+            "WorkExp"
+          ],
+          "key": "work_experience",
+          "label": "Years of professional work experience",
+          "terms": [
+            "work tenure",
+            "professional experience"
+          ]
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of workers, including developers and populations that can provide indirect evidence about the question.",
+        "Studies examining work arrangement or professional work experience in relation to job satisfaction or a comparable satisfaction measure.",
+        "Quantitative observational studies and relevant mixed-methods studies reporting empirical findings.",
+        "Studies with sufficient abstract or accessible bibliographic information to screen; abstracts are preferred."
+      ],
+      "locked": true,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction",
+          "terms": [
+            "work satisfaction",
+            "occupational satisfaction"
+          ]
+        }
+      ],
+      "peco": {
+        "comparator": "Contrasting work arrangements (remote, hybrid/flexible, and in-person) and differing levels of professional work experience.",
+        "exposure": "Work arrangement (remote, hybrid/flexible, or in-person) and years of professional work experience.",
+        "outcome": "Job satisfaction, including self-reported job satisfaction ratings or comparable validated measures.",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship."
+      },
+      "question": "Among people who work as developers, how do work setting (remote, hybrid or in-person) and years of work experience relate to job satisfaction?",
+      "search_strings": [
+        "Work setting / work arrangement Job satisfaction",
+        "Work setting / work arrangement work satisfaction",
+        "Work setting / work arrangement occupational satisfaction",
+        "remote work Job satisfaction",
+        "remote work work satisfaction",
+        "remote work occupational satisfaction",
+        "telework Job satisfaction",
+        "telework work satisfaction",
+        "telework occupational satisfaction",
+        "Years of professional work experience Job satisfaction",
+        "Years of professional work experience work satisfaction",
+        "Years of professional work experience occupational satisfaction",
+        "work tenure Job satisfaction",
+        "work tenure work satisfaction",
+        "work tenure occupational satisfaction",
+        "professional experience Job satisfaction",
+        "professional experience work satisfaction",
+        "professional experience occupational satisfaction"
+      ],
+      "sources": [
+        "openalex",
+        "crossref",
+        "semantic_scholar",
+        "arxiv"
+      ],
+      "version": 1,
+      "year_min": 0
+    },
+    {
+      "amendment_reason": "Add an additional literature term for the existing work-setting concept to obtain a fresh search string for a second search round after the first round was insufficient to meet stopping.",
+      "exclusion": [
+        "Studies without empirical evidence, including editorials, protocols, and purely theoretical papers.",
+        "Studies that do not examine either work arrangement or professional work experience in relation to job satisfaction or a comparable measure.",
+        "Studies focused only on outcomes unrelated to job satisfaction and with no relevant satisfaction finding."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting / work arrangement",
+          "terms": [
+            "remote work",
+            "working from home"
+          ]
+        },
+        {
+          "columns": [
+            "WorkExp"
+          ],
+          "key": "work_experience",
+          "label": "Years of professional work experience",
+          "terms": [
+            "work tenure",
+            "professional experience"
+          ]
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of workers, including developers and populations that can provide indirect evidence about the question.",
+        "Studies examining work arrangement or professional work experience in relation to job satisfaction or a comparable satisfaction measure.",
+        "Quantitative observational studies and relevant mixed-methods studies reporting empirical findings.",
+        "Studies with sufficient abstract or accessible bibliographic information to screen; abstracts are preferred."
+      ],
+      "locked": true,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction",
+          "terms": [
+            "work satisfaction",
+            "occupational satisfaction"
+          ]
+        }
+      ],
+      "peco": {
+        "comparator": "Contrasting work arrangements (remote, hybrid/flexible, and in-person) and differing levels of professional work experience.",
+        "exposure": "Work arrangement (remote, hybrid/flexible, or in-person) and years of professional work experience.",
+        "outcome": "Job satisfaction, including self-reported job satisfaction ratings or comparable validated measures.",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship."
+      },
+      "question": "Among people who work as developers, how do work setting (remote, hybrid or in-person) and years of work experience relate to job satisfaction?",
+      "search_strings": [
+        "Work setting / work arrangement Job satisfaction",
+        "Work setting / work arrangement work satisfaction",
+        "Work setting / work arrangement occupational satisfaction",
+        "remote work Job satisfaction",
+        "remote work work satisfaction",
+        "remote work occupational satisfaction",
+        "working from home Job satisfaction",
+        "working from home work satisfaction",
+        "working from home occupational satisfaction",
+        "Years of professional work experience Job satisfaction",
+        "Years of professional work experience work satisfaction",
+        "Years of professional work experience occupational satisfaction",
+        "work tenure Job satisfaction",
+        "work tenure work satisfaction",
+        "work tenure occupational satisfaction",
+        "professional experience Job satisfaction",
+        "professional experience work satisfaction",
+        "professional experience occupational satisfaction"
+      ],
+      "sources": [
+        "openalex",
+        "crossref",
+        "semantic_scholar",
+        "arxiv"
+      ],
+      "version": 2,
+      "year_min": 0
+    },
+    {
+      "amendment_reason": "Add telecommuting as a new literature concept to create fresh search strings and continue the required saturation search after the prior round added at least the threshold of eligible papers.",
+      "exclusion": [
+        "Studies without empirical evidence, including editorials, protocols, and purely theoretical papers.",
+        "Studies that do not examine either work arrangement or professional work experience in relation to job satisfaction or a comparable measure.",
+        "Studies focused only on outcomes unrelated to job satisfaction and with no relevant satisfaction finding."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting / work arrangement",
+          "terms": [
+            "remote work",
+            "working from home"
+          ]
+        },
+        {
+          "columns": [
+            "WorkExp"
+          ],
+          "key": "work_experience",
+          "label": "Years of professional work experience",
+          "terms": [
+            "work tenure",
+            "professional experience"
+          ]
+        },
+        {
+          "columns": [],
+          "key": "telecommuting",
+          "label": "Telecommuting",
+          "terms": [
+            "telecommuting"
+          ]
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of workers, including developers and populations that can provide indirect evidence about the question.",
+        "Studies examining work arrangement or professional work experience in relation to job satisfaction or a comparable satisfaction measure.",
+        "Quantitative observational studies and relevant mixed-methods studies reporting empirical findings.",
+        "Studies with sufficient abstract or accessible bibliographic information to screen; abstracts are preferred."
+      ],
+      "locked": true,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction",
+          "terms": [
+            "work satisfaction",
+            "occupational satisfaction"
+          ]
+        }
+      ],
+      "peco": {
+        "comparator": "Contrasting work arrangements (remote, hybrid/flexible, and in-person) and differing levels of professional work experience.",
+        "exposure": "Work arrangement (remote, hybrid/flexible, or in-person) and years of professional work experience.",
+        "outcome": "Job satisfaction, including self-reported job satisfaction ratings or comparable validated measures.",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship."
+      },
+      "question": "Among people who work as developers, how do work setting (remote, hybrid or in-person) and years of work experience relate to job satisfaction?",
+      "search_strings": [
+        "Work setting / work arrangement Job satisfaction",
+        "Work setting / work arrangement work satisfaction",
+        "Work setting / work arrangement occupational satisfaction",
+        "remote work Job satisfaction",
+        "remote work work satisfaction",
+        "remote work occupational satisfaction",
+        "working from home Job satisfaction",
+        "working from home work satisfaction",
+        "working from home occupational satisfaction",
+        "Years of professional work experience Job satisfaction",
+        "Years of professional work experience work satisfaction",
+        "Years of professional work experience occupational satisfaction",
+        "work tenure Job satisfaction",
+        "work tenure work satisfaction",
+        "work tenure occupational satisfaction",
+        "professional experience Job satisfaction",
+        "professional experience work satisfaction",
+        "professional experience occupational satisfaction"
+      ],
+      "sources": [
+        "openalex",
+        "crossref",
+        "semantic_scholar",
+        "arxiv"
+      ],
+      "version": 3,
+      "year_min": 0
+    },
+    {
+      "amendment_reason": "Restore the previously added concept and amend the work-setting concept with an additional literature term to generate fresh search strings for the required saturation round.",
+      "exclusion": [
+        "Non-empirical studies.",
+        "Studies without a relevant exposure-outcome relationship."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting / work arrangement",
+          "terms": [
+            "remote work",
+            "working from home"
+          ]
+        },
+        {
+          "columns": [
+            "WorkExp"
+          ],
+          "key": "work_experience",
+          "label": "Years of professional work experience",
+          "terms": [
+            "work tenure",
+            "professional experience"
+          ]
+        },
+        {
+          "columns": [],
+          "key": "telecommuting",
+          "label": "Telecommuting",
+          "terms": [
+            "telecommuting"
+          ]
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of workers examining work arrangement or professional experience in relation to job satisfaction."
+      ],
+      "locked": false,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction",
+          "terms": [
+            "work satisfaction",
+            "occupational satisfaction"
+          ]
+        }
+      ],
+      "peco": {
+        "comparator": "Contrasting work arrangements and differing levels of professional work experience.",
+        "exposure": "Work arrangement and years of professional work experience.",
+        "outcome": "Job satisfaction ratings or comparable validated measures.",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship."
+      },
+      "question": "Among people who work as developers, how do work setting (remote, hybrid or in-person) and years of work experience relate to job satisfaction?",
+      "search_strings": [
+        "Work setting / work arrangement Job satisfaction",
+        "Work setting / work arrangement work satisfaction",
+        "Work setting / work arrangement occupational satisfaction",
+        "remote work Job satisfaction",
+        "remote work work satisfaction",
+        "remote work occupational satisfaction",
+        "working from home Job satisfaction",
+        "working from home work satisfaction",
+        "working from home occupational satisfaction",
+        "Years of professional work experience Job satisfaction",
+        "Years of professional work experience work satisfaction",
+        "Years of professional work experience occupational satisfaction",
+        "work tenure Job satisfaction",
+        "work tenure work satisfaction",
+        "work tenure occupational satisfaction",
+        "professional experience Job satisfaction",
+        "professional experience work satisfaction",
+        "professional experience occupational satisfaction"
+      ],
+      "sources": [
+        "openalex",
+        "crossref",
+        "semantic_scholar",
+        "arxiv"
+      ],
+      "version": 4,
+      "year_min": 0
+    },
+    {
+      "amendment_reason": "Add the literature term flexible work to the work-setting concept to generate a fresh search round and meet the stopping rule.",
+      "exclusion": [
+        "Non-empirical studies.",
+        "Studies without a relevant exposure-outcome relationship."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting / work arrangement",
+          "terms": [
+            "remote work",
+            "flexible work"
+          ]
+        },
+        {
+          "columns": [
+            "WorkExp"
+          ],
+          "key": "work_experience",
+          "label": "Years of professional work experience",
+          "terms": [
+            "work tenure",
+            "professional experience"
+          ]
+        },
+        {
+          "columns": [],
+          "key": "telecommuting",
+          "label": "Telecommuting",
+          "terms": [
+            "telecommuting"
+          ]
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of workers examining work arrangement or professional experience in relation to job satisfaction."
+      ],
+      "locked": true,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction",
+          "terms": [
+            "work satisfaction",
+            "occupational satisfaction"
+          ]
+        }
+      ],
+      "peco": {
+        "comparator": "Contrasting work arrangements and differing levels of professional work experience.",
+        "exposure": "Work arrangement and years of professional work experience.",
+        "outcome": "Job satisfaction ratings or comparable validated measures.",
+        "population": "Software developers and comparable workers in other occupations or general workforces when relevant to inform the question; dataset population is respondents whose MainBranch indicates a developer relationship."
+      },
+      "question": "Among people who work as developers, how do work setting (remote, hybrid or in-person) and years of work experience relate to job satisfaction?",
+      "search_strings": [
+        "Work setting / work arrangement Job satisfaction",
+        "Work setting / work arrangement work satisfaction",
+        "Work setting / work arrangement occupational satisfaction",
+        "remote work Job satisfaction",
+        "remote work work satisfaction",
+        "remote work occupational satisfaction",
+        "flexible work Job satisfaction",
+        "flexible work work satisfaction",
+        "flexible work occupational satisfaction",
+        "Years of professional work experience Job satisfaction",
+        "Years of professional work experience work satisfaction",
+        "Years of professional work experience occupational satisfaction",
+        "work tenure Job satisfaction",
+        "work tenure work satisfaction",
+        "work tenure occupational satisfaction",
+        "professional experience Job satisfaction",
+        "professional experience work satisfaction",
+        "professional experience occupational satisfaction"
+      ],
+      "sources": [
+        "openalex",
+        "crossref",
+        "semantic_scholar",
+        "arxiv"
+      ],
+      "version": 5,
+      "year_min": 0
+    }
+  ],
+  "screening": [
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-0d30db3d3bc5",
+          "score": 0.91,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-0d30db3d3bc5",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-0d30db3d3bc5",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-b7ff8988645d",
+          "score": 0.79,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-b7ff8988645d",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-d1a6fbb18d15",
+          "score": 0.97,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-d1a6fbb18d15",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0f75d1c187e5",
+          "score": 0.97,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-0f75d1c187e5",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0a30f8fde555",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-0a30f8fde555",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_design",
+          "record_id": "p-4ee1843e4718",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-4ee1843e4718",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "not_empirical",
+      "record_id": "p-4ee1843e4718",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-758cd6f8c666",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-758cd6f8c666",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-751789f3b062",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-751789f3b062",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-f0acdb853afc",
+          "score": 0.93,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-f0acdb853afc",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-c9edb16b7e8b",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-c9edb16b7e8b",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0e68828a47ba",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0e68828a47ba",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-0e68828a47ba",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-2032b8332fb9",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-2032b8332fb9",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-4f24086a0dc9",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-4f24086a0dc9",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-ff2648a21254",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-ff2648a21254",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-f0a51010374b",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-f0a51010374b",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-c329cc008add",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-c329cc008add",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-c329cc008add",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-c17410334d7f",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-c17410334d7f",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-52a7d88efd3e",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-52a7d88efd3e",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-aa70f8c8f3c4",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-aa70f8c8f3c4",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-f96ea42cf4cf",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-f96ea42cf4cf",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-9776f6adc210",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-9776f6adc210",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-9776f6adc210",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-904ef86e43fe",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-904ef86e43fe",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-904ef86e43fe",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-26c15c75a5ce",
+          "score": 0.88,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-26c15c75a5ce",
+          "score": 0.96,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-26c15c75a5ce",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-a497767fe178",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-a497767fe178",
+          "score": 0.97,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-a497767fe178",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-6f86e030bf6c",
+          "score": 0.93,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-6f86e030bf6c",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-6f86e030bf6c",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-48cf38a114c7",
+          "score": 0.93,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-48cf38a114c7",
+          "score": 0.95,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-48cf38a114c7",
+          "score": 0.97,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-48cf38a114c7",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-d3fda5dbf984",
+          "score": 0.91,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-d3fda5dbf984",
+          "score": 0.93,
+          "screener": "second"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-d3fda5dbf984",
+          "score": 0.9,
+          "screener": "third"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-d3fda5dbf984",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-d6117d23b4c6",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-d6117d23b4c6",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "not_empirical",
+      "record_id": "p-d6117d23b4c6",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "out_of_date_range",
+          "record_id": "p-cfd02d8b6d48",
+          "score": 0.95,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-cfd02d8b6d48",
+          "score": 0.95,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-cfd02d8b6d48",
+          "score": 0.96,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-cfd02d8b6d48",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0e6b2b569132",
+          "score": 0.96,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-0e6b2b569132",
+          "score": 0.9,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-0e6b2b569132",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-27a96d608dc3",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-27a96d608dc3",
+          "score": 0.96,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-27a96d608dc3",
+          "score": 0.99,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-27a96d608dc3",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_design",
+          "record_id": "p-e49036dd8481",
+          "score": 1.0,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-e49036dd8481",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "not_empirical",
+      "record_id": "p-e49036dd8481",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-1a036f209705",
+          "score": 0.93,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-1a036f209705",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-1a036f209705",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-f066696629e3",
+          "score": 0.96,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-f066696629e3",
+          "score": 0.92,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-f066696629e3",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_design",
+          "record_id": "p-857cffe65178",
+          "score": 1.0,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-857cffe65178",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "not_empirical",
+      "record_id": "p-857cffe65178",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-1b1aae122817",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-1b1aae122817",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-1b1aae122817",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-71c86b1149b8",
+          "score": 0.97,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-71c86b1149b8",
+          "score": 0.93,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-71c86b1149b8",
+          "score": 0.98,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-71c86b1149b8",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-a8e4739cd292",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-a8e4739cd292",
+          "score": 0.96,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-a8e4739cd292",
+          "score": 0.98,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-a8e4739cd292",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-1fa7ffd3a8d9",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-1fa7ffd3a8d9",
+          "score": 0.95,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-1fa7ffd3a8d9",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-479585d2d7f4",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-479585d2d7f4",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-479585d2d7f4",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-d43f5221277e",
+          "score": 1.0,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-d43f5221277e",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-d43f5221277e",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-b2e5d891330e",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-b2e5d891330e",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-a659b5c8be43",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-a659b5c8be43",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-a6f5d8c0a41c",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-a6f5d8c0a41c",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-4f602f4bc409",
+          "score": 0.87,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-4f602f4bc409",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-4a39dbc03602",
+          "score": 0.81,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-4a39dbc03602",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-4a39dbc03602",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-cf2dc76c897c",
+          "score": 0.79,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": null,
+      "record_id": "p-cf2dc76c897c",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-103007a92ca7",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-103007a92ca7",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "language",
+          "record_id": "p-8db85817d79d",
+          "score": 0.91,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "language",
+      "record_id": "p-8db85817d79d",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-314102ee55e4",
+          "score": 1.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-314102ee55e4",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-2e5875931c8b",
+          "score": 0.97,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-2e5875931c8b",
+          "score": 0.96,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-2e5875931c8b",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-5afdfabadd9b",
+          "score": 0.94,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-5afdfabadd9b",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-23b49bacd338",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-23b49bacd338",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-6d9ab910f70a",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-6d9ab910f70a",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-8d0d97df7555",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-8d0d97df7555",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-8cb4b04f2d36",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-8cb4b04f2d36",
+          "score": 0.99,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-8cb4b04f2d36",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-9217fd63c017",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-9217fd63c017",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-e6e78503da90",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_population",
+      "record_id": "p-e6e78503da90",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-d10d699297e0",
+          "score": 0.95,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_exposure",
+      "record_id": "p-d10d699297e0",
+      "title_only": false
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-218f9ea2cf54",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 5,
+      "reason": "wrong_outcome",
+      "record_id": "p-218f9ea2cf54",
+      "title_only": false
+    }
+  ],
+  "screening_agreement": 0.5333333333333333,
+  "search_log": [
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement Job satisfaction': openalex: HTTP 429 (rate limited); Retry-After 24049s too long",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Work setting / work arrangement Job satisfaction",
+      "record_ids": [
+        "p-6e25cc5f1ca3",
+        "p-2d7c7612e2fc",
+        "p-2034d9138e45",
+        "p-d10d699297e0",
+        "p-16bd4dd87af5",
+        "p-48cf38a114c7",
+        "p-21dbca818541",
+        "p-cfd02d8b6d48",
+        "p-0e6b2b569132",
+        "p-671f4552e1f7",
+        "p-fb05dafbd679",
+        "p-652339856473",
+        "p-b2e5d891330e",
+        "p-a659b5c8be43",
+        "p-dfa7ca0900cb",
+        "p-17352fabac01",
+        "p-4492bff1589e",
+        "p-cb40e095650d",
+        "p-57d4f0c4ab91",
+        "p-4a226cfbf51e"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement Job satisfaction': semantic_scholar: HTTP 429 (rate limited) after 3 attempts",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement Job satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Work setting / work arrangement work satisfaction",
+      "record_ids": [
+        "p-a6f5d8c0a41c",
+        "p-6e25cc5f1ca3",
+        "p-2d7c7612e2fc",
+        "p-a005bae909bd",
+        "p-821c18fcef43",
+        "p-f1291fc70951",
+        "p-f1794b16a93b",
+        "p-218f9ea2cf54",
+        "p-d10d699297e0",
+        "p-48cf38a114c7",
+        "p-19fd12940a53",
+        "p-cfd02d8b6d48",
+        "p-ff2648a21254",
+        "p-557739047458",
+        "p-8c67db01a000",
+        "p-2034d9138e45",
+        "p-0f75d1c187e5",
+        "p-b2cb2e644c04",
+        "p-21dbca818541",
+        "p-f292c4578b92"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement work satisfaction': semantic_scholar: HTTP 429 (rate limited) after 3 attempts",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 2,
+      "limit": 20,
+      "query": "Work setting / work arrangement work satisfaction",
+      "record_ids": [
+        "p-527e08b25fca",
+        "p-af9317e06b76"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Work setting / work arrangement occupational satisfaction",
+      "record_ids": [
+        "p-a6f5d8c0a41c",
+        "p-410a2c1b1b1f",
+        "p-b1ad5e1775e6",
+        "p-89c83a20e54e",
+        "p-32e70577cb2d",
+        "p-2ada6bfd9bdc",
+        "p-4f6e29931762",
+        "p-c4b61079984f",
+        "p-b135faaee603",
+        "p-b8ec5f46fab4",
+        "p-879086c6029f",
+        "p-a5d8a1699584",
+        "p-fcfa4407f1ff",
+        "p-6e25cc5f1ca3",
+        "p-e5da557ba480",
+        "p-c76b197b6105",
+        "p-62590c57fb28",
+        "p-0b958db92714",
+        "p-62d0013dc8f0",
+        "p-89179685c530"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Work setting / work arrangement occupational satisfaction': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "Work setting / work arrangement occupational satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "remote work Job satisfaction",
+      "record_ids": [
+        "p-7ae2df1eb091",
+        "p-4f24086a0dc9",
+        "p-9249853b16d5",
+        "p-245989ab8cd8",
+        "p-2e48179cbc58",
+        "p-16bd4dd87af5",
+        "p-f5e05cd82a9a",
+        "p-4f602f4bc409",
+        "p-4a39dbc03602",
+        "p-d3fda5dbf984",
+        "p-cf2dc76c897c",
+        "p-ef1b64e85497",
+        "p-21dbca818541",
+        "p-a659b5c8be43",
+        "p-652339856473",
+        "p-67154e5e1846",
+        "p-4a226cfbf51e",
+        "p-7200190f73f9",
+        "p-ee4dd2d3aa6b"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 5,
+      "limit": 20,
+      "query": "remote work Job satisfaction",
+      "record_ids": [
+        "p-27a96d608dc3",
+        "p-d4cf119e2d9e",
+        "p-103007a92ca7",
+        "p-11ec96080c74",
+        "p-e49036dd8481"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "remote work work satisfaction",
+      "record_ids": [
+        "p-7ae2df1eb091",
+        "p-9249853b16d5",
+        "p-c51bb517158d",
+        "p-4a39dbc03602",
+        "p-4f24086a0dc9",
+        "p-21e0eb42ba61",
+        "p-cf2dc76c897c",
+        "p-8c67db01a000",
+        "p-8db85817d79d",
+        "p-e62d69aa0b2e",
+        "p-c5f99903cbfd",
+        "p-ee4dd2d3aa6b",
+        "p-19fd12940a53",
+        "p-245989ab8cd8",
+        "p-be02444a6c19",
+        "p-0f75d1c187e5",
+        "p-21dbca818541",
+        "p-2e48179cbc58",
+        "p-ff2648a21254",
+        "p-77a7dcc1b2b9"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "remote work work satisfaction",
+      "record_ids": [
+        "p-68a9b4fa0194",
+        "p-27a96d608dc3",
+        "p-af0ccdda126f",
+        "p-4d8f9a1eadbb",
+        "p-11ec96080c74",
+        "p-103007a92ca7",
+        "p-314102ee55e4",
+        "p-d4cf119e2d9e",
+        "p-6f56f4b540d0",
+        "p-861fccb21e14",
+        "p-bb6de8491729",
+        "p-3da0947467ea",
+        "p-2e5875931c8b",
+        "p-ba30bcf3ccb1",
+        "p-5afdfabadd9b",
+        "p-945e4a169615",
+        "p-e49036dd8481",
+        "p-7d3d4557dac1",
+        "p-5293a903952b",
+        "p-533d99e53792"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "remote work occupational satisfaction",
+      "record_ids": [
+        "p-410a2c1b1b1f",
+        "p-b1ad5e1775e6",
+        "p-89c83a20e54e",
+        "p-32e70577cb2d",
+        "p-2ada6bfd9bdc",
+        "p-4f6e29931762",
+        "p-b8ec5f46fab4",
+        "p-879086c6029f",
+        "p-a5d8a1699584",
+        "p-e5da557ba480",
+        "p-c76b197b6105",
+        "p-0b958db92714",
+        "p-62d0013dc8f0",
+        "p-9717ea0943cc",
+        "p-89179685c530",
+        "p-136bd4ed8a41",
+        "p-62590c57fb28",
+        "p-c4b61079984f",
+        "p-5224b7237d3f",
+        "p-7ae2df1eb091"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'remote work occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "remote work occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 1,
+      "limit": 20,
+      "query": "remote work occupational satisfaction",
+      "record_ids": [
+        "p-103007a92ca7"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "telework Job satisfaction",
+      "record_ids": [
+        "p-2032b8332fb9",
+        "p-1a036f209705",
+        "p-aa70f8c8f3c4",
+        "p-26c15c75a5ce",
+        "p-f066696629e3",
+        "p-857cffe65178",
+        "p-dd6b36dc5f51",
+        "p-d1a6fbb18d15",
+        "p-f0a51010374b",
+        "p-f0acdb853afc",
+        "p-a70bed2f25b7",
+        "p-d2c996960f0a",
+        "p-f96ea42cf4cf",
+        "p-f13d9947137c",
+        "p-2750bb9daa6a",
+        "p-0aa0b2466431",
+        "p-373a976e77ac",
+        "p-acc5ee9530af",
+        "p-9a2309599031",
+        "p-13d5daabd16b"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 1,
+      "limit": 20,
+      "query": "telework Job satisfaction",
+      "record_ids": [
+        "p-e49036dd8481"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "telework work satisfaction",
+      "record_ids": [
+        "p-18159836678f",
+        "p-7b46cc38a568",
+        "p-71585cf629e1",
+        "p-f46591263106",
+        "p-7d0691f82c77",
+        "p-f0acdb853afc",
+        "p-9d1e3211aff4",
+        "p-0a316cab8564",
+        "p-e554d234db6b",
+        "p-c0684a0cf203",
+        "p-932c82ffe805",
+        "p-0d30db3d3bc5",
+        "p-6afcc9f3a8a3",
+        "p-8cc3178dd4e7",
+        "p-fc836fec4b54",
+        "p-26c15c75a5ce",
+        "p-495e82496dd9",
+        "p-afb5e857c45f",
+        "p-4ee1843e4718",
+        "p-0aa0b2466431"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 2,
+      "limit": 20,
+      "query": "telework work satisfaction",
+      "record_ids": [
+        "p-e49036dd8481",
+        "p-692df3268c2e"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "telework occupational satisfaction",
+      "record_ids": [
+        "p-23b49bacd338",
+        "p-c329cc008add",
+        "p-4ee1843e4718",
+        "p-2032b8332fb9",
+        "p-52a7d88efd3e",
+        "p-7b88022b1383",
+        "p-2a5fd5b6fb28",
+        "p-427a39523b81",
+        "p-1a036f209705",
+        "p-bfb30e1782ed",
+        "p-a497767fe178",
+        "p-3aeb0cf362f8",
+        "p-a08dc93bc5aa",
+        "p-aa70f8c8f3c4",
+        "p-913c491695e7",
+        "p-8560680a415c",
+        "p-f066696629e3",
+        "p-3d06d20d89cd",
+        "p-4b368579850f",
+        "p-31a2a89c6272"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'telework occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "telework occupational satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Years of professional work experience Job satisfaction",
+      "record_ids": [
+        "p-030bd5950fa2",
+        "p-efa6edeca4af",
+        "p-cb08b4319347",
+        "p-ac5ad65825a0",
+        "p-e489197a2593",
+        "p-6d9ab910f70a",
+        "p-9259eba10448",
+        "p-5baf7599380e",
+        "p-38b66a36c0bc",
+        "p-6f86e030bf6c",
+        "p-b7ff8988645d",
+        "p-6a10fcae1fa2",
+        "p-827f7d94c01b",
+        "p-16bd4dd87af5",
+        "p-bb40b65b95e0",
+        "p-9cd607848dbf",
+        "p-8d0d97df7555",
+        "p-d950b1684256",
+        "p-9776f6adc210"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience Job satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Years of professional work experience work satisfaction",
+      "record_ids": [
+        "p-fa77046d7c2c",
+        "p-a1e987df50db",
+        "p-ad753e4b6344",
+        "p-030bd5950fa2",
+        "p-0e68828a47ba",
+        "p-c97d5330e46b",
+        "p-ac5ad65825a0",
+        "p-a34af50d4053",
+        "p-1c605cc826cb",
+        "p-fd129619c828",
+        "p-1b1aae122817",
+        "p-8ea8a1ac4ca8",
+        "p-2971dd702d06",
+        "p-7c8b35c5acaa",
+        "p-38b66a36c0bc",
+        "p-6e679af36709",
+        "p-b5eab3d80bd5",
+        "p-cb08b4319347",
+        "p-7fd2608a6008",
+        "p-981ec41ff7e7"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 2,
+      "limit": 20,
+      "query": "Years of professional work experience work satisfaction",
+      "record_ids": [
+        "p-8cb4b04f2d36",
+        "p-f70c0a1f4aee"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "Years of professional work experience occupational satisfaction",
+      "record_ids": [
+        "p-ded681e5588d",
+        "p-fa77046d7c2c",
+        "p-ad753e4b6344",
+        "p-410a2c1b1b1f",
+        "p-b1ad5e1775e6",
+        "p-dbdd5e81a88c",
+        "p-89c83a20e54e",
+        "p-32e70577cb2d",
+        "p-2ada6bfd9bdc",
+        "p-4f6e29931762",
+        "p-030bd5950fa2",
+        "p-a1e987df50db",
+        "p-b8ec5f46fab4",
+        "p-879086c6029f",
+        "p-a5d8a1699584",
+        "p-0a30f8fde555",
+        "p-4e8ecd4575da",
+        "p-e5da557ba480",
+        "p-c76b197b6105",
+        "p-0b958db92714"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'Years of professional work experience occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "Years of professional work experience occupational satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "work tenure Job satisfaction",
+      "record_ids": [
+        "p-90fdacf95b75",
+        "p-86fc472f70e6",
+        "p-9776f6adc210",
+        "p-6118dfe03eb4",
+        "p-d0fbda2ed35b",
+        "p-6ed1cf7358fc",
+        "p-95c0a92962d9",
+        "p-75e4749e6fcc",
+        "p-759fa9e82772",
+        "p-39a1c67dc4f7",
+        "p-7bb6c012c0ee",
+        "p-c2544098f257",
+        "p-71c86b1149b8",
+        "p-16bd4dd87af5",
+        "p-fb457fa585f8",
+        "p-751789f3b062",
+        "p-f9c3acda1855",
+        "p-587c34b5c4bc",
+        "p-21dbca818541",
+        "p-a659b5c8be43"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure Job satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "work tenure work satisfaction",
+      "record_ids": [
+        "p-86fc472f70e6",
+        "p-90fdacf95b75",
+        "p-c17410334d7f",
+        "p-9776f6adc210",
+        "p-6118dfe03eb4",
+        "p-d0fbda2ed35b",
+        "p-baf63ae27cb8",
+        "p-8c67db01a000",
+        "p-75e4749e6fcc",
+        "p-95c0a92962d9",
+        "p-59ec214db93f",
+        "p-19fd12940a53",
+        "p-0f75d1c187e5",
+        "p-21dbca818541",
+        "p-ff2648a21254",
+        "p-71c86b1149b8",
+        "p-ee5a05fa1e09",
+        "p-45e135df70b6",
+        "p-9c5dc54d8c4c"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 1,
+      "limit": 20,
+      "query": "work tenure work satisfaction",
+      "record_ids": [
+        "p-2e5875931c8b"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "work tenure occupational satisfaction",
+      "record_ids": [
+        "p-90fdacf95b75",
+        "p-86fc472f70e6",
+        "p-972fae84efc2",
+        "p-410a2c1b1b1f",
+        "p-b1ad5e1775e6",
+        "p-89c83a20e54e",
+        "p-32e70577cb2d",
+        "p-2ada6bfd9bdc",
+        "p-4f6e29931762",
+        "p-b8ec5f46fab4",
+        "p-a5d8a1699584",
+        "p-e5da557ba480",
+        "p-879086c6029f",
+        "p-c76b197b6105",
+        "p-c17410334d7f",
+        "p-62d0013dc8f0",
+        "p-0b958db92714",
+        "p-9717ea0943cc",
+        "p-89179685c530",
+        "p-9776f6adc210"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'work tenure occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "work tenure occupational satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience Job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "professional experience Job satisfaction",
+      "record_ids": [
+        "p-efa6edeca4af",
+        "p-6d9ab910f70a",
+        "p-827f7d94c01b",
+        "p-bb40b65b95e0",
+        "p-676ccd6f46b7",
+        "p-379bf53c703a",
+        "p-062809a6e575",
+        "p-030bd5950fa2",
+        "p-5f19975d0f1d",
+        "p-940b7ef5ab29",
+        "p-c6eedd3813a6",
+        "p-0c3583156595",
+        "p-154bf30d06c1",
+        "p-2c3d13197196",
+        "p-862eebc68451",
+        "p-aed13f2083d9",
+        "p-3686e12ca565",
+        "p-77b8e64b6a87",
+        "p-996d35845415"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience Job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 6,
+      "limit": 20,
+      "query": "professional experience Job satisfaction",
+      "record_ids": [
+        "p-a8e4739cd292",
+        "p-27a96d608dc3",
+        "p-330006dce501",
+        "p-1fa7ffd3a8d9",
+        "p-9217fd63c017",
+        "p-e6e78503da90"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience work satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "professional experience work satisfaction",
+      "record_ids": [
+        "p-ad753e4b6344",
+        "p-030bd5950fa2",
+        "p-0e68828a47ba",
+        "p-6e679af36709",
+        "p-c97d5330e46b",
+        "p-a34af50d4053",
+        "p-47d7585a6253",
+        "p-efa6edeca4af",
+        "p-ac5ad65825a0",
+        "p-8ea8a1ac4ca8",
+        "p-cb08b4319347",
+        "p-46ec8c1419ec",
+        "p-e489197a2593",
+        "p-ed61189f02a2",
+        "p-38b66a36c0bc",
+        "p-1b1aae122817",
+        "p-d59d21527733",
+        "p-42722d17c844",
+        "p-5baf7599380e",
+        "p-0afae229a2e6"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience work satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 9,
+      "limit": 20,
+      "query": "professional experience work satisfaction",
+      "record_ids": [
+        "p-a8e4739cd292",
+        "p-27a96d608dc3",
+        "p-8cb4b04f2d36",
+        "p-5afdfabadd9b",
+        "p-479585d2d7f4",
+        "p-f70c0a1f4aee",
+        "p-e6e78503da90",
+        "p-d43f5221277e",
+        "p-4bd06f6c7511"
+      ],
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience occupational satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "professional experience occupational satisfaction",
+      "record_ids": [
+        "p-58c031c3e543",
+        "p-67aeaa422ea7",
+        "p-efa6edeca4af",
+        "p-ff0e179efda2",
+        "p-76e14f8113bf",
+        "p-758cd6f8c666",
+        "p-32ce8738cbdf",
+        "p-6585658e8895",
+        "p-f027bc0b5488",
+        "p-d6117d23b4c6",
+        "p-6d9ab910f70a",
+        "p-79fba6c92fbe",
+        "p-d4a0f3579487",
+        "p-cf1366e6bd29",
+        "p-c9edb16b7e8b",
+        "p-904ef86e43fe",
+        "p-aad6099b9e9c",
+        "p-0f5771ff6cad",
+        "p-7426523994d8"
+      ],
+      "round": 1,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'professional experience occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience occupational satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 0,
+      "limit": 20,
+      "query": "professional experience occupational satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home Job satisfaction",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "working from home Job satisfaction",
+      "record_ids": [
+        "p-f6e7c3561ac8",
+        "p-c44726cb61f9",
+        "p-4df614305f16",
+        "p-25453a2d96da",
+        "p-b1329ca96bad",
+        "p-6e9213e5ee25",
+        "p-dfa7ca0900cb",
+        "p-76d1ed4d2dfd",
+        "p-c1469dbb9db2",
+        "p-738b9f8f680a",
+        "p-fc7a3f62bf07",
+        "p-3d9027c87581",
+        "p-0397d2fe436c",
+        "p-85850dbc6864",
+        "p-ae5ca82e372f"
+      ],
+      "round": 2,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home Job satisfaction': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home Job satisfaction",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 3,
+      "limit": 20,
+      "query": "working from home Job satisfaction",
+      "record_ids": [
+        "p-27a96d608dc3",
+        "p-37322cb50376",
+        "p-d4cf119e2d9e"
+      ],
+      "round": 2,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home work satisfaction",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "working from home work satisfaction",
+      "record_ids": [
+        "p-4df614305f16",
+        "p-45e135df70b6",
+        "p-76d1ed4d2dfd",
+        "p-0397d2fe436c",
+        "p-dfa7ca0900cb",
+        "p-a05e27f50197",
+        "p-510f0faf9f99",
+        "p-a7db71cf2374",
+        "p-1ab47ce32dec",
+        "p-7f04231fdaab",
+        "p-ff77f5a3ec33",
+        "p-ebaef78bca0d",
+        "p-afc863c64601",
+        "p-85850dbc6864"
+      ],
+      "round": 2,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home work satisfaction",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "working from home work satisfaction",
+      "record_ids": [
+        "p-27a96d608dc3",
+        "p-af0ccdda126f",
+        "p-37322cb50376",
+        "p-692df3268c2e",
+        "p-52b0162067aa",
+        "p-863b549e048c",
+        "p-b6881af3126e",
+        "p-820cae61e8ed",
+        "p-84dfc3a72d8c",
+        "p-d4cf119e2d9e",
+        "p-e2f63a0ad477",
+        "p-b0c1407b86ec",
+        "p-9f5abb5f540a",
+        "p-07f362cb3005",
+        "p-7a7408663f7e",
+        "p-9fbdc8269fdd",
+        "p-0b5952b450de",
+        "p-5d7b125ffe98",
+        "p-527e08b25fca",
+        "p-98f75b98cf6c"
+      ],
+      "round": 2,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home occupational satisfaction",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "working from home occupational satisfaction",
+      "record_ids": [
+        "p-3d9027c87581",
+        "p-a7db71cf2374",
+        "p-c44726cb61f9",
+        "p-4df614305f16",
+        "p-f6e7c3561ac8",
+        "p-9886857b8d49",
+        "p-6e9213e5ee25",
+        "p-25453a2d96da",
+        "p-9f7937068754",
+        "p-45e135df70b6",
+        "p-49717ec44dd1",
+        "p-208501e03cd8",
+        "p-ebaef78bca0d",
+        "p-85850dbc6864"
+      ],
+      "round": 2,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'working from home occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "working from home occupational satisfaction",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 1,
+      "limit": 20,
+      "query": "working from home occupational satisfaction",
+      "record_ids": [
+        "p-b6881af3126e"
+      ],
+      "round": 2,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work Job satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work Job satisfaction",
+      "round": 3,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "flexible work Job satisfaction",
+      "record_ids": [
+        "p-49fd1d36a131",
+        "p-b44689ea91e9",
+        "p-4263ce9d1ddf",
+        "p-6a5b4c7062b1",
+        "p-2034d9138e45",
+        "p-454ddff7ab1a",
+        "p-e18af9369b08",
+        "p-16bd4dd87af5",
+        "p-2d7c7612e2fc",
+        "p-bf84c73f459b",
+        "p-99b7f489b624",
+        "p-21dbca818541",
+        "p-0fe31ad17d49",
+        "p-a659b5c8be43",
+        "p-c0925644eb0c",
+        "p-652339856473",
+        "p-fb05dafbd679",
+        "p-430d90119e3f",
+        "p-1754e41cb794",
+        "p-4a226cfbf51e"
+      ],
+      "round": 3,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work Job satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work Job satisfaction",
+      "round": 3,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 4,
+      "limit": 20,
+      "query": "flexible work Job satisfaction",
+      "record_ids": [
+        "p-103007a92ca7",
+        "p-9fa9066c0321",
+        "p-4b2e4f93241f",
+        "p-a332abc5e29d"
+      ],
+      "round": 3,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work work satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work work satisfaction",
+      "round": 3,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "flexible work work satisfaction",
+      "record_ids": [
+        "p-b44689ea91e9",
+        "p-49fd1d36a131",
+        "p-6a5b4c7062b1",
+        "p-e18af9369b08",
+        "p-1834d8a48773",
+        "p-9a0abe0fc4ef",
+        "p-cbb129a98264",
+        "p-2d7c7612e2fc",
+        "p-8c67db01a000",
+        "p-2034d9138e45",
+        "p-4263ce9d1ddf",
+        "p-99b7f489b624",
+        "p-c0925644eb0c",
+        "p-f1794b16a93b",
+        "p-e638a4c37f48",
+        "p-0fe31ad17d49",
+        "p-5dfc751b0cb0",
+        "p-430d90119e3f",
+        "p-48cf38a114c7",
+        "p-1754e41cb794"
+      ],
+      "round": 3,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work work satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work work satisfaction",
+      "round": 3,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "flexible work work satisfaction",
+      "record_ids": [
+        "p-103007a92ca7",
+        "p-a7e5b2dbd794",
+        "p-5570c76d859b",
+        "p-5a3cd4c5aa38",
+        "p-cad0949d5d51",
+        "p-5a7a55dcf997",
+        "p-c57fcb730c58",
+        "p-cb1bf2010c33",
+        "p-1bf556a908b4",
+        "p-e4417b0b81ed",
+        "p-6b497ce0b15c",
+        "p-8f8dcc243bc1",
+        "p-f5a2a4311545",
+        "p-4b2e4f93241f",
+        "p-ce0ab4fac0d1",
+        "p-828c2046bcd6",
+        "p-5338fd66ccff",
+        "p-2e5875931c8b",
+        "p-f95da99cc249",
+        "p-fff08f5560f3"
+      ],
+      "round": 3,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work occupational satisfaction': openalex: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work occupational satisfaction",
+      "round": 3,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 20,
+      "limit": 20,
+      "query": "flexible work occupational satisfaction",
+      "record_ids": [
+        "p-410a2c1b1b1f",
+        "p-b1ad5e1775e6",
+        "p-32e70577cb2d",
+        "p-89c83a20e54e",
+        "p-2ada6bfd9bdc",
+        "p-4f6e29931762",
+        "p-b8ec5f46fab4",
+        "p-a5d8a1699584",
+        "p-e5da557ba480",
+        "p-879086c6029f",
+        "p-c76b197b6105",
+        "p-0b958db92714",
+        "p-62d0013dc8f0",
+        "p-9717ea0943cc",
+        "p-89179685c530",
+        "p-136bd4ed8a41",
+        "p-49fd1d36a131",
+        "p-62590c57fb28",
+        "p-cc9ef116fcd9",
+        "p-c4b61079984f"
+      ],
+      "round": 3,
+      "source": "crossref"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "'flexible work occupational satisfaction': semantic_scholar: circuit breaker open",
+      "hits": 0,
+      "limit": 20,
+      "query": "flexible work occupational satisfaction",
+      "round": 3,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-11-12",
+      "error": "",
+      "hits": 1,
+      "limit": 20,
+      "query": "flexible work occupational satisfaction",
+      "record_ids": [
+        "p-103007a92ca7"
+      ],
+      "round": 3,
+      "source": "arxiv"
+    }
+  ],
+  "version": 1
+}

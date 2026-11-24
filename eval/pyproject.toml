@@ -15,6 +15,11 @@ dependencies = [
     "logos-dataset",
     "logos-hypothesis",
     "logos-experiment-design",
+    "logos-execution",
+    "logos-runner",
+    "logos-writing",
+    "logos-analysis",
+    "pandas>=2.2",
     "pyyaml>=6",
 ]
 
@@ -32,10 +37,17 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "slow: a small run of a bench or a scenario repeated over many seeds; run before a merge, not on every edit",
+]
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
 logos-dataset = { workspace = true }
 logos-engine = { workspace = true }
+logos-analysis = { workspace = true }
 logos-experiment-design = { workspace = true }
+logos-execution = { workspace = true }
 logos-hypothesis = { workspace = true }
+logos-runner = { workspace = true }
+logos-writing = { workspace = true }

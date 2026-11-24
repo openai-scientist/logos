@@ -15,7 +15,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.research.credits import credits_for, freeze_if_over
 from management.research.models import CostEntry, CostLedgerStart, ResearchRun, StageRun
+from management.research.platform_settings import load_platform_settings, rate_card_version
 from management.research.project_budget import send_budget_alerts
 
 
@@ -33,11 +35,23 @@ class Part:
 async def _write(db: AsyncSession, rows: list[dict]) -> None:
     if not rows:
         return
+    # Valued once, under the rate card in force now; a later rate never revalues a row. A row
+    # is charged the rounded-up total of its source and role minus the rounded-up total before
+    # it, so many small reports cost what one report of their sum would, not one credit each.
+    rate = (await load_platform_settings(db)).credits_per_million_tokens
+    version = await rate_card_version(db)
+    before = {source: await _recorded(db, source) for source in {r["source_id"] for r in rows}}
+    for row in rows:
+        done = sum(before[row["source_id"]].get(row["role"], (0, 0)))
+        tokens = row["input_tokens"] + row["output_tokens"]
+        credits = credits_for(done + tokens, rate) - credits_for(done, rate)
+        row.update(credits=credits, rate_card_version=version)
     insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
     await db.execute(
         insert(CostEntry).values(rows).on_conflict_do_nothing(index_elements=["source_key"])
     )
     await send_budget_alerts(db, rows[0]["project_id"])
+    await freeze_if_over(db, rows[0]["project_id"])
 
 
 async def _recorded(db: AsyncSession, source_id: UUID) -> dict[str, tuple[int, int]]:
@@ -75,10 +89,13 @@ async def record_stage_usage(
     *,
     source_seq: int,
     usage: dict[str, tuple[int, int]],
+    tag: str | None = None,
 ) -> None:
     """Record a stage run's usage report: running (input, output) token totals by role.
 
-    A total lower than what is recorded is a correction the ledger does not undo.
+    A total lower than what is recorded is a correction the ledger does not undo, so the engine's
+    reports and the model gateway's counts may both arrive: only what goes past the higher one is
+    booked. ``tag`` names a report that has no event number (a gateway call).
     """
     models = stage_run.config_snapshot.get("models", {})
     before = await _recorded(db, stage_run.id)
@@ -99,7 +116,14 @@ async def record_stage_usage(
     await _write(
         db,
         [
-            _row(run, "stage", stage_run.id, f"stage:{stage_run.id}:{source_seq}:{p.role}", p, when)
+            _row(
+                run,
+                "stage",
+                stage_run.id,
+                f"stage:{stage_run.id}:{tag or source_seq}:{p.role}",
+                p,
+                when,
+            )
             for p in parts
             if p.input_tokens or p.output_tokens
         ],
@@ -120,6 +144,14 @@ async def record_consultation_usage(
             if p.input_tokens or p.output_tokens
         ],
     )
+
+
+async def record_translation_usage(
+    db: AsyncSession, run: ResearchRun, translation_id: UUID, part: Part
+) -> None:
+    """Record what one translation call for what a run shows used. Written once."""
+    key = f"translation:{translation_id}:{part.role}"
+    await _write(db, [_row(run, "translation", translation_id, key, part, datetime.now(UTC))])
 
 
 def _row(

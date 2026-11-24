@@ -1,0 +1,641 @@
+"""The experiment result package: built from the plan, the lock, the snapshot, the bundle and the
+run record; every value comes from a record or is named in the missing items."""
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import logos_recompute.core as recompute_core
+import pytest
+from logos_contract import StageModelUse
+from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_dataset import Finding
+from logos_engine.harness import bound_workspace
+
+from logos_execution import handoff, names
+from logos_execution.report.result_package import build_package, result_package
+from logos_execution.table_one import describe_exposure_groups
+from logos_execution.workspace import cards_of, lock_of, mapping, plan_of, snapshot_of
+from tests.support import world
+
+
+def leaves(value: Any):
+    if isinstance(value, dict):
+        for inner in value.values():
+            yield from leaves(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from leaves(inner)
+    else:
+        yield value
+
+
+def rows_in(body: Any, values: set[float]) -> list[float]:
+    """The values of a data column that appear as a number of the package."""
+    return sorted(v for v in leaves(body) if isinstance(v, float) and v in values)
+
+
+@pytest.fixture(scope="module")
+def done(tmp_path_factory):
+    ctx, ws = world.prepared(world.build(tmp_path_factory.mktemp("package")))
+    world.call(ctx, ws, "request_unseal")
+    return ctx, ws
+
+
+def parts(ws) -> tuple[AnalysisPlan, Lock, DatasetSnapshot, EvidenceBundle, dict[str, Any]]:
+    return (
+        plan_of(ws),
+        lock_of(ws),
+        snapshot_of(ws),
+        handoff.build_bundle(ws),
+        mapping(ws, "run_record"),
+    )
+
+
+def built(ws, **over: Any) -> ExperimentResultPackage:
+    plan, lock, snapshot, bundle, record = parts(ws)
+    found = {"plan": plan, "lock": lock, "snapshot": snapshot, "bundle": bundle, "record": record}
+    found.update(over)
+    package = result_package(
+        found["plan"], found["lock"], found["snapshot"], found["bundle"], found["record"]
+    )
+    assert package is not None
+    return package
+
+
+def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
+    _, ws = done
+    body = build_package(ws)
+    assert body is not None and body["schema"] == "platform.experiment_result/v1"
+    package = ExperimentResultPackage.model_validate(body)
+    assert check_result_package(package) == []
+    assert package.status == "partial"
+    assert [g.gate_id for g in package.quality.gates] == [f"QG{i:02d}" for i in range(1, 11)]
+    # what the paper's editor needs of the protocol: the tuning and the preprocessing
+    spec = body["protocol"]["specification"]
+    assert spec["tuning"] == "none" and spec["preprocessing"] == []
+
+
+@pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])
+def test_the_outcome_is_defined_from_the_dictionary_or_named_as_missing(done, meaning):
+    _, ws = done
+    plan, _, snapshot, _, _ = parts(ws)
+    column = plan.hypotheses[0]["program"]["outcome"]
+    column = column[0] if isinstance(column, list) else column
+    dictionary = [
+        {**d, "meaning": meaning} if d.get("column") == column else d for d in snapshot.dictionary
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"dictionary": dictionary}))
+    spec = package.protocol.specification.model_dump()
+    lacks = [m.item for m in package.quality.validation.missing_items]
+    if meaning is None:
+        assert "outcome" not in spec and f"meaning of {column}" in lacks
+    else:
+        assert spec["outcome"]["source_columns"] == [column]
+        assert f"meaning of {column}" not in lacks
+
+
+@pytest.mark.parametrize(("bounds_shown", "learned"), [(True, False), (False, True)])
+def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bounds_shown, learned):
+    ctx, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    hypothesis = plan.hypotheses[0]
+    card = cards_of(ctx, ws)[hypothesis["id"]]
+    variable = next(v for v in card.variables if v.type == "numeric" and v.summary.min is not None)
+    if not bounds_shown:
+        hidden = variable.model_copy(
+            update={"summary": variable.summary.model_copy(update={"min": None})}
+        )
+        swapped = [hidden if v.name == variable.name else v for v in card.variables]
+        card = card.model_copy(update={"variables": swapped})
+    program = dict(hypothesis["program"])
+    program["transforms"] = [
+        *(program.get("transforms") or []),
+        {"kind": "reverse", "variables": [variable.name]},
+    ]
+    hypotheses = [{**hypothesis, "program": program}, *plan.hypotheses[1:]]
+    package = result_package(
+        plan.model_copy(update={"hypotheses": hypotheses}),
+        lock,
+        snapshot,
+        bundle,
+        record,
+        cards={hypothesis["id"]: card},
+    )
+    assert package is not None
+    steps = package.protocol.specification.model_dump()["preprocessing"]
+    assert any(f"reverse of {variable.name}" in s["step"] for s in steps) is learned
+
+
+@pytest.mark.parametrize("stated", [None, "CC BY 4.0"])
+def test_the_package_gives_the_release_not_the_upload_id_and_never_a_null_citation(done, stated):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    states = {k: "confirmed" for k in ("licence", "citation", "release")} if stated else {}
+    sources = [
+        {
+            **s,
+            "licence": stated,
+            "citation": stated,
+            "release": stated,
+            "dataset_version_id": "upload-1",
+            "data_kind": "published",
+            "states": states,
+        }
+        for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    kept = package.provenance.data
+    assert kept
+    said = stated or "not established"  # a stated value in every case, never null
+    assert all((d.license, d.citation, d.version) == (said,) * 3 for d in kept)
+    assert all(d.upload_id == "upload-1" and d.data_kind == "published" for d in kept)
+    state = "confirmed" if stated else "unknown"
+    assert all((d.states["license"], d.states["version"]) == (state, state) for d in kept)
+    shown = [d.model_dump(mode="json") for d in kept]
+    assert "not provided" not in set(leaves(shown))
+    # positive control: the scan sees the placeholder when one is there
+    shown[0]["license"] = "not provided"
+    assert "not provided" in set(leaves(shown))
+
+
+def gate_of(package: ExperimentResultPackage, gate_id: str):
+    return next(g for g in package.quality.gates if g.gate_id == gate_id)
+
+
+@pytest.mark.parametrize(
+    ("state", "value", "status"),
+    [
+        ("unknown", None, "failed"),
+        ("proposed", "a proposal", "pending"),
+        ("none_by_nature", None, "passed"),
+        ("confirmed", "the value", "passed"),
+    ],
+)
+def test_the_provenance_gate_follows_the_state_of_each_field_of_the_source(
+    done, state, value, status
+):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    fields = ("licence", "citation", "source_url")
+    sources = [
+        {**s, **{k: value for k in fields}, **{f"{k}_state": state for k in fields}}
+        for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    assert gate_of(package, "QG02").status == status
+
+
+def test_the_provenance_gate_reads_the_states_the_dataset_stage_records(done):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    fields = ("licence", "citation", "source_url")
+    states = {k: "confirmed" for k in fields} | {"citation": "proposed"}
+    sources = [
+        {**s, **{k: "a value" for k in fields}, "data_kind": "published", "states": states}
+        for s in snapshot.sources
+    ]
+    package = built(ws, snapshot=snapshot.model_copy(update={"sources": sources}))
+    assert gate_of(package, "QG02").status == "pending"
+
+
+def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(done):
+    _, ws = done
+    plan, _, _, bundle, _ = parts(ws)
+
+    def moved(low: float, high: float) -> ExperimentResultPackage:
+        confirmatory = [
+            {**r, "estimate": {**r["estimate"], "value": 5.0, "ci_low": 4.0, "ci_high": 6.0}}
+            if r.get("estimate")
+            else r
+            for r in bundle.confirmatory_results
+        ]
+        forks = [
+            {**e, "estimate": {**e["estimate"], "value": 5.0, "ci_low": low, "ci_high": high}}
+            if e.get("kind") == "fork" and e.get("estimate")
+            else e
+            for e in bundle.robustness
+        ]
+        return built(
+            ws,
+            bundle=bundle.model_copy(
+                update={"confirmatory_results": confirmatory, "robustness": forks}
+            ),
+        )
+
+    assert "holds zero" in gate_of(moved(-1.0, 6.0), "QG07").rationale
+    assert gate_of(moved(-1.0, 6.0), "QG07").status == "failed"
+    assert "holds zero" not in gate_of(moved(4.5, 5.5), "QG07").rationale
+    confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
+    for second, failed in (
+        ({"status": "differs", "reason": "x"}, True),
+        ({"status": "equal"}, False),
+    ):
+        results = [
+            {**r, "second_path": second} if r.get("hypothesis_id") in confirmatory else r
+            for r in bundle.confirmatory_results
+        ]
+        held = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
+        assert ("second computation" in gate_of(held, "QG08").rationale) is failed
+
+
+@pytest.mark.parametrize("method", ["cluster_cr1", None])
+def test_a_fork_carries_its_own_standard_error_method(done, method):
+    _, ws = done
+    _, _, _, bundle, _ = parts(ws)
+    forks = [
+        {**e, "se_method": method} if e.get("kind") == "fork" else e for e in bundle.robustness
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"robustness": forks}))
+    labels = [c.method for c in package.results.comparisons if c.role == "robustness"]
+    assert labels
+    assert all(("cluster_cr1" in m) is (method is not None) for m in labels)
+    assert all(("standard errors not recorded" in m) is (method is None) for m in labels)
+
+
+@pytest.mark.parametrize(
+    ("second_path", "level"),
+    [
+        ({"status": "not_run", "reason": "no second computation"}, "E2"),
+        ({"status": "differs", "reason": "another number"}, "E2"),
+        ({"status": "equal"}, "E3"),
+    ],
+)
+def test_a_result_computed_once_never_gets_the_highest_assurance_target(done, second_path, level):
+    _, ws = done
+    plan, _, _, bundle, _ = parts(ws)
+    confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
+    assert confirmatory
+    results = [
+        {**r, "second_path": second_path} if r.get("hypothesis_id") in confirmatory else r
+        for r in bundle.confirmatory_results
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
+    # the plan holds a confirmatory hypothesis: it aimed for E3, and reached what the paths show
+    assert package.protocol.specification.assurance_target == "E3"
+    assert package.quality.assurance.target == "E3"
+    assert package.quality.assurance.achieved == level
+    lacks = [m.item for m in package.quality.validation.missing_items]
+    assert "assurance level achieved" not in lacks
+    # no estimate computed at all: the lowest level reached
+    bare = [{**r, "estimate": None} for r in bundle.confirmatory_results]
+    none = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": bare}))
+    assert none.quality.assurance.achieved == "E1"
+    # an exploratory-only plan aims for E1, and its estimates never count as confirmatory
+    exploratory = [{**h, "label": "exploratory"} for h in plan.hypotheses]
+    solo = built(ws, plan=plan.model_copy(update={"hypotheses": exploratory}), bundle=bundle)
+    assert (solo.quality.assurance.target, solo.quality.assurance.achieved) == ("E1", "E1")
+
+
+def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_records(done):
+    _, ws = done
+    plan, _, snapshot, _, _ = parts(ws)
+    lead = plan.hypotheses[0]
+    outcome = lead["program"]["outcome"]
+    outcome = outcome[0] if isinstance(outcome, list) else outcome
+    ends = Finding(
+        id=f"screen:floor_ceiling:{outcome}:zero_share",
+        check_id="floor_ceiling",
+        category="plausibility",
+        columns=[outcome],
+        counts={"n_rows": 649, "n_zero": 15},
+        statistic={"name": "zero_share", "value": 0.023},
+    )
+    other = ends.model_copy(
+        update={
+            "id": "screen:floor_ceiling:other",
+            "columns": ["other"],
+            "statistic": ends.statistic.model_copy(update={"value": 0.5}),
+        }
+    )
+    found = [*snapshot.findings, ends, other]
+    package = built(ws, snapshot=snapshot.model_copy(update={"findings": found}))
+    spec = package.protocol.specification
+    groups = {g.group_id: g for g in spec.inputs}
+    assert groups
+    assert all(g.columns == len(g.model_extra["column_names"]) for g in groups.values())
+    assert all(t.inputs and set(t.inputs) <= set(groups) for t in spec.treatments)
+    assert all(m.unit != "linear_coefficient" for m in spec.metrics)
+    cited = [a.model_extra["reference"] for a in spec.analyses if "reference" in a.model_extra]
+    assert cited
+    zeros = [d for d in package.results.descriptives if d.descriptive_id.endswith("zero_share")]
+    assert zeros
+    assert all((d.value, d.n, d.unit) == (0.023, 649, "share") for d in zeros)
+    assert {d.analysis_id for d in zeros} <= {f"{h['id']}-analysis" for h in plan.hypotheses}
+    assert check_result_package(package) == []
+    # an outcome a transform made of a column is matched through the column it reads
+    source = Finding(
+        id="screen:floor_ceiling:source",
+        check_id="floor_ceiling",
+        category="plausibility",
+        columns=["source_col"],
+        counts={"n_rows": 649, "n_at_end": 15},
+        statistic={"name": "floor_share", "value": 0.023},
+    )
+    renamed = [
+        {
+            **h,
+            "program": {
+                **h["program"],
+                "outcome": ["source_col_score"],
+                "transforms": [
+                    {"into": "source_col_score", "kind": "scale_mean", "variables": ["source_col"]}
+                ],
+            },
+        }
+        for h in plan.hypotheses
+    ]
+    range_check = {
+        "id": "range:source_col",
+        "kind": "range",
+        "columns": ["source_col"],
+        "params": {"min": 7, "max": 20},
+        "source_mark": "researcher",
+    }
+
+    def floors_of(checks):
+        snap = snapshot.model_copy(
+            update={"findings": [*snapshot.findings, source], "data_checks": checks}
+        )
+        package = built(ws, plan=plan.model_copy(update={"hypotheses": renamed}), snapshot=snap)
+        return [d for d in package.results.descriptives if d.descriptive_id.endswith("floor_share")]
+
+    documented, observed = floors_of([range_check]), floors_of([])
+    assert documented and observed
+    assert all((d.value, d.n) == (0.023, 649) for d in [*documented, *observed])
+    # the number is the documented end of the scale, never a value of the rows (S3)
+    assert all("7" in d.label for d in documented)
+    assert not any("7" in d.label for d in observed)
+    # a range the model proposed and the researcher did not confirm names no end
+    proposed = floors_of([{**range_check, "source_mark": "model"}])
+    assert not any("7" in d.label for d in proposed)
+
+
+def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
+    _, ws = done
+    bundle = handoff.build_bundle(ws)
+    package = built(ws)
+    judged = {v["hypothesis_id"]: v["verdict"] for v in bundle.verdicts if v["gate"] != "none"}
+    said = {v.hypothesis_id: v.verdict for v in package.results.verdicts}
+    assert set(said) == {"H1", "H2"}
+    for hid, verdict in said.items():
+        assert verdict == (judged[hid] if judged[hid] != "inconclusive" else "not_shown")
+    assert all(v.reason for v in package.results.verdicts)
+
+
+def test_no_data_row_is_in_the_package(done):
+    _, ws = done
+    values = {float(v) for v in world.make_frame()["y"].tolist()}
+    body = build_package(ws)
+    # the forecast scores are probabilities and squared gaps to a verdict, never a row: a score
+    # of 0.25 can equal a value of the column by chance
+    body["results"].pop("forecast_scores")
+    # a percentile of a group of at least twice min_cell rows is released by the firewall's
+    # statistics rule and can be a row's value (the median of an odd count): the percentile
+    # cells of Table 1 and of the outcome figure are the one place a value may coincide
+    cut = ("p5", "p25", "median", "p75", "p95")
+    body["results"]["descriptives"] = [
+        d
+        for d in body["results"]["descriptives"]
+        if d["descriptive_id"].rsplit("-", 1)[-1] not in cut
+    ]
+    for figure in body["figures"]:
+        for row in figure["rows"]:
+            for field in ("q05", "q25", "median", "q75", "q95"):
+                row.pop(field, None)
+    assert rows_in(body, values) == []
+    # positive control: the scan sees a row value when one is there
+    body["results"]["comparisons"][0]["note"] = None
+    body["figures"].append({"rows": [{"y": next(iter(values))}]})
+    assert rows_in(body, values) == [next(iter(values))]
+
+
+def test_the_package_text_holds_no_key_of_a_model_entry(done, monkeypatch):
+    ctx, ws = done
+    planted = "sk-planted-0123456789"
+    entry = {"stage_key": "dataset", "role": "stage", "provider": "p", "model": "m-a"}
+    given = {**entry, "api_key": planted, "base_url": "https://gateway.invalid"}
+    used = [StageModelUse.model_validate(given)]
+    monkeypatch.setattr(
+        ctx.request, "inputs", ctx.request.inputs.model_copy(update={"stage_models": used})
+    )
+    assert planted not in json.dumps(build_package(ws))
+    # positive control: the same scan finds the planted string when it is in a model entry
+    leaked = [StageModelUse.model_validate({**entry, "model": planted})]
+    monkeypatch.setattr(
+        ctx.request, "inputs", ctx.request.inputs.model_copy(update={"stage_models": leaked})
+    )
+    assert planted in json.dumps(build_package(ws))
+
+
+def test_a_failed_run_is_a_failure_with_its_reason(done):
+    _, ws = done
+    record = mapping(ws, "run_record")
+    runs = [
+        {**r, "status": "failed", "status_reason": "the computation raised ValueError"}
+        if r["run_id"] == "H2-fork-1"
+        else r
+        for r in record["runs"]
+    ]
+    attempts = [
+        {**a, "exit_reason": "timeout"} if a["run_id"] == "H2-fork-1" else a
+        for a in record["attempts"]
+    ]
+    package = built(ws, record={**record, "runs": runs, "attempts": attempts})
+    (failure,) = [f for f in package.results.failures if f.run_id == "H2-fork-1"]
+    assert failure.category == "timeout" and failure.detail.startswith("the computation raised")
+    assert check_result_package(package) == []
+
+
+def test_a_fork_that_was_not_computed_is_a_failure_and_no_comparison(done):
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    forks = [e for e in bundle.robustness if e.get("kind") == "fork"]
+    assert forks
+    target = forks[0]["experiment_id"]
+    changed = [
+        {**e, "estimate": None, "not_computed": "no rows left"}
+        if e.get("experiment_id") == target and e.get("kind") == "fork"
+        else e
+        for e in bundle.robustness
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"robustness": changed}))
+    (failure,) = [f for f in package.results.failures if f.run_id == target]
+    assert failure.category == "data" and failure.detail == "no rows left"
+    assert target not in {c.comparison_id for c in package.results.comparisons}
+    assert check_result_package(package) == []
+
+
+def test_a_column_of_personal_data_marks_the_data_as_personal(done):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    pii = Finding(
+        id="possible_pii:contact",
+        check_id="possible_pii",
+        category="conformance",
+        columns=["contact"],
+    )
+    flagged = snapshot.model_copy(update={"findings": [*snapshot.findings, pii]})
+    assert not any(d.personal_data for d in built(ws).provenance.data)
+    assert any(d.personal_data for d in built(ws, snapshot=flagged).provenance.data)
+    sensitive = snapshot.model_copy(update={"sensitive_columns": {"sex": "sex_gender"}})
+    assert any(d.personal_data for d in built(ws, snapshot=sensitive).provenance.data)
+
+
+def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(done):
+    _, ws = done
+    package = built(ws)
+    flow = [f for f in package.figures if f.model_extra.get("chart_key") == "flow_diagram"]
+    assert flow
+    assert "R13.1" in {i.item for i in package.quality.strobe.covered}
+    plan, lock, snapshot, bundle, record = parts(ws)
+    attempted = [
+        {**e, "estimate": None, "not_computed": "levels"}
+        if e.get("kind") == "negative_control"
+        else e
+        for e in bundle.robustness
+    ]
+    controls = [e for e in attempted if e.get("kind") == "negative_control"]
+    assert controls
+    held = built(ws, bundle=bundle.model_copy(update={"robustness": attempted}))
+    gate = next(g for g in held.quality.gates if g.gate_id == "QG04")
+    assert gate.status == "pending" and "attempted" in gate.rationale
+
+
+def missing_items(body: dict[str, Any]) -> set[str]:
+    return {m["item"] for m in body["quality"]["validation"]["missing_items"]}
+
+
+def test_a_context_that_wrote_no_output_lists_no_artifact_and_names_the_gap(done):
+    # the listed files are checked on the real run, in the full-run flow test
+    _, ws = done
+    held = build_package(ws)
+    assert held["artifacts"] == [] and "artifacts" in missing_items(held)
+
+
+def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
+    done, tmp_path_factory
+):
+    ctx, ws = done
+    with bound_workspace(ws):
+        describe_exposure_groups(ctx, ws)
+    body = build_package(ws)
+    cited = {d["descriptive_id"]: d["value"] for d in body["results"]["descriptives"]}
+    cited |= {c["comparison_id"]: c["estimate"] for c in body["results"]["comparisons"]}
+    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval")]
+    intervals = [f for f in drawn if f["chart"] == "interval"]
+    assert intervals and [f for f in drawn if f["chart"] == "bar"]
+    for figure in drawn:
+        values = [cited[s] for s in figure["source_ids"]]
+        for row in figure["rows"]:
+            numbers = [v for v in row.values() if isinstance(v, int | float)]
+            assert any(abs(n - c) < 5e-4 for n in numbers for c in values)
+    margins = {
+        a["hypothesis_ids"][0]: (a["decision"] or {}).get("min_effect")
+        for a in body["protocol"]["specification"]["analyses"]
+    }
+    for figure in intervals:
+        hid = figure["figure_id"].removesuffix("-estimate-interval")
+        for row in figure["rows"]:
+            assert row["ci_low"] <= row["estimate"] <= row["ci_high"]
+            assert row["margin"] == margins[hid]
+    # an interval that was not computed makes no figure, and the package stays valid
+    plan, lock, snapshot, bundle, record = parts(ws)
+
+    def blank(entry: dict[str, Any]) -> dict[str, Any]:
+        estimate = entry.get("estimate")
+        if not estimate:
+            return entry
+        return {**entry, "estimate": {**estimate, "ci_low": None, "ci_high": None}}
+
+    blanked = bundle.model_copy(
+        update={
+            "confirmatory_results": [blank(r) for r in bundle.confirmatory_results],
+            "robustness": [blank(r) for r in bundle.robustness],
+        }
+    )
+    package = built(ws, bundle=blanked)
+    assert check_result_package(package) == []
+    assert [f for f in package.figures if f.chart == "interval"] == []
+    assert any("no interval figure" in w for w in package.quality.validation.warnings)
+
+    # sealed: Table 1 lists no outcome, so no outcome figure; the unsealed table above lists it
+    def outcome_columns(held) -> list[Any]:
+        return [
+            c
+            for t in held.get("table_one")["hypotheses"].values()
+            for g in t["groups"]
+            for c in g["columns"]
+            if c["role"] == "outcome"
+        ]
+
+    assert outcome_columns(ws)
+    sealed_ctx, sealed = world.prepared(world.build(tmp_path_factory.mktemp("sealed")))
+    with bound_workspace(sealed):
+        describe_exposure_groups(sealed_ctx, sealed)
+    assert sealed.get("table_one")["hypotheses"] and outcome_columns(sealed) == []
+    shut = build_package(sealed)
+    assert shut["status"] == "blocked"
+    assert [f for f in shut["figures"] if f["chart"] == "bar"] == []
+
+
+def test_the_code_row_replays_the_locked_programs_and_pins_the_second_computation(done):
+    _, ws = done
+    code = {c["code_id"]: c for c in build_package(ws)["provenance"]["code"]}
+    core_digest = hashlib.sha256(Path(recompute_core.__file__).read_bytes()).hexdigest()
+    assert code["second-computation"]["sha256"] == core_digest
+    words = code["locked-programs"]["command"].split()
+    files = {w[2:]: words[i + 1] for i, w in enumerate(words) if w.startswith("--")}
+    assert set(files) == {"csv", "snapshot", "plan", "lock", "bundle", "out"}
+    for flag, schema in (
+        ("snapshot", names.SNAPSHOT),
+        ("plan", names.PLAN),
+        ("lock", names.LOCK),
+        ("bundle", names.BUNDLE),
+    ):
+        assert files[flag] == schema.replace("/", ".") + ".json"
+
+
+def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, monkeypatch):
+    from logos_execution.report import result_package as module
+
+    _, ws = done
+    monkeypatch.setattr(module, "check_result_package", lambda _package: ["id X does not resolve"])
+    assert module.build_package(ws) is None
+    (gap,) = module.package_gaps(ws)
+    assert "id X does not resolve" in gap
+
+
+@pytest.mark.parametrize(
+    ("model", "older", "student", "scored"),
+    [
+        # the student's number scores although the model forecast nothing for the claim
+        ([], None, {"H1": 0.3}, [("student", 0.3)]),
+        # a lock made before the field held the number on the model's forecast
+        ([("H1", 0.6)], 0.2, {}, [("model", 0.6), ("student", 0.2)]),
+        # the field outranks the older place, and a hypothesis nobody forecast has no score
+        ([("H1", 0.6)], 0.2, {"H1": 0.4}, [("model", 0.6), ("student", 0.4)]),
+        ([], None, {}, []),
+    ],
+)
+def test_the_students_forecast_is_scored_with_or_without_the_models(model, older, student, scored):
+    from types import SimpleNamespace
+
+    from logos_contract.handoff import Forecast
+
+    from logos_execution.report.student_loops import forecast_scores
+
+    plan = SimpleNamespace(hypotheses=[{"id": "H1", "program": {"experiment_id": "H1-main"}}])
+    bundle = SimpleNamespace(
+        verdicts=[{"hypothesis_id": "H1", "experiment_id": "H1-main", "verdict": "supported"}]
+    )
+    forecasts = [
+        Forecast(hypothesis_id=hid, probability=p, reason="r", student_probability=older)
+        for hid, p in model
+    ]
+    lock = Lock.model_construct(forecasts=forecasts, student_forecasts=student)
+    found = forecast_scores(plan, lock, bundle)
+    assert [(e["forecaster"], e["probability"]) for e in found] == scored
+    assert all(e["brier"] == pytest.approx((1 - e["probability"]) ** 2) for e in found)

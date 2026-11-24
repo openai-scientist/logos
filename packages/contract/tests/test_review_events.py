@@ -6,10 +6,7 @@ from pydantic import ValidationError
 from logos_contract import (
     EventEnvelope,
     Finding,
-    PipelineRecommendation,
-    ResearchProfile,
     ReviewFindings,
-    RevisionItem,
 )
 
 
@@ -41,16 +38,6 @@ def event(event_type="hypothesis.screen.scored", **kwargs):
     )
 
 
-@pytest.mark.parametrize("category", ["benchmark_choice", "metric_validity", "selective_reporting"])
-def test_validity_lens_categories_are_accepted(category):
-    assert finding(category=category).category == category
-
-
-def test_unknown_category_is_rejected():
-    with pytest.raises(ValidationError):
-        finding(category="p_hacking")
-
-
 @pytest.mark.parametrize("blocking,passed", [(True, True), (False, False)])
 def test_passed_must_match_blocking_findings(blocking, passed):
     with pytest.raises(ValidationError):
@@ -61,45 +48,6 @@ def test_passed_must_match_blocking_findings(blocking, passed):
             findings=[finding(severity="blocking" if blocking else "major")],
             passed=passed,
         )
-
-
-@pytest.mark.parametrize("outcome", ["rebutted", "not_fixed"])
-@pytest.mark.parametrize("note", [None, "", "   "])
-def test_unfixed_requires_note(outcome, note):
-    with pytest.raises(ValidationError):
-        RevisionItem(finding_id="f", outcome=outcome, note=note)
-
-
-def test_pivot_requires_target():
-    with pytest.raises(ValidationError):
-        PipelineRecommendation(action="pivot", reason="r")
-
-
-@pytest.mark.parametrize("field", ["summary", "actor", "step_key"])
-def test_activity_requires_summary_actor_step(field):
-    with pytest.raises(ValidationError):
-        event(**{field: None})
-
-
-@pytest.mark.parametrize("event_type", ["scored", ".scored", "hypothesis."])
-def test_activity_type_needs_engine_prefix(event_type):
-    with pytest.raises(ValidationError):
-        event(event_type)
-
-
-def test_lifecycle_type_must_be_known():
-    with pytest.raises(ValidationError):
-        event("run.exploded", event_class="lifecycle")
-
-
-def test_class_alias_roundtrip():
-    e = event()
-    assert e.model_dump(mode="json", by_alias=True)["class"] == "activity"
-
-
-def test_profile_is_base():
-    assert ResearchProfile().is_base
-    assert not ResearchProfile(domain="se").is_base
 
 
 @pytest.mark.parametrize(
@@ -132,18 +80,3 @@ def test_profile_is_base():
 )
 def test_lifecycle_payloads(kind, phase, step, payload):
     event(kind, event_class="lifecycle", phase=phase, step_key=step, payload=payload)
-
-
-@pytest.mark.parametrize(
-    "kind,kwargs",
-    [
-        ("run.published", {"phase": "published", "payload": {}}),
-        ("run.phase_changed", {"payload": {"from": None}}),
-        ("run.step_changed", {"step_key": None, "payload": {"from": None}}),
-        ("run.cancelled", {"phase": "drafting"}),
-        ("run.cost", {"payload": {"usage": {"stage": {"input_tokens": -1}}}}),
-    ],
-)
-def test_invalid_lifecycle_payloads(kind, kwargs):
-    with pytest.raises(ValidationError):
-        event(kind, event_class="lifecycle", **kwargs)

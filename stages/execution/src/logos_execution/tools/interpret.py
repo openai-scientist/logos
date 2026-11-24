@@ -1,0 +1,1075 @@
+"""interpret: a scientific reading of each main result, after the unseal.
+
+One model call, not an agent, reads each main result with its verdict, grade, flags, limits, every
+other specification of the hypothesis, the decisions behind the adjustment, the exploration cards
+and the evidence cards of the literature on the same pair. For each result it writes what the
+answer rests on (the one or two assumptions that would change it, read both ways, with who made
+each and what would settle it), the explanations that are live, strongest first, and those the
+records rule out, how big the effect is against the margin the researcher set, how it stands
+against what was known, and what would change the conclusion with the next study. A part with
+nothing to say is left out with its reason in a word. It also sets each reason the researcher gave
+at the lock for an opposite result against the results.
+
+Code checks each part on its own: every reference is the id of a record of the same hypothesis,
+every number stands inside a mark of a fact of that hypothesis, and a word that may state a cause
+in a claim that is not causal is pointed out. A failed check goes back to the model with the exact
+sentence, digit or reference, up to ``REPAIRS`` times. What still fails after the last try is
+dropped alone, with a line that says it is not published and why; the parts that pass are
+published. A word that may state a cause is a judgment, not a check: it is kept with the word as a
+finding to review, since "we cannot tell, because the sample chose itself" states a limit. Code
+calls the tool when the exploration is done. No verdict, grade, claim assessment, next step or tier
+reads the object ``interpretation``."""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass
+from typing import Any, Literal, get_args
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts.story import MARK
+from logos_contract.handoff_finding import CLAIM_WORDS
+from logos_engine import Finish, Tool
+from logos_engine.context import RunContext
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness import (
+    Actor,
+    CallSpec,
+    CheckResult,
+    HarnessRule,
+    HarnessTool,
+    Workspace,
+    current_workspace,
+)
+from logos_engine.harness.calls import call, system_of
+from logos_engine.harness.rules import violations
+from pydantic import BaseModel, Field, ValidationError
+
+from logos_execution import names, programs, rivals
+from logos_execution.report.claims import held_claim_of
+from logos_execution.report.rivals import finding, name_of
+from logos_execution.story import build_story
+from logos_execution.workspace import listing, mapping, plan_of, put
+
+INTERPRET = ActionType(name="execution.interpret", group=ActionGroup.read_compute)
+#: The words that state a cause. A reading of a claim that is not causal uses none of them.
+CAUSAL_WORDS = re.compile(
+    r"\b(caus\w*|driv\w*|drov\w*|determin\w*|produc\w*|trigger\w*|influenc\w*|affect\w*|"
+    r"impact\w*|increas\w*|decreas\w*|reduc\w*|rais\w*|improv\w*|because|due to|"
+    r"responsible for|lead(?:s|ing)? to|led to|result(?:s|ed|ing)? in)\b",
+    re.IGNORECASE,
+)
+#: The words that state more than a claim that is not supported: the claim word "supported" (not
+#: "not supported" or "unsupported") and "confirmed" (not "not confirmed"). Only a claim whose
+#: assessment is ``SUPPORTED`` may use them.
+SUPPORTED = "supported"
+STRONG_WORDS = re.compile(
+    rf"(?<!not )(?<!un)\b({re.escape(CLAIM_WORDS[SUPPORTED].lower())}|confirm(?:s|ed|ing)?)\b",
+    re.IGNORECASE,
+)
+#: The same two words in Vietnamese, which the agent writes on a ``vi`` run (the language rule of
+#: the agent loop): "ủng hộ" and "xác nhận". No catalog holds the claim words in Vietnamese, so
+#: this is the one list. A negated use ("không được ủng hộ", "chưa xác nhận") is not strong.
+STRONG_WORDS_VI = re.compile(r"\b(ủng hộ|xác nhận)\b", re.IGNORECASE)
+NEGATED_VI = re.compile(r"\b(không|chưa)\s+(được\s+)?(ủng hộ|xác nhận)\b", re.IGNORECASE)
+
+
+#: A claim of proof says more than any assessment, a supported one included: no reading uses it
+#: ("not proven", "no proof" and "chưa chứng minh" negate it).
+PROOF_WORDS = re.compile(
+    r"(?<!not )(?<!no )(?<!cannot )\b(prov(?:e|es|ed|en|ing)|proof)\b", re.IGNORECASE
+)
+PROOF_WORDS_VI = re.compile(r"\bchứng minh\b", re.IGNORECASE)
+NEGATED_PROOF_VI = re.compile(r"\b(không|chưa)\s+(được\s+)?chứng minh\b", re.IGNORECASE)
+
+
+def strong_word(text: str, allowed: bool = False) -> str | None:
+    """The word of ``text`` that states more than the claim allows, in English or Vietnamese:
+    proof, never allowed; supported or confirmed, unless ``allowed``. None when it has none or
+    only negates it."""
+    text = unicodedata.normalize("NFC", text)
+    found = PROOF_WORDS.search(text) or PROOF_WORDS_VI.search(NEGATED_PROOF_VI.sub(" ", text))
+    if not found and not allowed:
+        found = STRONG_WORDS.search(text) or STRONG_WORDS_VI.search(NEGATED_VI.sub(" ", text))
+    return found.group(0) if found else None
+
+
+#: What a statement of the reading rests on: ``evidence`` is read from the records it cites;
+#: ``speculation`` goes beyond them.
+Tag = Literal["evidence", "speculation"]
+TOOL = "interpret"
+KEY = "interpretation"
+Kind = Literal[
+    "mechanism", "confounding", "measurement_error", "chance", "reverse_causation", "selection"
+]
+KINDS: tuple[str, ...] = get_args(Kind)
+MadeBy = Literal["researcher", "code", "agent", "no_one"]
+RESULT, FORK, FLAG, LIMIT, CARD, RIVAL, DECISION, STUDY = (
+    "result",
+    "fork",
+    "flag",
+    "limit",
+    "card",
+    "rival",
+    "decision",
+    "study",
+)
+#: The parts of a reading. Each is written or left out with its reason.
+RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE = (
+    "rests_on",
+    "explanations",
+    "size",
+    "against_known",
+    "would_change",
+)
+PARTS = (RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE)
+RULED_OUT = "ruled_out"
+#: The most characters of one text of a part.
+MAX_CHARS = 500
+#: The most characters of the reason a part is left out: a word or a short phrase.
+MAX_REASON = 80
+#: The most assumptions a reading names: the one or two the conclusion rests on.
+MAX_ASSUMPTIONS = 2
+CAUSAL = "causal"
+#: The most records of one hypothesis the task lists, so that the task stays small.
+MAX_RECORDS = 80
+#: The tries after the first: a part that still fails after them is dropped alone.
+REPAIRS = 2
+
+PROSE = """\
+You are the scientist who reads the main results of a locked study after they were opened. Code
+computed every number and decided each verdict and grade; you judge what the result means, and code
+checks that what you write rests on the records of the run. For each hypothesis of the task you
+write a reading. Reason about the result, do not fill boxes: a part with nothing to say is left
+out, with the reason in a word in left_out.
+
+The parts of a reading:
+- rests_on: the one or two assumptions that would change the conclusion if they were wrong (for
+  example whether an adjusted column comes before the exposure and the outcome, or is shaped by
+  them). For each: who made it (made_by: the researcher, code, the agent, or no_one when nobody
+  stated it; the records of the kind decision say who decided the adjustment); at least two
+  alternatives, each the case and what the result means in that case, citing the specification
+  that shows it (the main result, a fork, a test after the unseal); and settles: the observation or
+  the researcher's answer that would decide it.
+- explanations: the explanations that are live for this result, strongest first, each with what in
+  this run speaks for it (support) and against it (against), and the test that would tell it from
+  the others. Each carries a tag: evidence when the records it cites show it, speculation when it
+  goes beyond them (a mechanism, an implication). The kinds mechanism, confounding,
+  measurement_error, chance, reverse_causation and selection are a vocabulary, not a quota.
+  ruled_out names, in a line each, a kind the records of
+  the run rule out, with the record that does.
+- size: how big the effect is in practice, in the practical-scale fact when the task holds one,
+  against the margin the researcher set (the fact v.<id>.margin).
+- against_known: the records of the kind study are the evidence cards on the same pair. Say where
+  the direction agrees or differs and, where the scale is the same, how the size compares; give a
+  candidate reason for a difference. Where the cards cannot be compared, say so.
+- would_change: what concrete observation would change the conclusion, and next_study: the next
+  study, with the columns or data it needs.
+
+The task gives, for each hypothesis, its statement, its claim type (the claim the locked plan lets
+the text state), the verdict that code decided, the facts you may quote, each with its mark ready to
+paste, and the records you may cite. The claim_assessment is what code let the claim state: your
+text claims no more. Unless it is supported, never write that the result is supported or
+confirmed. Never write "prove", "proof" or "chứng minh": a statistical result is never a proof.
+Answer by calling finish with readings (one for each hypothesis of the task)."""
+
+#: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
+#: the rules the model reads and the check code runs are one list (``RULES``).
+READINGS, SHAPE, TEXT, NUMBER, WORDS, REFS, STRENGTH = (
+    "readings",
+    "shape",
+    "text",
+    "number",
+    "words",
+    "refs",
+    "strength",
+)
+
+
+@dataclass(frozen=True)
+class Found:
+    """One problem: the rule it breaks, the unit of the answer it sinks ("" for the whole answer,
+    a reading's ``left_out`` for a part neither written nor left out) and the words the model
+    reads."""
+
+    rule: str
+    unit: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What the rules check: the answer with the task it answers."""
+
+    answer: _Answer
+    hypotheses: list[dict[str, Any]]
+    records: dict[str, dict[str, dict[str, str]]]
+    facts: dict[str, dict[str, Any]]
+
+
+def _kind_check(kind: str):
+    def check(subject: Reading) -> str | None:
+        found = [f.text for f in _found(subject) if f.rule == kind]
+        return "; ".join(found) or None
+
+    check.__qualname__ = f"_kind_check.{kind}"
+    return check
+
+
+RULES = (
+    HarnessRule(
+        "Give one reading for each hypothesis of the task, with the hypothesis_id as the task "
+        "gives it.",
+        _kind_check(READINGS),
+        "give one reading for each hypothesis of the task",
+    ),
+    HarnessRule(
+        "Each part of a reading (rests_on, explanations, size, against_known, would_change) is "
+        "either written or named in left_out with its reason in a word or a short phrase of at "
+        f"most {MAX_REASON} characters. rests_on names at most {MAX_ASSUMPTIONS} assumptions, each "
+        "with at least two alternatives. A kind is live once at most, and is not both live and "
+        "ruled out.",
+        _kind_check(SHAPE),
+        "write the part or leave it out with a short reason",
+    ),
+    HarnessRule(
+        f"Each text is plain, not empty and at most {MAX_CHARS} characters.",
+        _kind_check(TEXT),
+        "write a short plain text",
+    ),
+    HarnessRule(
+        "Each entry cites in refs one or more ids of the records of its own hypothesis in the "
+        "task, written exactly as given; an alternative cites the specification that shows it, "
+        "and against_known cites the study records it compares. Cite no other id.",
+        _kind_check(REFS),
+        "cite only ids of the records of that hypothesis",
+    ),
+    HarnessRule(
+        "Write every number as a mark: copy the mark of a fact of that hypothesis from the task, "
+        "such as {{v.H1.value}}. Never type a digit yourself, not to round a fact, restate it or "
+        "count; a digit may stand only inside a mark or inside an id or a column name from the "
+        "task.",
+        _kind_check(NUMBER),
+        "replace the typed number with the mark of its fact, or drop it",
+    ),
+    HarnessRule(
+        "When the claim type of a hypothesis is not causal, state no cause: say what goes along "
+        "with what. Code points out words such as cause, drive, determine, produce, trigger, "
+        "influence, affect, impact, increase, decrease, reduce, raise, improve, because, due to, "
+        "responsible for, lead to and result in. Rewrite such a word where it states a cause, and "
+        'keep it where it states a limit, an assumption or a change that was measured, as in "we '
+        'cannot tell, because the sample chose itself".',
+        _kind_check(WORDS),
+        "rewrite the word if it states a cause; keep it if it states a limit",
+    ),
+    HarnessRule(
+        "State no more than the claim assessment of the hypothesis: unless it is supported, write "
+        "neither supported nor confirmed (not supported and not confirmed are fine).",
+        _kind_check(STRENGTH),
+        "say exploratory, inconclusive or not confirmed, as the assessment does",
+    ),
+)
+#: The call that writes the interpretation. Parts that fail after the repairs are dropped alone;
+#: a call that gives no answer leaves the object with no reading and a finding that says why; a
+#: provider outage reaches the runner.
+CALL = CallSpec(
+    "interpretation",
+    RULES,
+    "the parts that fail are not published and a finding says why",
+    optional=False,
+)
+SYSTEM_PROMPT = system_of(CALL, PROSE)
+
+
+class _Explanation(BaseModel):
+    kind: Kind
+    tag: Tag
+    statement: str
+    support: str
+    against: str
+    test: str
+    refs: list[str]
+
+
+class _RuledOut(BaseModel):
+    kind: Kind
+    why: str
+    refs: list[str]
+
+
+class _Alternative(BaseModel):
+    case: str
+    reading: str
+    refs: list[str]
+
+
+class _Assumption(BaseModel):
+    assumption: str
+    made_by: MadeBy
+    alternatives: list[_Alternative]
+    settles: str
+    refs: list[str]
+
+
+class _Part(BaseModel):
+    text: str
+    refs: list[str]
+
+
+class _Change(_Part):
+    next_study: str
+
+
+class _Reading(BaseModel):
+    hypothesis_id: str
+    rests_on: list[_Assumption] = Field(default_factory=list)
+    explanations: list[_Explanation] = Field(default_factory=list)
+    ruled_out: list[_RuledOut] = Field(default_factory=list)
+    size: _Part | None = None
+    against_known: _Part | None = None
+    would_change: _Change | None = None
+    left_out: dict[str, str] = Field(default_factory=dict)
+
+
+class _Answer(BaseModel):
+    readings: list[_Reading]
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+# -- what the task shows -------------------------------------------------------------------------
+
+
+def mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each hypothesis of the plan that has a verdict, with the verdict, in plan order."""
+    verdicts = {v["experiment_id"]: v for v in listing(ws, "verdicts")}
+    return [
+        (h, verdicts[h["program"]["experiment_id"]])
+        for h in plan_of(ws).hypotheses
+        if h["program"]["experiment_id"] in verdicts
+    ]
+
+
+def _literature(ctx: Any) -> dict[str, Any]:
+    """The literature base the Platform sent, or nothing when it sent none or it does not read."""
+    file = ctx.input(names.LITERATURE) if hasattr(ctx, "input") else None
+    if file is None:
+        return {}
+    try:
+        found = json.loads(file.path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def studies_of(ws: Workspace, base: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """The evidence cards on the pair of each main hypothesis: the cards of the evidence map's
+    cell of its claim's exposure and outcome, and the cards that name the hypothesis, each with
+    its appraisal and only the effects on that pair."""
+    cards = {c.get("card_id"): c for c in base.get("evidence_cards") or [] if isinstance(c, dict)}
+    appraisals = {a.get("card_id"): a for a in base.get("appraisals") or [] if isinstance(a, dict)}
+    cells = (base.get("evidence_map") or {}).get("cells") or []
+    found: dict[str, list[dict[str, Any]]] = {}
+    for hypothesis, _ in mains(ws):
+        exposure, outcome, *_ = [*str(hypothesis.get("claim_key") or "").split("|"), "", ""]
+        ids = {
+            cid
+            for cell in cells
+            if (cell.get("exposure"), cell.get("outcome")) == (exposure, outcome)
+            for cid in cell.get("card_ids") or []
+        }
+        ids |= {
+            cid for cid, c in cards.items() if hypothesis["id"] in (c.get("hypothesis_ids") or [])
+        }
+        own = []
+        for cid in sorted(i for i in ids if i in cards):
+            card = cards[cid]
+            effects = [
+                e
+                for e in card.get("effects") or []
+                if isinstance(e, dict)
+                and (e.get("exposure"), e.get("outcome")) == (exposure, outcome)
+            ]
+            own.append({**card, "effects": effects, "appraisal": appraisals.get(cid) or {}})
+        found[hypothesis["id"]] = own
+    return found
+
+
+def _study_facts(card: dict[str, Any]) -> list[tuple[str, Any, str]]:
+    """The numbers of a card's effects as facts: key, value, unit."""
+    found = []
+    for i, effect in enumerate(card["effects"]):
+        for field in ("value", "ci_low", "ci_high"):
+            if isinstance(effect.get(field), int | float) and not isinstance(effect[field], bool):
+                key = f"lit.{card['card_id']}.e{i}.{field}"
+                found.append((key, effect[field], str(effect.get("measure") or "")))
+    return found
+
+
+def _study_text(card: dict[str, Any]) -> str:
+    appraisal = card["appraisal"]
+    design = card.get("design")
+    design = design.get("value") if isinstance(design, dict) else design
+    parts = [
+        f"a study: {card.get('title') or 'untitled'}",
+        f"design {design or 'not stated'}",
+        f"risk of bias {appraisal.get('risk_of_bias') or 'not appraised'}",
+        "population matches"
+        if appraisal.get("population_match")
+        else "population does not match or is not known to",
+    ]
+    for i, effect in enumerate(card["effects"]):
+        marks = {
+            f: f"{{{{lit.{card['card_id']}.e{i}.{f}}}}}"
+            for f in ("value", "ci_low", "ci_high")
+            if isinstance(effect.get(f), int | float)
+        }
+        parts.append(
+            f"effect e{i}: {effect.get('direction') or 'no'} direction, "
+            f"{effect.get('kind') or 'kind not stated'}, measure {effect.get('measure') or 'none'}"
+            + (f", value {marks['value']}" if "value" in marks else "")
+            + (f" ({marks['ci_low']} to {marks['ci_high']})" if len(marks) == 3 else "")
+        )
+    if not card["effects"]:
+        parts.append("no effect on this pair is extracted")
+    return "; ".join(parts)
+
+
+def records_of(
+    ws: Workspace, studies: dict[str, list[dict[str, Any]]] | None = None
+) -> dict[str, dict[str, dict[str, str]]]:
+    """The records a hypothesis may cite: its id to ``{kind, text}``. The results and forks are
+    the programs of the plan that have a result, with their adjustment and verdict; the decisions
+    are who chose the adjustment and why; the flags are those code raised; the limits are the
+    reasons and notes of the grade; the rivals are the tests code ran against each rival
+    explanation of the plan; the studies are the evidence cards on the pair; the cards are the
+    exploration candidates of the hypothesis."""
+    plan, results = plan_of(ws), mapping(ws, "results")
+    grades, flags = mapping(ws, "grades"), mapping(ws, "flags")
+    verdicts = {v["experiment_id"]: v.get("verdict") for v in listing(ws, "verdicts")}
+    robustness = plan.robustness if isinstance(plan.robustness, dict) else {}
+    changes = {
+        (fork.get("program") or {}).get("experiment_id"): fork.get("change") or fork.get("name")
+        for own in robustness.values()
+        if isinstance(own, dict)
+        for fork in own.get("forks") or []
+        if isinstance(fork, dict)
+    }
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for hypothesis, verdict in mains(ws):
+        hid = hypothesis["id"]
+        own = found.setdefault(hid, {})
+        for slot in programs.slots(plan, sensitivity=True):
+            if slot.hypothesis_id == hid and slot.entry_id in results:
+                kind = FORK if slot.kind == programs.FORK else RESULT
+                covariates = ", ".join((slot.program or {}).get("covariates") or []) or "none"
+                text = f"the {slot.kind} program; adjusted for: {covariates}"
+                if change := changes.get(slot.entry_id):
+                    text += f"; it changes the main program: {change}"
+                if said := verdicts.get(slot.entry_id):
+                    text += f"; code's verdict: {said}"
+                own[slot.entry_id] = {"kind": kind, "text": text}
+        for i, note in enumerate(hypothesis.get("covariate_notes") or []):
+            own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note)}
+        decided = (robustness.get(hid) or {}).get("code_decided") or []
+        for i, entry in enumerate(d for d in decided if isinstance(d, dict)):
+            own[f"{hid}.code{i}"] = {
+                "kind": DECISION,
+                "text": f"code decided: {entry.get('decision')} Why: {entry.get('reason')} "
+                f"{entry.get('reopen') or ''}".strip(),
+            }
+        for name in flags.get(hid) or []:
+            own[f"{hid}.{name}"] = {"kind": FLAG, "text": f"code raised the flag {name}"}
+        grade = grades.get(verdict["experiment_id"]) or {}
+        for i, reason in enumerate(grade.get("reasons", [])):
+            own[f"{hid}.limit{i}"] = {
+                "kind": LIMIT,
+                "text": f"a limit that bears on the claim: {reason}",
+            }
+        for i, note in enumerate(grade.get("notes") or []):
+            own[f"{hid}.note{i}"] = {
+                "kind": LIMIT,
+                "text": f"a limit that leaves the claim: {note}",
+            }
+    for entry in listing(ws, rivals.KEY):
+        if entry["hypothesis_id"] in found:
+            found[entry["hypothesis_id"]][entry["id"]] = {
+                "kind": RIVAL,
+                "text": f"the rival {name_of(entry['rival'])}; its test: {finding(entry)}",
+            }
+    for hid, cards in (studies or {}).items():
+        if hid in found:
+            for card in cards:
+                found[hid][card["card_id"]] = {"kind": STUDY, "text": _study_text(card)}
+    for card in mapping(ws, "candidates").get("cards", []):
+        if card.get("hypothesis_id") in found:
+            found[card["hypothesis_id"]][card["id"]] = {
+                "kind": CARD,
+                "text": f"a subgroup lead in {card['modifier']}, {card['direction']}: "
+                f"{card['statement']}",
+            }
+    return found
+
+
+def fact_rows(
+    ws: Workspace, studies: dict[str, list[dict[str, Any]]] | None = None
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """The facts a text of each hypothesis may quote: key to ``{value, unit, source}``. They are
+    the facts of the story under ``v.<hid>.`` (the result, every other specification, the margin,
+    the E-value) and the effects of the evidence cards on the pair."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    hids = [h["id"] for h, _ in mains(ws)]
+    for fact in build_story(ws).facts:
+        parts = fact.key.split(".")
+        quotable = parts[0] == "v" and len(parts) >= 3 and parts[-1] != "id"
+        if quotable and parts[1] in hids and fact.value is not None:
+            found.setdefault(parts[1], {})[fact.key] = {
+                "value": fact.value,
+                "unit": fact.unit,
+                "source": fact.source,
+            }
+    for hid, cards in (studies or {}).items():
+        for card in cards:
+            for key, value, unit in _study_facts(card):
+                found.setdefault(hid, {})[key] = {
+                    "value": value,
+                    "unit": unit,
+                    "source": f"card:{card['card_id']}",
+                }
+    return found
+
+
+def facts_of(
+    ws: Workspace, studies: dict[str, list[dict[str, Any]]] | None = None
+) -> dict[str, dict[str, Any]]:
+    """The value of each fact a text of each hypothesis may quote with a mark."""
+    return {
+        hid: {key: row["value"] for key, row in rows.items()}
+        for hid, rows in fact_rows(ws, studies).items()
+    }
+
+
+def held_mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """``mains`` with each hypothesis carrying the claim the locked plan lets its text state (its
+    claim type, or the plan's ceiling when that is lower), so the task and the check agree."""
+    plan = plan_of(ws)
+    from logos_execution.handoff import layered_verdicts  # late: handoff reads the finished run
+
+    assessed = {
+        v["experiment_id"]: (v.get("assessment") or {}).get("value") for v in layered_verdicts(ws)
+    }
+    return [
+        (
+            {
+                **h,
+                "claim_type": held_claim_of(plan, h),
+                "assessment": assessed.get(h["program"]["experiment_id"]),
+            },
+            v,
+        )
+        for h, v in mains(ws)
+    ]
+
+
+@dataclass(frozen=True)
+class Task:
+    """Everything the call reads and the check holds it to, built once."""
+
+    hypotheses: list[tuple[dict[str, Any], dict[str, Any]]]
+    records: dict[str, dict[str, dict[str, str]]]
+    facts: dict[str, dict[str, dict[str, Any]]]
+
+    def reading(self, answer: _Answer) -> Reading:
+        return Reading(
+            answer,
+            [h for h, _ in self.hypotheses],
+            self.records,
+            {hid: {k: r["value"] for k, r in rows.items()} for hid, rows in self.facts.items()},
+        )
+
+
+def task_for(ctx: Any, ws: Workspace) -> Task:
+    studies = studies_of(ws, _literature(ctx))
+    return Task(
+        held_mains(ws),
+        records_of(ws, studies),
+        fact_rows(ws, studies),
+    )
+
+
+def task_of(task: Task, nonce: str) -> dict[str, Any]:
+    """What the model reads. Text that came from a model, the data or the literature is framed.
+    Each fact comes with its mark ready to paste."""
+    hypotheses = []
+    for hypothesis, verdict in task.hypotheses:
+        hid = hypothesis["id"]
+        own = [
+            {"id": rid, "kind": r["kind"], "text": frame(r["text"], nonce)}
+            for rid, r in list(task.records.get(hid, {}).items())[:MAX_RECORDS]
+        ]
+        hypotheses.append(
+            {
+                "hypothesis_id": hid,
+                "statement": frame(str(hypothesis["statement"]), nonce),
+                "claim_type": hypothesis["claim_type"],
+                "claim_assessment": hypothesis.get("assessment"),
+                "verdict": verdict["verdict"],
+                "facts": [
+                    {"mark": f"{{{{{key}}}}}", "value": row["value"], "unit": row["unit"]}
+                    for key, row in task.facts.get(hid, {}).items()
+                ],
+                "records": own,
+                **({} if any(r["kind"] == STUDY for r in own) else {"studies": "none reached"}),
+            }
+        )
+    return {"hypotheses": hypotheses}
+
+
+# -- the check -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Unit:
+    """One entry of a reading that is checked, published or dropped on its own."""
+
+    name: str  # how the model and the reader find it, such as "H1 explanations[0]"
+    part: str
+    texts: list[tuple[str, str]]
+    refs: list[str]
+
+
+def _name(hid: str, part: str, i: int | None = None, kind: str = "") -> str:
+    """The name of a unit, such as ``H1 explanations[0] (chance)``."""
+    return f"{hid} {part}" + (f"[{i}]" if i is not None else "") + (f" ({kind})" if kind else "")
+
+
+def _units(reading: _Reading) -> list[_Unit]:
+    hid = reading.hypothesis_id
+    found: list[_Unit] = []
+    for i, a in enumerate(reading.rests_on):
+        texts = [("assumption", a.assumption), ("settles", a.settles)]
+        refs = list(a.refs)
+        for j, alt in enumerate(a.alternatives):
+            texts += [
+                (f"alternative {j} case", alt.case),
+                (f"alternative {j} reading", alt.reading),
+            ]
+            refs += alt.refs
+        found.append(_Unit(_name(hid, RESTS_ON, i), RESTS_ON, texts, refs))
+    for i, e in enumerate(reading.explanations):
+        texts = [
+            ("statement", e.statement),
+            ("support", e.support),
+            ("against", e.against),
+            ("test", e.test),
+        ]
+        found.append(_Unit(_name(hid, EXPLANATIONS, i, e.kind), EXPLANATIONS, texts, e.refs))
+    for i, r in enumerate(reading.ruled_out):
+        found.append(_Unit(_name(hid, RULED_OUT, i, r.kind), RULED_OUT, [("why", r.why)], r.refs))
+    for part in (SIZE, AGAINST_KNOWN):
+        if (given := getattr(reading, part)) is not None:
+            found.append(_Unit(_name(hid, part), part, [("text", given.text)], given.refs))
+    if (change := reading.would_change) is not None:
+        texts = [("text", change.text), ("next_study", change.next_study)]
+        found.append(_Unit(_name(hid, WOULD_CHANGE), WOULD_CHANGE, texts, change.refs))
+    for part, why in reading.left_out.items():
+        found.append(_Unit(f"{hid} left_out.{part}", "left_out", [("reason", why)], []))
+    return found
+
+
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+_NUMERAL = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _suggest(numeral: str, facts: dict[str, Any]) -> list[str]:
+    """The marks of the facts a typed numeral may stand for: same size at the places it shows."""
+    try:
+        typed = float(numeral.replace(",", ""))
+    except ValueError:
+        return []
+    places = len(numeral.split(".")[1]) if "." in numeral else 0
+    return [
+        f"{{{{{key}}}}}"
+        for key, value in facts.items()
+        if isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and round(abs(value), places) == typed
+    ][:3]
+
+
+def _text_found(
+    where: str,
+    text: str,
+    tokens: Collection[str],
+    facts: dict[str, Any],
+    causal: bool,
+    limit: int = MAX_CHARS,
+    strong: bool = False,
+) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    if not text.strip():
+        found.append((TEXT, f"{where} is empty"))
+    if len(text) > limit:
+        found.append((TEXT, f"{where} has more than {limit} characters"))
+    if unknown := sorted({k for k in MARK.findall(text) if k not in facts}):
+        found.append(
+            (NUMBER, f"{where} quotes facts that are not in the task: {', '.join(unknown)}")
+        )
+    for sentence in _SENTENCE.split(text):
+        bare = MARK.sub(" ", sentence)
+        for known in sorted(tokens, key=len, reverse=True):
+            bare = bare.replace(known, " ")
+        for numeral in _NUMERAL.findall(bare):
+            hint = _suggest(numeral, facts)
+            found.append(
+                (
+                    NUMBER,
+                    f'{where}: the sentence "{sentence.strip()[:200]}" holds a number outside a '
+                    f"mark ({numeral}); write the mark of its fact"
+                    + (f" (perhaps {' or '.join(hint)})" if hint else "")
+                    + " or drop the number",
+                )
+            )
+    if word := strong_word(text, strong):
+        found.append(
+            (
+                STRENGTH,
+                f"{where} says '{word}', which claims more than the claim assessment "
+                "of the hypothesis allows",
+            )
+        )
+    if not causal and (word := CAUSAL_WORDS.search(text)):
+        found.append(
+            (
+                WORDS,
+                f"{where} uses '{word.group(0)}', which may state a cause; the claim is not causal",
+            )
+        )
+    return found
+
+
+def _columns(hypothesis: dict[str, Any]) -> set[str]:
+    program = hypothesis.get("program") or {}
+    found = {
+        str(c) for key in ("exposure", "outcome", "covariates") for c in program.get(key) or []
+    }
+    for rival in hypothesis.get("rivals") or []:
+        found |= {str(c) for c in (rival.get("columns") or []) if isinstance(rival, dict)}
+    return found
+
+
+def _reading_found(
+    reading: _Reading,
+    hypothesis: dict[str, Any],
+    own: dict[str, dict[str, str]],
+    facts: dict[str, Any],
+    tokens: set[str],
+) -> list[Found]:
+    hid = reading.hypothesis_id
+    causal = hypothesis["claim_type"] == CAUSAL
+    strong = hypothesis.get("assessment") == SUPPORTED
+    found: list[Found] = []
+    shape = f"{hid} left_out"
+    for part in PARTS:
+        written = bool(getattr(reading, part))
+        if not written and part not in reading.left_out:
+            found.append(Found(SHAPE, shape, f"{hid}: write {part} or name it in left_out"))
+        if written and part in reading.left_out:
+            found.append(Found(SHAPE, shape, f"{hid}: {part} is both written and left out"))
+    for extra in sorted(set(reading.left_out) - set(PARTS)):
+        found.append(Found(SHAPE, shape, f"{hid}: left_out names {extra}, which is not a part"))
+    studies = {rid for rid, r in own.items() if r["kind"] == STUDY}
+    live: set[str] = set()
+    units = _units(reading)
+    for unit in units:
+        sink = unit.name
+        for label, text in unit.texts:
+            limit = MAX_REASON if unit.part == "left_out" else MAX_CHARS
+            for rule, problem in _text_found(
+                f"{unit.name} {label}", text, tokens, facts, causal, limit, strong
+            ):
+                found.append(Found(rule, sink, problem))
+        if unit.part != "left_out":
+            if not unit.refs:
+                found.append(Found(REFS, sink, f"{unit.name} cites no record"))
+            if stray := sorted(set(unit.refs) - set(own)):
+                found.append(
+                    Found(
+                        REFS,
+                        sink,
+                        f"{unit.name} cites ids that are not records of {hid}: {', '.join(stray)}",
+                    )
+                )
+    for i, a in enumerate(reading.rests_on):
+        name = f"{hid} {RESTS_ON}[{i}]"
+        if i >= MAX_ASSUMPTIONS:
+            found.append(
+                Found(SHAPE, name, f"{name}: name only the {MAX_ASSUMPTIONS} that matter most")
+            )
+        if len(a.alternatives) < 2:
+            found.append(Found(SHAPE, name, f"{name}: give at least two alternatives"))
+        for j, alt in enumerate(a.alternatives):
+            if not alt.refs:
+                found.append(Found(REFS, name, f"{name} alternative {j} cites no specification"))
+    for i, e in enumerate(reading.explanations):
+        if e.kind in live:
+            name = f"{hid} {EXPLANATIONS}[{i}] ({e.kind})"
+            found.append(Found(SHAPE, name, f"{name}: {e.kind} is live once already"))
+        live.add(e.kind)
+    for i, r in enumerate(reading.ruled_out):
+        if r.kind in live:
+            name = f"{hid} {RULED_OUT}[{i}] ({r.kind})"
+            found.append(Found(SHAPE, name, f"{name}: {r.kind} is also named live"))
+    if (
+        reading.against_known is not None
+        and studies
+        and not set(reading.against_known.refs) & studies
+    ):
+        name = f"{hid} {AGAINST_KNOWN}"
+        found.append(Found(REFS, name, f"{name} cites no study record of {hid}"))
+    if reading.against_known is not None and not studies:
+        name = f"{hid} {AGAINST_KNOWN}"
+        found.append(
+            Found(
+                REFS,
+                name,
+                f"{name}: no evidence card on this pair reached the stage; leave the part out "
+                "with that reason",
+            )
+        )
+    return found
+
+
+def _found(subject: Reading) -> list[Found]:
+    """What is wrong with an answer, each problem with the rule it breaks and the unit it sinks,
+    in the words the model reads when it is sent back."""
+    answer, hypotheses, records = subject.answer, subject.hypotheses, subject.records
+    found: list[Found] = []
+    wanted = [h["id"] for h in hypotheses]
+    given = [r.hypothesis_id for r in answer.readings]
+    if sorted(given) != sorted(wanted):
+        found.append(
+            Found(
+                READINGS, "", f"give one reading for each of {', '.join(wanted)}; you gave {given}"
+            )
+        )
+    by_id = {h["id"]: h for h in hypotheses}
+    every = {i for own in records.values() for i in own}
+    every |= set(wanted)
+    for reading in answer.readings:
+        hypothesis = by_id.get(reading.hypothesis_id)
+        if hypothesis is None:
+            continue
+        tokens = every | _columns(hypothesis)
+        found += _reading_found(
+            reading,
+            hypothesis,
+            records.get(reading.hypothesis_id, {}),
+            subject.facts.get(reading.hypothesis_id, {}),
+            tokens,
+        )
+    return found
+
+
+def answer_problems(
+    answer: _Answer,
+    hypotheses: list[dict[str, Any]],
+    records: dict[str, dict[str, dict[str, str]]],
+    facts: dict[str, dict[str, Any]],
+) -> list[str]:
+    """What is wrong with ``answer``, in the words the model reads when it is sent back."""
+    return [f.text for f in _found(Reading(answer, hypotheses, records, facts))]
+
+
+# -- what is published ---------------------------------------------------------------------------
+
+
+def _quoted(texts: Iterator[str], facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    keys = sorted({k for text in texts for k in MARK.findall(text)})
+    return [{"key": k, **facts[k]} for k in keys if k in facts]
+
+
+def published(task: Task, answer: _Answer) -> dict[str, Any]:
+    """The object: each unit that passed every blocking check, each that did not named in its
+    reading's ``not_published`` and in the findings, and each word to review as a finding."""
+    found = _found(task.reading(answer))
+    sunk: dict[str, list[str]] = {}
+    findings: list[str] = []
+    review = [f"wording to review: {f.text}" for f in found if f.rule == WORDS]
+    for f in found:
+        if f.rule != WORDS:
+            if f.unit:
+                sunk.setdefault(f.unit, []).append(f.text)
+            else:
+                findings.append(f.text)
+    hypotheses = {h["id"] for h, _ in task.hypotheses}
+    readings = []
+    texts: list[str] = []
+    for reading in answer.readings:
+        hid = reading.hypothesis_id
+        if hid not in hypotheses:
+            continue
+        shape = sunk.pop(f"{hid} left_out", [])
+        findings += [f"{hid} reading: {problem}" for problem in shape]
+        dropped = []
+        kept_units = {}
+        for unit in _units(reading):
+            if problems := sunk.pop(unit.name, []):
+                reason = "; ".join(problems)
+                dropped.append({"part": unit.name, "reason": reason})
+                findings.append(
+                    f"{unit.name} is not published: it still broke code's checks after "
+                    f"{REPAIRS} repairs: {reason}"
+                )
+            else:
+                kept_units[unit.name] = unit
+                texts += [text for _, text in unit.texts]
+
+        ok = {name.removeprefix(f"{hid} ") for name in kept_units}
+
+        def kept(part: str, i: int | None = None, kind: str = "", ok=frozenset(ok)) -> bool:
+            return _name("", part, i, kind).lstrip() in ok
+
+        out: dict[str, Any] = {
+            "hypothesis_id": hid,
+            "rests_on": [
+                a.model_dump(mode="json")
+                for i, a in enumerate(reading.rests_on)
+                if kept(RESTS_ON, i)
+            ],
+            "explanations": [
+                e.model_dump(mode="json")
+                for i, e in enumerate(reading.explanations)
+                if kept(EXPLANATIONS, i, e.kind)
+            ],
+            "ruled_out": [
+                r.model_dump(mode="json")
+                for i, r in enumerate(reading.ruled_out)
+                if kept(RULED_OUT, i, r.kind)
+            ],
+            "left_out": {
+                part: why
+                for part, why in reading.left_out.items()
+                if f"{hid} left_out.{part}" in kept_units
+            },
+            "not_published": dropped,
+        }
+        for part in (SIZE, AGAINST_KNOWN, WOULD_CHANGE):
+            if getattr(reading, part) is not None and kept(part):
+                out[part] = getattr(reading, part).model_dump(mode="json")
+        readings.append(out)
+    findings += [f"{unit}: {'; '.join(problems)}" for unit, problems in sunk.items()]
+    every_fact = {k: r for rows in task.facts.values() for k, r in rows.items()}
+    return {
+        "readings": readings,
+        "findings": [*findings, *review],
+        "facts": _quoted(iter(texts), every_fact),
+    }
+
+
+def _nothing(findings: list[str]) -> dict[str, Any]:
+    return {"readings": [], "findings": findings}
+
+
+# -- the call ------------------------------------------------------------------------------------
+
+
+async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
+    """Write the object ``interpretation`` once. A try whose parts fail goes back with the exact
+    problems, up to ``REPAIRS`` times; on the last try each part that still fails is dropped alone
+    and the rest is published. A call that gave no answer is a finding."""
+    if not mains(ws):
+        stored = _nothing(["no main result has a verdict to interpret"])
+        put(ws, KEY, stored, Actor.agent)
+        return {"ok": False, "findings": stored["findings"]}
+    task = task_for(ctx, ws)
+
+    def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
+        """The rules check each try but the last: the last try is kept and each part that still
+        fails is dropped alone. A word to review sends a try back only with a blocking problem."""
+        try:
+            answer = _Answer.model_validate(args)
+        except ValidationError as exc:
+            return None, [
+                f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}"
+                for e in exc.errors(include_url=False, include_context=False, include_input=False)
+            ]
+        if trace.final:
+            return answer, []
+        subject = task.reading(answer)
+        if all(f.rule == WORDS for f in _found(subject)):
+            return answer, []
+        broken = violations(RULES, subject)
+        return None, [f"{text} ({rule.fix})" for rule, text in broken]
+
+    result = await call(
+        ctx,
+        CALL,
+        system=PROSE,
+        whole=True,
+        role="stage",
+        task=json.dumps(task_of(task, nonce_for(ctx, "interpretation")), ensure_ascii=False),
+        finish=Finish(_Answer, lambda answer, trace: [], validate=validate),
+        repairs=REPAIRS,
+    )
+    if result is None or result.output is None:
+        why = result.reason if result is not None else "the call ran out of time"
+        stored = _nothing([f"the model gave no interpretation: {why}"])
+    else:
+        stored = published(task, result.output)
+    put(ws, KEY, stored, Actor.agent)
+    blocking = [f for f in stored["findings"] if not f.startswith("wording to review")]
+    return {"ok": not blocking, "findings": stored["findings"]}
+
+
+async def _interpret(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if ws.get("unseal") is None:
+        return {"error": "the results are sealed until request_unseal succeeds"}
+    if (ws.get(KEY) or {}).get("readings"):
+        return {"error": "the interpretation is written already"}
+    return await interpret(ctx, ws)
+
+
+# -- the contract item ---------------------------------------------------------------------------
+
+
+def check_interpretation(ws: Workspace) -> CheckResult:
+    if ws.get("unseal") is None:
+        return CheckResult(False, "the results are sealed")
+    stored = ws.get(KEY)
+    if stored is None:
+        return CheckResult(False, "the interpretation is not written; call interpret")
+    if not stored.get("readings") and mains(ws):
+        why = "; ".join(stored.get("findings") or []) or "no reading was published"
+        return CheckResult(
+            False,
+            f"the interpretation has no reading ({why}); call interpret again, or say with "
+            "cannot_repair that it cannot be written",
+        )
+    return CheckResult(True)
+
+
+def interpret_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                TOOL,
+                "Write a scientific reading of each main result: what it rests on, the live "
+                "explanations, its size, how it stands against the literature and what would "
+                "change it, in one model call checked part by part by code. Call it once the "
+                "results are judged and you have read the verdicts, flags, replication and "
+                "rival tests; call it again when it published no reading. It changes no "
+                "verdict, grade or tier.",
+                NoArgs,
+                _interpret,
+                mutates=True,
+            ),
+            INTERPRET.name,
+        )
+    ]

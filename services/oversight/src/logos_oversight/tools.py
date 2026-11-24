@@ -1,27 +1,44 @@
-"""The tools of the PI and of its Critic."""
+"""The tools of the PI."""
 
 import asyncio
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
-from logos_contract import ConsultationRequest, CriticReport, NoteDraft, TraceStep
+from logos_contract import ConsultationRequest, NoteDraft, TraceStep
+from logos_contract.handoff import NextStepKind
 from logos_engine import Finish
+from logos_engine.harness.project import NO_VIEWS
 
 from logos_oversight.agent import PiTool, ToolError, pi_tool
-from logos_oversight.guards import Draft, GuardError, check, check_report
+from logos_oversight.facts import PiFacts
+from logos_oversight.guards import (
+    DROPPED_NOTE,
+    MAX_HANDOFF,
+    MAX_SOURCE_REPAIRS,
+    Draft,
+    GuardError,
+    SourceError,
+    check,
+)
+from logos_oversight.harness import PiHarness
 from logos_oversight.llm import Meter
+from logos_oversight.notes import NOTE_KINDS
 from logos_oversight.workspace import ArtifactError, Workspace
 
 OPENALEX = "https://api.openalex.org/works"
 HF_DATASETS = "https://huggingface.co/api/datasets"
-NOTE_KINDS = ["lesson", "risk", "observation", "question"]
 #: Words a model adds to a dataset query that make the Hub's name search match nothing.
 _QUERY_NOISE = re.compile(r"\b(hugging\s*face|hf|hub|datasets?|benchmarks?)\b", re.IGNORECASE)
 #: Seconds before the one retry of a lookup that hit a rate limit or a transient failure.
 RETRY_DELAY = 2.0
+#: Records one call of `project_records` returns at most.
+RECORDS_PAGE = 20
+#: A known risk of a proposal is cut at this length.
+MAX_RISK_CHARS = 480
 
 
 @dataclass
@@ -32,8 +49,23 @@ class Session:
     ws: Workspace
     meter: Meter
     trace: list[TraceStep] = field(default_factory=list)
-    notes: list[NoteDraft] = field(default_factory=list)
     transport: httpx.AsyncBaseTransport | None = None
+    #: The consultation's folder (journal, outputs, events); the harness is built from it.
+    folder: Path | None = None
+    harness: PiHarness | None = None
+    facts: PiFacts = field(default_factory=PiFacts)
+    #: How many times the close note failed the source check.
+    source_refusals: int = 0
+
+    @property
+    def notes(self) -> list[NoteDraft]:
+        """The notes written so far by `write_note`; they live in the harness workspace."""
+        return self.harness.notes() if self.harness else []
+
+    def need_harness(self) -> PiHarness:
+        if self.harness is None:
+            raise ToolError("this consultation has no harness: nothing can be recorded")
+        return self.harness
 
 
 def _object(value: Any) -> Any:
@@ -223,7 +255,6 @@ TOP_LEVEL = (
     "escalate",
     "handoff",
     "brief",
-    "critic_response",
     "directives_applied",
     "notebook",
 )
@@ -252,17 +283,6 @@ DECIDE_PARAMETERS = _schema(
         },
         "handoff": {"type": "array", "items": {"type": "string"}},
         "brief": {"type": "string"},
-        "critic_response": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "point_id": {"type": "string"},
-                    "response": {"type": "string", "enum": ["accepted", "rejected"]},
-                    "reason": {"type": "string"},
-                },
-            },
-        },
         "directives_applied": {
             "type": "array",
             "items": {
@@ -278,25 +298,132 @@ DECIDE_PARAMETERS = _schema(
 EXTERNAL_TOOLS = ("search_literature", "check_dataset")
 
 
+def views_tools(s: Session) -> list[PiTool]:
+    """Read-only views of the project the Platform attached: the brief and the records. Each call
+    is a `read_views` action of the harness."""
+
+    async def project_brief(args: dict) -> str:
+        await s.need_harness().read("project_brief", {})
+        views = await s.ws.project_views()
+        if views is None:
+            return json.dumps(NO_VIEWS)
+        return json.dumps(
+            {
+                "available": True,
+                "brief": views.brief,
+                "items_cut": views.brief_cut,
+                "gaps": views.gaps,
+                "claims": [
+                    {"claim_key": c.claim_key, "status": c.status, "tests": c.tests}
+                    for c in views.claims
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    async def project_records(args: dict) -> str:
+        await s.need_harness().read("project_records", {k: v for k, v in args.items() if v})
+        views = await s.ws.project_views()
+        if views is None:
+            return json.dumps(NO_VIEWS)
+        offset = int(args["offset"]) if str(args.get("offset") or "").isdigit() else 0
+        found = [
+            r
+            for r in views.records
+            if (not args.get("claim_key") or r.claim_key == args["claim_key"])
+            and (not args.get("hypothesis_id") or args["hypothesis_id"] in r.hypothesis_ids)
+        ]
+        page = found[offset : offset + RECORDS_PAGE]
+        end = offset + len(page)
+        return json.dumps(
+            {
+                "available": True,
+                "total": len(found),
+                "records": [
+                    r.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+                    for r in page
+                ],
+                **({"next_offset": end} if end < len(found) else {}),
+            },
+            ensure_ascii=False,
+        )
+
+    return [
+        pi_tool(
+            "project_brief",
+            "The brief of the project: what earlier runs tested, the claims by status and the "
+            "open work. It holds no estimate.",
+            _schema({}),
+            project_brief,
+            lambda a, o: "read the project brief",
+        ),
+        pi_tool(
+            "project_records",
+            "Records of earlier work in this project, newest last, filtered by claim key or "
+            "hypothesis id. Read again with `offset` when the answer has next_offset.",
+            _schema(
+                {
+                    "claim_key": {"type": "string"},
+                    "hypothesis_id": {"type": "string"},
+                    "offset": {"type": "integer"},
+                }
+            ),
+            project_records,
+            lambda a, o: "read project records",
+        ),
+    ]
+
+
 def pi_tools(s: Session) -> list[PiTool]:
     async def write_note(args: dict) -> str:
         kind, text = args.get("kind"), str(args.get("text") or "").strip()
-        if kind not in NOTE_KINDS or not text:
-            raise ToolError(f"kind must be one of {NOTE_KINDS} and text nonempty")
-        if len(s.notes) >= 6:
-            raise ToolError("at most 6 notes per consultation; keep only what helps later")
-        s.notes.append(NoteDraft(kind=kind, text=text[:600]))
+        if refusal := await s.need_harness().write_note(kind, text):
+            raise ToolError(refusal)
         return "noted"
+
+    async def propose_next_step(args: dict) -> str:
+        keys = _object(args.get("claim_keys"))
+        risks = _object(args.get("known_risks")) or []
+        if not isinstance(keys, list) or not isinstance(risks, list):
+            raise ToolError("`claim_keys` and `known_risks` must be lists of strings")
+        try:
+            step = NextStepKind(args.get("next_step"))
+        except ValueError:
+            raise ToolError(
+                f"`next_step` must be one of {[k.value for k in NextStepKind]}"
+            ) from None
+        refusal, remarks = await s.need_harness().propose(
+            [str(k) for k in keys],
+            step,
+            str(args.get("reason") or "").strip(),
+            [str(r).strip()[:MAX_RISK_CHARS] for r in risks if str(r).strip()][:MAX_HANDOFF],
+        )
+        if refusal:
+            raise ToolError(refusal)
+        return "proposed " + step.value + "".join(f"\nreviewer: {r}" for r in remarks)
+
+    async def read_explorations(args: dict) -> str:
+        return json.dumps(
+            [e.model_dump(mode="json", exclude_none=True) for e in s.req.explorations],
+            ensure_ascii=False,
+        )
+
+    async def rank_next_research(args: dict) -> str:
+        if refusal := await s.need_harness().rank(_object(args.get("ranking"))):
+            raise ToolError(refusal)
+        return "ranked"
 
     # After the charter the engines have verified sources and datasets; live v2 runs showed the
     # PI repeating experiment_design's dataset validator at stage outcomes.
     external = () if s.req.kind == "charter" else EXTERNAL_TOOLS
-    return [
+    tools = [
         *(t for t in read_tools(s) if t.name not in external),
+        *views_tools(s),
         pi_tool(
             "write_note",
             "Add an entry to the lab notebook for later decisions (lesson, risk, observation, "
-            "question). One or two sentences.",
+            "question). One or two sentences. A digit is allowed only inside a "
+            "{{record:<id>}} or {{claim:<claim key>}} token.",
             _schema(
                 {"kind": {"type": "string", "enum": NOTE_KINDS}, "text": {"type": "string"}},
                 ["kind", "text"],
@@ -306,6 +433,70 @@ def pi_tools(s: Session) -> list[PiTool]:
             mutates=True,
         ),
     ]
+    if s.req.kind == "stage_outcome":
+        tools.append(
+            pi_tool(
+                "propose_next_step",
+                "Propose the next step for the claims of the claim ledger, before you decide. "
+                "Name at least one claim key. `replicate` needs a claim with a supported "
+                "verdict and an independent snapshot. Say in `reason` why you depart from "
+                "the computed next step. List every open blocking finding id in "
+                "`known_risks`, with how the next stage controls it.",
+                _schema(
+                    {
+                        "claim_keys": {"type": "array", "items": {"type": "string"}},
+                        "next_step": {"type": "string", "enum": [k.value for k in NextStepKind]},
+                        "reason": {"type": "string"},
+                        "known_risks": {"type": "array", "items": {"type": "string"}},
+                    },
+                    ["claim_keys", "next_step"],
+                ),
+                propose_next_step,
+                lambda a, o: f"proposed {a.get('next_step')}",
+                mutates=True,
+            )
+        )
+    if s.req.kind == "stage_outcome" and s.req.explorations:
+        tools.append(
+            pi_tool(
+                "read_explorations",
+                "The exploration notes of this run: each question asked over the exploration rows "
+                "and its answer (columns, the first rows, the row count). They are exploratory "
+                "evidence; no confirmation row is in them.",
+                _schema({}),
+                read_explorations,
+                lambda a, o: "read the exploration notes",
+            )
+        )
+    if s.req.kind == "close" and s.req.next_research:
+        tools.append(
+            pi_tool(
+                "rank_next_research",
+                "Put the next research list code built in your order, best first, before you "
+                "decide. Name every proposal id of the list once; you may not add or remove a "
+                "proposal. Give each one reason line with no digit. The researcher picks.",
+                _schema(
+                    {
+                        "ranking": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "proposal_id": {"type": "string"},
+                                    "reason": {"type": "string"},
+                                },
+                                "required": ["proposal_id", "reason"],
+                            },
+                        }
+                    },
+                    ["ranking"],
+                ),
+                rank_next_research,
+                lambda a, o: "ranked the next research list",
+                mutates=True,
+            )
+        )
+    return tools
 
 
 def pi_finish(s: Session) -> Finish[Draft]:
@@ -320,11 +511,31 @@ def pi_finish(s: Session) -> Finish[Draft]:
             if key in decision and key not in args:
                 args[key] = _object(decision.pop(key))
         try:
-            return await check(args, s.req, s.ws), []
+            try:
+                draft = await check(args, s.req, s.ws, noted=len(s.notes), facts=s.facts)
+            except SourceError as exc:
+                s.source_refusals += 1
+                if s.source_refusals <= MAX_SOURCE_REPAIRS:
+                    return None, [f"decision rejected: {exc}"]
+                # The repair budget is spent: the close completes without the note.
+                draft = await check(
+                    args, s.req, s.ws, noted=len(s.notes), facts=s.facts, sources=False
+                )
+                draft.decision = draft.decision.model_copy(update={"note": DROPPED_NOTE})
+                draft.note_dropped = True
         except GuardError as exc:
             return None, [f"decision rejected: {exc}"]
         except ArtifactError as exc:
             return None, [f"decision could not be checked: {exc}"]
+        if s.harness is not None:
+            text = json.dumps(args, sort_keys=True, default=str)
+            if refusal := await s.harness.check_decision(text):
+                return None, [f"decision rejected: {refusal}"]
+            draft.proposal = s.harness.proposal()
+            if draft.proposal is not None and draft.decision.action == "accept":
+                risks = [*draft.handoff, *draft.proposal.known_risks]
+                draft.handoff = list(dict.fromkeys(risks))[:MAX_HANDOFF]
+        return draft, []
 
     return Finish(
         schema=Draft,  # type: ignore[arg-type] # a raw schema is sent; validate replaces the model
@@ -336,88 +547,3 @@ def pi_finish(s: Session) -> Finish[Draft]:
 
 def decide_summary(args: dict[str, Any]) -> str:
     return f"decided {(args.get('decision') or {}).get('action')}"
-
-
-# -- Critic tools --------------------------------------------------------------------------
-
-CRITIC_READ_TOOLS = ("list_artifacts", "read_artifact", "read_notebook")
-
-REPORT_PARAMETERS = _schema(
-    {
-        "verdict": {"type": "string", "enum": ["sound", "concerns", "serious"]},
-        "summary": {"type": "string"},
-        "points": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "severity": {"type": "string", "enum": ["serious", "minor"]},
-                    "lens": {
-                        "type": "string",
-                        "enum": ["charter", "risk", "directive", "integrity"],
-                    },
-                    "ref": {"type": "string"},
-                    "locator": {"type": "string"},
-                    "point": {"type": "string"},
-                    "suggestion": {"type": "string"},
-                    "fix_class": {"type": "string", "enum": ["fix", "needs_evidence", "later"]},
-                },
-            },
-        },
-        "obligations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "obligation_id": {"type": "string"},
-                    "status": {"type": "string", "enum": ["controlled", "unresolved"]},
-                    "locator": {"type": "string"},
-                    "note": {"type": "string"},
-                },
-            },
-        },
-    },
-    ["verdict", "summary", "points", "obligations"],
-)
-REPORT_PARAMETERS["properties"]["resolutions"] = {
-    "type": "array",
-    "description": "Only in a repeat review: one entry for each earlier serious point.",
-    "items": {
-        "type": "object",
-        "properties": {
-            "point_id": {"type": "string"},
-            "status": {"type": "string", "enum": ["resolved", "maintained"]},
-            "reason": {"type": "string"},
-        },
-    },
-}
-
-
-def critic_tools(s: Session) -> list[PiTool]:
-    return [t for t in read_tools(s) if t.name in CRITIC_READ_TOOLS]
-
-
-def critic_finish(s: Session) -> Finish[CriticReport]:
-    """The `report` tool: the report is checked by code; problems go back to the agent."""
-
-    async def validate(args: dict[str, Any], _trace: Any) -> tuple[CriticReport | None, list[str]]:
-        for key in ("points", "obligations", "resolutions"):
-            args[key] = _object(args.get(key))
-        try:
-            return await check_report(args, s.req, s.ws), []
-        except GuardError as exc:
-            return None, [f"report rejected: {exc}"]
-
-    return Finish(
-        schema=CriticReport,
-        check=lambda output, trace: [],
-        validate=validate,
-        parameters=REPORT_PARAMETERS,
-    )
-
-
-def report_summary(args: dict[str, Any]) -> str:
-    return (
-        f"report {args.get('verdict')} ({len(args.get('points') or [])} points, "
-        f"{len(args.get('obligations') or [])} obligations)"
-    )

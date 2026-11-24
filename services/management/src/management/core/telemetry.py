@@ -14,11 +14,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from management.monitoring.models import MonitoringEvent
-
 logger = logging.getLogger("management.telemetry")
 
 MONITORING_CHANNEL = "platform_admin_monitoring"
@@ -62,32 +57,6 @@ CATALOGUE: dict[str, EventSpec] = {
     "service.started": _spec("info", "service started", "engine", "version"),
     "service.ready": _spec("info", "service ready", "engine", "version"),
     "service.stopped": _spec("info", "service stopped", "engine", "version"),
-    "integration.worker.started": _spec("info", "integration worker started", "worker"),
-    "integration.worker.stopped": _spec("info", "integration worker stopped", "worker"),
-    "integration.delivery.completed": _spec(
-        "info", "integration delivery sent", "worker", "provider", "attempts"
-    ),
-    "integration.delivery.retry_scheduled": _spec(
-        "warning",
-        "integration delivery will retry",
-        "worker",
-        "provider",
-        "attempts",
-        "error_code",
-        "retry_in_seconds",
-    ),
-    "integration.delivery.failed": _spec(
-        "error", "integration delivery failed", "worker", "provider", "attempts", "error_code"
-    ),
-    "integration.queue.sampled": _spec(
-        "info",
-        "integration queue sampled",
-        "worker",
-        "pending",
-        "sending",
-        "failed",
-        "oldest_pending_age_seconds",
-    ),
     "resource.sampled": _spec(
         "info",
         "process resources sampled",
@@ -103,19 +72,7 @@ CATALOGUE: dict[str, EventSpec] = {
     "provider.request.failed": _spec("warning", "provider request failed", "provider"),
 }
 # Periodic samples feed metrics, not the log feed.
-SAMPLE_EVENT_TYPES = frozenset({"resource.sampled", "integration.queue.sampled"})
-# Types an engine may send through the internal telemetry ingress.
-ENGINE_EVENT_TYPES = frozenset(
-    {
-        "engine.request.completed",
-        "engine.request.failed",
-        "engine.contract_mismatch",
-        "engine.callback_failed",
-        "service.started",
-        "service.ready",
-        "service.stopped",
-    }
-)
+SAMPLE_EVENT_TYPES = frozenset({"resource.sampled"})
 
 
 def bounded_text(value: str | None, limit: int) -> str | None:
@@ -215,23 +172,3 @@ def emit(event_type: str, **fields: Any) -> None:
         sink(event_type, **fields)
     except Exception as exc:  # telemetry must not break the caller
         logger.warning("telemetry emit failed (%s)", type(exc).__name__)
-
-
-async def write_events(
-    sessions: async_sessionmaker[AsyncSession], events: list[dict[str, Any]]
-) -> bool:
-    """Persist events from a process without a telemetry queue (the integration worker)."""
-    if not events:
-        return True
-    try:
-        async with sessions() as db, db.begin():
-            db.add_all(MonitoringEvent(**event) for event in events)
-            if db.get_bind().dialect.name == "postgresql":
-                await db.execute(
-                    text("SELECT pg_notify(:channel, 'changed')"),
-                    {"channel": MONITORING_CHANNEL},
-                )
-        return True
-    except Exception as exc:
-        logger.warning("telemetry write failed (%s)", type(exc).__name__)
-        return False

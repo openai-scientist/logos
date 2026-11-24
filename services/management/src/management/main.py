@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -15,10 +15,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
-from management.audit.admin_router import router as admin_audit_log_router
+import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
+from management.access.run_scope import reviewer_run_scope
+from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
-from management.audit.stream import AuditHub
+from management.audit.secrets import refuse_secrets
+from management.audit.service import record_audit
+from management.authority.router import inbox_router
+from management.authority.router import router as authority_router
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -29,6 +33,7 @@ from management.core.errors import APIError
 from management.core.health import router as health_router
 from management.core.logging import configure_logging
 from management.core.middleware import RequestProtectionMiddleware
+from management.core.privacy import router as privacy_router
 from management.core.responses import (
     ErrorResponse,
     error_response,
@@ -37,31 +42,36 @@ from management.core.responses import (
 )
 from management.core.sessions import clear_session_cookie
 from management.core.telemetry import emit, set_sink
+from management.datasets.governance_router import router as data_governance_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.identity.default_admin import ensure_default_admin
 from management.identity.google_oauth import build_google_oauth
 from management.identity.router.auth import router as auth_router
 from management.identity.router.auth_google import router as auth_google_router
+from management.identity.router.session_revocation import router as session_revocation_router
+from management.identity.router.tenants import members_router as tenant_members_router
+from management.identity.router.tenants import router as tenants_router
 from management.identity.router.users import router as users_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
 from management.infra.secret_box import SecretBox
-from management.integrations.router import router as integrations_router
-from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.metrics_cache import MetricsSnapshotCache
+from management.monitoring.outbox_router import router as outbox_router
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
-from management.monitoring.router.internal_telemetry import router as internal_telemetry_router
 from management.monitoring.stream import MonitoringHub
+from management.monitoring.webhook import AlertWebhook
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
+from management.notifications.search import router as search_router
 from management.projects.invite_candidates_stream import InviteCandidatesHub
+from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
 from management.projects.router.comments import router as comments_router
 from management.projects.router.invitations import router as invitations_router
@@ -71,34 +81,59 @@ from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
 from management.projects.router.spending import router as project_spending_router
 from management.research.engines.registry import build_engine_registry
+from management.research.features import config_features
+from management.research.jobs.dataset_import import router as dataset_import_router
+from management.research.jobs.engine_routes import callback_router as engine_callback_router
+from management.research.jobs.engine_routes import router as engine_jobs_router
+from management.research.jobs.runner_routes import router as runner_jobs_router
+from management.research.ledger_retention import router as ledger_router
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
-from management.research.router.frame_reviews import router as frame_reviews_router
+from management.research.router.credits import router as credits_router
+from management.research.router.engine_commands import router as engine_commands_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
+from management.research.router.model_gateway import router as model_gateway_router
+from management.research.router.releases import router as releases_router
+from management.research.router.review_assignments import router as review_assignments_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
 from management.research.router.run_document import router as run_document_router
+from management.research.router.run_explorations import router as run_explorations_router
+from management.research.router.run_ledger import router as run_ledger_router
+from management.research.router.run_package import router as run_package_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
+from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
+from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
+from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
 
 # Every failure uses the same envelope; replace FastAPI's default 422 schema with it.
 v1_router = APIRouter(
-    responses={422: {"model": ErrorResponse, "description": "Request validation failed"}}
+    responses={422: {"model": ErrorResponse, "description": "Request validation failed"}},
+    dependencies=[Depends(refuse_secrets), Depends(reviewer_run_scope)],
 )
 v1_router.include_router(health_router)
+v1_router.include_router(privacy_router)
 v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)
+v1_router.include_router(tenants_router)
+v1_router.include_router(tenant_members_router)
+v1_router.include_router(search_router)
+v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
+v1_router.include_router(authority_router)
+v1_router.include_router(inbox_router)
+v1_router.include_router(review_assignments_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
 v1_router.include_router(project_activity_router)
@@ -106,30 +141,43 @@ v1_router.include_router(project_spending_router)
 v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
 v1_router.include_router(invitations_router)
+v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
-v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(data_governance_router)
+v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
-v1_router.include_router(frame_reviews_router)
 v1_router.include_router(run_artifacts_router)
+v1_router.include_router(run_package_router)
+v1_router.include_router(releases_router)
+v1_router.include_router(credits_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
-v1_router.include_router(internal_telemetry_router)
-v1_router.include_router(admin_audit_log_router)
+v1_router.include_router(outbox_router)
+v1_router.include_router(engine_commands_router)
+v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
+v1_router.include_router(engine_jobs_router)
+v1_router.include_router(engine_callback_router)
+v1_router.include_router(dataset_import_router)
+v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
 v1_router.include_router(run_document_router)
+v1_router.include_router(run_explorations_router)
+v1_router.include_router(run_ledger_router)
+v1_router.include_router(system_router)
+v1_router.include_router(model_gateway_router)
 
 
 AUTH_EVENT_BY_CODE = {
@@ -165,8 +213,13 @@ def create_app(
     configure_logging("DEBUG" if settings.debug else "INFO")
     owned_engine = engine is None
     # hide_parameters keeps bound values (emails, IDs) out of logged database errors.
+    pool = (
+        {"pool_size": settings.database_pool_size, "max_overflow": settings.database_max_overflow}
+        if settings.database_url.startswith("postgresql")
+        else {}
+    )
     app_engine = engine or create_async_engine(
-        settings.database_url, pool_pre_ping=True, hide_parameters=True
+        settings.database_url, pool_pre_ping=True, hide_parameters=True, **pool
     )
     app_session_factory = session_factory or async_sessionmaker(
         app_engine, expire_on_commit=False, autoflush=False
@@ -175,7 +228,9 @@ def create_app(
     invite_candidates_hub = InviteCandidatesHub(app_engine)
     run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
-    audit_hub = AuditHub(app_engine)
+    alert_webhook = AlertWebhook(
+        settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
+    )
     alert_evaluator = MonitoringAlertEvaluator(
         app_session_factory,
         environment=settings.app_env,
@@ -184,6 +239,7 @@ def create_app(
         minimum_samples=settings.monitoring_error_rate_alert_min_samples,
         lookback_seconds=settings.monitoring_error_rate_alert_lookback_seconds,
         stream_hub=monitoring_hub,
+        alert_webhook=alert_webhook,
     )
     monitoring_telemetry = MonitoringTelemetry(
         app_session_factory,
@@ -197,17 +253,33 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        for feature in config_features(settings):
+            if feature.state != "on":
+                logger.warning(
+                    "feature %s is %s: %s Fix: %s",
+                    feature.key,
+                    feature.state,
+                    feature.reason,
+                    feature.fix,
+                )
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))
+        withdrawals = asyncio.create_task(withdrawals_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
+        audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         try:
             yield
         finally:
+            audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
+            withdrawals.cancel()
             set_sink(None)
+            await alert_webhook.drain()
+            if provider := getattr(app.state, "model_gateway_client", None):
+                await provider[1].aclose()
             try:
                 await monitoring_telemetry.close()
             finally:
@@ -223,13 +295,10 @@ def create_app(
                             try:
                                 await monitoring_hub.close()
                             finally:
-                                try:
-                                    await audit_hub.close()
-                                finally:
-                                    # Do not wait on a server that may never answer.
-                                    connector_executor.shutdown(wait=False, cancel_futures=True)
-                                    if owned_engine:
-                                        await app_engine.dispose()
+                                # Do not wait on a server that may never answer.
+                                connector_executor.shutdown(wait=False, cancel_futures=True)
+                                if owned_engine:
+                                    await app_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -251,12 +320,13 @@ def create_app(
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)
-    app.state.webhook_sender = WebhookSender()
+    app.state.alert_webhook = alert_webhook
+    # The httpx transport that downloads public dataset files; None means the network.
+    app.state.public_download_transport = None
     app.state.notification_hub = notification_hub
     app.state.invite_candidates_hub = invite_candidates_hub
     app.state.run_event_hub = run_event_hub
     app.state.monitoring_hub = monitoring_hub
-    app.state.audit_hub = audit_hub
     app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
     app.state.secret_box = (
@@ -281,7 +351,11 @@ def create_app(
     def engine_internal(request):
         path = request.url.path
         return path.startswith(
-            (f"{settings.api_prefix}/internal/engines/", f"{settings.api_prefix}/internal/pi/")
+            (
+                f"{settings.api_prefix}/internal/engines/",
+                f"{settings.api_prefix}/internal/pi/",
+                f"{settings.api_prefix}/internal/runner/",
+            )
         )
 
     @app.middleware("http")
@@ -340,12 +414,9 @@ def create_app(
         is_sse = "text/event-stream" in request.headers.get(
             "accept", ""
         ).lower() or content_type.startswith("text/event-stream")
-        is_monitoring_request = any(
-            request.url.path == path or request.url.path.startswith(f"{path}/")
-            for path in (
-                f"{settings.api_prefix}/admin/log-monitoring",
-                f"{settings.api_prefix}/admin/audit-log",
-            )
+        log_monitoring = f"{settings.api_prefix}/admin/log-monitoring"
+        is_monitoring_request = request.url.path == log_monitoring or request.url.path.startswith(
+            f"{log_monitoring}/"
         )
         if not is_sse and not is_monitoring_request:
             route = request.scope.get("route")
@@ -371,8 +442,35 @@ def create_app(
     def request_id_of(request: Request) -> str | None:
         return getattr(request.state, "request_id", None)
 
+    async def record_denial(request: Request, exc: APIError) -> None:
+        """Audit a refusal of the policy decision point in a transaction of its own: the
+        request's transaction rolls back with the error."""
+        denied = exc.denied
+        async with app.state.session_factory() as db:
+            record_audit(
+                db,
+                actor_user_id=denied["user_id"],
+                action="access.denied",
+                resource_type=denied["resource_type"],
+                resource_id=denied["resource_id"],
+                project_id=denied["project_id"],
+                request_id=request_id_of(request),
+                outcome="denied",
+                error_code=exc.code,
+                policy_version=denied["policy_version"],
+                details={
+                    "action": denied["action"],
+                    "reason": denied["reason"],
+                    "method": request.method,
+                    "route": getattr(request.scope.get("route"), "path", None),
+                },
+            )
+            await db.commit()
+
     @app.exception_handler(APIError)
     async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
+        if exc.denied is not None:
+            await record_denial(request, exc)
         auth_event = auth_event_type(exc)
         if auth_event:
             emit(
@@ -383,7 +481,12 @@ def create_app(
             )
         if engine_internal(request):
             return JSONResponse(
-                status_code=exc.status_code, content={"code": exc.code, "message": exc.message}
+                status_code=exc.status_code,
+                content={
+                    "code": exc.code,
+                    "message": exc.message,
+                    **({"detail": exc.detail} if exc.detail else {}),
+                },
             )
         response = error_response(
             exc.status_code,

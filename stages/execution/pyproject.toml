@@ -1,0 +1,68 @@
+[project]
+name = "logos-execution"
+version = "0.1.0"
+description = "Execution engine: runs a sealed analysis spec through the runner and judges each result by code"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.6",
+    "pandas>=2.2",
+    "numpy>=2",
+    "scipy>=1.18.1",
+    "logos-analysis",
+    "logos-contract",
+    "logos-engine",
+    "logos-recompute",
+    "logos-tables",
+]
+
+[project.scripts]
+execution-api = "logos_execution.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/logos_execution"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24,<2",
+    "ruff>=0.5",
+    # tests only: the recovery bench runs the registry and builds the interpretation tables;
+    # src never imports the runner or experiment design
+    "logos-runner",
+    "logos-experiment-design",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["logos_execution"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not live'"
+pythonpath = ["."]
+markers = [
+    "slow: runs the whole engine; run before a merge, not on every edit",
+    "live: calls a real service; opt-in",
+    "bench: the full recovery bench; run with task bench:recovery",
+]
+asyncio_mode = "auto"
+xfail_strict = true
+
+[tool.uv.sources]
+logos-analysis = { workspace = true }
+logos-contract = { workspace = true }
+logos-engine = { workspace = true }
+logos-recompute = { workspace = true }
+logos-tables = { workspace = true }
+logos-runner = { workspace = true }
+logos-experiment-design = { workspace = true }

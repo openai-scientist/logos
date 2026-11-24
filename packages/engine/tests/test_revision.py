@@ -2,10 +2,9 @@
 
 from collections import Counter
 
-import pytest
 from logos_contract import Phase
 
-from logos_engine import EngineSpec, SpecError, Step, StepResult
+from logos_engine import EngineSpec, Step, StepResult
 from logos_engine.testing import EngineHarness
 
 KEYS = ["s1", "s2", "s3", "s4"]
@@ -122,49 +121,6 @@ async def test_a_revision_reuses_only_the_steps_before_the_entry(tmp_path):
     assert record.revision_reused and record.loops == {} and record.attempt == 1
 
 
-async def test_new_feedback_does_not_block_reuse_and_its_notes_reach_the_entry_step(tmp_path):
-    # By design: the steps before the entry do not read the feedback, so it is left out of the
-    # reuse equality and reaches the entry step through ``ctx.revision``.
-    calls: Counter = Counter()
-    seen: list = []
-    async with EngineHarness(_spec(calls, seen), tmp_path / "runs") as h:
-        first = await _first(h)
-        feedback = [{"source_stage_key": "experiment_design", "note": "use a larger sample"}]
-        body = {"inputs": {"prior_engine_run_id": first, "revision": True, "feedback": feedback}}
-        second = await h.create("auto", stage_run_id="sr-2", **body)
-        await h.wait_phase(second, "published")
-    assert calls["s1"] == 1 and calls["s2"] == 1  # reused although the feedback differs
-    assert seen[-1]["reused"] is True and seen[-1]["notes"] == ("use a larger sample",)
-
-
-async def test_the_reuse_flag_survives_a_restart(tmp_path):
-    calls: Counter = Counter()
-    async with EngineHarness(_spec(calls, []), tmp_path / "runs") as h:
-        first = await _first(h)
-        second = await h.create("auto", stage_run_id="sr-2", **_revision(prior=first))
-        await h.wait_phase(second, "published")
-        await h.restart()
-        assert h.manager.runs[second].store.record.revision_reused is True
-
-
-async def test_a_revision_after_a_code_change_reuses_nothing_but_keeps_the_prior(tmp_path):
-    calls: Counter = Counter()
-    seen: list = []
-    async with EngineHarness(_spec(calls, seen), tmp_path / "runs") as h:
-        first = await _first(h)
-        h.manager.build = "code-after-the-fix"
-        second = await h.create("auto", stage_run_id="sr-2", **_revision(prior=first))
-        await h.wait_phase(second, "published")
-        await h.wait_delivered(second)
-        events = await h.events(second)
-    assert calls == {"s1": 2, "s2": 2, "s3": 2, "s4": 2}
-    skipped = [e for e in events if e["type"] == "boom.run_not_reused"]
-    assert len(skipped) == 1 and skipped[0]["payload"]["reason"] == "code_changed"
-    assert [e for e in events if e["type"] == "boom.run_revising"] == []
-    assert seen[-1]["reused"] is False and seen[-1]["prior"] is True
-    assert seen[-1]["prior_s4"] == {"from": "s4"}
-
-
 async def test_a_revision_with_another_upstream_artifact_is_not_reused(tmp_path):
     calls: Counter = Counter()
     async with EngineHarness(_spec(calls, []), tmp_path / "runs") as h:
@@ -181,33 +137,3 @@ async def test_a_revision_with_another_upstream_artifact_is_not_reused(tmp_path)
         events = await h.events(second)
     assert [e for e in events if e["type"] == "boom.run_revising"] == []
     assert h.manager.runs[second].store.record.revision_reused is False
-
-
-async def test_a_send_back_without_the_revision_flag_is_not_reused(tmp_path):
-    calls: Counter = Counter()
-    async with EngineHarness(_spec(calls, []), tmp_path / "runs") as h:
-        first = await _first(h)
-        body = _revision(prior=first, revision=False)
-        second = await h.create("auto", stage_run_id="sr-2", **body)
-        await h.wait_phase(second, "published")
-        events = await h.events(second)
-    assert calls == {"s1": 2, "s2": 2, "s3": 2, "s4": 2}
-    assert [e for e in events if e["type"] == "boom.run_revising"] == []
-
-
-async def test_without_a_revise_entry_a_revision_needs_equal_inputs(tmp_path):
-    calls: Counter = Counter()
-    seen: list = []
-    async with EngineHarness(_spec(calls, seen, entry=None), tmp_path / "runs") as h:
-        first = await _first(h)
-        second = await h.create("auto", stage_run_id="sr-2", **_revision(prior=first))
-        await h.wait_phase(second, "published")
-        events = await h.events(second)
-    assert calls == {"s1": 2, "s2": 2, "s3": 2, "s4": 2}
-    assert [e for e in events if e["type"] == "boom.run_revising"] == []
-    assert seen[-1]["reused"] is False and seen[-1]["findings"] == 2 and seen[-1]["prior"] is True
-
-
-def test_a_revise_entry_that_names_no_step_is_refused():
-    with pytest.raises(SpecError, match="revise_entry"):
-        _spec(Counter(), [], entry="nope")

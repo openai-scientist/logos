@@ -1,0 +1,44 @@
+{
+  "$id": "urn:research-contract:OptionFact",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One code-computed fact about a gate option, with the source it comes from.",
+  "properties": {
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "ref": {
+      "default": "",
+      "title": "Ref",
+      "type": "string"
+    },
+    "unit": {
+      "default": "",
+      "title": "Unit",
+      "type": "string"
+    },
+    "value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Value"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "OptionFact",
+  "type": "object"
+}

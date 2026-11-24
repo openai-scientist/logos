@@ -1,0 +1,359 @@
+{
+  "$defs": {
+    "AttemptCount": {
+      "description": "How many analyses of one hypothesis were tried, and how many were not tested.",
+      "properties": {
+        "analyses": {
+          "minimum": 0,
+          "title": "Analyses",
+          "type": "integer"
+        },
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "not_tested": {
+          "minimum": 0,
+          "title": "Not Tested",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hypothesis_id",
+        "analyses",
+        "not_tested"
+      ],
+      "title": "AttemptCount",
+      "type": "object"
+    },
+    "Claim": {
+      "properties": {
+        "claim_id": {
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "e_bh_alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "E Bh Alpha"
+        },
+        "e_bh_discovery": {
+          "default": false,
+          "title": "E Bh Discovery",
+          "type": "boolean"
+        },
+        "e_bh_groups": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "E Bh Groups"
+        },
+        "e_product": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "E Product"
+        },
+        "grade": {
+          "anyOf": [
+            {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grade"
+        },
+        "kind": {
+          "enum": [
+            "empirical",
+            "literature",
+            "assumption",
+            "interpretation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "promoted": {
+          "default": false,
+          "title": "Promoted",
+          "type": "boolean"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ClaimSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "sourced",
+            "unsourced"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim_id",
+        "text",
+        "kind",
+        "status"
+      ],
+      "title": "Claim",
+      "type": "object"
+    },
+    "ClaimSource": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "result",
+            "ref",
+            "assumption"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "ClaimSource",
+      "type": "object"
+    },
+    "ReportRecord": {
+      "description": "One evidence record of the latest round, as the report lists it (copied by code).",
+      "properties": {
+        "analysis_id": {
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "confirmatory": {
+          "title": "Confirmatory",
+          "type": "boolean"
+        },
+        "deviations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Deviations",
+          "type": "array"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "grade": {
+          "enum": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "title": "Grade",
+          "type": "string"
+        },
+        "hypothesis_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Hypothesis Ids",
+          "type": "array"
+        },
+        "record_id": {
+          "title": "Record Id",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_id",
+        "analysis_id",
+        "hypothesis_ids",
+        "role",
+        "verdict",
+        "grade",
+        "confirmatory"
+      ],
+      "title": "ReportRecord",
+      "type": "object"
+    },
+    "ResearchProposal": {
+      "description": "One proposed next research question, built by code at the run close from a main verdict's\nnext step, an exploration candidate or a signal the run left unresolved. The PI may reorder\nthe list and give each item one reason line; it adds and removes none. The researcher picks:\na proposal is never the researcher's question.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "text",
+        "source"
+      ],
+      "title": "ResearchProposal",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:PIReport",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The closing report: the PI's text and claims; every number in it is filled by code.",
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/$defs/AttemptCount"
+      },
+      "title": "Attempts",
+      "type": "array"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/Claim"
+      },
+      "title": "Claims",
+      "type": "array"
+    },
+    "failed_job_attempts": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Failed Job Attempts",
+      "type": "integer"
+    },
+    "job_attempts": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Job Attempts",
+      "type": "integer"
+    },
+    "literature_included": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Literature Included"
+    },
+    "next_research": {
+      "items": {
+        "$ref": "#/$defs/ResearchProposal"
+      },
+      "title": "Next Research",
+      "type": "array"
+    },
+    "open_orders": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Open Orders",
+      "type": "array"
+    },
+    "platform_run_id": {
+      "title": "Platform Run Id",
+      "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/$defs/ReportRecord"
+      },
+      "title": "Records",
+      "type": "array"
+    },
+    "schema": {
+      "const": "pi.report/v1",
+      "default": "pi.report/v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "summary_available": {
+      "default": true,
+      "title": "Summary Available",
+      "type": "boolean"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "platform_run_id",
+    "text"
+  ],
+  "title": "PIReport",
+  "type": "object"
+}

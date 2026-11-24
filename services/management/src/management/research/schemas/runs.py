@@ -85,6 +85,23 @@ class RunCreate(BaseModel):
         default=None,
         description="A dataset version of this project. The run then uses the dataset pipeline.",
     )
+    validation_dataset_version_id: UUID | None = Field(
+        default=None,
+        description=(
+            "A second dataset version of this project, another file than dataset_version_id. "
+            "The dataset stage gets it as a validation source, so a candidate can be replicated "
+            "on it. Needs dataset_version_id."
+        ),
+    )
+    documentation_file_ids: list[UUID] = Field(
+        default_factory=list,
+        max_length=10,
+        description=(
+            "PDF, .txt or .md files of this project (POST /projects/{id}/files) that document "
+            "the dataset, such as a codebook. The dataset stage reads them. "
+            "Needs dataset_version_id."
+        ),
+    )
     domains: list[str] = Field(
         default_factory=list,
         description="List of academic/scientific domains",
@@ -129,6 +146,44 @@ class Quality(BaseModel):
     )
 
 
+class ConfigSnapshotItem(BaseModel):
+    """The effective configuration a run was admitted with; it never changes afterwards."""
+
+    id: str
+    run_id: str
+    versions: dict[str, int] = Field(
+        description="Configuration version in force per scope (`platform`, `project`, and "
+        "`engine:<key>` for each engine an administrator configured); 0 means the defaults."
+    )
+    values: dict[str, Any] = Field(
+        description="`platform`: the Platform settings; `project`: the project's settings "
+        "sections with the Platform ceilings applied; `engines`: each engine's administrator "
+        "overrides, which the run's stages use."
+    )
+    capped: dict[str, Any] = Field(
+        description="Project fields the Platform ceiling lowered, keyed `<section>.<field>`: "
+        "`{set, ceiling}`."
+    )
+    digest: str = Field(description="sha256 of `values`.")
+    created_at: datetime
+
+
+class PiAdvice(BaseModel):
+    """What the PI advises about a completed stage. It informs the researcher's accept; nothing
+    waits for it and it selects nothing."""
+
+    state: Literal["pending", "ready", "degraded"]
+    text: str | None = Field(
+        default=None,
+        description="`Advice from the PI: ...` when ready; `PI advice not available (degraded)` "
+        "when the PI failed or did not answer in time; null while pending.",
+    )
+    consultation_id: str | None = None
+    action: Literal["accept", "send_back", "explore"] | None = Field(
+        default=None, description="What the PI would do. The researcher decides."
+    )
+
+
 class CurrentStage(BaseModel):
     stage_run_id: str
     stage_key: str
@@ -144,12 +199,17 @@ class CurrentStage(BaseModel):
         description="The version of the research case this stage run started on; null while it "
         "has not started (it waits for the charter or for its scheduled time).",
     )
+    pi_advice: PiAdvice | None = Field(
+        default=None,
+        description="The PI's advice on a completed stage, when the run has a PI. The "
+        "researcher's accept is the only accept.",
+    )
 
 
 class Recovery(BaseModel):
     """Whether the Platform repairs the run by itself, or needs the researcher to act."""
 
-    state: Literal["healing", "needs_you", "none"]
+    state: Literal["healing", "needs_you", "needs_intervention", "none"]
     reason: str
     attempt: int | None = None
     max_attempts: int | None = None
@@ -239,11 +299,3 @@ class RunEventItem(BaseModel):
     refs: list[str] = Field(default_factory=list)
     actor: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
-
-
-class GateAnswer(BaseModel):
-    option_id: str = Field(min_length=1, max_length=64)
-    dropped: list[str] = Field(default_factory=list)
-    # Held-back hypotheses the reviewer keeps despite their objection (hypotheses gate only).
-    kept: list[str] = Field(default_factory=list)
-    note: str | None = Field(default=None, max_length=2000)

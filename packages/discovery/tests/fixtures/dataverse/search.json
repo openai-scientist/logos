@@ -1,0 +1,21 @@
+{
+ "status": "OK",
+ "data": {
+  "items": [
+   {
+    "name": "Replication Data for: Cardiovascular disease risk profile and management practices in 45 low-income and middle-income countries",
+    "type": "dataset",
+    "url": "https://doi.org/10.7910/DVN/RRMO8B",
+    "global_id": "doi:10.7910/DVN/RRMO8B",
+    "description": "This is the data and code for the paper."
+   },
+   {
+    "name": "Teaching in Multi-Racial Schools",
+    "type": "dataset",
+    "url": "https://doi.org/10.7910/DVN/CD3KUL",
+    "global_id": "doi:10.7910/DVN/CD3KUL",
+    "description": "Survey of teachers."
+   }
+  ]
+ }
+}

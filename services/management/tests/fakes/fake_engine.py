@@ -1,7 +1,6 @@
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -26,18 +25,18 @@ from logos_contract import (
     ModelRole,
     PauseReason,
     Phase,
-    PipelineRecommendation,
     ResearchProfile,
     ReviewFindings,
     RunCreateRequest,
     RunCreateResponse,
+    RunFinishRequest,
     RunResumeRequest,
     RunState,
     RunUsage,
     TokenUsage,
 )
 from logos_contract.artifacts import DATASET_BRIEF
-from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
+from logos_contract.base import REVIEW_FINDINGS
 
 
 class FakeEngine:
@@ -94,9 +93,13 @@ class FakeEngine:
         self.final_ids: list[str] | None = (
             None  # the published set, when it differs from the gate's
         )
-        # The objective the fake `dataset` engine writes in its brief: {"text", "source"}. Unset,
-        # it repeats the case's problem (source researcher), or proposes a question.
-        self.brief_objective: dict | None = None
+        # The chosen question the fake `dataset` engine writes in its brief: {"text", "source"}.
+        # Unset, it repeats the case's problem (researcher_refined), or proposes a question.
+        self.brief_chosen: dict | None = None
+        # Further (schema, bytes) artifacts the engine publishes with its primary one.
+        self.extra_artifacts: list[tuple[str, bytes]] = []
+        # The metadata the primary artifact carries (for example the stage's `signals`).
+        self.primary_metadata: dict = {}
         self._briefed: set[str] = set()
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
@@ -108,9 +111,10 @@ class FakeEngine:
         self._paused: dict[str, Phase] = {}
         self.resumes: list[RunResumeRequest | None] = []
         self.pauses: list[str] = []
+        self.finishes: list[tuple[str, str]] = []  # (engine run id, gap) of each finish request
+        self.deleted: list[str] = []
         self._scripted = False
         self._unreachable = False
-        self._health: Literal["ok", "degraded", "down"] = "ok"
         #: The engine's tools, by name: body -> answer. Each call is kept in ``tool_calls``.
         self.tools: dict = {}
         self.tool_calls: list[tuple[str, str, dict]] = []
@@ -147,7 +151,7 @@ class FakeEngine:
         @self.app.get("/health")
         async def health(x_service_key: str | None = Header(default=None)):
             model = Health(
-                status=self._health,
+                status="ok",
                 engine_version="test",
                 contract_version=CONTRACT_VERSION,
                 active_runs=sum(s.phase not in TERMINAL_PHASES for s in self.states.values()),
@@ -262,6 +266,8 @@ class FakeEngine:
             state = self.states.get(engine_run_id)
             if state is None:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES:  # as the real engine (manager.resume)
+                return self._error(409, "RUN_CLOSED", "the run has ended")
             self.resumes.append(body)
             if state.phase == Phase.paused:
                 await self.to_phase(engine_run_id, self._paused.pop(engine_run_id))
@@ -280,11 +286,36 @@ class FakeEngine:
             self.tool_calls.append((engine_run_id, name, body))
             return answer(body)
 
+        @self.app.delete("/runs/{engine_run_id}")
+        async def delete(engine_run_id: str):
+            state = self.states.get(engine_run_id)
+            if state is None:
+                return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase not in TERMINAL_PHASES:
+                state.phase = Phase.cancelled  # the real engine cancels first; nobody is told
+            self.deleted.append(engine_run_id)
+            del self.states[engine_run_id]
+            del self.events[engine_run_id]
+            self._by_stage.pop(state.stage_run_id, None)
+            return state
+
+        @self.app.post("/runs/{engine_run_id}/finish")
+        async def finish(engine_run_id: str, body: RunFinishRequest):
+            state = self.states.get(engine_run_id)
+            if state is None:
+                return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES:
+                return self._error(409, "RUN_CLOSED", "Run has ended")
+            self.finishes.append((engine_run_id, body.gap))
+            return state
+
         @self.app.post("/runs/{engine_run_id}/cancel")
         async def cancel(engine_run_id: str):
             state = self.states.get(engine_run_id)
             if state is None:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            if state.phase in TERMINAL_PHASES and state.phase != Phase.cancelled:
+                return self._error(409, "RUN_CLOSED", "the run has ended")  # as manager.cancel
             if state.phase not in TERMINAL_PHASES:
                 state.open_gate = None
                 state.waiting_input = False
@@ -294,9 +325,6 @@ class FakeEngine:
 
     def scripted(self) -> None:
         self._scripted = True
-
-    def set_health(self, status: Literal["ok", "degraded", "down"]) -> None:
-        self._health = status
 
     def set_unreachable(self, value: bool) -> None:
         self._unreachable = value
@@ -400,7 +428,14 @@ class FakeEngine:
         await self.open_review_gate(engine_id)
 
     async def _upload(
-        self, engine_id: str, schema: str, content: bytes, *, primary=False, review_round=None
+        self,
+        engine_id: str,
+        schema: str,
+        content: bytes,
+        *,
+        primary=False,
+        review_round=None,
+        metadata: dict | None = None,
     ) -> str:
         key = (engine_id, schema)
         version = self._versions.get(key, 0) + 1
@@ -412,6 +447,7 @@ class FakeEngine:
             media_type="application/json",
             sha256=hashlib.sha256(content).hexdigest(),
             review_round=review_round,
+            metadata=metadata or {},
         )
         if self.callback_transport is not None:
             async with httpx.AsyncClient(transport=self.callback_transport) as client:
@@ -459,7 +495,13 @@ class FakeEngine:
         )
 
     async def open_question_gate(
-        self, engine_run_id: str, *, step_key: str, options: list[str], default: str
+        self,
+        engine_run_id: str,
+        *,
+        step_key: str,
+        options: list[str],
+        default: str,
+        data: dict | None = None,
     ) -> Gate:
         state = self.states[engine_run_id]
         gate = Gate(
@@ -470,6 +512,7 @@ class FakeEngine:
             options=[GateOption(option_id=o, label=o) for o in options],
             default_option_id=default,
             opened_at=datetime.now(UTC),
+            data=data,
         )
         if self._requests[engine_run_id].interaction_mode == "auto":
             await self.emit_activity(
@@ -486,21 +529,28 @@ class FakeEngine:
         return gate
 
     async def _upload_brief(self, engine_run_id: str) -> None:
-        """The `dataset` engine leaves a brief whose objective the Platform reads at accept."""
+        """The `dataset` engine leaves a brief with a chosen question when the researcher explores
+        the dataset; for any other intent it publishes the data card only."""
         if self.engine_key != "dataset" or engine_run_id in self._briefed:
             return
         self._briefed.add(engine_run_id)
         case = self._requests[engine_run_id].inputs.params.get("case") or {}
+        if (case.get("intent") or {}).get("kind") != "explore_dataset":
+            return
         # Like the real engine, only the researcher's own problem is kept; a proposed one (a
         # redo after a question was chosen) is proposed again.
         problem = case.get("problem") or {}
         problem = problem.get("text") if problem.get("source") == "researcher" else None
-        objective = self.brief_objective or (
-            {"text": problem, "source": "researcher"}
+        chosen = self.brief_chosen or (
+            {"text": problem, "source": "researcher_refined"}
             if problem
             else {"text": "Does study time raise exam scores?", "source": "proposed"}
         )
-        brief = {"data_card_sha256": "0" * 64, "objective": objective}
+        brief = {
+            "data_card_sha256": "0" * 64,
+            "questions": [{"id": "Q1", "text": chosen["text"], "variables": ["hours", "score"]}],
+            "chosen": {"question_id": "Q1", **chosen},
+        }
         await self._upload(engine_run_id, DATASET_BRIEF, json.dumps(brief).encode())
 
     async def complete_review(
@@ -521,7 +571,11 @@ class FakeEngine:
             review_round=findings.round,
         )
         primary_id = await self._upload(
-            engine_run_id, self.output_schema, self.primary_content, primary=True
+            engine_run_id,
+            self.output_schema,
+            self.primary_content,
+            primary=True,
+            metadata=self.primary_metadata,
         )
         self._primary[engine_run_id] = primary_id
         await self._upload_brief(engine_run_id)
@@ -558,18 +612,18 @@ class FakeEngine:
         )
         return gate
 
-    async def publish(
-        self, engine_run_id: str, *, recommendation: PipelineRecommendation | None = None
-    ) -> None:
+    async def publish(self, engine_run_id: str) -> None:
         if engine_run_id not in self._primary:
             self._primary[engine_run_id] = await self._upload(
-                engine_run_id, self.output_schema, self.primary_content, primary=True
+                engine_run_id,
+                self.output_schema,
+                self.primary_content,
+                primary=True,
+                metadata=self.primary_metadata,
             )
         await self._upload_brief(engine_run_id)
-        if recommendation:
-            await self._upload(
-                engine_run_id, PIPELINE_RECOMMENDATION, recommendation.model_dump_json().encode()
-            )
+        for schema, content in self.extra_artifacts:
+            await self._upload(engine_run_id, schema, content)
         self.states[engine_run_id].open_gate = None
         self.states[engine_run_id].waiting_input = False
         await self.to_phase(engine_run_id, Phase.published)

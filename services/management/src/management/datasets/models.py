@@ -57,7 +57,24 @@ class DatasetVersion(Base):
     __table_args__ = (
         UniqueConstraint("dataset_id", "version_number", name="uq_dataset_versions_number"),
         CheckConstraint(
-            "source_type IN ('upload', 'connection')", name="ck_dataset_versions_source_type"
+            "source_type IN ('upload', 'connection', 'public')",
+            name="ck_dataset_versions_source_type",
+        ),
+        CheckConstraint("storage IN ('platform', 'local')", name="ck_dataset_versions_storage"),
+        CheckConstraint(
+            "disclosure IN ('standard', 'strict')", name="ck_dataset_versions_disclosure"
+        ),
+        # Only a local runner applies a disclosure level; nothing limits a Platform file. A
+        # Platform-held version marked 'strict' would therefore claim a protection that is never
+        # in force, so the pair is constrained the way storage and location already are.
+        CheckConstraint(
+            "disclosure = 'standard' OR storage = 'local'",
+            name="ck_dataset_versions_disclosure_storage",
+        ),
+        CheckConstraint(
+            "(storage = 'platform' AND storage_key IS NOT NULL) "
+            "OR (storage = 'local' AND runner_id IS NOT NULL)",
+            name="ck_dataset_versions_location",
         ),
     )
 
@@ -66,17 +83,32 @@ class DatasetVersion(Base):
         Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    storage_key: Mapped[str] = mapped_column(String(400), unique=True, nullable=False)
+    # None for a local version: its file stays on the researcher's machine.
+    storage_key: Mapped[str | None] = mapped_column(String(400), unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
+    # line ends or another encoding keeps it. None when the format has none or the file is local.
+    content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     column_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     source_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="upload", server_default="upload"
     )
+    storage: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="platform", server_default="platform"
+    )
+    runner_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("runners.id", ondelete="RESTRICT")
+    )
+    # How much of a local file's summary may leave the runner; a Platform file is not limited.
+    disclosure: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard", server_default="standard"
+    )
     # For a version read from a connection: which one, what was read and when. A copy rather
-    # than a foreign key, so deleting the connection leaves the version as it was.
+    # than a foreign key, so deleting the connection leaves the version as it was. For a public
+    # dataset: the host, the record, the licence, the citation and the file it came from.
     source_details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
@@ -84,3 +116,53 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
+
+
+class DatasetClassification(Base):
+    """One change of a dataset's classification; rows are only added. A raise is in force at
+    once; a lowering only once its `data_release` approval is approved. The newest row in force
+    decides; a dataset with none is `internal`."""
+
+    __tablename__ = "dataset_classifications"
+    __table_args__ = (
+        CheckConstraint(
+            "level IN ('public', 'internal', 'confidential', 'restricted')",
+            name="ck_dataset_classifications_level",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    level: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class DataUseGrant(Base):
+    """Leave to use one dataset of one project for a stated purpose until a date. In force only
+    while its `data_use` approval is approved, it is not revoked and not expired; it never
+    renews itself and never reaches another project."""
+
+    __tablename__ = "data_use_grants"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    dataset_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    approval_request_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    requested_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

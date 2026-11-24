@@ -12,11 +12,17 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
-from management.core.sessions import Principal, require_active_csrf
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+    require_recent_auth,
+)
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.infra.file_store import FileStore, get_file_store
 from management.notifications.notification_stream import notifications_changed
+from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import Project, ProjectMembership
 from management.projects.removal import delete_project_rows
 from management.projects.schemas.projects import ProjectItem, ProjectOwnershipTransfer
@@ -36,8 +42,8 @@ OWNER_ERRORS = {
 
 async def _owned_project(
     db: AsyncSession, principal: Principal, project_id: UUID
-) -> tuple[Project, ProjectMembership | None]:
-    """Lock the project for a change only its owner may make; a Platform Admin is refused too."""
+) -> tuple[Project, ProjectMembership]:
+    """Lock the project for a change only its owner may make."""
     project, membership = await _manage_project(db, principal, project_id)
     if project.owner_user_id != principal.user.id:
         raise APIError(403, "OWNER_REQUIRED", "Only the project owner can do this")
@@ -59,8 +65,9 @@ async def transfer_project_ownership(
     body: ProjectOwnershipTransfer,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await _owned_project(db, principal, project_id)
     ensure_writable_project(project)
     if body.new_owner_user_id == principal.user.id:
@@ -87,8 +94,7 @@ async def transfer_project_ownership(
     previous_role = target.role_code
     target.role_code = ProjectRole.MANAGER
     project.owner_user_id = target.user_id
-    if membership is not None:
-        membership.role_code = ProjectRole.RESEARCHER
+    membership.role_code = ProjectRole.RESEARCHER
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -113,18 +119,21 @@ async def transfer_project_ownership(
     summary="Delete a project for good",
     description=(
         "Deletes the project with its datasets, files, connections and research runs; "
-        "members lose access. It cannot be undone. Owner only, and no run may be active."
+        "members lose access. The engines and the AI PI delete their own copies of each run "
+        "soon after, and keep trying while one cannot be reached. It cannot be undone. "
+        "Owner only, and no run may be active."
     ),
     responses=OWNER_ERRORS,
 )
 async def delete_project(
     project_id: UUID,
     request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_recent_auth),
+    db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[None]:
     project, _ = await _owned_project(db, principal, project_id)
+    await ensure_no_legal_hold(db, project_id)
     active = await db.scalar(
         select(ResearchRun.id)
         .where(ResearchRun.project_id == project_id, active_run_filter())
@@ -141,7 +150,8 @@ async def delete_project(
             select(ProjectMembership.user_id).where(ProjectMembership.project_id == project_id)
         )
     )
-    # The audit log has no foreign key to projects, so this record outlives the project.
+    # The audit log has no foreign key to projects, so this record outlives the project. It
+    # keeps the project id and not the name.
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -150,7 +160,7 @@ async def delete_project(
         resource_id=project.id,
         project_id=project.id,
         request_id=getattr(request.state, "request_id", None),
-        details={"name": project.name},
+        details={},
     )
     await db.flush()
     keys = await delete_project_rows(db, project_id)

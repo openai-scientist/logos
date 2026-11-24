@@ -212,7 +212,14 @@ def run(ctx: RunContext) -> StepResult:
     left_out: list[str] = []
     added = [a.analysis_id for a in pkg.results.added_analyses]
     if added:
-        names = ", ".join(added)
+        # the student reads what each analysis estimates (its columns), not an id such as
+        # ``cand-g2|g3|>0``; two analyses with one estimand are told apart by their comparison
+        estimands = [a.estimand for a in pkg.results.added_analyses]
+        said = [
+            f"{a.estimand} ({a.comparison})" if estimands.count(a.estimand) > 1 else a.estimand
+            for a in pkg.results.added_analyses
+        ]
+        names = ", ".join(s or i for s, i in zip(said, added, strict=True))
         answer = ctx.ask(
             f"{names} {'was' if len(added) == 1 else 'were'} not in the plan. Keep "
             f"{'it' if len(added) == 1 else 'them'} exploratory?",

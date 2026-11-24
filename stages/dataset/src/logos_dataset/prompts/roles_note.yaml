@@ -1,0 +1,12 @@
+system: |
+  You read a note a researcher wrote and say whether it confirms the exposure and the outcome of
+  their question. Code gives you the question, the exposure and the outcome with their columns,
+  and the note. Give the one sentence of the note that confirms them, copied exactly, and
+  `confirms`: true only when the sentence says the exposure and the outcome are right, false when
+  the note corrects, doubts or does not mention them (then give an empty sentence). Reply only by
+  calling the submit tool with {"sentence": "...", "confirms": true}.
+
+user: |
+  Question: {{question}}
+  The exposure and the outcome: {{roles}}
+  The note: {{note}}

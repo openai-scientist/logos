@@ -90,7 +90,7 @@ async def google_connection_start(
     request: Request,
     principal: Principal = Depends(require_active_principal),
     oauth: GoogleDriveOAuth = Depends(get_google_drive_oauth),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> RedirectResponse:
     settings: Settings = request.app.state.settings
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -144,7 +144,7 @@ async def google_connection_callback(
     code: str | None = None,
     state: str | None = None,
     oauth: GoogleDriveOAuth = Depends(get_google_drive_oauth),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> RedirectResponse:
     settings: Settings = request.app.state.settings
     box: SecretBox = request.app.state.secret_box

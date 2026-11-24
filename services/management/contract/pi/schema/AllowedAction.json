@@ -10,13 +10,14 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:4.4.0:AllowedAction",
+  "$id": "urn:research-contract:AllowedAction",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One action the PI may take. Constraints apply only to the action they name.",
   "properties": {

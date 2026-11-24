@@ -1,0 +1,946 @@
+{
+  "$defs": {
+    "BundleAsk": {
+      "description": "Analysis code run in the sandbox over the exploration rows of one table.\n\n``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the\nexploration rows only.",
+      "properties": {
+        "code": {
+          "maxLength": 200000,
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "commit_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit Sha256"
+        },
+        "control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "folds": {
+          "default": 5,
+          "maximum": 10,
+          "minimum": 2,
+          "title": "Folds",
+          "type": "integer"
+        },
+        "max_unpacked_bytes": {
+          "default": 1500000000,
+          "minimum": 1,
+          "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "purpose": {
+          "default": "explore",
+          "enum": [
+            "explore",
+            "search",
+            "confirm"
+          ],
+          "title": "Purpose",
+          "type": "string"
+        },
+        "split": {
+          "$ref": "#/$defs/BundleSplit"
+        },
+        "split_mask_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split Mask Sha256"
+        }
+      },
+      "required": [
+        "filename",
+        "code",
+        "columns",
+        "split"
+      ],
+      "title": "BundleAsk",
+      "type": "object"
+    },
+    "BundleControl": {
+      "description": "The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted.",
+      "properties": {
+        "alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "exposure": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Exposure",
+          "type": "array"
+        },
+        "k": {
+          "maximum": 200,
+          "minimum": 1,
+          "title": "K",
+          "type": "integer"
+        },
+        "seed": {
+          "default": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exposure",
+        "k"
+      ],
+      "title": "BundleControl",
+      "type": "object"
+    },
+    "BundleSplit": {
+      "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
+      "properties": {
+        "fractions": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Fractions",
+          "type": "object"
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Outcomes",
+          "type": "array"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
+        }
+      },
+      "required": [
+        "fractions"
+      ],
+      "title": "BundleSplit",
+      "type": "object"
+    },
+    "JobLimits": {
+      "properties": {
+        "max_seconds": {
+          "default": 1800,
+          "exclusiveMinimum": 0,
+          "title": "Max Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "JobLimits",
+      "type": "object"
+    },
+    "ProfileAsk": {
+      "properties": {
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "options": {
+          "$ref": "#/$defs/ProfileOptions"
+        },
+        "variables": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Variable"
+          },
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "options",
+        "filename"
+      ],
+      "title": "ProfileAsk",
+      "type": "object"
+    },
+    "ProfileOptions": {
+      "properties": {
+        "exploration_fraction": {
+          "default": 0.3,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Exploration Fraction",
+          "type": "number"
+        },
+        "high_missing": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "High Missing",
+          "type": "number"
+        },
+        "max_levels": {
+          "default": 30,
+          "minimum": 2,
+          "title": "Max Levels",
+          "type": "integer"
+        },
+        "max_unpacked_bytes": {
+          "default": 1500000000,
+          "minimum": 1,
+          "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "min_cell": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Min Cell",
+          "type": "integer"
+        },
+        "numeric_share": {
+          "default": 0.98,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Numeric Share",
+          "type": "number"
+        },
+        "ordinal_max_levels": {
+          "default": 11,
+          "minimum": 2,
+          "title": "Ordinal Max Levels",
+          "type": "integer"
+        },
+        "text_codes_max": {
+          "default": 5,
+          "minimum": 0,
+          "title": "Text Codes Max",
+          "type": "integer"
+        }
+      },
+      "title": "ProfileOptions",
+      "type": "object"
+    },
+    "Summary": {
+      "description": "Univariate statistics over all rows. Code computes them; a model never writes a number.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean"
+        },
+        "median": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "n_distinct": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Distinct"
+        },
+        "n_missing": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Missing"
+        },
+        "n_valid": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Valid"
+        },
+        "p25": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P25"
+        },
+        "p75": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P75"
+        },
+        "sd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sd"
+        }
+      },
+      "required": [
+        "n_valid",
+        "n_missing"
+      ],
+      "title": "Summary",
+      "type": "object"
+    },
+    "TableAsk": {
+      "description": "Calls over one table, computed where the table is; one answer per call, in order.",
+      "properties": {
+        "blind_outcomes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Blind Outcomes",
+          "type": "array"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/TableCall"
+          },
+          "minItems": 1,
+          "title": "Calls",
+          "type": "array"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "max_unpacked_bytes": {
+          "default": 1500000000,
+          "minimum": 1,
+          "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableRecipe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scramble_exposure": {
+          "default": false,
+          "title": "Scramble Exposure",
+          "type": "boolean"
+        },
+        "scramble_seed": {
+          "default": 0,
+          "title": "Scramble Seed",
+          "type": "integer"
+        },
+        "scramble_within": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Scramble Within",
+          "type": "array"
+        },
+        "split_mask_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split Mask Sha256"
+        },
+        "unsealed": {
+          "default": false,
+          "title": "Unsealed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename",
+        "calls"
+      ],
+      "title": "TableAsk",
+      "type": "object"
+    },
+    "TableCall": {
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Args",
+          "type": "object"
+        },
+        "op": {
+          "enum": [
+            "quality",
+            "keys",
+            "hash",
+            "missingness",
+            "text_variants",
+            "checks",
+            "order_candidates",
+            "recipe",
+            "complete",
+            "leakage",
+            "overlap",
+            "relations",
+            "covariate_screen",
+            "collinearity",
+            "unit_icc",
+            "dominance",
+            "screening",
+            "cross_rules",
+            "exposure_scan",
+            "lead_scan",
+            "marginals",
+            "balance",
+            "positivity",
+            "sparsity",
+            "missing_by",
+            "reliability",
+            "estimate",
+            "partial_association",
+            "leverage",
+            "residuals",
+            "influence",
+            "spread",
+            "form"
+          ],
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "TableCall",
+      "type": "object"
+    },
+    "TableRecipe": {
+      "description": "Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data\nchecks a step cites.",
+      "properties": {
+        "checks": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "title": "TableRecipe",
+      "type": "object"
+    },
+    "ValueLabel": {
+      "description": "One stored value of a categorical variable, in the order of the scale for an ordinal one.",
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "missing": {
+          "default": false,
+          "title": "Missing",
+          "type": "boolean"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "ValueLabel",
+      "type": "object"
+    },
+    "Variable": {
+      "additionalProperties": true,
+      "properties": {
+        "blank_means": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blank Means"
+        },
+        "concept": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concept"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "kind": {
+          "default": "single",
+          "enum": [
+            "single",
+            "multi_response",
+            "free_text",
+            "identifier"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "label_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label Source"
+        },
+        "measure": {
+          "enum": [
+            "nominal",
+            "ordinal",
+            "scale",
+            "count"
+          ],
+          "title": "Measure",
+          "type": "string"
+        },
+        "measure_source": {
+          "enum": [
+            "file",
+            "codebook",
+            "code",
+            "llm",
+            "researcher"
+          ],
+          "title": "Measure Source",
+          "type": "string"
+        },
+        "missing_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Source"
+        },
+        "missing_values": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Values",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "position": {
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "role": {
+          "default": "input",
+          "enum": [
+            "input",
+            "target",
+            "both",
+            "none",
+            "partition",
+            "split"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary"
+        },
+        "type": {
+          "enum": [
+            "numeric",
+            "string",
+            "date"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/ValueLabel"
+          },
+          "title": "Values",
+          "type": "array"
+        },
+        "values_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "file",
+                "codebook",
+                "code",
+                "llm",
+                "researcher"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Values Source"
+        }
+      },
+      "required": [
+        "name",
+        "position",
+        "type",
+        "measure",
+        "measure_source",
+        "summary"
+      ],
+      "title": "Variable",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:JobRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "bundle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "dataset_version_id": {
+      "title": "Dataset Version Id",
+      "type": "string"
+    },
+    "disclosure": {
+      "default": "standard",
+      "enum": [
+        "standard",
+        "strict"
+      ],
+      "title": "Disclosure",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "profile",
+        "table",
+        "bundle"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/JobLimits",
+      "default": {
+        "max_seconds": 1800
+      }
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "snapshot_sha256": {
+      "title": "Snapshot Sha256",
+      "type": "string"
+    },
+    "table": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "kind",
+    "dataset_version_id",
+    "snapshot_sha256"
+  ],
+  "title": "JobRequest",
+  "type": "object"
+}

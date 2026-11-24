@@ -275,11 +275,13 @@ def markdown(
     ids: bool = False,
     banner: str | None = None,
     polish: Callable[[str], str] = str,
+    appendix: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """The reader's Markdown. ``annotate`` follows each value with its ledger key and each
     paragraph with its id (for review); ``ids`` gives the ids alone, the text as a reader sees it
     (for the editor); ``banner`` is the line a draft opens with; ``polish`` makes the printed text
-    one spelling."""
+    one spelling; ``appendix`` lists the figures the text does not name, each as (label, caption,
+    image file), after the back matter."""
     paper = checks_once(defined_once(paper))
     by_key = {s.key: s for s in sources}
     labels = numbering(paper, set(tables) | set(figures))
@@ -326,6 +328,9 @@ def markdown(
     for section in paper.back_matter:
         out += [f"## {section.heading}", ""]
         out += [show(p.text) + "\n" for p in section.paragraphs]
+    if appendix:
+        out += ["## Appendix", ""]
+        out += [f"![{label}. {caption}]({path})\n" for label, caption, path in appendix]
     cited = [by_key[k] for k in cited_keys(paper) if k in by_key]
     if cited:
         out += ["## References", ""]
@@ -505,9 +510,12 @@ def latex(
     banner: str | None = None,
     polish: Callable[[str], str] = str,
     sources: list[Source] = (),
+    appendix: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """The LaTeX source; ``banner`` is the line a draft opens with, boxed above the title (inside
-    the title block: ``\\maketitle`` starts a new page after anything set before it)."""
+    the title block: ``\\maketitle`` starts a new page after anything set before it). ``appendix``
+    lists the figures the text does not name as (label, caption, image file); LaTeX includes the
+    PDF beside each image."""
     paper = checks_once(defined_once(paper))
     labels = numbering(paper, set(tables) | set(figures))
     tables, figures = spelled(tables, figures, polish)
@@ -535,6 +543,24 @@ def latex(
             paragraph_latex(polish(p.text), ledger, labels, by_key) + "\n"
             for p in section.paragraphs
         ]
+    if appendix:
+        # the appendix numbers its figures A1, A2, ...: the counter restarts after the text's
+        body += [
+            r"\section*{Appendix}",
+            r"\renewcommand{\thefigure}{A\arabic{figure}}",
+            r"\setcounter{figure}{0}",
+            "",
+        ]
+        for _, caption, path in appendix:
+            pdf = path.removesuffix(".png") + ".pdf"
+            body += [
+                r"\begin{figure}[h]",
+                r"\centering",
+                f"\\includegraphics[width=\\linewidth]{{{pdf}}}",
+                f"\\caption{{{escape(caption)}}}",
+                r"\end{figure}",
+                "",
+            ]
     options = ",".join(profile.class_options)
     natbib = "round,authoryear" if profile.citation_style == "author_year" else "numbers,square"
     style = "plainnat" if profile.citation_style == "author_year" else "unsrtnat"

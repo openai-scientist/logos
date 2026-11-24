@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.4.0:TokenUsage",
+  "$id": "urn:research-contract:TokenUsage",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "cached_tokens": {

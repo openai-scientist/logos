@@ -7,7 +7,12 @@ from typing import Any
 
 import httpx
 from logos_contract import ConsultArtifact
+from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
+from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle, HandoffObject, NextStepKind
 from logos_contract.paths import SERVICE_KEY_HEADER
+from pydantic import ValidationError
+
+from logos_oversight.ledger import ALPHA, ledger_lines
 
 PAGE = 8_000
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
@@ -38,11 +43,14 @@ class Workspace:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         current_stage_run: str | None = None,
+        alpha: float = ALPHA,
     ):
         self.refs = {r.artifact_id: r for r in refs}
         #: The stage run the consultation is about; artifacts of other runs are history.
         self.current_stage_run = current_stage_run
         self.service_key = service_key
+        #: The level the e-value ledger is held against.
+        self.alpha = alpha
         self.transport = transport
         self._cache: dict[str, str] = {}
         self.read_ids: set[str] = set()
@@ -107,17 +115,55 @@ class Workspace:
             return _hypotheses(doc, section)
         if name == "review.findings" and isinstance(doc, dict):
             return _findings(doc)
+        if name == "evidence.records" and isinstance(doc, dict) and not section:
+            docs, unreadable = await self.all_evidence_records()
+            every = [r for d in docs for r in d.get("records") or [] if isinstance(r, dict)]
+            return _records(
+                doc, ledger_lines(every, self.alpha, unreadable), await self.next_step()
+            )
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
             return _page(json.dumps(doc[section], indent=1, ensure_ascii=False), offset)
         if doc is not None:
             body = json.dumps(doc, indent=1, ensure_ascii=False)
-            head = f"Top-level keys: {', '.join(doc)}\n" if isinstance(doc, dict) else ""
+            head = f"Top-level keys: {_keys_with_sizes(doc)}\n" if isinstance(doc, dict) else ""
             return head + _page(body, offset)
         return _markdown(text, section, offset)
 
     # -- facts the guards need --------------------------------------------------------
+
+    def _find(self, schema_id: str) -> ConsultArtifact | None:
+        """The newest artifact of the catalogue with this schema (any stage, any attempt): a
+        hand-off object is immutable, so a later version replaces an earlier one."""
+        found = [
+            r for r in self.refs.values() if r.schema_id.split("/")[0] == schema_id.split("/")[0]
+        ]
+        return max(found, key=lambda r: r.version) if found else None
+
+    async def handoff[T: HandoffObject](self, model: type[T]) -> T | None:
+        """The newest hand-off object of this type; None when the catalogue has none or its file
+        is not a valid object (the briefing then says the facts are missing)."""
+        ref = self._find(HANDOFF_SCHEMAS[model])
+        doc = await self.json(ref.artifact_id) if ref else None
+        try:
+            return model.model_validate(doc) if isinstance(doc, dict) else None
+        except ValidationError:
+            return None
+
+    async def project_views(self) -> ProjectViews | None:
+        """The project views the Platform attached; None when none, or unreadable ones."""
+        ref = self._find(PROJECT_VIEWS)
+        doc = await self.json(ref.artifact_id) if ref else None
+        try:
+            return ProjectViews.model_validate(doc) if isinstance(doc, dict) else None
+        except ValidationError:
+            return None
+
+    async def next_step(self) -> NextStepKind | None:
+        """The next step the evidence bundle computed; None without a bundle or a step."""
+        bundle = await self.handoff(EvidenceBundle)
+        return bundle.next_step if bundle else None
 
     async def ids_of(self, artifact_id: str) -> list[str]:
         doc = await self.json(artifact_id)
@@ -130,16 +176,54 @@ class Workspace:
         latest = self._latest([r for r in self.refs.values() if r.role == "primary"], stage_key)
         return list(dict.fromkeys(await self.ids_of(latest.artifact_id))) if latest else []
 
-    async def primary_text(self, stage_key: str | None) -> str | None:
-        """Text of the latest primary artifact of the current attempt; None without one."""
-        latest = self._latest([r for r in self.refs.values() if r.role == "primary"], stage_key)
-        return await self.text(latest.artifact_id) if latest else None
-
     async def review_findings(self, stage_key: str | None) -> list[dict]:
         """Findings of the latest review of the current attempt; empty without a review."""
         doc = await self._latest_review(stage_key)
         findings = doc.get("findings") if isinstance(doc, dict) else None
         return [f for f in findings or [] if isinstance(f, dict) and f.get("finding_id")]
+
+    async def evidence_records(self, stage_key: str | None) -> dict | None:
+        """The latest `evidence.records` artifact of the current attempt; None without one."""
+        latest = self._latest(
+            [r for r in self.refs.values() if r.schema_id.startswith("evidence.records/")],
+            stage_key,
+        )
+        doc = await self.json(latest.artifact_id) if latest else None
+        return doc if isinstance(doc, dict) else None
+
+    async def all_evidence_records(self) -> tuple[list[dict], int]:
+        """Every readable `evidence.records` artifact of the catalogue, in catalogue order, and
+        how many could not be read. An unreadable one (the download fails, or the text is not
+        UTF-8, not JSON or not an object) is skipped and counted: a record it holds is then
+        unknown, never a failed close."""
+        found = []
+        unreadable = 0
+        for r in self.refs.values():
+            if not r.schema_id.startswith("evidence.records/"):
+                continue
+            try:
+                doc = await self.json(r.artifact_id)
+            except ArtifactError:
+                doc = None
+            if isinstance(doc, dict):
+                found.append(doc)
+            else:
+                unreadable += 1
+        return found, unreadable
+
+    async def cards(self) -> dict[str, dict]:
+        """Every evidence card of the catalogue, by card_id. A card is found by structure: an
+        object with `card_id` and `abstract` inside a top-level `cards` list of an artifact."""
+        found: dict[str, dict] = {}
+        for r in self.refs.values():
+            try:
+                doc = await self.json(r.artifact_id)
+            except ArtifactError:
+                continue  # the agent sees an unreadable artifact when it reads it
+            for card in (doc.get("cards") if isinstance(doc, dict) else None) or []:
+                if isinstance(card, dict) and card.get("card_id") and "abstract" in card:
+                    found.setdefault(str(card["card_id"]), card)
+        return found
 
     async def blocking(self, stage_key: str | None) -> tuple[bool, dict[str, set[str]]] | None:
         """Blocking findings of the latest review: (whole artifact blocked, id -> finding ids).
@@ -205,6 +289,33 @@ class Workspace:
             f"without one: {', '.join(clean) or 'none'}." + tail
         )
 
+    async def stage_reads(self, stage_key: str | None) -> list[str]:
+        """What `read_artifact` returns for the latest primary artifact, review and evidence
+        records of the current attempt, each under a heading that names the artifact. An
+        artifact that cannot be read is named with the reason."""
+        groups = [
+            [r for r in self.refs.values() if r.role == "primary"],
+            [
+                r
+                for r in self.refs.values()
+                if r.role == "review" and r.schema_id.startswith("review.findings/")
+            ],
+            [r for r in self.refs.values() if r.schema_id.startswith("evidence.records/")],
+        ]
+        out: list[str] = []
+        seen: set[str] = set()
+        for refs in groups:
+            ref = self._latest(refs, stage_key)
+            if ref is None or ref.artifact_id in seen:
+                continue
+            seen.add(ref.artifact_id)
+            try:
+                body = await self.read(ref.artifact_id)
+            except ArtifactError as exc:
+                body = f"(could not be read: {exc})"
+            out.append(f"## {ref.artifact_id}: {ref.schema_id}, role={ref.role}\n{body}")
+        return out
+
     async def _latest_review(self, stage_key: str | None):
         latest = self._latest(
             [
@@ -226,12 +337,22 @@ class Workspace:
         return max(refs, key=lambda r: r.version) if refs else None
 
 
+def _keys_with_sizes(doc: dict[str, Any]) -> str:
+    """Top-level keys; a list shows its length, so a cut page still tells how many items exist."""
+    return ", ".join(
+        f"{key} (list of {len(value)})" if isinstance(value, list) else key
+        for key, value in doc.items()
+    )
+
+
 def _page(body: str, offset: int) -> str:
     offset = max(0, offset)
     chunk = body[offset : offset + PAGE]
     rest = len(body) - offset - len(chunk)
     tail = (
-        f"\n[... {rest} more characters; read again with offset={offset + PAGE}]"
+        f"\n[CUT: characters {offset + 1} to {offset + len(chunk)} of {len(body)} are shown; "
+        f"{rest} characters are not shown. Read again with offset={offset + PAGE} for the rest, "
+        "or use section=<key> to read one part.]"
         if rest > 0
         else ""
     )
@@ -244,7 +365,7 @@ def _hypotheses(doc: dict[str, Any], section: str | None) -> str:
         for h in items:
             if str(h.get("id")) == section:
                 return json.dumps(h, indent=1, ensure_ascii=False)
-        for key in ("held_back", "not_used", "open_tensions", "disagreements"):
+        for key in ("open_tensions", "disagreements"):
             if section == key:
                 return _page(json.dumps(doc.get(key), indent=1, ensure_ascii=False), 0)
         return f"No hypothesis {section!r}. Ids: {', '.join(str(h.get('id')) for h in items)}"
@@ -256,7 +377,7 @@ def _hypotheses(doc: dict[str, Any], section: str | None) -> str:
         )
         if h.get("falsification_criteria"):
             lines.append(f"  falsified if: {h['falsification_criteria']}")
-    extra = [k for k in ("held_back", "not_used", "open_tensions", "disagreements") if doc.get(k)]
+    extra = [k for k in ("open_tensions", "disagreements") if doc.get(k)]
     if extra:
         lines.append(f"Other sections (read with section=<name>): {', '.join(extra)}")
     return "\n".join(lines)
@@ -271,6 +392,19 @@ def _findings(doc: dict[str, Any]) -> str:
             f"@ {anchor.get('locator')}: {f.get('issue')}"
             + (f" | suggestion: {f.get('suggestion')}" if f.get("suggestion") else "")
         )
+    return "\n".join(lines)
+
+
+def _records(doc: dict[str, Any], ledger: list[str], step: NextStepKind | None) -> str:
+    lines = ["record_id | analysis_id | verdict | grade | p_adj"]
+    for r in doc.get("records") or []:
+        if isinstance(r, dict):
+            lines.append(
+                f"{r.get('record_id')} | {r.get('analysis_id')} | {r.get('verdict')} | "
+                f"{r.get('grade')} | {r.get('p_adj')}"
+            )
+    lines += ledger
+    lines.append(f"next step: {step.value}" if step else "next step: none computed")
     return "\n".join(lines)
 
 

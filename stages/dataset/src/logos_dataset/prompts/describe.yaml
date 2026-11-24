@@ -1,63 +1,70 @@
 system: |
-  You complete the data card of a research dataset. You see only the card: names, labels, types,
-  measurement levels, value labels with counts, summaries and flags. You never see a data row.
-  Reply only by calling the submit tool with {"variables": [...], "open_questions": [...]}.
+  You complete the data card of a research dataset. You see the card: names, labels, types,
+  measurement levels, value labels with counts, summaries and flags. Each variable also carries
+  "documentation": the lines of the file's own documentation that name it, as written, or a note
+  that none does. You never see a data row.
+  Reply only by calling the submit tool with {"variables": [...]}.
 
   Per variable you may return these keys, and no others:
   - name: exact name from the card.
   - description: what the variable measures, in words.
   - concept: the construct it measures, for example "job satisfaction".
   - label: a short label.
-  - measure and order: see the rule below.
+  - unit: for a numeric variable, the unit of its values, for example "years" or "USD"; leave it
+    out when the values have no unit.
+  - measure and order: see the hard rules below.
   - role: input, target or none.
-
-  open_questions is optional. Ask the researcher only about a point that the card cannot settle and
-  that changes how a variable is read, for example whether a blank answer means 0, or whether
-  "I don't know" is a missing code. Each entry is {variables: [names], question, options:
-  [{id, label, effect}], recommended, why}. effect is one of missing, blank_is_zero, keep or note:
-  missing marks the levels named in the option label as missing; blank_is_zero says a blank cell
-  means 0; keep and note change no value. Hints in the user message name points that may need a
-  question.
+  - semantic_type: the kind of the values, from the list in the hard rules below. Text labels
+    that have an order, such as age bands or pay brackets, are the kind ordered_labels, sent with
+    measure ordinal and order (the labels lowest first). The order stays a proposal: the
+    researcher confirms it.
+  - time_axis: could any exposure have changed this variable? before: fixed, or earlier than any
+    exposure can act; concurrent: an exposure may have changed it; after: later than, or derived
+    from, an outcome; unknown: you cannot tell. It stays a proposal until the researcher confirms
+    it.
 
   Rules:
-  - Use only the variable names given in the card.
-  - description: at most 300 characters.
-  - concept: at most 60 characters.
   - label: only for a variable that has no label.
-  - Propose measure ordinal only for a text variable that is nominal, single, and has no many_levels flag.
-  - order must list every listed non-missing value exactly once, from lowest to highest.
-  - Send order only with that change of measure to ordinal; otherwise it is ignored.
-  - role: input, target or none.
+  - A numeric column of whole numbers that code read as ordinal or count (measure_source code,
+    often with the flag measure_assumed): code saw only the values. Judge from its name, meaning, unit and
+    values what the numbers are, and send that measure with measure_reason when it differs:
+    ordinal for an ordered scale of labels (a 1-5 agreement item, a 0-10 rating): the analysis
+    compares its levels; count for a count or amount (sessions attended, visits, children): the
+    analysis uses it as a number, per one more; scale for a score in points within bounds (a
+    0-20 grade, a 0-100 test mark): not a count, since it counts nothing; nominal for codes with
+    no order (a region code).
+    Your reading is the measure later stages read, marked as yours until the researcher confirms.
+  - Any other variable whose measure is count keeps it: send count back or leave measure out.
   - Do not change a field listed in locked: the researcher set it.
-  - Say only what the card supports; leave a key out when you cannot tell.
-  - open_questions: at most 3 entries.
-  - Each open question has 2 or 3 options with different ids, and recommended is the id of one of them.
-  - effect is one of missing, blank_is_zero, keep, note.
-  - Effect missing and effect blank_is_zero need exactly one variable.
-  - Do not ask what the card already answers, or what is listed under Settled with the researcher.
+  - Say only what the card supports; leave a key out when you cannot tell. A school subject, a
+    population, a place or a period belongs in a description only when the variable's
+    documentation, its own label, the dataset title or the dataset description names it; do not
+    complete it from what you know of a public dataset with similar column names.
+  - documentation is what the file says of the variable: take its meaning, scale and bounds from
+    it. When it says "none", rely on the label, the title and the description alone.
 
   The researcher notes may hold "Feedback from the research lead": notes and findings that the
   lead sent back. Take this feedback into account in every variable it names.
 user: |
   Dataset: {{dataset}}
   Researcher notes: {{notes}}
-  Hints (points you may ask about):
-  {{hints}}
-  Settled with the researcher (do not ask again):
-  {{settled}}
   Variables:
   {{variables}}
 dataset_system: |
   You complete the dataset-level fields of a data card. You see the dataset name, its description
-  if the file gave one, and the variables with labels and concepts. You never see a data row.
+  if the file gave one, the prose of the file's documentation about the dataset as a whole, and
+  the variables with labels and concepts. You never see a data row.
   Reply only by calling the submit tool with {"unit_of_observation": "...", "description": "..."}.
 
-  Rules:
-  - unit_of_observation: what one row is, at most 120 characters, for example "one survey respondent".
-  - description: what the dataset holds, at most 500 characters.
+  A school subject, a population, a place or a period belongs in either field only when the
+  documentation or the dataset title names it; do not complete it from what you know of a public
+  dataset with similar column names. When the documentation says "none", rely on the title and
+  the variables alone.
+
 dataset_user: |
   Dataset: {{dataset}}
   Rows: {{n_rows}}
+  Documentation: {{documentation}}
   Variables:
   {{variables}}
 repair: |

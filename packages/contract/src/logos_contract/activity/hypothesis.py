@@ -367,8 +367,6 @@ class ScreenKept(ContentPayload):
 
 # -- extract: one knowledge card per paper ------------------------------------------------------
 
-CARD_FIELDS = ("problem", "method", "data", "metrics", "findings", "limitations")
-
 
 class Card(ContentModel):
     id: str

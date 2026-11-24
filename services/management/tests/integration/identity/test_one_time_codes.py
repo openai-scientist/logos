@@ -11,13 +11,6 @@ START = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 VERIFY = OtpPurpose.SIGN_IN
 
 
-@pytest.fixture(autouse=True)
-def production_limits(harness: Harness) -> None:
-    # The harness lifts these so tests can sign in repeatedly; here they are the subject.
-    harness.settings.otp_resend_cooldown_seconds = 60
-    harness.settings.otp_max_sends_per_hour = 5
-
-
 async def new_user(harness: Harness, email: str = "owner@example.com") -> User:
     async with harness.factory() as db:
         user = User(email=email, email_normalized=email)
@@ -54,6 +47,13 @@ def wrong(code: str) -> str:
 
 def minutes(count: float) -> datetime:
     return START + timedelta(minutes=count)
+
+
+@pytest.fixture(autouse=True)
+def production_limits(harness: Harness) -> None:
+    # The harness lifts these so tests can sign in repeatedly; here they are the subject.
+    harness.settings.otp_resend_cooldown_seconds = 60
+    harness.settings.otp_max_sends_per_hour = 5
 
 
 @pytest.mark.asyncio

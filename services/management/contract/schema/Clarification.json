@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.4.0:Clarification",
+  "$id": "urn:research-contract:Clarification",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A PI question and the researcher's answer: part of the researcher's side of the case.",
   "properties": {

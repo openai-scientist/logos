@@ -7,7 +7,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
 from tests.helpers.research import (
     MAX_BUDGET,
-    REVIEW,
     RUN_BUDGET,
     ready_project,
     report,
@@ -36,55 +35,12 @@ async def test_run_goes_from_start_through_review_to_results(harness: Harness) -
         assert run["current_stage"]["engine_key"] == "hypothesis"
         assert await project_status(client, project["id"]) == "researching"
 
-        await report(client, run["id"], status="awaiting_review", tokens_used=420, review=REVIEW)
+        await report(client, run["id"], status="awaiting_review", tokens_used=420)
         assert await project_status(client, project["id"]) == "needs_review"
-        await report(client, run["id"], status="awaiting_review", tokens_used=400, review=REVIEW)
+        await report(client, run["id"], status="awaiting_review", tokens_used=400)
         current = (await client.get(f"{runs}/{run['id']}")).json()["data"]
         assert current["status"] == "awaiting_review"
         assert current["tokens_used"] == 420  # the reported tokens never go down
-
-        pending = (await client.get(f"{runs}/{run['id']}/frame-review")).json()["data"]
-        assert pending["status"] == "pending"
-        assert pending["sequence"] == 1
-        assert pending["request"] == REVIEW
-
-        unknown_item = await client.post(
-            f"{runs}/{run['id']}/frame-review",
-            json={"signals": [{"id": "variables.nope.role", "signal": "reject"}]},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert unknown_item.status_code == 422
-        assert unknown_item.json()["error"]["code"] == "UNKNOWN_REVIEW_ITEM"
-
-        decided = await client.post(
-            f"{runs}/{run['id']}/frame-review",
-            json={
-                "signals": [
-                    {"id": "variables.school.role", "signal": "edit", "value": "covariate"},
-                    {"id": "questions.q1", "signal": "reject", "note": "out of scope"},
-                ]
-            },
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert decided.status_code == 200, decided.text
-        review = decided.json()["data"]
-        assert review["status"] == "submitted"
-        assert review["submitted_by_user_id"] == session["user"]["id"]
-        assert review["decision"]["items"] == {
-            "variables.exam_score.role": {"signal": "approve", "note": ""},
-            "variables.school.role": {"signal": "edit", "value": "covariate", "note": ""},
-            "questions.q1": {"signal": "reject", "note": "out of scope"},
-        }
-        assert (await client.get(f"{runs}/{run['id']}")).json()["data"]["status"] == "running"
-        assert await project_status(client, project["id"]) == "researching"
-
-        again = await client.post(
-            f"{runs}/{run['id']}/frame-review",
-            json={"approve_all": True},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert again.status_code == 409
-        assert again.json()["error"]["code"] == "REVIEW_NOT_PENDING"
 
         await report(client, run["id"], status="completed", tokens_used=3_100)
         done = (await client.get(f"{runs}/{run['id']}")).json()["data"]
@@ -95,7 +51,7 @@ async def test_run_goes_from_start_through_review_to_results(harness: Harness) -
 
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         actions = [item["action"] for item in audit.json()["data"]]
-        assert {"run.created", "frame_review.submitted"} <= set(actions)
+        assert "run.created" in set(actions)
 
         # With no run in progress the project can start another.
         assert (await start_run(client, session, project["id"], version["id"])).status_code == 201
@@ -136,37 +92,6 @@ async def test_run_inputs_are_checked_and_a_server_without_engines_answers_503(
         assert unconfigured.status_code == 503
         assert unconfigured.json()["error"]["code"] == "ENGINE_NOT_CONFIGURED"
         assert (await client.get(f"{PROJECTS}/{project['id']}/runs")).json()["data"] == []
-
-
-@pytest.mark.asyncio
-async def test_a_failure_while_a_review_is_open_closes_the_request(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project, version = await ready_project(client, session)
-        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
-        runs = f"{PROJECTS}/{project['id']}/runs"
-
-        await report(client, run["id"], status="awaiting_review", review=REVIEW)
-        decided = await client.post(
-            f"{runs}/{run['id']}/frame-review",
-            json={"approve_all": True},
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert decided.status_code == 200, decided.text
-
-        # A second round of review gets the next sequence number.
-        await report(client, run["id"], status="awaiting_review", review=REVIEW)
-        history = (await client.get(f"{runs}/{run['id']}/frame-reviews")).json()["data"]
-        assert [(item["sequence"], item["status"]) for item in history] == [
-            (2, "pending"),
-            (1, "submitted"),
-        ]
-
-        await report(client, run["id"], status="failed:discover")
-        closed = (await client.get(f"{runs}/{run['id']}/frame-review")).json()["data"]
-        assert closed["status"] == "closed"
-        ended = (await client.get(f"{runs}/{run['id']}")).json()["data"]
-        assert ended["failure_message"] == "Failed at stage: discover"
 
 
 @pytest.mark.asyncio
@@ -226,15 +151,7 @@ async def test_run_permissions_and_project_completion(harness: Harness) -> None:
         assert (await outsider_client.get(runs)).status_code == 404
         assert (await outsider_client.get(f"{runs}/{run['id']}")).status_code == 404
 
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
-        assert (await reviewer_client.get(f"{runs}/{run['id']}/frame-review")).status_code == 200
-        reviewer_decides = await reviewer_client.post(
-            f"{runs}/{run['id']}/frame-review",
-            json={"approve_all": True},
-            headers=mutation_headers(reviewer["csrf_token"]),
-        )
-        assert reviewer_decides.status_code == 403
-
+        await report(manager_client, run["id"], status="awaiting_review")
         second = await start_run(researcher_client, researcher, project["id"], version["id"])
         assert second.status_code == 409
         assert second.json()["error"]["code"] == "RUN_ACTIVE"

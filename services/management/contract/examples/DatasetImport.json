@@ -1,0 +1,14 @@
+{
+  "citation": "Author (2024). Workplace survey 2024. Zenodo.",
+  "doi": "10.5281/zenodo.1234567",
+  "file_url": "https://zenodo.org/records/1234567/files/survey.csv",
+  "filename": "survey.csv",
+  "licence_confirmed": false,
+  "license": "CC-BY-4.0",
+  "published_md5": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "published_sha256": null,
+  "record_id": "1234567",
+  "source": "zenodo",
+  "source_url": "https://zenodo.org/records/1234567",
+  "title": "Workplace survey 2024"
+}

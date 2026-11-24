@@ -10,12 +10,36 @@
     },
     "GateOption": {
       "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "facts": {
+          "items": {
+            "$ref": "#/$defs/OptionFact"
+          },
+          "title": "Facts",
+          "type": "array"
+        },
         "label": {
           "title": "Label",
           "type": "string"
         },
         "option_id": {
           "title": "Option Id",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "strategy": {
+          "default": "",
+          "title": "Strategy",
           "type": "string"
         }
       },
@@ -60,17 +84,84 @@
       ],
       "title": "GateSelection",
       "type": "object"
+    },
+    "OptionFact": {
+      "description": "One code-computed fact about a gate option, with the source it comes from.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "title": "Ref",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "OptionFact",
+      "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.4.0:Gate",
+  "$id": "urn:research-contract:Gate",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Action"
+    },
     "artifact_ids": {
       "items": {
         "type": "string"
       },
       "title": "Artifact Ids",
       "type": "array"
+    },
+    "data": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Data"
     },
     "default_option_id": {
       "anyOf": [
@@ -86,6 +177,11 @@
     },
     "gate_id": {
       "title": "Gate Id",
+      "type": "string"
+    },
+    "header": {
+      "default": "",
+      "title": "Header",
       "type": "string"
     },
     "kind": {

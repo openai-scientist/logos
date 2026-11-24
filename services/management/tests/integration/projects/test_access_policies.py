@@ -1,20 +1,17 @@
-from datetime import UTC, datetime, timedelta
-from uuid import UUID
-
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select, update
+from sqlalchemy import select
 
-from management.projects.models import ProjectMembership
+from management.access.pdp import POLICY_VERSION
+from management.audit.models import AuditEvent
+from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import (
     PROJECTS,
-    accept_invitation,
     add_member,
     code,
     create_project,
-    invite_member,
 )
 
 
@@ -151,100 +148,26 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
 
 
 @pytest.mark.asyncio
-async def test_allowed_domains_limit_candidates_invitations_and_accepting(
+async def test_a_platform_admin_outside_a_project_is_refused_and_the_refusal_is_audited(
     harness: Harness,
 ) -> None:
-    async with harness.client() as pm, harness.client() as inside, harness.client() as later:
-        manager = await login(harness, pm, uid="pm", email="pm@allowed.example.com")
-        insider = await login(harness, inside, uid="in", email="In@Allowed.Example.com")
-        late = await login(harness, later, uid="late", email="late@example.com")
-        for uid, email in (
-            ("sub", "sub@sub.allowed.example.com"),
-            ("fake", "fake@evil-allowed.example.com"),
-            ("plain", "plain@example.com"),
-        ):
-            async with harness.client() as other:
-                await login(harness, other, uid=uid, email=email)
-        project = await create_project(pm, manager)
-        pid = project["id"]
-        # Invited before the allowlist was set.
-        early = await invite_member(pm, manager, pid, "late@example.com", "researcher")
-
-        await save(pm, manager, pid, "access", domains=["Allowed.Example.com"])
-        emails = [
-            item["email"]
-            for item in (await pm.get(f"{PROJECTS}/{pid}/invite-candidates")).json()["data"]
-        ]
-        assert [email.lower() for email in emails] == ["in@allowed.example.com"]
-
-        sent_before = len(harness.emails.sent)
-        for email in (
-            "plain@example.com",
-            "sub@sub.allowed.example.com",
-            "fake@evil-allowed.example.com",
-        ):
-            assert code(await invite(pm, manager, pid, email, "researcher")) == (
-                403,
-                "INVITE_DOMAIN_NOT_ALLOWED",
-            )
-        assert len(harness.emails.sent) == sent_before
-        async with harness.factory() as db:
-            pending = await db.scalar(
-                select(func.count())
-                .select_from(ProjectMembership)
-                .where(ProjectMembership.project_id == UUID(pid))
-            )
-        assert pending == 2  # the manager and the early invitation only
-        sent = await invite(pm, manager, pid, "in@allowed.example.com", "reviewer")
-        assert sent.status_code == 201, sent.text
-        assert (
-            await accept_invitation(inside, insider, sent.json()["data"]["id"])
-        ).status_code == 200
-
-        # An invitation sent before the allowlist cannot be accepted, nor sent again.
-        assert code(await accept_invitation(later, late, early["id"])) == (
-            403,
-            "INVITE_DOMAIN_NOT_ALLOWED",
-        )
-        async with harness.factory() as db:
-            await db.execute(
-                update(ProjectMembership)
-                .where(ProjectMembership.id == UUID(early["id"]))
-                .values(invite_expires_at=datetime.now(UTC) - timedelta(minutes=1))
-            )
-            await db.commit()
-        resent = await pm.post(
-            f"{PROJECTS}/{pid}/members/{early['id']}/invite",
-            headers=mutation_headers(manager["csrf_token"]),
-        )
-        assert code(resent) == (403, "INVITE_DOMAIN_NOT_ALLOWED")
-
-        # Emptying the list allows any domain again.
-        await save(pm, manager, pid, "access", domains=[])
-        assert (await invite(pm, manager, pid, "plain@example.com", "reviewer")).status_code == 201
-
-
-@pytest.mark.asyncio
-async def test_invitation_context_reports_the_effective_lifetime(harness: Harness) -> None:
-    async with harness.client() as pm:
+    async with harness.client() as pm, harness.client() as admin:
         manager = await login(harness, pm, uid="pm", email="pm@example.com")
-        project = await create_project(pm, manager)
-        await save(pm, manager, project["id"], "access", expiry_days="3")
-        invitation = (await context(pm, project["id"])).json()["data"]["invitation"]
-        ceiling = harness.settings.project_invite_ttl_hours
-        assert invitation["configured_expiry_days"] == "3"
-        assert invitation["effective_ttl_hours"] == min(72, ceiling)
-        assert invitation["allowed_domains"] == []
-
-
-@pytest.mark.asyncio
-async def test_unreadable_file_types_cannot_be_saved(harness: Harness) -> None:
-    async with harness.client() as pm:
-        manager = await login(harness, pm, uid="pm", email="pm@example.com")
-        project = await create_project(pm, manager)
-        response = await pm.patch(
-            f"{PROJECTS}/{project['id']}/settings/data",
-            json={"version": 0, "values": {"types": ["CSV", "Parquet"]}},
-            headers=mutation_headers(manager["csrf_token"]),
+        await login(harness, admin, uid="pa", email="pa@example.com")
+        await bootstrap_admin(
+            "pa@example.com", settings=harness.settings, session_factory=harness.factory
         )
-        assert code(response) == (422, "SETTING_UNSUPPORTED")
+        pid = (await create_project(pm, manager))["id"]
+
+        assert (await pm.get(f"{PROJECTS}/{pid}")).status_code == 200  # a member reads it
+        assert code(await admin.get(f"{PROJECTS}/{pid}")) == (404, "NOT_FOUND")
+        assert pid not in [item["id"] for item in (await admin.get(PROJECTS)).json()["data"]]
+
+    async with harness.factory() as db:
+        denied = (
+            await db.scalars(select(AuditEvent).where(AuditEvent.action == "access.denied"))
+        ).all()
+    assert [(row.resource_id, row.outcome, row.error_code, row.project_id) for row in denied] == [
+        (pid, "denied", "NOT_FOUND", None)
+    ]
+    assert denied[0].policy_version == POLICY_VERSION

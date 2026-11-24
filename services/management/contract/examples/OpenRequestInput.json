@@ -1,0 +1,8 @@
+{
+  "finding_id": "F1",
+  "request_id": "R1",
+  "source_stage_key": "dataset",
+  "status": "open",
+  "target_stage_key": "hypothesis",
+  "text": "The researcher asked for the source to be confirmed and it is not done."
+}

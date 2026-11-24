@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from logos_experiment_design.contracts import CalculationRequest, CalculationResult, Quantity
+from logos_experiment_design.science.models import CalculationRequest, CalculationResult, Quantity
 
 
 @dataclass(frozen=True)

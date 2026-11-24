@@ -1,0 +1,21 @@
+{
+ "success": true,
+ "result": {
+  "id": "e7074952-3c63-41f3-af14-7e82198a7dd6",
+  "name": "vote-compass-2013-household-weekly-income",
+  "title": "Vote Compass 2013 - Household Weekly Income",
+  "notes": "Responses to Vote Compass questionnaire gathered prior to the 2013 federal election aggregated by household weekly income.",
+  "license_title": "Creative Commons Attribution 3.0 Australia",
+  "license_id": "cc-by",
+  "resources": [
+   {
+    "id": "580baed9-c384-4c5c-ba5e-787a18c437f6",
+    "format": "CSV",
+    "url": "https://data.gov.au/data/dataset/e7074952-3c63-41f3-af14-7e82198a7dd6/resource/580baed9-c384-4c5c-ba5e-787a18c437f6/download/votecompassquestions.csv",
+    "name": "Vote Compass Questions and Answer Key",
+    "size": null,
+    "datastore_active": true
+   }
+  ]
+ }
+}

@@ -1,0 +1,21 @@
+{
+  "approved_by": "auto",
+  "entries": [
+    {
+      "entry_id": "H1-main",
+      "finished_at": "2026-10-14T00:00:00.000000Z",
+      "job_id": "j1",
+      "kind": "confirmatory",
+      "lock_id": "lock",
+      "result": {
+        "p_value": 0.01,
+        "value": 0.4
+      },
+      "result_sha256": "520b8c5547c170434e59ee455ca16b896e884f7ceec404c37161ee7fe512f678",
+      "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "last_confirmatory_at": "2026-10-14T00:00:01.000000Z",
+  "lock_id": "lock",
+  "unsealed_at": "2026-10-14T00:00:02.000000Z"
+}

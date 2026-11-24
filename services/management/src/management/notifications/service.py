@@ -2,9 +2,10 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import READING_STATES
 from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
 from management.notifications.notification_stream import notifications_changed
@@ -20,6 +21,7 @@ from management.projects.models import (
     NotificationPreference,
     ProjectMembership,
 )
+from management.research.models import ReviewAssignment
 
 
 def notify_user(
@@ -123,6 +125,16 @@ async def notify_project_members(
     )
     if roles is not None:
         query = query.where(ProjectMembership.role_code.in_(list(roles)))
+    if run_id is not None:
+        # A Reviewer hears of a run only when they were asked to review it.
+        assigned = select(ReviewAssignment.id).where(
+            ReviewAssignment.run_id == run_id,
+            ReviewAssignment.reviewer_user_id == ProjectMembership.user_id,
+            ReviewAssignment.state.in_(READING_STATES),
+        )
+        query = query.where(
+            or_(ProjectMembership.role_code != ProjectRole.REVIEWER, assigned.exists())
+        )
     if exclude_user_id is not None:
         query = query.where(ProjectMembership.user_id != exclude_user_id)
     if only_user_id is not None:

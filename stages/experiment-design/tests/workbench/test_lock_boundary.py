@@ -1,0 +1,270 @@
+"""The lock waits for three things only: an estimand of each hypothesis, a program the registry
+accepts with a golden output on the twin, and the researcher's approval with a teach-back
+sentence. Every other part the plan lacks is a gap it states."""
+
+import pytest
+from logos_contract.actions import CATALOGUE, ActionGroup
+from logos_engine.harness import Actor, bound_workspace
+
+from logos_experiment_design.plan import assemble
+from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING, lock_refusal
+from logos_experiment_design.workspace import mapping, put
+from tests.support import world
+
+QUESTIONS = ("prior_knowledge",)
+
+
+def _missing_parts(tmp_path):
+    """The confirmation round of the findings of H1 and H2: the design as code built it, with no
+    protocol for H1, no forecast and no question of the researcher put."""
+    ctx, ws = world.world(tmp_path, chosen=("H1", "H2"))
+    world.build(ctx, ws)
+    with bound_workspace(ws):
+        put(ws, "protocols", {k: v for k, v in mapping(ws, "protocols").items() if k != "H1"})
+    assert not mapping(ws, "forecasts")
+    assert all(ws.get(key) is None for key in QUESTIONS)
+    return ctx, ws
+
+
+def _gaps(ws):
+    with bound_workspace(ws):
+        return {(g["kind"], g["field"]) for g in assemble(ws).open_gaps}
+
+
+def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(tmp_path):
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        assert lock_refusal(ws) is None
+    result = world.lock(ctx, ws)
+    assert result.get("ok"), result
+    gaps = _gaps(ws)
+    assert ("protocol_missing", "H1") in gaps
+    assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
+
+
+def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_after(tmp_path):
+    from logos_experiment_design import ledger
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+        assert held and lock_refusal(ws) is None  # positive control: nothing said yet
+        ledger.write(
+            ws, kind="column_time", subject=held[0], value="after", by="researcher", reason="said"
+        )
+        assert held[0] in (lock_refusal(ws) or "")
+        # their own answer, to keep adjusting for it with their reason, lets it stay
+        for hid in mapping(ws, "programs"):
+            reason = "it is a baseline value"
+            ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
+        assert lock_refusal(ws) is None
+
+
+def test_an_objection_at_the_lock_stops_it_until_the_agent_closes_it_with_a_reason(tmp_path):
+    from logos_engine.harness import requests
+    from logos_engine.harness.actions import _answer_text
+
+    from logos_experiment_design.tools.lock import OBJECT, lock_options, object_to_lock
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        assert {o.id for o in lock_options(None)} == {"approve", OBJECT}
+    said = _answer_text.set("Fedu came before the tutoring")
+    try:
+        with bound_workspace(ws):
+            object_to_lock(ctx, None, OBJECT)
+    finally:
+        _answer_text.reset(said)
+    [held] = requests.open_of(ws)
+    assert held["quote"] == "Fedu came before the tutoring"
+    assert "error" in world.lock(ctx, ws) and ws.get("lock") is None
+    # declining needs a reason; with it nothing is open and the same approval locks
+    assert "error" in requests.answer(ws, [], held["id"], "declined", reason="short")
+    assert requests.answer(ws, [], held["id"], "declined", reason="the record says so, see Fedu#2")
+    assert world.lock(ctx, ws).get("ok") and ws.get("lock") is not None
+
+
+@pytest.mark.parametrize(
+    ("mediator", "reply", "locks"),
+    [
+        # the set adjusts for a column a mediator rival names: no lock until the student answers
+        (True, ("researcher", "approve", ""), False),
+        (True, ("researcher", "other", "recorded before, by the school"), True),
+        # control: no mediator rival, nothing to ask
+        (False, ("researcher", "approve", ""), True),
+    ],
+)
+def test_a_set_with_a_mediated_column_does_not_lock_until_the_student_answers(
+    tmp_path, mediator, reply, locks
+):
+    ctx, ws = _missing_parts(tmp_path)
+    column = mapping(ws, "programs")["H1"]["covariates"][0]
+    if mediator:
+        rival = {"statement": f"acts through {column}", "kind": "mediator", "columns": [column]}
+        found = [{**h, "inquiry": {"rivals": [rival]}} for h in ws.get("hypotheses")]
+        ws.put("hypotheses", found, Actor.code)
+    ctx.reply = reply
+    assert ("error" not in world.lock(ctx, ws)) is locks
+    assert (ws.get("lock") is not None) is locks
+
+
+def test_the_students_forecast_is_locked_when_the_model_wrote_none(tmp_path):
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        put(ws, "student_forecasts", {"H1": 0.3})
+    result = world.lock(ctx, ws)
+    assert result.get("ok"), result
+    # the student's number is in the lock although the model forecast no hypothesis
+    assert ws.get("lock")["student_forecasts"] == {"H1": 0.3}
+    assert not ws.get("lock").get("forecasts")
+    gaps = _gaps(ws)
+    # a gap for each hypothesis of the round the student skipped
+    assert ("student_forecast_missing", "H2") in gaps
+    assert ("student_forecast_missing", "H1") not in gaps
+
+
+def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(tmp_path):
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import hypotheses_of
+
+    ctx, ws = world.world(tmp_path)
+    world.build(ctx, ws)
+    with bound_workspace(ws):
+        # positive control: with no statement and no record the design has no margin
+        assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
+        ledger.write(
+            ws,
+            kind="margin",
+            subject="H1",
+            value=1.0,
+            by="researcher",
+            reason="1 point on the scale",
+        )
+        build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
+        rule = mapping(ws, "decision_rules")["H1"]
+    assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
+
+
+REDO = "run-redo-0001"
+
+
+def _redo_views(ctx):
+    """What the Platform sends the redo of a run whose stage run stopped before it ended: the
+    records the stage run published as the researcher answered (the newest decisions object),
+    each as a premise that names the run and the record it came from, an order once for each
+    exposure it was read against."""
+    from logos_contract import EXPERIMENT_DESIGN_DECISIONS
+    from logos_contract.artifacts import PROJECT_VIEWS, carried_ref
+    from logos_contract.handoff_decisions import Decision
+
+    *_, (_, _, body) = [u for u in ctx.uploads if u[1] == EXPERIMENT_DESIGN_DECISIONS]
+    premises = []
+    for item in body["decisions"]:
+        r = Decision.model_validate(item)
+        for exposure in body["orders"].get(r.subject, []) if r.kind == "column_time" else [[]]:
+            rid = f"rec-{len(premises)}"
+            refs = [carried_ref(REDO, rid), *r.evidence_refs]
+            carried = r.model_copy(update={"id": f"{r.id}@{rid}", "evidence_refs": refs})
+            premises.append(
+                {
+                    "record": carried.model_dump(mode="json"),
+                    "run_id": REDO,
+                    "record_id": rid,
+                    "settled_at": "2026-11-23T10:00:00",
+                    "exposure": exposure,
+                }
+            )
+    return {"schema": PROJECT_VIEWS, "run_id": REDO, "premises": premises}
+
+
+def test_the_researchers_margin_is_read_before_it_is_asked_and_survives_a_redo(tmp_path):
+    from logos_contract.artifacts import carried_from
+    from logos_contract.handoff_decisions import EXPOSURE_FORM, MARGIN
+    from logos_engine.decisions import researcher_answer
+
+    from logos_experiment_design import ledger
+
+    (tmp_path / "first").mkdir()
+    (tmp_path / "redo").mkdir()
+    ctx, ws = world.world(tmp_path / "first")
+    world.build(ctx, ws)
+    # positive control: with no record of the researcher the question is asked
+    world.margin(ctx, ws, "H1", "1")
+    assert len(ctx.asked) == 1
+    with bound_workspace(ws):
+        assert mapping(ws, "decision_rules")["H1"]["sesoi"] == 1.0
+        said = researcher_answer(ledger.records(ws), MARGIN, "H1")
+    assert said is not None and said.value == 1.0 and said.evidence_refs[0] == "said:margin:H1"
+    # the same run asks it no more, and the answer says where it was given
+    again = world.call(ctx, ws, "ask_margin", hypothesis_id="H1")
+    assert len(ctx.asked) == 1 and again["from"][0] == "said:margin:H1"
+    # whom to compare with whom is one record of the researcher for each hypothesis it asks
+    world.call(ctx, ws, "show_levels", **world.LEVELS)
+    ctx.reply = ("researcher", "pair_0", "")
+    world.call(ctx, ws, "ask_comparison")
+    compared = len(ctx.asked) - 1
+    assert compared >= 1
+    world.call(ctx, ws, "ask_comparison")
+    assert len(ctx.asked) == 1 + compared
+    with bound_workspace(ws):
+        reference = mapping(ws, "programs")["H1"]["reference_level"]
+        form = researcher_answer(ledger.records(ws), EXPOSURE_FORM, "H1")
+    assert form is not None and form.value["contrast"][0] == reference
+    # the order of the columns is asked once, and the stage run stops before it ends
+    unplaced = ("Country", "WorkExp", "Age", "EdLevel", "OrgSize")
+    world.open_timeline(ws, *unplaced)
+    world.judge_unplaced(ws, *unplaced)
+    ctx.reply = world.timing_reply(ws)
+    before = len(ctx.asked)
+    world.call(ctx, ws, "confirm_timing")
+    assert len(ctx.asked) > before
+    # a redo takes the records the Platform keeps: no question again, the same value in the rule
+    ctx2, ws2 = world.world(tmp_path / "redo", views=_redo_views(ctx))
+    world.build(ctx2, ws2)
+    again = world.call(ctx2, ws2, "ask_margin", hypothesis_id="H1")
+    assert ctx2.asked == [] and again["stated"] is True
+    world.call(ctx2, ws2, "show_levels", **world.LEVELS)
+    redo = world.call(ctx2, ws2, "ask_comparison")
+    assert ctx2.asked == [] and len(redo["from"]) == compared
+    world.open_timeline(ws2, *unplaced)
+    world.judge_unplaced(ws2, *unplaced)
+    timed = world.call(ctx2, ws2, "confirm_timing")
+    assert ctx2.asked == [] and sorted(timed["carried"]) == sorted(unplaced)
+    with bound_workspace(ws2):
+        assert mapping(ws2, "decision_rules")["H1"]["sesoi"] == 1.0
+        assert mapping(ws2, "programs")["H1"]["reference_level"] == reference
+        redone = researcher_answer(ledger.records(ws2), MARGIN, "H1")
+    assert redone is not None and "said:margin:H1" in redone.evidence_refs
+    assert carried_from(redone) == REDO
+    # the other hypotheses had no answer: their question is asked
+    world.margin(ctx2, ws2, "H2", "10")
+    assert len(ctx2.asked) == 1
+
+
+def test_the_first_round_locks_on_an_approval_with_no_sentence_and_the_second_does_not(tmp_path):
+    """Control of the refusals above: they are the confirmation round's. The first round, which
+    reads exploration rows only, locks a direction on the researcher's approval alone."""
+    ctx, ws = world.world(tmp_path)
+    world.build(ctx, ws)
+    assert world.lock(ctx, ws, said="").get("ok") and ws.get("lock") is not None
+    (tmp_path / "second").mkdir()
+    ctx2, ws2 = _missing_parts(tmp_path / "second")
+    assert world.lock(ctx2, ws2, said="")["error"] == TEACH_BACK_MISSING
+
+
+def test_without_a_golden_output_or_the_researchers_approval_nothing_locks(tmp_path):
+    ctx, ws = _missing_parts(tmp_path)
+    assert CATALOGUE[LOCK_PLAN].group is ActionGroup.pinned  # S4: the call waits for the researcher
+    # an approval with no sentence of the researcher, or an answer no researcher gave, locks nothing
+    assert world.lock(ctx, ws, said="")["error"] == TEACH_BACK_MISSING
+    assert world.lock(ctx, ws, by="agent")["error"] == TEACH_BACK_MISSING
+    assert ws.get("lock") is None
+    # no golden output on the twin: the lock names what it needs
+    with bound_workspace(ws):
+        put(ws, "diagnosis", {})
+        reason = lock_refusal(ws)
+    assert reason.startswith("the lock needs an estimand of each hypothesis and a program")
+    assert "golden output" in reason
+    assert "error" in world.lock(ctx, ws)
+    assert ws.get("lock") is None

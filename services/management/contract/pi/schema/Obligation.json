@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.4.0:Obligation",
+  "$id": "urn:research-contract:Obligation",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A known risk carried to the stage that must control it.",
   "properties": {
@@ -86,7 +86,6 @@
       "type": "string"
     },
     "text": {
-      "maxLength": 600,
       "title": "Text",
       "type": "string"
     }

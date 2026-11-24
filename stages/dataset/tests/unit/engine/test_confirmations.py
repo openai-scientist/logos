@@ -1,0 +1,98 @@
+"""The suggestions that only need the researcher's yes are asked on one card; each answer is kept
+with the sha256 of the file, so a later run on the same file reuses it and a run on another file
+asks again."""
+
+from __future__ import annotations
+
+import io
+
+import pandas as pd
+import pytest
+from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
+from logos_engine.context import Answer, AskLimitReached
+
+from logos_dataset import confirmations, handoff, kinds, orders
+from logos_dataset.workspace import dictionary_of, put
+from tests.support import call, meanings, pair, prepared
+
+LABELS = ["Less than 1 year", "1", "2", "3", "More than 50 years"]
+GOOD = [
+    {"label": "Less than 1 year", "value": 0.5},
+    {"label": "1", "value": 1},
+    {"label": "2", "value": 2},
+    {"label": "3", "value": 3},
+    {"label": "More than 50 years", "value": 50},
+]
+
+
+class Asker:
+    """A researcher who picks ``option`` (or an agent, with ``by``), counting the cards. Like the
+    engine, it refuses a counted question past ``limit`` in one step."""
+
+    def __init__(self, option: str, by: str = "researcher", limit: int = 3):
+        self.option, self.by, self.cards, self.limit, self.spent = option, by, [], limit, 0
+
+    def __call__(self, question, options, recommended, why, *, header="", counted=True, **_):
+        if counted and self.spent >= self.limit:
+            raise AskLimitReached("limit reached")
+        self.spent += counted
+        self.cards.append({"question": question, "options": options, "header": header})
+        label = next(o.label for o in options if o.id == self.option)
+        return Answer(option_id=self.option, label=label, text="", by=self.by)
+
+
+def _run(tmp_path, primary: bytes, prior=None):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ctx, ws = prepared(tmp_path, primary=primary, fresh=True)
+    if prior is not None:
+        ctx.params = {**ctx.params, PRIOR_CONFIRMATIONS_PARAM: prior}
+    meanings(ws)
+    put(
+        ws,
+        "question_map",
+        [
+            {
+                "requirement": "experience",
+                "kind": "exposure",
+                "coverage": "exact",
+                "column": "YearsCodePro",
+            }
+        ],
+    )
+    kinds.store(ctx, ws, {"YearsCodePro": "ordered_labels"})
+    assert call(ctx, ws, "encode_order", column="YearsCodePro", labels=GOOD)["check"] == "accepted"
+    return ctx, ws
+
+
+def _primary(extra_byte: bool = False) -> bytes:
+    frame = pd.read_csv(io.BytesIO(pair.primary_csv()))
+    frame["YearsCodePro"] = [LABELS[i % len(LABELS)] for i in range(len(frame))]
+    body = frame.to_csv(index=False).encode()
+    return body + b"\n" if extra_byte else body  # a blank line: same rows, another sha256
+
+
+def _key_confirmed(ws) -> bool:
+    return next(r for r in dictionary_of(ws) if r["column"] == "ResponseId")["key_confirmed"]
+
+
+@pytest.fixture
+def first(tmp_path):
+    return _run(tmp_path, _primary())
+
+
+def test_one_by_one_confirms_nothing_and_the_card_is_not_asked_again(first):
+    ctx, ws = first
+    ctx.ask = Asker(confirmations.ONE_BY_ONE)
+    confirmations.settle(ctx, ws)
+    confirmations.settle(ctx, ws)
+    assert len(ctx.ask.cards) == 1
+    assert not _key_confirmed(ws)
+    assert orders.encodings(ws)["YearsCodePro"]["status"] == "proposed"
+    assert handoff.build_snapshot(ws).confirmations == []
+
+
+def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
+    ctx, ws = first
+    ctx.ask = Asker(confirmations.KEEP_ALL, by="agent")
+    confirmations.settle(ctx, ws)
+    assert not _key_confirmed(ws) and confirmations.recorded(ws)["answers"] == []

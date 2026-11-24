@@ -1,0 +1,90 @@
+{
+  "$id": "urn:research-contract:BundleError",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; no other text of the bundle or the data leaves.",
+  "properties": {
+    "line": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Line"
+    },
+    "module": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,60}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Module"
+    },
+    "phase": {
+      "enum": [
+        "load",
+        "import",
+        "analyze",
+        "control"
+      ],
+      "title": "Phase",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "Error",
+        "BadOutput",
+        "undeclared_column",
+        "ArithmeticError",
+        "AssertionError",
+        "AttributeError",
+        "ConnectionError",
+        "FileNotFoundError",
+        "FloatingPointError",
+        "ImportError",
+        "IndentationError",
+        "IndexError",
+        "KeyError",
+        "LinAlgError",
+        "LookupError",
+        "MemoryError",
+        "MissingDataError",
+        "ModuleNotFoundError",
+        "NameError",
+        "NotImplementedError",
+        "OSError",
+        "OverflowError",
+        "PatsyError",
+        "PerfectSeparationError",
+        "PermissionError",
+        "RecursionError",
+        "RuntimeError",
+        "StopIteration",
+        "SyntaxError",
+        "SystemExit",
+        "TimeoutError",
+        "TypeError",
+        "UnboundLocalError",
+        "ValueError",
+        "ZeroDivisionError"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "phase"
+  ],
+  "title": "BundleError",
+  "type": "object"
+}

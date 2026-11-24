@@ -4,15 +4,21 @@
       "artifact_id": "a1",
       "download_url": "http://platform.test/internal/artifacts/a1",
       "primary": true,
-      "schema": "hypothesis.hypotheses/v1",
+      "schema": "hypothesis.hypotheses/v2",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "version": 1
     }
   ],
+  "chosen_findings": [],
   "decisions": null,
+  "earlier_results": [],
+  "exploration_notes": [],
   "feedback": [],
   "history": [],
+  "open_requests": [],
   "params": {},
   "prior_engine_run_id": null,
-  "revision": false
+  "prior_unseals": [],
+  "revision": false,
+  "stage_models": []
 }

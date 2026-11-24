@@ -1,0 +1,85 @@
+"""The independent review of the candidate hypotheses, before the researcher picks the set: the
+Skeptic reads every stored hypothesis next to the evidence cards it cites, and code confirms each
+finding by its quote. The candidates are the workspace object ``hypotheses``; the selected set
+holds the same statements, so it has no review of its own."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine.harness import Workspace, object_guard
+
+from logos_hypothesis import ledger
+from logos_hypothesis.handoff import cards_with_support
+from logos_hypothesis.hypotheses import hypotheses_view
+
+OBJECT = "hypotheses"
+#: The most characters of the object the reviewer is shown.
+MAX_CHARS = 60_000
+_PAPER_FIELDS = ("title", "abstract", "year", "doi")
+DUTY = (
+    "Check each candidate hypothesis against the evidence cards it cites and the other cards of "
+    "its cell, listed after them (abstract-level quotes and effects): a hypothesis stronger than "
+    "its cards support; a hypothesis the other cards of its cell contradict and that does not "
+    "say so; a statement so vague that no "
+    "result could contradict it, so the hypothesis cannot fail; a confounder that the cards "
+    "name but the hypothesis leaves out; causal words (causes, raises, leads to) for a claim "
+    "type that is an association; a hypothesis that rests on an effect whose quote_support "
+    "verdict is partial or no (its quote may not say what the card says); a confounder or another "
+    "explanation that the cards name and the rivals of the hypothesis leave out; a statement that "
+    "claims more than an association while every rival but the one the table cannot measure is "
+    "one the table cannot tell apart."
+)
+
+
+def reviewed(ws: Workspace) -> dict[str, Any] | None:
+    """The stored candidate hypotheses, the cards they cite and then the other cards of their
+    cells, so a hypothesis that cites no card still has something to be read against and the cited
+    cards survive a cut for length; ``None`` while none is stored."""
+    candidates = ws.get(OBJECT)
+    if not candidates:
+        return None
+    cited = {
+        c for h in candidates for step in h["evidence_trail"] for c in step.get("card_ids") or []
+    }
+    pairs = {(h.get("exposure"), h.get("outcome")) for h in candidates}
+    of_cells = {
+        c
+        for cell in (ws.get("evidence_map") or {}).get("cells") or []
+        if (cell["exposure"], cell["outcome"]) in pairs
+        for c in cell["card_ids"]
+    }
+    cards = [c for c in cards_with_support(ws) if c["card_id"] in cited | of_cells]
+    cards.sort(key=lambda c: c["card_id"] not in cited)
+    return {
+        "candidates": hypotheses_view(ws, candidates),
+        "evidence_cards": cards,
+    }
+
+
+def readable(ws: Workspace) -> dict[str, Any]:
+    """The stored records the reviewer may read: every card with its quote support, and the title,
+    abstract, year and DOI of the paper behind each card (the source every quote is checked
+    against), both by card id."""
+    papers = {r["record_id"]: r for r in ws.get("records") or []}
+    cards = cards_with_support(ws)
+    return {
+        "cards": {c["card_id"]: c for c in cards},
+        "papers": {
+            c["card_id"]: {k: papers[c["record_id"]].get(k) for k in _PAPER_FIELDS}
+            for c in cards
+            if c["record_id"] in papers
+        },
+    }
+
+
+SKEPTIC = object_guard(
+    "the Skeptic",
+    {"overclaim", "testability", "confounding", "evidence_fit"},
+    DUTY,
+    reviewed,
+    object_name=OBJECT,
+    max_chars=MAX_CHARS,
+    records=readable,
+    addresses=ledger.held,
+)

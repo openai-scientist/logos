@@ -1,19 +1,25 @@
 # Dev stack: Platform (management) + Postgres + the engines + oversight, built from the monorepo root.
 # Keys below are local-only service keys. Model keys are set in the Platform (admin models), never here.
-# Start: docker compose -f deploy/docker-compose.dev.yml up -d --build
+# Start: docker compose --env-file .env.local -f deploy/docker-compose.dev.yml up -d --build
+# Own-code nodes of the experiment tree need the runner and sandboxd below, and the sandbox image
+# they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
+# The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
+# STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
 name: logos-dev
 
 x-keys: &keys
   HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}
   EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}
   DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}
+  EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}
   WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}
+  RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
   OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
 
 services:
   db:
     restart: unless-stopped
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
     environment:
       POSTGRES_DB: platform
       POSTGRES_USER: platform
@@ -34,7 +40,7 @@ services:
       context: ..
       dockerfile: services/management/Dockerfile
     command: ["sh", "-c", "alembic upgrade head && uvicorn management.main:app --host 0.0.0.0 --port 8080"]
-    environment:
+    environment: &management-environment
       <<: *keys
       APP_ENV: local
       DEBUG: "true"
@@ -42,20 +48,26 @@ services:
       CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173
       SESSION_SIGNING_SECRET: local-only-session-secret-change-me-32
       COOKIE_SECURE: "false"
-      STORAGE_BACKEND: local
+      # Files live in the volume by default. Set STORAGE_BACKEND=r2 (with the R2_* settings) to
+      # store them in a bucket instead; pass --env-file .env.local so the value is read.
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       STORAGE_LOCAL_ROOT: /app/var/storage
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+      EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},
+         "execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}","timeout_seconds":30},
          "dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:-local-only-dataset-service-key-0123456789012}","timeout_seconds":30},
          "writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}","timeout_seconds":30}}
       PIPELINES: >-
         {"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}],
-         "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}],
+         "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}],
+         "research":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}],
+         "manuscript":[{"stage_key":"writing","engine":"writing"}],
          "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}],
          "writing_draft":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft"}}],
          "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}]}
@@ -63,8 +75,10 @@ services:
       WRITING_SAMPLE_INPUT: "true"
       # Which sample: dropout (classification) or bike (regression, time-ordered split).
       WRITING_SAMPLE: "${WRITING_SAMPLE:-dropout}"
+      # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
+      # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
       PI_SERVICE: >-
-        {"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}
+        ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}}
     depends_on:
       db:
         condition: service_healthy
@@ -119,6 +133,25 @@ services:
       timeout: 3s
       retries: 20
 
+  execution:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: stages/execution/Dockerfile
+    environment:
+      <<: *keys
+      EXECUTION_PORT: "8000"
+    ports:
+      - "127.0.0.1:${EXECUTION_PORT:-8005}:8000"
+    volumes:
+      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
+      - logos_execution_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
   dataset:
     restart: unless-stopped
     build:
@@ -127,6 +160,9 @@ services:
     environment:
       <<: *keys
       DATASET_PORT: "8000"
+      # the screening runs its checks in several threads: one BLAS thread each, not one per core
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     ports:
       - "127.0.0.1:${DATASET_PORT:-8004}:8000"
     volumes:
@@ -147,7 +183,7 @@ services:
       <<: *keys
       WRITING_PORT: "8000"
     ports:
-      - "127.0.0.1:${WRITING_PORT:-8005}:8000"
+      - "127.0.0.1:${WRITING_PORT:-8007}:8000"
     volumes:
       # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
       - logos_writing_runs:/app/project/runs
@@ -174,10 +210,87 @@ services:
       timeout: 3s
       retries: 20
 
+  explorer:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/explorer/Dockerfile
+    environment:
+      EXPLORER_HOST: 0.0.0.0
+      EXPLORER_PORT: "8004"
+      EXPLORER_TIMEOUT_SECONDS: "120"
+    expose:
+      - "8004"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/docs', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  # The cloud runner: claims the jobs of Platform-stored files (every upload) with the Platform's
+  # service key, reads each file from the Platform for the length of its job, and runs
+  # RUNNER_CONCURRENCY jobs at once. It holds no docker socket: bundles go to sandboxd.
+  runner:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/runner/Dockerfile
+    environment:
+      RUNNER_PLATFORM_URL: http://management:8080/api/v1
+      RUNNER_MODE: cloud
+      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
+      RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-2}
+      RUNNER_SANDBOX_URL: http://sandboxd:8080
+      RUNNER_SANDBOX_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
+    depends_on:
+      management:
+        condition: service_healthy
+      sandboxd:
+        condition: service_started
+    networks:
+      - default
+      - sandbox
+
+  # sandboxd holds the docker socket and starts one sandbox container per bundle, SANDBOXD_SLOTS at
+  # a time (each holds SANDBOXD_MEMORY: slots x memory must fit the host). Dev only: it runs as
+  # root so that it can use the socket of Docker Desktop, and it sits on the internal network.
+  sandboxd:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/runner/sandboxd/Dockerfile
+    user: "0:0"
+    environment:
+      SANDBOXD_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
+      SANDBOXD_IMAGE: logos-sandbox:dev
+      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-512m}
+      SANDBOXD_SLOTS: ${SANDBOXD_SLOTS:-2}
+      SANDBOXD_QUEUE_SECONDS: ${SANDBOXD_QUEUE_SECONDS:-300}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandbox
+
+  # Builds the image of a sandbox container (docker compose ... --profile images build sandbox-image);
+  # it is never started.
+  sandbox-image:
+    profiles: ["images"]
+    image: logos-sandbox:dev
+    build:
+      context: ..
+      dockerfile: services/runner/sandbox/Dockerfile
+
+networks:
+  # No route out: sandboxd and the runner reach each other, nothing else.
+  sandbox:
+    internal: true
+
 volumes:
   logos_db_data:
   logos_storage:
   logos_hypothesis_runs:
   logos_experiment_design_runs:
   logos_dataset_runs:
+  logos_execution_runs:
   logos_writing_runs:

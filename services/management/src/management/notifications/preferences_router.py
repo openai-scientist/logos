@@ -35,7 +35,7 @@ NOT_MEMBER = {404: {"model": ErrorResponse, "description": "You are not a member
 async def read_my_preferences(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[NotificationPreferences]:
     await require_member(db, project_id, principal.user.id)
     return ok(await read_preferences(db, project_id, principal.user.id))
@@ -63,7 +63,7 @@ async def change_my_preferences(
     project_id: UUID,
     body: PreferencesPatch,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[NotificationPreferences]:
     await require_member(db, project_id, principal.user.id)
     saved = await patch_preferences(db, project_id, principal.user.id, body)

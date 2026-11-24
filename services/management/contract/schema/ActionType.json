@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "ActionGroup": {
+      "enum": [
+        "read_compute",
+        "technical_fix",
+        "content_judgment",
+        "object_drafting",
+        "spending",
+        "acceptance",
+        "pinned",
+        "unseal"
+      ],
+      "title": "ActionGroup",
+      "type": "string"
+    },
+    "Level": {
+      "enum": [
+        "auto",
+        "do_then_review",
+        "must_ask"
+      ],
+      "title": "Level",
+      "type": "string"
+    }
+  },
+  "$id": "urn:research-contract:ActionType",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "floor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Level"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "group": {
+      "$ref": "#/$defs/ActionGroup"
+    },
+    "name": {
+      "pattern": "^[a-z_]+\\.[a-z_]+$",
+      "title": "Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "group"
+  ],
+  "title": "ActionType",
+  "type": "object"
+}

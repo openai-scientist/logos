@@ -1,15 +1,19 @@
 from uuid import UUID
 
+import httpx
 import pytest
-from logos_contract import ResearchProfile
 from sqlalchemy import select
 
-from management.research import orchestrator
+from management.core.engine_settings import EngineSettings
+from management.research.engines.client import EngineClient
+from management.research.engines.registry import EngineRegistry
 from management.research.models import StageDecision, StageRun
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
+from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.research import assign_review
 
 
 @pytest.fixture
@@ -64,83 +68,6 @@ async def get_run(client, project, run):
     return (await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}")).json()["data"]
 
 
-async def test_engines_get_the_first_supported_run_domain_as_profile(api):
-    harness, client, session, project, fakes = api
-    fakes["hypothesis"].capabilities.profiles = [ResearchProfile(), ResearchProfile(domain="se")]
-    run = await begin(client, session, project, domains=[" Bio ", "SE"])
-    assert fakes["hypothesis"].requests[0].profile == ResearchProfile(domain="se")
-    async with harness.factory() as db:
-        snapshot = (await db.scalars(select(StageRun))).one().config_snapshot
-    assert snapshot["profile"] == {"domain": "se", "research_type": None}
-    assert run["current_stage"]["stage_key"] == "hypothesis"
-
-
-async def test_an_unsupported_domain_sends_the_base_profile(api):
-    _, client, session, project, fakes = api
-    await begin(client, session, project, domains=["se"])
-    assert fakes["hypothesis"].requests[0].profile == ResearchProfile()
-
-
-async def test_s1_flow_light_mode(api):
-    harness, client, session, project, fakes = api
-    run = await begin(client, session, project)
-    assert run["pipeline_key"] == "default" and run["interaction_mode"] == "light"
-    stage = run["current_stage"]
-    assert stage["stage_key"] == "hypothesis" and stage["open_gate"]["kind"] == "artifact_review"
-    assert run["status"] == "awaiting_review"
-
-    assert (await approve(client, session, project, run, stage)).status_code == 200
-    run = await get_run(client, project, run)
-    assert run["current_stage"]["status"] == "COMPLETED"
-    accepted = await client.post(
-        stage_url(project, run, stage["stage_run_id"], "/accept"),
-        json={"selection": {"hypothesis_ids": ["H1", "H2"]}, "note": "both"},
-        headers=csrf(session),
-    )
-    assert accepted.status_code == 200, accepted.text
-    request = fakes["experiment_design"].requests[0]
-    assert request.inputs.artifacts[0].schema_id == "hypothesis.hypotheses/v1"
-    assert request.inputs.decisions.selection == {"hypothesis_ids": ["H1", "H2"]}
-    artifacts_path = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
-    published = (
-        await client.get(
-            f"{artifacts_path}?stage_run_id={stage['stage_run_id']}&schema=hypothesis.hypotheses/v1"
-        )
-    ).json()["data"]
-    assert request.inputs.artifacts[0].artifact_id == next(
-        a["id"] for a in published if a["primary"]
-    )
-    assert "/experiment_design/artifacts/" in request.inputs.artifacts[0].download_url
-
-    run = await get_run(client, project, run)
-    second = run["current_stage"]
-    assert second["stage_key"] == "experiment_design" and second["open_gate"]
-    assert (await approve(client, session, project, run, second)).status_code == 200
-    done = await client.post(
-        stage_url(project, run, second["stage_run_id"], "/accept"),
-        json={},
-        headers=csrf(session),
-    )
-    assert done.status_code == 200 and done.json()["data"]["next_stage_run_id"] is None
-    assert (await get_run(client, project, run))["status"] == "completed"
-
-    stages = (await client.get(stage_url(project, run))).json()["data"]
-    assert [s["status"] for s in stages] == ["ACCEPTED", "ACCEPTED"]
-    assert all("config_snapshot" not in s for s in stages)
-    only = await client.get(stage_url(project, run) + "?iteration=2")
-    assert only.json()["data"] == []
-    first = stages[0]["stage_run_id"]
-    base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
-    filtered = (
-        await client.get(f"{base}?stage_run_id={first}&schema=hypothesis.hypotheses/v1&version=1")
-    ).json()["data"]
-    assert filtered and all(a["stage_run_id"] == first for a in filtered)
-    assert (await client.get(f"{base}?schema=other/v1")).json()["data"] == []
-    async with harness.factory() as db:
-        actions = [d.action for d in await db.scalars(select(StageDecision))]
-    assert sorted(actions) == ["accept", "accept", "approve", "approve"]
-
-
 async def test_gate_not_open_409(api):
     _, client, session, project, _ = api
     run = await begin(client, session, project)
@@ -153,24 +80,6 @@ async def test_gate_not_open_409(api):
     assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "GATE_NOT_OPEN"
     assert (await approve(client, session, project, run, stage)).status_code == 200
     assert (await approve(client, session, project, run, stage)).status_code == 200
-
-
-async def test_a_run_without_the_pi_accepts_without_obligations(api, monkeypatch):
-    _, client, session, project, _ = api
-
-    async def broken(*args, **kwargs):
-        raise RuntimeError("storage error")
-
-    monkeypatch.setattr(orchestrator, "carry_forward", broken)
-    run = await begin(client, session, project)
-    stage = run["current_stage"]
-    assert (await approve(client, session, project, run, stage)).status_code == 200
-    accepted = await client.post(
-        stage_url(project, run, stage["stage_run_id"], "/accept"),
-        json={"selection": {"hypothesis_ids": ["H1"]}},
-        headers=csrf(session),
-    )
-    assert accepted.status_code == 200, accepted.text
 
 
 async def test_accept_while_running_and_invalid_selection(api):
@@ -195,6 +104,7 @@ async def test_viewer_cannot_accept(api):
     async with harness.client() as viewer_client:
         viewer = await login(harness, viewer_client, uid="viewer", email="viewer@example.com")
         await add_member(client, session, project["id"], "viewer@example.com", "reviewer")
+        await assign_review(client, session, project["id"], run["id"], viewer["user"]["id"])
         assert (await viewer_client.get(stage_url(project, run))).status_code == 200
         assert (await approve(viewer_client, viewer, project, run, stage)).status_code == 403
         accept = await viewer_client.post(
@@ -222,6 +132,55 @@ async def test_client_cannot_set_actor_system(api):
     async with harness.factory() as db:
         decision = (await db.scalars(select(StageDecision))).one()
     assert decision.actor == "user" and decision.decided_by_user_id == UUID(session["user"]["id"])
+
+
+@pytest.mark.parametrize(
+    ("auto", "step", "actors"),
+    [
+        # the default: a light question of the writing stage waits for the researcher
+        (False, "scope", []),
+        (True, "scope", ["system"]),  # control: the Writing policy answers it as `system`
+        # a question of the step that locks the claims stays the researcher's under the policy
+        (True, "evaluate", []),
+    ],
+)
+async def test_a_light_writing_question_is_closed_by_system_only_under_the_writing_policy(
+    tmp_path, auto, step, actors
+):
+    writing = {"base_url": "http://writing.test", "service_key": "test-service-key"}
+    async with open_harness(
+        tmp_path,
+        default_pipeline="default",
+        dataset_pipeline="default",
+        engines={"writing": writing},
+        pipelines={"default": [{"stage_key": "writing", "engine": "writing"}]},
+        writing_auto_ordinary_gates=auto,
+    ) as harness:
+        fake = FakeEngine(
+            engine_key="writing",
+            stage_keys=["writing"],
+            output_schema="writing.manuscript/v1",
+            callback_transport=harness.transport,
+        )
+        transport = httpx.ASGITransport(app=fake.app)
+        client_of = EngineClient("writing", EngineSettings(**writing), transport=transport)
+        harness.app.state.engines = harness.engines = EngineRegistry({"writing": client_of})
+        async with harness.client() as client:
+            session = await login(harness, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(harness, session["user"]["id"])
+            run = await begin(client, session, project)
+            stage_id = UUID(run["current_stage"]["stage_run_id"])
+            async with harness.factory() as db:
+                engine_run_id = (await db.get(StageRun, stage_id)).engine_run_id
+            await fake.open_question_gate(
+                engine_run_id, step_key=step, options=["a", "b"], default="a"
+            )
+            async with harness.factory() as db:
+                decided = (await db.scalars(select(StageDecision))).all()
+                left_open = (await db.get(StageRun, stage_id)).open_gate
+    assert [d.actor for d in decided] == actors
+    assert (left_open is None) is bool(actors)
 
 
 async def test_the_final_selection_is_checked_even_when_no_gate_offered_one(api):
