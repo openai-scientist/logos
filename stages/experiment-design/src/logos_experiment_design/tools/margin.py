@@ -272,10 +272,11 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         ),
         recommended=NOT_KNOWN,
         why="Only you can say what size of difference would matter to a reader.",
-        sealed=True,
     )
     try:
-        answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
+        answer = ask_researcher(
+            ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",), suggestion_last=False
+        )
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
     typed = _typed_margin(answer)

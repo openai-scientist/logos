@@ -51,6 +51,8 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
+    margin_source_text,
+    margin_statement,
     premortem_of,
     prior_knowledge_of,
     seen_limits,
@@ -136,7 +138,11 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):
         shown["sesoi_carried"] = rule["sesoi_carried"]
-    said = (mapping(ws, "sesoi_statements").get(hid) or {}).get("stated")
+    statement = margin_statement(ws, hid, rule["sesoi"])
+    if source_kind := statement.get("source_kind"):
+        shown["sesoi_source_kind"] = source_kind
+        shown["sesoi_source"] = margin_source_text(statement, rule["sesoi_source"])
+    said = statement.get("stated")
     if said and rule["sesoi_source_kind"] == "researcher":
         # the margin on the scale the researcher stated it, before code converted it: execution
         # compares the estimate on that scale too, when the result has one
@@ -159,8 +165,7 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_card_id"] = rule["sesoi_card_id"]
     if rule.get("sesoi_revisions"):
         shown["sesoi_revisions"] = rule["sesoi_revisions"]
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
+    if rule["sesoi_source_kind"] in ("instrument", "convention") and not statement:
         shown["sesoi_unconfirmed"] = True
     return shown
 

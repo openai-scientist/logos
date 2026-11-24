@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from logos_contract.handoff import AnalysisPlan, Lock
+from logos_contract.handoff_decisions import MARGIN
 from logos_contract.jobs import DESIGN_NODE_FAMILY_FOR
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness, RepairScript
@@ -23,6 +24,7 @@ from tests.support import world
 
 PRESENT = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
 AWAY = {"presets": {"experiment_design": "autopilot"}, "presence": "away"}
+QUESTION = "Do fully remote developers report greater job satisfaction?"
 
 
 def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
@@ -151,11 +153,12 @@ def create_inputs(
         h.platform.add_input(world.SET_SCHEMA, set_body, "in-set"),
     ]
     params = {
+        "case": {"problem": {"text": QUESTION, "source": "researcher"}},
         "dataset": {
             "original_filename": "so.csv",
             "dataset_version_id": "dv-1",
             "sha256": world.FILE_SHA,
-        }
+        },
     }
     return {"params": params, "artifacts": refs}
 
@@ -182,6 +185,9 @@ async def drive(
         if state["phase"] in ("published", "failed", "cancelled"):
             break
         if state["phase"] == "awaiting_researcher":
+            gate = state["open_gate"]
+            if gate["header"] == "Margin":
+                assert gate["default_option_id"] == "approve"
             if questions is not None:
                 reviews = len(h.platform.of_type("experiment_design.review"))
                 questions.append((state["open_gate"]["prompt"], reviews))
@@ -312,7 +318,22 @@ def test_a_present_researcher_locks_a_plan_with_all_items_green(present_run):
     meta, plan_bytes = files["exp_plan.md"]
     assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
-    assert plan_bytes.decode() == render_sap(plan) == files["sap.md"][1].decode()
+    assert plan_bytes.decode() == render_sap(plan, question=QUESTION) == files["sap.md"][1].decode()
+    assert QUESTION in plan_bytes.decode()
+    assert QUESTION in files["preregistration.md"][1].decode()
+    assert "The researcher accepted the agent's proposal" in plan_bytes.decode()
+    assert {hypothesis["decision_rule"]["sesoi_source_kind"] for hypothesis in plan.hypotheses} == {
+        "agent_proposal_accepted"
+    }
+    margins = [
+        decision
+        for decision in plan.decisions
+        if decision.stage == "experiment_design" and decision.kind == MARGIN
+    ]
+    assert len(margins) == 3
+    assert {decision.reason for decision in margins} == {
+        "The researcher accepted the agent's proposal"
+    }
     # the reply of the researcher is in every plan item and in the preregistration
     assert {h["prior_knowledge"]["status"] for h in plan.hypotheses} == {"none_seen"}
     assert "none of the data values" in files["preregistration.md"][1].decode()

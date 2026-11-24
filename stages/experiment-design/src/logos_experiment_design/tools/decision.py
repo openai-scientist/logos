@@ -33,10 +33,14 @@ from logos_experiment_design.tools.common import (
 from logos_experiment_design.workspace import (
     DIRECTIONS,
     LABELS,
+    MARGIN_AGENT_PROPOSAL,
+    MARGIN_AGENT_SOURCE,
+    MARGIN_RESEARCHER_SOURCE,
     hypothesis_of,
     label_limits_of,
     limits_of,
     mapping,
+    margin_statement,
     put,
     variables_of,
 )
@@ -91,6 +95,7 @@ CONVENTION_NOTE = (
     "field or about what matters for the question; the researcher can replace it with a source "
     "kind that says more."
 )
+CONVENTION_SOURCE = "A generic small effect computed by code"
 
 
 class RuleArgs(BaseModel):
@@ -340,6 +345,13 @@ def capped_source(r: float, card_id: str) -> str:
 def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
     """Where the margin of ``rule`` comes from, in words that code writes from the kind and not
     from the model's wording, so that no sentence of a model is cut short."""
+    statement = margin_statement(ws, hid, rule.get("sesoi"))
+    if carried := statement.get("carried"):
+        return f"researcher: your answer {carried}, used again without asking"
+    if statement.get("source_kind") == MARGIN_AGENT_PROPOSAL:
+        return MARGIN_AGENT_SOURCE
+    if statement.get("source_kind") == "researcher":
+        return MARGIN_RESEARCHER_SOURCE
     kind = rule.get("sesoi_source_kind")
     card = rule.get("sesoi_card_id")
     if kind == "convention":
@@ -349,7 +361,7 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
                 f"convention: the card reports a correlation of size {capped:.2g}, more than a "
                 "small effect, so a generic small effect is used"
             )
-        return "convention: a generic small effect computed by code"
+        return CONVENTION_SOURCE
     if kind == "literature":
         published = _published(ws, hid)
         if published is not None and card == published[1]:
@@ -362,8 +374,6 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         return "instrument: the scale of the outcome gives it its meaning"
     if kind == "not_stated" or rule.get("sesoi") is None:
         return "nobody stated one, so the result says a direction only"
-    if carried := (mapping(ws, "sesoi_statements").get(hid) or {}).get("carried"):
-        return f"researcher: your answer {carried}, used again without asking"
     return "researcher: the value you stated"
 
 
@@ -511,10 +521,11 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
         if capped is not None:
             # the margin is the convention: say so, and ask the researcher as the convention does
             kind, sesoi = "convention", None
-    if published is not None and capped is not None and kind == "convention":
-        card_id = card_id or published_card
-        source = capped_source(capped, str(card_id))
     if kind == "convention":
+        source = CONVENTION_SOURCE
+        if published is not None and capped is not None:
+            card_id = card_id or published_card
+            source = capped_source(capped, str(card_id))
         if sesoi is not None:
             return refuse(
                 f"{hid}: the kind convention takes no sesoi: code computes it; omit the number"
@@ -775,10 +786,8 @@ def _margin_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> lis
 
 
 def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answer:
-    """Ask the researcher for the smallest effect worth acting on, without saying that the agent
-    proposes ``sesoi``: the question is sealed and asks for one typed number. The question is not
-    counted against the limit of the step: a wider set asks once per hypothesis. The first value
-    proposed is kept to compare with the value the researcher finally states."""
+    """Offer the proposal without showing its number, and allow the researcher to type a value.
+    Keep the first proposal to compare with any number the researcher gives."""
     answer_findings.note_first_margin(ws, hid, sesoi)
     ask = Ask(
         header="Margin",
@@ -796,11 +805,12 @@ def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answe
                 "proposes it.",
             ),
         ),
-        recommended=DECLINE,
+        recommended=ACCEPT,
         why="The SESOI decides every verdict of the hypothesis and only you can judge it.",
-        sealed=True,
     )
-    return ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",))
+    return ask_researcher(
+        ctx, f"margin:{hid}", lambda _: ask, ("sesoi_statements",), suggestion_last=False
+    )
 
 
 def _typed_margin(answer: Answer) -> float | None:
@@ -834,10 +844,14 @@ def _judge_margin(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> str 
 
 
 def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> None:
+    source_kind = MARGIN_AGENT_PROPOSAL if answer.option_id == ACCEPT else "researcher"
     put(
         ws,
         "sesoi_statements",
-        {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
+        {
+            **mapping(ws, "sesoi_statements"),
+            hid: {"sesoi": sesoi, "label": answer.label, "source_kind": source_kind},
+        },
         Actor.code,
     )
     answer_findings.judge_margin(ws, hid, sesoi)

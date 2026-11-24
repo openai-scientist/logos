@@ -1,6 +1,7 @@
-"""Markdown renders of the plan. They read only the plan object and never parse text back."""
+"""Markdown renders of the plan and the run's research question."""
 
 import hashlib
+from html import escape
 from typing import Any
 
 from logos_contract.handoff import AnalysisPlan
@@ -604,12 +605,19 @@ def _finish(lines: list[str]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def render_sap(plan: AnalysisPlan) -> str:
+def _question_lines(question: str | None) -> list[str]:
+    if not question:
+        return []
+    return ["## Research question", "", escape(" ".join(question.split()), quote=False), ""]
+
+
+def render_sap(plan: AnalysisPlan, *, question: str | None = None) -> str:
     out: list[str] = [
         "# Statistical analysis plan",
         "",
         f"Plan {plan.id}, version {plan.version}.",
         "",
+        *_question_lines(question),
         "## Pinned inputs",
         "",
         *_pins(plan),
@@ -768,13 +776,14 @@ def render_sap(plan: AnalysisPlan) -> str:
     return _finish(out)
 
 
-def render_preregistration(plan: AnalysisPlan) -> str:
+def render_preregistration(plan: AnalysisPlan, *, question: str | None = None) -> str:
     out: list[str] = [
         "# Preregistration of a secondary data analysis",
         "",
         f"Plan {plan.id}, version {plan.version}. Sections adapt {PREREGISTRATION_TEMPLATE}; "
         "the method cards of the experiment design stage record where they differ from it.",
         "",
+        *_question_lines(question),
         "## Pinned inputs",
         "",
         *_pins(plan),

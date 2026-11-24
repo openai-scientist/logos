@@ -22,15 +22,15 @@ from logos_experiment_design.workspace import hypotheses_of
 
 
 def build_exp_plan(ws: Workspace) -> str:
-    return render_sap(assemble(ws))
+    return build_sap(ws)
 
 
 def build_sap(ws: Workspace) -> str:
-    return render_sap(assemble(ws))
+    return render_sap(assemble(ws), question=ws.get("research_question"))
 
 
 def build_preregistration(ws: Workspace) -> str:
-    return render_preregistration(assemble(ws))
+    return render_preregistration(assemble(ws), question=ws.get("research_question"))
 
 
 def build_analysis_plan(ws: Workspace) -> AnalysisPlan:

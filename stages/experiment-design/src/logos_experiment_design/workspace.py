@@ -24,6 +24,10 @@ from logos_experiment_design.settings import ExperimentDesignSettings
 #: The workspace object that holds the researcher's reply to the timing question.
 TIMING = "timing"
 
+MARGIN_AGENT_PROPOSAL = "agent_proposal_accepted"
+MARGIN_AGENT_SOURCE = "The researcher accepted the agent's proposal"
+MARGIN_RESEARCHER_SOURCE = "The researcher supplied the value"
+
 CLAIM_TYPES = ("causal", "association")
 DIRECTIONS = ("> 0", "< 0", "!= 0", "≈ 0")
 LABELS = ("confirmatory", "exploratory")
@@ -83,6 +87,20 @@ def limits_of(ws: Workspace) -> ExperimentDesignSettings:
 
 def mapping(ws: Workspace, name: str) -> dict[str, Any]:
     return dict(ws.get(name) or {})
+
+
+def margin_statement(ws: Workspace, hid: str, value: float | None) -> dict[str, Any]:
+    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    return statement if value is not None and statement.get("sesoi") == value else {}
+
+
+def margin_source_text(statement: dict[str, Any], original: str) -> str:
+    source_kind = statement.get("source_kind")
+    if source_kind == MARGIN_AGENT_PROPOSAL:
+        return MARGIN_AGENT_SOURCE
+    if source_kind == "researcher" and not (statement.get("stated") or statement.get("carried")):
+        return MARGIN_RESEARCHER_SOURCE
+    return original
 
 
 def aside_of(ws: Workspace) -> dict[str, Any]:

@@ -42,7 +42,13 @@ from logos_engine.decisions import (
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.actions import answer_text, answered_by
 
-from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping
+from logos_experiment_design.workspace import (
+    hypotheses_of,
+    hypothesis_of,
+    mapping,
+    margin_source_text,
+    margin_statement,
+)
 
 logger = logging.getLogger("logos_experiment_design.ledger")
 
@@ -423,9 +429,10 @@ def _margin(ws: Workspace, hid: str) -> None:
     if rule is None:
         return
     value, kind = rule.get("sesoi"), rule.get("sesoi_source_kind")
-    source = str(rule.get("sesoi_source") or "")
-    stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
-    if kind == "researcher" and value is not None and stated == value:
+    statement = margin_statement(ws, hid, value)
+    source = margin_source_text(statement, str(rule.get("sesoi_source") or ""))
+    kind = statement.get("source_kind") or kind
+    if kind == "researcher" and statement:
         _part(ws, MARGIN, hid, value, "researcher", source)
     elif value is None:
         _part(ws, MARGIN, hid, None, "code", source)

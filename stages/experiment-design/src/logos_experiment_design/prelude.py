@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.case import Problem
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
 from logos_engine import RunContext, StepError
@@ -112,6 +113,13 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
             "The hypotheses name variables the dataset snapshot does not describe: "
             + ", ".join(unknown),
         )
+    case = ctx.params.get("case")
+    if isinstance(case, dict) and case.get("problem") is not None:
+        try:
+            problem = Problem.model_validate(case["problem"])
+        except ValidationError as exc:
+            raise StepError(INVALID_PARAMS, f"The research question is not valid: {exc}") from exc
+        put(ws, "research_question", problem.text, Actor.code)
     put(
         ws,
         "inputs",
