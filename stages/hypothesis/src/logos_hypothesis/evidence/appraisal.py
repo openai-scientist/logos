@@ -5,12 +5,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Finish, Tool, run_call
+from logos_engine import Finish, run_call
 from logos_engine.harness import (
     Actor,
     CheckResult,
-    HarnessTool,
     Workspace,
     current_workspace,
 )
@@ -23,7 +21,6 @@ from logos_hypothesis.names import ENGINE_KEY
 
 from .models import Appraisal, Card, Design, Protocol
 
-APPRAISE = ActionType(name="hypothesis.appraise", group=ActionGroup.content_judgment)
 #: The activity event of the appraisal's progress: one each time a batch of cards ends.
 APPRAISE_PROGRESS = f"{ENGINE_KEY}.appraise_progress"
 add_sentences(
@@ -151,15 +148,14 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
     return {"appraised": appraised, "failed": failed}
 
 
-def appraisal_tools() -> list[HarnessTool]:
-    tool = Tool(
-        "appraise",
-        "Appraise the design, risk of bias and population match of cards. With no card_ids it "
-        "covers every card that has no appraisal yet.",
-        AppraiseArgs,
-        _appraise,
-    )
-    return [HarnessTool(tool, APPRAISE.name)]
+def appraisal_pending(ws: Workspace) -> bool:
+    """Whether a card has no appraisal, or an appraisal outlives its card; cards stored empty get
+    an empty appraisal."""
+    if ws.get("cards") is None:
+        return False
+    cards = {c["card_id"] for c in ws.get("cards") or []}
+    done = {a["card_id"] for a in ws.get("appraisals") or []}
+    return ws.get("appraisals") is None or cards != done
 
 
 def check_appraisal(ws: Workspace) -> CheckResult:

@@ -886,7 +886,8 @@ def check_cell_support(ws: Workspace) -> CheckResult:
     )
     backlog = sum(1 for n in ws.get("not_screened") or [] if n["reason"] == "round_cap")
     first = (
-        f"screen the {backlog} records the round cap left over (screen with backlog true), then "
+        f"screen the {backlog} records the round cap left over (review_round with backlog "
+        "true), then "
         if backlog
         else ""
     )
@@ -894,8 +895,8 @@ def check_cell_support(ws: Workspace) -> CheckResult:
         False,
         f"the protocol's stop rule asks for {rule['min_studies_per_cell']} studies in each cell "
         f"and up to {rule['max_rounds']} rounds: {named}; {first}amend the protocol with new "
-        "English terms the field uses for the concepts, lock it, search with the new strings and "
-        "screen the new records",
+        "English terms the field uses for the concepts, lock it, then call review_round with the "
+        "new strings",
     )
 
 

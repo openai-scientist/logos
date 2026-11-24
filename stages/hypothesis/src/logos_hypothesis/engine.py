@@ -10,11 +10,12 @@ whole flow.
 
 Code runs the prelude (the question, the dataset snapshot and a one-call draft of the protocol);
 the agent then drives the review and the hypotheses with the tools of ``evidence/`` and
-``hypotheses.py``: it writes and locks the protocol, searches, screens, extracts, appraises and
-maps, proposes the gaps, writes the hypotheses and their rivals and selects the set. Each contract
-item is a check on the workspace, shown as feedback; the run ends when none is red or the budget is
-spent, and what is still open is published as a gap. Code makes a call itself only where no
-judgment is left (the student's own claim, a set no larger than the least a selection holds).
+``hypotheses.py``: it writes and locks the protocol, runs the review rounds (one tool, whose steps
+code fixes: search, screen, extract, appraise, count; the agent chooses the queries and when to
+stop), maps, proposes the gaps, writes the hypotheses and their rivals and selects the set. Each
+contract item is a check on the workspace, shown as feedback; the run ends when none is red or the
+budget is spent, and what is still open is published as a gap. Code makes a call itself only where
+no judgment is left (the student's own claim, a set no larger than the least a selection holds).
 ``handoff.py`` builds the published artifacts.
 
 The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
@@ -70,13 +71,8 @@ from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.covariate_roles import CONFIRM_ROLES
 from logos_hypothesis.covariate_roles import tools as covariate_role_tools
 from logos_hypothesis.evidence import brief
-from logos_hypothesis.evidence.appraisal import (
-    APPRAISE,
-    APPRAISE_PROGRESS,
-    appraisal_tools,
-    check_appraisal,
-)
-from logos_hypothesis.evidence.cards import CARD_PROGRESS, EXTRACT, card_tools, check_cards
+from logos_hypothesis.evidence.appraisal import APPRAISE_PROGRESS, check_appraisal
+from logos_hypothesis.evidence.cards import CARD_PROGRESS, check_cards
 from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     check_cell_support,
@@ -91,21 +87,18 @@ from logos_hypothesis.evidence.protocol import (
     protocol_draft,
     protocol_tools,
 )
+from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_tools
 from logos_hypothesis.evidence.screening import (
-    SCREEN,
     SCREEN_PROGRESS,
     check_screening,
     not_screened_gaps,
-    screening_tools,
 )
 from logos_hypothesis.evidence.search import (
-    SEARCH,
     SEARCH_PROGRESS,
     check_one_round,
     check_search_log,
     check_stopping,
     search_limit,
-    search_tools,
 )
 from logos_hypothesis.exploration import exploration_scan, scan_gaps
 from logos_hypothesis.gap_choice import (
@@ -165,13 +158,16 @@ HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/
 
 SYSTEM_PROMPT = """\
 You turn the researcher's question and the evidence into hypotheses worth testing. You drive the
-work yourself with your tools: write and lock the review protocol, search, screen, fill the
-evidence cards, appraise them, build the evidence map, write the brief, propose the gaps to work
-on, propose the hypotheses with their rivals and select the set. Each step reads what the one
-before it wrote. Code checks the work and says in contract_status what it still lacks; your tools
-say why they refuse: fix that reason. When no tool of yours can repair an item, call cannot_repair
-with the reason; the researcher sees it. A thin review is a stated limit, not a reason to search
-again and again. In a task for an outcome, name the item.
+work yourself with your tools: write and lock the review protocol, run the rounds of the review,
+build the evidence map, write the brief, propose the gaps to work on, propose the hypotheses with
+their rivals and select the set. Each step reads what the one before it wrote. A round is one
+call, review_round: code sends the queries, screens, fills the evidence cards and appraises, and
+reports counts and what the stopping rule says. You choose the queries of each round, from the
+protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
+contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
+of yours can repair an item, call cannot_repair with the reason; the researcher sees it. A thin
+review is a stated limit, not a reason to search again and again. In a task for an outcome, name
+the item.
 
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (each column and what the question asks of the table; no value, no statistic) with
@@ -484,10 +480,7 @@ ACTIONS = {
     a.name: a
     for a in (
         DRAFT_PROTOCOL,
-        SEARCH,
-        SCREEN,
-        EXTRACT,
-        APPRAISE,
+        REVIEW_ROUND,
         BUILD_MAP,
         brief.WRITE_BRIEF,
         PROPOSE,
@@ -523,11 +516,12 @@ def _stage_gaps(ws: Workspace) -> list[str]:
 
 #: The time limits of the stage in seconds, held when the run's ``enforce_budgets`` setting is on.
 #: The 21 saved runs that completed, when code ran the review's calls, took 488 to 1742 s from the
-#: first task to the end (median 1090 s) and each model call took 60 to 125 s. The agent now drives
-#: the review itself, which adds its own turns (one model call each) to those, so a stage may take
-#: 3000 s and one task 900 s: a search or a screening call inside a task can take minutes. A stage
-#: past its limit starts no task, and the items of the literature review it left red are gaps of
-#: the stage.
+#: first task to the end (median 1090 s) and each model call took 60 to 125 s. The agent now writes
+#: the protocol, the map sides, the brief, the gaps and the rivals itself, which adds its own turns
+#: (one model call each) to those, so a stage may take 3000 s and one task 900 s: a review round
+#: (search, screening, cards, appraisal) runs inside one tool call and takes minutes, and the time
+#: limit is read between the agent's turns. A stage past its limit starts no task, and the items
+#: of the literature review it left red are gaps of the stage.
 BUDGETS = Budgets(stage_s=3000, call_s=120, task_s=900)
 
 
@@ -555,10 +549,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         ],
         tools=[
             *protocol_tools(),
-            *search_tools(literature),
-            *screening_tools(literature),
-            *card_tools(),
-            *appraisal_tools(),
+            *review_tools(literature, _stopping, _stopping_limit),
             *map_tools(),
             *brief.brief_tools(),
             *student_tools(),

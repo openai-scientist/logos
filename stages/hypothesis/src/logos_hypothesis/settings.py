@@ -166,9 +166,9 @@ class HypothesisSettings(BaseModel):
     #: the items still red are gaps of the stage, so a run ends in a time known beforehand.
     enforce_budgets: bool = True
     #: The most turns of the one repair task that owns the literature review: the agent writes the
-    #: protocol, searches, screens, extracts, appraises, maps and writes the brief itself, one tool
-    #: call a turn, where code once made those calls. Overrides the harness default.
-    outcome_max_turns: int = Field(60, ge=1)
+    #: protocol, runs the rounds (one tool call each), maps and writes the brief itself, one tool
+    #: call a turn. A round is one turn, so the review fits a few turns over the harness default.
+    outcome_max_turns: int = Field(40, ge=1)
     #: The most of the stage's tokens one outcome may spend. The review's own calls (screening,
     #: cards, appraisal) count toward the task that calls them: screening alone took about a fifth
     #: of a two-million cap on a live run (see ``search_budget_share``), so the review outcome gets

@@ -23,35 +23,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If the plan has a weakness, every search and screening step that follows "
         "inherits it.",
     ),
-    "hypothesis.search": Checkpoint(
-        decides="Run a search of the literature with the search strings of the locked plan.",
-        why="The papers it finds are the evidence the hypotheses are built on.",
-        if_approved="New papers are added as records. The search log and the counts are updated.",
-        risk="The strings can miss relevant papers, and a gap in the search becomes a gap in the "
-        "evidence.",
-    ),
-    "hypothesis.screen": Checkpoint(
-        decides="Screen papers against the rules of the locked plan.",
-        why="Screening decides which papers count as evidence and which are left out.",
-        if_approved="Each paper is marked as included, or as excluded with a reason. Code keeps "
-        "the counts.",
-        risk="A paper wrongly excluded is lost from the evidence, and one wrongly included "
-        "adds noise.",
-    ),
-    "hypothesis.extract_cards": Checkpoint(
-        decides="Fill an evidence card from the abstract of each included paper.",
-        why="A card holds what a paper found, in a quote you can check, so later claims point back "
-        "to the source.",
-        if_approved="A model writes a card for each included paper that has none. Code checks that "
-        "each quote is in the abstract.",
-        risk="A card reads only the abstract, so it can miss details that the full paper gives.",
-    ),
-    "hypothesis.appraise": Checkpoint(
-        decides="Judge the quality of the evidence cards.",
-        why="A weak study should count for less than a strong one.",
-        if_approved="A model rates the design, the risk of bias and how well the population "
-        "matches yours, for each card that has no rating.",
-        risk="A rating from an abstract can be too kind or too harsh to a study.",
+    "hypothesis.review_round": Checkpoint(
+        decides="Run one round of the literature review: search with strings of the locked plan, "
+        "screen the new papers, fill an evidence card for each included one and rate the cards.",
+        why="The papers it finds, keeps and reads are the evidence the hypotheses are built on. "
+        "A card holds what a paper found, in a quote you can check.",
+        if_approved="New papers are added as records, each marked as included or as excluded with "
+        "a reason, and each included paper gets a card and a rating. Code keeps the counts and "
+        "checks that each quote is in the abstract.",
+        risk="The strings can miss relevant papers, a paper wrongly excluded is lost from the "
+        "evidence, and a card or a rating from an abstract can miss details of the full paper.",
     ),
     "hypothesis.build_map": Checkpoint(
         decides="Build the map of the evidence.",
@@ -174,10 +155,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
 _LABELS_VI = {
     "hypothesis.draft_protocol": "viết kế hoạch tổng quan tài liệu",
     "hypothesis.accept_protocol": "khóa kế hoạch tổng quan tài liệu",
-    "hypothesis.search": "tìm thêm bài trong tài liệu theo kế hoạch đã khóa",
-    "hypothesis.screen": "sàng các bài theo quy tắc của kế hoạch đã khóa",
-    "hypothesis.extract_cards": "điền thẻ bằng chứng từ tóm tắt của mỗi bài được chọn",
-    "hypothesis.appraise": "đánh giá chất lượng của các thẻ bằng chứng",
+    "hypothesis.review_round": "chạy một vòng tổng quan: tìm bài, sàng, điền thẻ bằng chứng và "
+    "đánh giá chất lượng",
     "hypothesis.build_map": "dựng bản đồ bằng chứng",
     "hypothesis.write_brief": "viết điều các nghiên cứu nói về từng cặp biến",
     "hypothesis.dictionary_columns": "liệt kê các cột của từ điển dữ liệu",
