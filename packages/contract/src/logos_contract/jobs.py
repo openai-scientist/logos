@@ -40,6 +40,7 @@ NotComputed = Literal[
     "calibration_failed",
     "bundle_mismatch",
     "budget_exhausted",
+    "plan_sealed",
 ]
 Diagnostic = Literal[
     "expected_cell_below_5",

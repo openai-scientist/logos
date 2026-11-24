@@ -18,6 +18,7 @@ from logos_contract.handoff import AnalysisPlan
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
 
+from logos_execution.local import PLAN_SEALED, PLAN_SEALED_REASON
 from logos_execution.programs import FORK, MAIN, slots
 from logos_execution.report.bundle import (
     RESULT_NOT_USED,
@@ -71,6 +72,8 @@ def execution_status(
         return {"state": "control_failed", "code": None, "reason": str(dropped[0].get("why"))}
     if (result or {}).get("estimate") is None:
         why = (result or {}).get("not_computed") or "no result was posted for this program"
+        if why == PLAN_SEALED:
+            why = PLAN_SEALED_REASON
         return {"state": "not_computed", "code": _not_computed_code(result), "reason": str(why)}
     if named:
         return {

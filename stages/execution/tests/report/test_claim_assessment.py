@@ -379,3 +379,31 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
+
+
+def test_a_sealed_plan_remains_a_named_gap_in_the_evidence_record(monkeypatch):
+    plan = timing_plan()
+    results = mains(s.INCONCLUSIVE)
+    results["H2-main"]["not_computed"] = "plan_sealed"
+    verdicts, ws = assessed(monkeypatch, plan, results)
+    records = evidence_records(
+        "run-1",
+        plan,
+        list(verdicts.values()),
+        results,
+        ws["grades"],
+        s.lock(),
+        [],
+        "snap",
+        {},
+        1,
+        None,
+    ).records
+    record = next(r.model_dump(mode="json") for r in records if r.analysis_id == "H2-main")
+    assert record["verdict"] == "not_tested" and record["estimate"] is None
+    assert record["execution_status"] == {
+        "state": "not_computed",
+        "code": "plan_sealed",
+        "reason": "This file's confirmation rows are already locked to another analysis plan. "
+        "Start the study on a new data file.",
+    }

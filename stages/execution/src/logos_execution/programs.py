@@ -462,6 +462,12 @@ def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> 
         "job_id": entry.job_id,
         "result_sha256": entry.result_sha256,
         "received_at": receipt.received_at,
+        # This fixed refusal describes the snapshot's lock and carries no result.
+        **(
+            {"not_computed": local.PLAN_SEALED}
+            if result.get("not_computed") == local.PLAN_SEALED
+            else {}
+        ),
         # only the status: the numbers of the second path stay in the envelope until the unseal
         **({"second_path": result["second_path"]["status"]} if "second_path" in result else {}),
     }

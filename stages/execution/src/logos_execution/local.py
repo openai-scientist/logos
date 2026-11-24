@@ -22,6 +22,11 @@ from logos_execution import workspace as w
 from logos_execution.data.tables import cleaning_recipe
 
 GAP = "Not computed on the Local Node: "
+PLAN_SEALED = "plan_sealed"
+PLAN_SEALED_REASON = (
+    "This file's confirmation rows are already locked to another analysis plan. "
+    "Start the study on a new data file."
+)
 _START_NODE = "Start the Local Node, then run this stage again."
 _KEPT = 2  # runs whose prelude answer is held in memory at once
 

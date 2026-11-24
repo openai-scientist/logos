@@ -121,6 +121,26 @@ async def _state(env, client, job_id):
     return JobState.model_validate(polled.json())
 
 
+async def test_a_local_job_can_finish_with_plan_sealed_without_releasing_a_result(local):
+    async with local.harness.client() as client:
+        submitted = await submit(local, client)
+        assert submitted.status_code == 201, submitted.text
+        job_id = submitted.json()["job_id"]
+        claimed = await client.post(CLAIM, headers=bearer(TOKEN))
+        assert claimed.json()["job_id"] == job_id
+        posted = await client.post(
+            f"{INTERNAL_RUNNER}/jobs/{job_id}/result",
+            json={"status": "not_computed", "error": "plan_sealed", "runner_version": "1"},
+            headers=bearer(TOKEN),
+        )
+        assert posted.status_code == 200, posted.text
+        assert posted.json() == {"job_id": job_id, "state": "finished"}
+        polled = await _state(local, client, job_id)
+        assert polled.state == "finished"
+        assert polled.result.status == "not_computed" and polled.result.error == "plan_sealed"
+        assert polled.result.receipt is None and polled.result.execution is None
+
+
 async def test_a_queued_local_job_waits_while_its_runner_is_offline_or_revoked(local):
     async with local.harness.client() as client:
         job_id = (await submit(local, client)).json()["job_id"]

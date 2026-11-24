@@ -11,7 +11,7 @@ from dataclasses import replace
 
 from logos_engine.harness import CheckResult, ContractItem, Workspace
 
-from logos_execution import exploration, handoff, programs
+from logos_execution import exploration, handoff, local, programs
 from logos_execution.data.subgroups import LINEAR_FAMILIES
 from logos_execution.tools import acceptance
 from logos_execution.tools.interpret import check_interpretation, interpretation_call
@@ -67,9 +67,10 @@ def check_dry_run(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def _receipt_problems(ws: Workspace, kinds: tuple[str, ...]) -> list[str]:
+def _check_receipts(ws: Workspace, kinds: tuple[str, ...]) -> CheckResult:
     envelope = mapping(ws, "envelope")
     found: list[str] = []
+    plan_sealed = False
     for slot in _slots(ws, kinds):
         entry = envelope.get(slot.entry_id)
         if entry is None:
@@ -79,15 +80,21 @@ def _receipt_problems(ws: Workspace, kinds: tuple[str, ...]) -> list[str]:
             )
         elif "error" in entry:
             found.append(f"{slot.entry_id} failed: {entry['error']}; call rerun_program")
-    return found
+        elif entry.get("not_computed") == local.PLAN_SEALED:
+            plan_sealed = True
+    check = _red(found)
+    if plan_sealed:
+        reason = f"{local.PLAN_SEALED}: {local.PLAN_SEALED_REASON}"
+        return replace(check, reason=f"{check.reason} {reason}".strip())
+    return check
 
 
 def check_confirmatory(ws: Workspace) -> CheckResult:
-    return _red(_receipt_problems(ws, (programs.MAIN,)))
+    return _check_receipts(ws, (programs.MAIN,))
 
 
 def check_robustness(ws: Workspace) -> CheckResult:
-    return _red(_receipt_problems(ws, (programs.FORK, programs.NEGATIVE_CONTROL)))
+    return _check_receipts(ws, (programs.FORK, programs.NEGATIVE_CONTROL))
 
 
 def check_unseal(ws: Workspace) -> CheckResult:

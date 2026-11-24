@@ -6,8 +6,9 @@ from __future__ import annotations
 import pytest
 from logos_contract import DatasetSnapshot, JobResult
 from logos_engine.harness import Workspace, bound_workspace
+from logos_engine.harness.loop import peek
 
-from logos_execution import programs
+from logos_execution import items, programs
 from logos_execution.data import tables
 from logos_execution.data.results import program_result
 from logos_execution.local import GAP, is_local
@@ -159,6 +160,22 @@ def test_a_local_job_that_is_not_computed_gives_a_program_without_estimate(made)
         got = programs.compute(ctx, ws, slot_of(ws, "H1-main"))
     assert got["not_computed"] == "disclosure" and got["estimate"] is None and got["n_used"] == 0
     assert got["experiment_id"] == "H1-main" and "seconds" not in got
+
+
+def test_a_sealed_plan_is_explained_in_the_confirmatory_check_before_unseal(made):
+    node = FakeNode(made)
+    node.override = lambda r: (
+        JobResult(status="not_computed", runner_version="0.1.0", error="plan_sealed")
+        if r.execution.op == "program"
+        else None
+    )
+    _, ws = local_run(made, node)
+    assert ws.get("unseal") is None
+    rows = peek(items.CONTRACT, ws)
+    check = next(row for row in rows if row["key"] == "confirmatory")
+    assert check["state"] == "green"  # The refusal is posted as a gap with a receipt.
+    assert check["reason"].startswith("plan_sealed: ")
+    assert "Start the study on a new data file." in check["reason"]
 
 
 def test_a_local_sensitivity_slot_is_a_gap_not_a_failure(made):
