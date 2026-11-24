@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from logos_execution import tree
 from logos_execution.tools.common import number_refusal, refuse
-from logos_execution.workspace import limits_of
+from logos_execution.workspace import limits_of, put
 
 GROW_TREE = ActionType(name="execution.grow_tree", group=ActionGroup.read_compute)
 ACTIONS = {GROW_TREE.name: GROW_TREE}
@@ -31,6 +31,16 @@ class Direction(BaseModel):
     kind: Literal["subgroup", "modifier", "outcome"]
     title: str = Field(max_length=120)
     columns: list[str] = []
+    purpose: str = Field(
+        "",
+        max_length=300,
+        description="Why this direction bears on the claim, in plain words with no digit.",
+    )
+    would_change: str = Field(
+        "",
+        max_length=300,
+        description="What result would change the reading of the claim, in plain words.",
+    )
 
 
 class GrowArgs(BaseModel):
@@ -59,6 +69,12 @@ class GrowArgs(BaseModel):
         max_length=200,
         description="With stage 'end': why the tree ends here, in plain words with no digit.",
     )
+    learned: str = Field(
+        "",
+        max_length=400,
+        description="What the nodes made so far showed about the claim, with no digit; kept with "
+        "the inquiries of those nodes.",
+    )
 
 
 def _precheck(args: GrowArgs) -> str | None:
@@ -67,6 +83,8 @@ def _precheck(args: GrowArgs) -> str | None:
         return "this is a confirm round: it grows no experiment tree"
     if tree.ended(ws):
         return "the tree has ended: choose the findings to confirm with choose_findings"
+    if args.learned and (reason := number_refusal(ws, args.learned)):
+        return reason
     if args.stage == END:
         return number_refusal(ws, args.reason) if args.reason else None
     if args.directions and args.stage != tree.EXPLORE:
@@ -80,12 +98,33 @@ def _precheck(args: GrowArgs) -> str | None:
     return None
 
 
+INQUIRIES = "inquiries"
+
+
+def _keep_inquiries(ws: Any) -> None:
+    """With the investigation flag on, store each node as an inquiry for the history."""
+    if limits_of(ws).outcome_tasks:
+        put(ws, INQUIRIES, tree.inquiries(ws))
+
+
 def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
     from logos_execution import explore  # explore imports the tools, so it loads when called
 
     ws = current_workspace()
+    if args.learned:
+        found = tree.state(ws)
+        said = {i for item in found.get("learning") or [] for i in item["nodes"]}
+        found["learning"] = [
+            *(found.get("learning") or []),
+            {
+                "nodes": [n["node_id"] for n in found["nodes"] if n["node_id"] not in said],
+                "text": args.learned,
+            },
+        ]
+        tree.save(ws, found)
     if args.stage == END:
         explore.end_tree(ws, args.reason)
+        _keep_inquiries(ws)
         return {"ok": True, "tree_ended": True, "next": "propose the findings to confirm"}
     if args.directions and (reason := explore.add_directions(ctx, ws, args.directions)):
         return refuse(reason)
@@ -93,6 +132,7 @@ def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
     most = min(args.nodes or cap, cap)
     before = len(tree.state(ws)["nodes"])
     done = explore.grow_stage(ctx, ws, args.stage, most)
+    _keep_inquiries(ws)
     resolved = tree.resolved(ws)
     made = [
         {"node_id": n["node_id"], "kind": n["kind"], "status": n["status"]}
@@ -135,6 +175,6 @@ def grow_tools() -> list[HarnessTool]:
             ),
             GROW_TREE.name,
             precheck=_precheck,
-            writes=(tree.KEY,),
+            writes=(tree.KEY, INQUIRIES),
         )
     ]

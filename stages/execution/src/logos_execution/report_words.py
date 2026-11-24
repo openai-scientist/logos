@@ -1129,6 +1129,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{i}. {line} (estimate {value}, 95% interval {low} to {high}, n {n}, BH p {p})",
         "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, p BH {p})",
     ),
+    "choose_second": (
+        "A second computation of {hid}'s planned estimate by other code gave {value} (95% "
+        "interval {low} to {high}); it checks the estimate above and is not another finding.",
+        "Phép tính lần hai của ước lượng theo kế hoạch của {hid} bằng mã khác cho {value} "
+        "(khoảng tin cậy 95% từ {low} đến {high}); nó kiểm tra ước lượng trên, không phải một "
+        "phát hiện khác.",
+    ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
     "choose_best_held_out_fit": (
         "Best node of {hid}: {node}, the one with the lowest held-out loss among the nodes whose "

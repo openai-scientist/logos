@@ -165,6 +165,8 @@ def state(ws: Workspace) -> dict[str, Any]:
         "chosen": list(found.get("chosen") or []),
         "ended": found.get("ended"),
         "limits": list(found.get("limits") or []),
+        # what the Engineer said it learned, kept only when it said any
+        **({"learning": list(found["learning"])} if found.get("learning") else {}),
     }
 
 
@@ -592,6 +594,68 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
         "header": header_of(tree, language),
         "limits": gaps(ws),
     }
+
+
+def split_second_computations(
+    kept: list[dict[str, Any]], found: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split the kept nodes into distinct inquiries and second computations. A draft or tune node
+    of a hypothesis that has a kept registry baseline estimates the plan's own estimand again by
+    other code: it checks the baseline (a second path) and is no other finding. A direction
+    (subgroup, modifier, other outcome) is a different question and stays."""
+    stored = {n["node_id"]: n for n in found["nodes"]}
+    based = {
+        n["hypothesis_id"]
+        for n in kept
+        if stored[n["node_id"]]["approach"] == REGISTRY and n["hypothesis_id"]
+    }
+    distinct, seconds = [], []
+    for n in kept:
+        again = (
+            stored[n["node_id"]]["approach"] != REGISTRY
+            and n["stage"] in (INITIAL, TUNE)
+            and n["hypothesis_id"] in based
+        )
+        (seconds if again else distinct).append(n)
+    return distinct, seconds
+
+
+def inquiries(ws: Workspace) -> list[dict[str, Any]]:
+    """Each node of the tree as an inquiry: its objective, the spec it ran, its result or failure,
+    its role and what the Engineer said it learned. The numbers are the computed ones."""
+    found = state(ws)
+    learned: dict[str, str] = {}
+    for item in found.get("learning") or []:
+        for node_id in item.get("nodes") or []:
+            learned[node_id] = item.get("text") or ""
+    stored = {n["node_id"]: n for n in found["nodes"]}
+    out = []
+    for n in resolved(ws):
+        raw = stored[n["node_id"]]
+        direction = raw.get("direction") or {}
+        out.append(
+            {
+                "node_id": n["node_id"],
+                "hypothesis_id": n["hypothesis_id"],
+                "objective": direction.get("purpose") or direction.get("title") or n["line"],
+                "would_change_reading": direction.get("would_change") or "",
+                "spec": {
+                    "stage": n["stage"],
+                    "kind": n["kind"],
+                    "approach": raw["approach"],
+                    "columns": list(raw.get("extra_columns") or []),
+                    "code_sha256": raw.get("code_sha256"),
+                    "direction": direction.get("title"),
+                },
+                "role": "baseline" if raw["approach"] == REGISTRY else n["stage"],
+                "status": n["status"],
+                "result": n["estimate"],
+                "p_bh": n["p_bh"],
+                "failure": n["error"],
+                "learning": learned.get(n["node_id"], ""),
+            }
+        )
+    return out
 
 
 def mark_chosen(ws: Workspace, node_ids: list[str]) -> None:

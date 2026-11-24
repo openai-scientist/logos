@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from logos_execution import tree
 from logos_execution.report_words import say
 from logos_execution.tools.common import number_refusal, refuse
-from logos_execution.workspace import hypothesis_of, mapping, now, plan_of, put
+from logos_execution.workspace import hypothesis_of, limits_of, mapping, now, plan_of, put
 
 #: The tool puts the question itself and records only a researcher's reply, so the action passes
 #: the pipeline without a question of its own.
@@ -52,7 +52,18 @@ def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
     """The kept candidate nodes of the research tree, as the search lists them (``tree_summary``);
     only a node with a hypothesis can be confirmed."""
     nodes = tree.tree_summary(ws)["kept"]
+    if limits_of(ws).outcome_tasks:
+        nodes, _ = tree.split_second_computations(nodes, tree.state(ws))
     return [dict(n) for n in nodes if n.get("hypothesis_id")][:MAX_LISTED]
+
+
+def second_computations(ws: Workspace) -> list[dict[str, Any]]:
+    """The kept nodes that compute a baseline's estimand again by other code: evidence for the
+    baseline (a second path), not findings to confirm. Empty unless the investigation flag is on."""
+    if not limits_of(ws).outcome_tasks:
+        return []
+    kept = tree.tree_summary(ws)["kept"]
+    return [dict(n) for n in tree.split_second_computations(kept, tree.state(ws))[1]]
 
 
 def _short(value: Any) -> str:
@@ -106,6 +117,18 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
+    for n in second_computations(ws):
+        e = n["estimate"]
+        lines.append(
+            say(
+                "choose_second",
+                lang,
+                hid=n["hypothesis_id"],
+                value=_short(e.get("value")),
+                low=_short(e.get("ci_low")),
+                high=_short(e.get("ci_high")),
+            )
+        )
     lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
     lines.append(
         say(
@@ -260,6 +283,11 @@ def _put(
             "offered": [n["node_id"] for n in nodes],
             "chosen": chosen,
             "reason": why,
+            **(
+                {"second_computations": [n["node_id"] for n in second_computations(ws)]}
+                if second_computations(ws)
+                else {}
+            ),
             # the Engineer's proposal and whether the researcher's choice is the same set: the
             # proposal is a recommendation and never the record
             **({"proposal": proposal} if proposal is not None else {}),
