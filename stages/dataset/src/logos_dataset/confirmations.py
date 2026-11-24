@@ -369,11 +369,13 @@ def lines(ws: Workspace) -> list[str]:
 
 def proposed_orders(ws: Workspace) -> dict[str, list[str]]:
     """The labels of each column lowest first, as a model proposed them: the order it sent when it
-    described the column, replaced by the coding of its ordered labels when there is one."""
+    described the column, replaced by the coding of its ordered labels when there is one. A
+    proposal of fewer than two labels is none."""
     found = {c: list(labels) for c, labels in (ws.get(ORDER_PROPOSALS) or {}).items()}
     for column, entry in orders.encodings(ws).items():
         found[column] = [x["label"] for x in entry["labels"]]
-    return found
+    # Fewer than two labels order nothing: there is no order to put to the researcher.
+    return {c: labels for c, labels in found.items() if len(labels) >= 2}
 
 
 def _order_answers(ws: Workspace) -> dict[str, dict[str, Any]]:

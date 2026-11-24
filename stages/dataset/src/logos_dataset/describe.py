@@ -122,6 +122,18 @@ def check_order(v: dict[str, Any], order: Any) -> list[str]:
     return errors
 
 
+def proposed_order(v: dict[str, Any], item: dict[str, Any]) -> list[str] | None:
+    """The order a model proposes for a column's labels, lowest first, or None when it proposes
+    none a researcher could confirm: only a change of the column to ordinal proposes an order,
+    and only an order that lists each of the column's labels once, at least two of them."""
+    order = item.get("order")
+    if item.get("measure") != "ordinal" or v["measure"] == "ordinal":
+        return None
+    if not isinstance(order, list) or len(order) < 2 or check_order(v, order):
+        return None
+    return list(order)
+
+
 def _text_error(key: str, value: Any, limit: int) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return f"{key} must be non-empty text"
@@ -665,8 +677,9 @@ def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) 
         v = by_name[item["name"]]
         apply_model(v, item)
         log.answered.add(item["name"])
-        if item.get("measure") not in (None, v["measure"]) and item.get("order") is not None:
-            proposed[item["name"]] = item["order"]
+        order = proposed_order(v, item)
+        if order is not None:
+            proposed[item["name"]] = order
         elif "measure" in item:
             proposed.pop(item["name"], None)
         if isinstance(item.get("unit"), str) and item["unit"].strip():

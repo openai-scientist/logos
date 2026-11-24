@@ -419,13 +419,18 @@ def _with_kind(
     return found
 
 
-def _covered(row: dict[str, Any], records: list[Decision]) -> dict[str, Any]:
-    """A row of the question map with the column, the coverage and who answered for it from the
-    record in force for its requirement."""
-    found = ledger.in_force(records, QUESTION_COLUMN, ledger.requirement_subject(row))
-    if found is None or found.value is None:
-        return row
-    return {**row, **found.value, "coverage_by": found.by}
+def _covered_rows(rows: list[dict[str, Any]], records: list[Decision]) -> list[dict[str, Any]]:
+    """The rows of the question map, each with the column, the coverage and who answered for it
+    from the record in force for that row."""
+    out = []
+    for subject, row in zip(ledger.row_subjects(rows), rows, strict=True):
+        found = ledger.in_force(records, QUESTION_COLUMN, subject)
+        out.append(
+            row
+            if found is None or found.value is None
+            else {**row, **found.value, "coverage_by": found.by}
+        )
+    return out
 
 
 #: The limits of data the author provided: how the package says where it came from, and the one
@@ -602,7 +607,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             ),
             **population_counts(ws, r),
         }
-        for r in (_covered(r, records) for r in question_rows(ws))
+        for r in _covered_rows(question_rows(ws), records)
     ]
     pairs = pair_fitness_of(ws)
     profile = table_profile.published(ws, split_inputs(ws))

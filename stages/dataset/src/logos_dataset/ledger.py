@@ -232,8 +232,23 @@ def _dictionary(
 
 
 def requirement_subject(row: Mapping[str, Any]) -> str:
-    """The subject of the record of one row of the question map."""
+    """The subject of the record of a requirement of the question map."""
     return f"{row['kind']}:{row.get('requirement') or ''}"
+
+
+def row_subjects(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The subject of the record of each row of the question map, in order. A requirement the map
+    meets with several columns has one row per column, so each row's record names its column too;
+    a requirement of one row keeps the subject of its requirement."""
+    rows_of: dict[str, int] = {}
+    for r in rows:
+        rows_of[requirement_subject(r)] = rows_of.get(requirement_subject(r), 0) + 1
+    return [
+        f"{requirement_subject(r)}#{r.get('column') or ''}"
+        if rows_of[requirement_subject(r)] > 1
+        else requirement_subject(r)
+        for r in rows
+    ]
 
 
 def _coverage_by(by: str) -> str:
@@ -243,19 +258,20 @@ def _coverage_by(by: str) -> str:
 def _question_map(
     ws: Workspace, old: Sequence[Mapping[str, Any]], new: Sequence[Mapping[str, Any]], by: str
 ) -> None:
-    before = {requirement_subject(r): r for r in old}
+    before = dict(zip(row_subjects(old), old, strict=True))
+    subjects = row_subjects(new)
     # a requirement the new map no longer holds was replaced by whoever wrote the map
-    for subject in before.keys() - {requirement_subject(r) for r in new}:
+    for subject in before.keys() - set(subjects):
         _note(ws, kind=QUESTION_COLUMN, subject=subject, value=None, by=by)
-    for row in new:
+    for subject, row in zip(subjects, new, strict=True):
         fact = (row.get("column"), row.get("coverage"), row.get("coverage_by"), row.get("note"))
-        earlier = before.get(requirement_subject(row)) or {}
+        earlier = before.get(subject) or {}
         if fact == tuple(earlier.get(k) for k in ("column", "coverage", "coverage_by", "note")):
             continue
         _note(
             ws,
             kind=QUESTION_COLUMN,
-            subject=requirement_subject(row),
+            subject=subject,
             value={"column": row.get("column"), "coverage": row.get("coverage")},
             by=_coverage_by(str(row.get("coverage_by") or "agent")),
             reason=str(row.get("note") or ""),
