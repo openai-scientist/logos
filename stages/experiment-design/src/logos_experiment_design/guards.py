@@ -13,6 +13,7 @@ from logos_experiment_design.tools import ACTIONS
 from logos_experiment_design.tools.lock import LOCK_PLAN, REOPEN_LOCK, lock_refusal
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.task import still_open
+from logos_experiment_design.workspace import number_free
 
 #: Every action that changes the plan or what the plan is judged on.
 PLAN_CHANGING = frozenset({LOCK_PLAN, *ACTIONS}) - {REOPEN_LOCK}
@@ -58,10 +59,11 @@ def _unasked(ws: Workspace) -> dict[str, str]:
 
 def design_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """Code builds the first design and the agent may change any part of it it has a reason to
-    change, through the tool of that part. A reading of the design that holds a digit is refused,
-    because a number comes from code."""
+    change, through the tool of that part. A reading of the design that holds a number is refused,
+    because a number comes from code; the number in a column name or a hypothesis id and a number
+    the researcher typed are not a result."""
     ws = current_workspace()
-    if action.name == LOCK_PLAN and any(c.isdigit() for c in str(args.get("explanation") or "")):
+    if action.name == LOCK_PLAN and not number_free(ws, str(args.get("explanation") or "")).ok:
         return (
             "the explanation holds a digit: say it in words and leave every number to the objects "
             "of the plan, then call lock_plan again"

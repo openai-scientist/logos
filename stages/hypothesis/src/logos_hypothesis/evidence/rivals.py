@@ -9,7 +9,6 @@ never says it. The stage never says which rival is right."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +22,7 @@ from logos_contract.handoff_decisions import (
     unmeasured_causes,
 )
 from logos_contract.words import RIVAL_WORDS
+from logos_engine.harness import prose_numbers
 from logos_engine.harness.tool_rules import ToolRule, describe
 from pydantic import BaseModel, Field
 
@@ -31,7 +31,6 @@ from logos_hypothesis.framing import RULE
 #: The workspace object of the rivals: one record per hypothesis id.
 RIVALS = "rivals"
 KINDS = tuple(kind.value for kind in RivalKind)
-_DIGIT = re.compile(r"\d")
 
 
 class RivalAnswer(BaseModel):
@@ -117,7 +116,8 @@ def _statement_problem(subject: Entry) -> str | None:
     for rival in subject.answer.rivals:
         if not rival.statement.strip():
             return f"{subject.answer.hypothesis_id}: a statement is empty"
-        if _DIGIT.search(rival.statement):
+        names = [*subject.columns, subject.answer.hypothesis_id]
+        if not prose_numbers(rival.statement, names).ok:
             return f"{subject.answer.hypothesis_id}: a statement holds a number"
     return None
 

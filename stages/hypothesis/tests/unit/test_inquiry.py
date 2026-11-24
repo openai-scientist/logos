@@ -7,6 +7,7 @@ import copy
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exploration, inquiry, ledger
@@ -108,6 +109,22 @@ def test_a_confounder_rival_cannot_name_a_column_the_researcher_put_after_the_ex
     _said(ws, "researcher", "after")
     assert problems(entry) != []
     assert problems(_entry_of(_rival("mediator", ("Age",)), _unmeasured())) == []
+
+
+@pytest.mark.parametrize(
+    ("statement", "refused"),
+    [
+        ("G3 and Age move together.", False),  # a number inside a column name or an id
+        ("Age drives H1 and G3.", False),
+        ("Age raises G3 by 12 percent.", True),  # a result written by the agent
+        ("Age drives G30.", True),  # G30 is not the column G3
+    ],
+)
+def test_a_rival_statement_holds_no_number_outside_a_column_or_hypothesis_name(statement, refused):
+    columns = {"RemoteWork", "OrgSize", "Age", "G3"}
+    entry = _entry_of(_rival("confounder", ("Age",), statement=statement), _unmeasured())
+    found = rivals.entry_problems(entry, columns, {"c1"}, [], ("OrgSize",))
+    assert any("holds a number" in p for p in found) is refused
 
 
 def test_a_record_the_researcher_writes_after_the_rivals_writes_them_again(monkeypatch):

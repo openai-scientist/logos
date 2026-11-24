@@ -105,6 +105,12 @@ def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_an_identifier(un
     for text in ("n02 is better", "a gain in 2 nodes", "R2 = 0.4"):
         refused = world.call(ctx, ws, "deviate", what=text, why="skew")
         assert "is not taken from a computed value" in refused["error"], text
+    # a number inside the name of a dictionary column names it; one beside it is still a result
+    snapshot = ws.get("snapshot")
+    put(ws, "snapshot", {**snapshot, "dictionary": [*snapshot["dictionary"], {"column": "G3"}]})
+    assert world.call(ctx, ws, "deviate", what="G3 is read as it stands", why="skew in G3")["ok"]
+    refused = world.call(ctx, ws, "deviate", what="G3 gained 7 points", why="skew")
+    assert "number 7 is not taken from a computed value" in refused["error"]
 
 
 def _relocked(w, mutate):
