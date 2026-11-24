@@ -698,6 +698,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         " The smallest difference that matters is {sesoi} ({who}).",
         " Chênh lệch nhỏ nhất có ý nghĩa là {sesoi} ({who}).",
     ),
+    "f_margin_scaled": (
+        ", which is {scaled} on the scale of the estimate.",
+        ", tức {scaled} trên thang của ước lượng.",
+    ),
     "f_verdict_equivalent": (
         "The data show no difference large enough to matter",
         "Dữ liệu không cho thấy chênh lệch nào đủ lớn để có ý nghĩa",

@@ -52,7 +52,7 @@ from logos_execution import names, programs, rivals
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
-from logos_execution.workspace import listing, mapping, plan_of, put
+from logos_execution.workspace import listing, mapping, plan_of, put, snapshot_of
 
 INTERPRET = ActionType(name="execution.interpret", group=ActionGroup.read_compute)
 #: The words that state a cause. A reading of a claim that is not causal uses none of them.
@@ -208,6 +208,9 @@ class Reading:
     hypotheses: list[dict[str, Any]]
     records: dict[str, dict[str, dict[str, str]]]
     facts: dict[str, dict[str, Any]]
+    #: the names of the table's columns: a digit inside one ("1st sem") is part of a name, not a
+    #: number the reading states
+    columns: frozenset[str] = frozenset()
 
 
 def _kind_check(kind: str):
@@ -583,6 +586,7 @@ class Task:
     hypotheses: list[tuple[dict[str, Any], dict[str, Any]]]
     records: dict[str, dict[str, dict[str, str]]]
     facts: dict[str, dict[str, dict[str, Any]]]
+    columns: frozenset[str] = frozenset()
 
     def reading(self, answer: _Answer) -> Reading:
         return Reading(
@@ -590,6 +594,7 @@ class Task:
             [h for h, _ in self.hypotheses],
             self.records,
             {hid: {k: r["value"] for k, r in rows.items()} for hid, rows in self.facts.items()},
+            self.columns,
         )
 
 
@@ -599,6 +604,9 @@ def task_for(ctx: Any, ws: Workspace) -> Task:
         held_mains(ws),
         records_of(ws, studies),
         fact_rows(ws, studies),
+        frozenset(
+            str(r["column"]) for r in snapshot_of(ws).dictionary if r.get("column") is not None
+        ),
     )
 
 
@@ -865,7 +873,7 @@ def _found(subject: Reading) -> list[Found]:
         hypothesis = by_id.get(reading.hypothesis_id)
         if hypothesis is None:
             continue
-        tokens = every | _columns(hypothesis)
+        tokens = every | _columns(hypothesis) | set(subject.columns)
         found += _reading_found(
             reading,
             hypothesis,
@@ -920,7 +928,9 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
         kept_units = {}
         for unit in _units(reading):
             if problems := sunk.pop(unit.name, []):
-                reason = "; ".join(problems)
+                # a reason is published as plain words: a mark it names for the model is no fact
+                # of the package, so it is written without its braces
+                reason = MARK.sub(lambda m: m.group(1), "; ".join(problems))
                 dropped.append({"part": unit.name, "reason": reason})
                 findings.append(
                     f"{unit.name} is not published: it still broke code's checks after "

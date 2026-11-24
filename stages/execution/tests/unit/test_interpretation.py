@@ -103,3 +103,41 @@ def test_a_statement_claims_no_more_than_the_claim_assessment(done, assessment, 
     hypotheses = [{**h, "assessment": assessment} for h, _ in mains(ws)]
     subject = Reading(_Answer.model_validate(raw), hypotheses, records_of(ws), facts_of(ws))
     assert any(f.rule == STRENGTH for f in _found(subject)) is refused
+
+
+def test_a_digit_inside_a_column_name_of_the_table_is_no_number(done):
+    _, ws = done
+    hid = mains(ws)[0][0]["id"]
+    raw = good_answer(ws)
+    raw["readings"][0]["explanations"][0]["statement"] = (
+        "If Units 1st sem (enrolled) came first, it could confound the link."
+    )
+    answer = _Answer.model_validate(raw)
+    hypotheses = [h for h, _ in mains(ws)]
+    loose = _found(Reading(answer, hypotheses, records_of(ws), facts_of(ws)))
+    assert any(hid in f.text and "number outside a mark" in f.text for f in loose)
+    named = _found(
+        Reading(
+            answer,
+            hypotheses,
+            records_of(ws),
+            facts_of(ws),
+            frozenset({"Units 1st sem (enrolled)"}),
+        )
+    )
+    assert not any("number outside a mark" in f.text for f in named)
+
+
+def test_a_reason_that_is_published_holds_no_mark(done):
+    ctx, ws = done
+    from logos_execution.tools.interpret import published, task_for
+
+    task = task_for(ctx, ws)
+    hid = mains(ws)[0][0]["id"]
+    value = next(v for v in facts_of(ws)[hid].values() if isinstance(v, float))
+    raw = good_answer(ws)
+    raw["readings"][0]["explanations"][0]["statement"] = f"The gap of {value} could be chance."
+    out = published(task, _Answer.model_validate(raw))
+    reasons = [d["reason"] for r in out["readings"] for d in r["not_published"]]
+    assert reasons, out["readings"]
+    assert not any("{{" in reason for reason in reasons)

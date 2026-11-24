@@ -115,6 +115,17 @@ def _verdict(bundle: Mapping[str, Any], hid: str) -> Mapping[str, Any]:
     )
 
 
+def _program_margin(bundle: Mapping[str, Any], experiment_id: Any) -> float | None:
+    """The margin of the locked program ``experiment_id`` on the scale of its estimate, as the
+    replication package holds it; None when the package does not hold it."""
+    for entry in (bundle.get("replication_package") or {}).get("programs") or []:
+        program = entry.get("program") or {}
+        if experiment_id is not None and program.get("experiment_id") == experiment_id:
+            value = program.get("sesoi")
+            return float(value) if isinstance(value, int | float) else None
+    return None
+
+
 def _open_rivals(verdict: Mapping[str, Any]) -> list[str]:
     """The rivals the claim assessment names as open, in its own words."""
     reason = str((verdict.get("assessment") or {}).get("reason") or "")
@@ -319,11 +330,15 @@ def _section(
     answer = next((a for a in finding.answers if a.selected), finding.answers[0])
     margin = in_force(records, MARGIN, hid)
     sesoi = margin.value if margin is not None and isinstance(margin.value, int | float) else None
+    # the interval is placed against the margin on the scale of its own estimate: the locked
+    # program's, which the design converted from the researcher's words (a share in points is
+    # not a log odds ratio)
+    scaled = _program_margin(bundle, verdict.get("experiment_id"))
     lines = [f"## {hid}: {finding.question}", ""]
 
     # the answer, with its number
     rows = _t("f_from_rows", lang, rows=answer.rows) if answer.rows else ""
-    place = _place(answer, sesoi, lang)
+    place = _place(answer, scaled if scaled is not None else sesoi, lang)
     margin_words = (
         _t(
             "f_margin",
@@ -334,6 +349,10 @@ def _section(
         if margin is not None and sesoi is not None
         else ""
     )
+    if margin_words and scaled is not None and scaled != sesoi:
+        margin_words = margin_words.rstrip(".") + _t(
+            "f_margin_scaled", lang, scaled=_n(scaled, lang)
+        )
     verdict_key = f"f_verdict_{answer.verdict}"
     claim_key = f"f_claim_{finding.claim}"
     said = (

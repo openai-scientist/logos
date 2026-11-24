@@ -1387,7 +1387,7 @@ def _figures(
         *found,
         *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
         *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels),
-        *tree_figures(tree),
+        *tree_figures(tree, {h["id"] for h in [*plan.hypotheses, *plan.set_aside]}),
         *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
     ]
 
