@@ -69,9 +69,9 @@ class ReopenArgs(BaseModel):
 #: names, ``free`` lets the agent try every reasonable direction up to the tree caps.
 SCOPES = ("narrow", "wide", "free")
 _SCOPE_LABELS = {
-    "narrow": "Only my question",
-    "wide": "Add subgroups",
-    "free": "Try every direction",
+    "narrow": "Lock the plan; try only my question",
+    "wide": "Lock the plan; also try subgroups",
+    "free": "Lock the plan; try every direction",
 }
 _SCOPE_DOES = {
     "narrow": "Only your question: no subgroup, no extra variable; the fewest tests.",
@@ -642,6 +642,15 @@ def _exposure_outcome(ws: Workspace, h: dict[str, Any]) -> str:
     return f"{exposure} -> {outcome}"
 
 
+#: The first line of the first-round question: approving it locks the plan.
+LOCKS_FIRST = (
+    "Approving this locks the plan: the hypotheses, the methods, the columns adjusted for, the "
+    "rows and their split, and the decision rules. What stays open is which directions are tried "
+    "on the exploration rows, which you choose below. After the lock the plan changes only if you "
+    "reopen it or a departure is recorded."
+)
+
+
 def direction_words(ws: Workspace, explanation: str = "") -> str:
     """The question of the first round, short: the questions to try, the approaches, the rows and
     the main limits. Every other part of the plan is in the stage report."""
@@ -649,7 +658,7 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
     risks.record_missing(ws)
     hypotheses = hypotheses_of(ws)
     rows = exploration_rows(ws)
-    lines = ["Questions and approaches to try on the exploration rows:"]
+    lines = [LOCKS_FIRST, "Questions and approaches to try on the exploration rows:"]
     for h in hypotheses[:_GATE_HYPOTHESES]:
         hid = h["id"]
         family = (mapping(ws, "programs").get(hid) or {}).get("family", "no model yet")
@@ -666,10 +675,11 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
         + (f" ({rows} rows)" if rows else "")
         + "; no confirmation row is read and nothing is confirmed in this round."
     )
-    gaps = [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
+    gaps = [workbench.gap_text(g) for g in workbench.gaps_of(ws)]
     if gaps:
         lines.append("Main limits:")
-        lines += [f"- {_sentence(g)}" for g in gaps[:_GATE_LIMITS]]
+        # whole: a clipped text no longer matches its Vietnamese template
+        lines += [f"- {g}" for g in gaps[:_GATE_LIMITS]]
         if len(gaps) > _GATE_LIMITS:
             lines.append(f"- and {len(gaps) - _GATE_LIMITS} more in the stage report")
     if reading := explanation.strip():

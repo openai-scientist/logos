@@ -535,8 +535,7 @@ def against(reading: Reading, records: Sequence[Decision], frame: Frame | None =
         if held is None or held.value == s.value or held.by == "researcher":
             continue
         differs.append(
-            f"{s.line}: {DIFFERS} "
-            f"({value_words(held.value, held.kind)}); {ground_words(held)}"
+            f"{s.line}: {DIFFERS} ({value_words(held.value, held.kind)}); {ground_words(held)}"
         )
     return replace(reading, differs=tuple(differs))
 
@@ -743,7 +742,9 @@ _LINE_VI = {
     "{n} changes both {e} and {o}, and no column measures it": (
         "{n} làm thay đổi cả {e} và {o}, và không cột nào đo nó"
     ),
-    "who got {e} was decided at random, for {hid}": "ai nhận {e} được quyết định ngẫu nhiên, cho {hid}",
+    "who got {e} was decided at random, for {hid}": (
+        "ai nhận {e} được quyết định ngẫu nhiên, cho {hid}"
+    ),
     "the smallest difference in {o} that matters for {hid} is {v}": (
         "chênh lệch nhỏ nhất của {o} còn có ý nghĩa cho {hid} là {v}"
     ),
