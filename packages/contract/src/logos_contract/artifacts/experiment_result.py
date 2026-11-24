@@ -198,7 +198,7 @@ class Specification(_Open):
     question: str
     objective: str
     population: str
-    claim_kind: Literal["predictive", "descriptive", "explanatory", "causal"]
+    claim_kind: Literal["predictive", "descriptive", "explanatory", "association", "causal"]
     classification: Classification
     assurance_target: AssuranceLevel | None = None  # None: no level was defined for the plan
     units: list[ExperimentalUnit]

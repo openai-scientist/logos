@@ -88,6 +88,11 @@ def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
         "causal",
         ["causal_effect"],
     )
+    plan = parts(ws)[0]
+    associated = [{**h, "claim_type": "association"} for h in plan.hypotheses]
+    kept = built(ws, plan=plan.model_copy(update={"hypotheses": associated}))
+    spec = kept.protocol.specification
+    assert (spec.claim_kind, spec.classification.objectives) == ("association", ["comparison"])
 
 
 @pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])

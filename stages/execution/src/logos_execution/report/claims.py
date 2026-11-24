@@ -232,11 +232,10 @@ def held_claim_of(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> str:
     return held_claim(hypothesis.get("claim_type", ""), ceiling_of(plan, hypothesis["id"]))
 
 
-#: The package's claim kind of a held claim, and the objective that goes with it. A claim held
-#: at the association rank is an explanatory one: it explains a link without naming a cause.
+#: The package's claim kind of a held claim, and the objective that goes with it.
 _CLAIM_FRAME = {
     "descriptive": ("descriptive", "comparison"),
-    "association": ("explanatory", "comparison"),
+    "association": ("association", "comparison"),
     "causal": ("causal", "causal_effect"),
     "prediction": ("predictive", "prediction"),
 }
