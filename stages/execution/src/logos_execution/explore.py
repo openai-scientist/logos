@@ -936,7 +936,12 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
         return f"{NO_RUNNER_LIMIT}: a direction runs own code, so none is opened"
     if (found["stages"].get(EXPLORE) or {}).get("done"):
         return "the explore stage has finished: its directions are fixed"
-    have =sum(n["stage"] == EXPLORE for n in found["nodes"])
+    if scope_of(ws) == "narrow":
+        return (
+            "the researcher approved a narrow search: it follows their question only, so no "
+            "direction beyond the plan's own hypotheses is opened"
+        )
+    have = sum(n["stage"] == EXPLORE for n in found["nodes"])
     if have + len(given) > cap:
         return (
             f"the explore stage holds at most {cap} directions and {have} are open or run: "
