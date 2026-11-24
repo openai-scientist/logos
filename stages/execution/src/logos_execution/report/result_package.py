@@ -1443,7 +1443,7 @@ def _figures(
         *found,
         *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids, plain),
         *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels, lang),
-        *tree_figures(tree, lang),
+        *tree_figures(tree, {h["id"] for h in [*plan.hypotheses, *plan.set_aside]}, lang=lang),
         *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
         *set_figures(
             sets,

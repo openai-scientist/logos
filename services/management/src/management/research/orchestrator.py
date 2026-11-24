@@ -2577,13 +2577,15 @@ async def send_back(
     if target_stage_key not in {*config.loop_back_to, stage_run.stage_key}:
         raise APIError(422, "LOOP_BACK_NOT_DECLARED", "Stage cannot loop back to that stage")
     admitted, _ = await run_settings(db, run.id, run.project_id)
-    if run.iteration >= admitted.max_iterations:
-        raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     # A send-back out of a stage that published evidence records starts a new evidence round.
     # A refine of that stage itself does not.
     starts_round = target_stage_key != stage_run.stage_key and await has_evidence_records(
         db, stage_run
     )
+    # Each limit counts its own kind of send-back: a new evidence round (the first round's
+    # findings going to their confirmation, say) is a round, and only max_rounds holds it; every
+    # other send-back (a stage done again, a revision) is a loop, and max_iterations holds those.
+    # The iteration counter rises with both, so the loops are the iterations less the rounds.
     if starts_round and run.round >= admitted.max_rounds:
         raise APIError(
             409,
@@ -2591,6 +2593,8 @@ async def send_back(
             "The run has used all its evidence rounds. Accept the stage, or raise max_rounds "
             "in the platform settings.",
         )
+    if not starts_round and run.iteration - (run.round - 1) >= admitted.max_iterations:
+        raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     reopen = run.status in {"completed", "failed", "stopped"}
     if reopen:
         await _require_no_other_active_run(db, run)

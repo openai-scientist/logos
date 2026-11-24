@@ -473,7 +473,12 @@ class OpenAIClient:
         request: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
-            "stream": False,  # some providers stream unless told not to
+            # A streamed reply starts as soon as the model does: a proxy in front of the provider
+            # that cuts a request with no answer after a fixed time (100 s at Cloudflare) does
+            # not cut a long call. The parts are folded into one reply (``_parse_sse``), and the
+            # last part carries the usage.
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
         request_max = request_max_tokens(
             self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens

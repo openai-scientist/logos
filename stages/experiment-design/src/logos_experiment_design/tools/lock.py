@@ -893,7 +893,7 @@ def scope_options(args: Any) -> list[AskOption]:
     does = _scope_does(args, direction_words(current_workspace(), ""))
     pick = args.scope
     rest = [(s, _SCOPE_LABELS[s], does[s]) for s in SCOPES if s != pick]
-    return options_of(_SCOPE_LABELS[pick], does[pick], rest)
+    return options_of(_SCOPE_LABELS[pick], does[pick], rest, pick_key=pick)
 
 
 def scope_taken(args: Any, chosen: str) -> Any | None:

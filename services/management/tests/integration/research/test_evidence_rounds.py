@@ -2,6 +2,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from logos_contract import EVIDENCE_RECORDS
+from sqlalchemy import select
 
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
@@ -105,3 +106,37 @@ async def test_the_last_round_refuses_a_send_back_with_max_rounds_reached(api):
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "MAX_ROUNDS_REACHED"
     assert await round_of(harness, run) == 1
+
+
+async def test_a_new_evidence_round_is_held_by_max_rounds_not_by_max_iterations(api, tmp_path):
+    harness, client, session, project, _ = api
+    await harness.set_platform(max_iterations=1, max_rounds=3)
+    run, _, base = await experiment_design_completed(client, session, project)
+    await publish_records(harness, base)
+    # the records the stage published, readable where the run's storage keeps them
+    async with harness.factory() as db:
+        keys = [
+            a.storage_key
+            for a in (await db.scalars(select(RunArtifact))).all()
+            if a.schema_id == EVIDENCE_RECORDS
+        ]
+    for key in keys:
+        held = tmp_path / "storage" / key
+        held.parent.mkdir(parents=True, exist_ok=True)
+        held.write_text("{}")
+
+    response = await send_back(client, session, base, "hypothesis")
+
+    assert response.status_code == 200, response.text
+    assert await round_of(harness, run) == 2
+
+
+async def test_a_send_back_that_starts_no_round_is_held_by_max_iterations(api):
+    harness, client, session, project, _ = api
+    await harness.set_platform(max_iterations=1, max_rounds=3)
+    run, _, base = await experiment_design_completed(client, session, project)
+
+    response = await send_back(client, session, base, "hypothesis")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "MAX_ITERATIONS_REACHED"

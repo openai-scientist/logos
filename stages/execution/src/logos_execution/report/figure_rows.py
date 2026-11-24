@@ -6,7 +6,7 @@ it, which it does not while the confirmation rows are sealed."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
@@ -268,13 +268,20 @@ def _node_label(node: Mapping[str, Any]) -> str:
     return f"{named} ({node['node_id']})" if named else str(node["node_id"])
 
 
-def tree_figures(tree: Mapping[str, Any] | None, lang: str = "en") -> list[dict[str, Any]]:
+def tree_figures(
+    tree: Mapping[str, Any] | None, held: Collection[str] | None = None, lang: str = "en"
+) -> list[dict[str, Any]]:
     """One ``tree`` figure per hypothesis: every node of the explore round that computed an
     estimate with its interval, with its kind and status (a node that failed has none and no row).
-    The rows are the node records of the package's research tree: exploration rows only."""
+    The rows are the node records of the package's research tree: exploration rows only. With
+    ``held``, only the hypotheses the package holds get a figure: a hypothesis explored but not
+    carried to the confirmation is not one of the package's sources, and its nodes stay in the
+    research tree."""
     found: list[dict[str, Any]] = []
     for hid in dict.fromkeys(n.get("hypothesis_id") for n in (tree or {}).get("nodes") or []):
-        if hid is None or not (own := _nodes(tree, hid)):
+        if hid is None or (held is not None and hid not in held):
+            continue
+        if not (own := _nodes(tree, hid)):
             continue
         found.append(
             {

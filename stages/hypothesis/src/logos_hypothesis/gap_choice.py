@@ -121,7 +121,8 @@ def question(
         (f"Your last answer was refused: {refusal}. " if refusal else "")
         + f"The review found {len(ranked)} gaps, those the table can answer first:\n"
         + "\n".join(lines)
-        + f"\nTo choose, send one to {gaps.MAX_PICKS} ids, for example G1 and G2."
+        + f"\nTo choose, send up to {gaps.MAX_PICKS} ids, for example {gaps.example_ids(ranked)}"
+        + (", or any of the gaps your question asks about." if asked else ".")
     )
     if proposal:
         ids, reason = proposal
@@ -329,16 +330,27 @@ async def _decide(
         if answer.option_id == QUESTION and asked:
             _keep_choice(ctx, ws, QUESTION)
             return list(asked), True, "researcher"
-        if answer.option_id != CHOOSE:
-            refusal = f"choose one of the {len(options)} options"
+        if answer.option_id == CHOOSE:
+            sent: Any = answer.params.get("ids", [])
+        elif typed := _typed_ids(answer.text, ranked):
+            # words that name gaps of the list are a choice of those gaps
+            sent = typed
+        else:
+            refusal = (
+                f"choose one of the {len(options)} options, or type the ids of the gaps you want"
+            )
             continue
-        picked = answer.params.get("ids", [])
-        if isinstance(picked, str):
-            picked = [p.strip() for p in picked.split(",") if p.strip()]
-        if (refusal := gaps.pick_refusal(picked, ranked) or "") == "":
+        if (refusal := gaps.pick_refusal(sent, ranked, asked) or "") == "":
+            picked = gaps.picked_ids(sent, ranked) or []
             _keep_choice(ctx, ws, _pairs_word(ranked, list(picked)))
             return list(picked), True, "researcher"
     return default, False, "code"
+
+
+def _typed_ids(text: str, ranked: list[dict[str, Any]]) -> list[str]:
+    """The ids of the list that ``text`` names, in its order, each once."""
+    known = {g["id"] for g in ranked}
+    return list(dict.fromkeys(t for t in re.findall(r"\bG\d+\b", text or "") if t in known))
 
 
 # -- the six sentences --------------------------------------------------------------------------

@@ -760,7 +760,11 @@ def wait_for_derived(names: Collection[str]) -> None:
 
 
 def _may_read(spec: "HarnessSpec", name: str) -> bool:
-    return name not in spec.hidden and (not spec.views_only or name in spec.agent_views)
+    # the researcher's requests are the harness's own object, with its own view: the agent must
+    # close each of them, so a stage's list of views never hides their words
+    if name in spec.hidden:
+        return False
+    return not spec.views_only or name in spec.agent_views or name == requests.REQUESTS
 
 
 def _readable(spec: "HarnessSpec", ws: Workspace) -> list[str]:

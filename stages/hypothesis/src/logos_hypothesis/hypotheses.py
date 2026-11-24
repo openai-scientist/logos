@@ -23,6 +23,7 @@ from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
+from logos_engine.ask_text import ASK_MAX_CHARS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness import requests as asked
@@ -1320,6 +1321,9 @@ def _set_problems(
 
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
+#: The part of the gate's length the selection may take: the decision line and the pointer to the
+#: report take the rest.
+_SHOWN_LIMIT = ASK_MAX_CHARS - 200
 _PRIOR_ART_TITLE = 60
 #: The most characters of the failed checks of the student's claim that the question shows.
 _STUDENT_PROBLEMS = 300
@@ -1391,15 +1395,20 @@ def map_words(ws: Workspace, h: dict[str, Any]) -> str:
 COVARIATES_WORDS = "the next stage picks which columns to hold steady"
 
 
-def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
+def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, brief: bool = False) -> str:
     """One selected hypothesis from its stored fields, by code, with its rivals. The only model
-    words are the first sentence of its statement, when that sentence is short."""
+    words are the first sentence of its statement, when that sentence is short. ``brief`` keeps
+    the columns, the expected direction and the kind of claim only, for a question whose full
+    lines the gate could not show: the rest is in the report of the stage."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
         f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
-        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}; {COVARIATES_WORDS}"
+        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}"
     )
+    if brief:
+        return line + (". This is the claim you stated." if h.get("origin") == STUDENT else ".")
+    line += f"; {COVARIATES_WORDS}"
     if h.get("origin") == STUDENT:
         # the claim the student stated needs no "earlier work" line: it says it is theirs
         line += ". This is the claim you stated; it is always selected."
@@ -1567,9 +1576,9 @@ def describe_selection(args: SelectArgs) -> str:
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
     text = ""
-    for limit in (140, 80, 0):
+    for limit, short in ((140, False), (80, False), (0, False), (0, True)):
         chosen = [
-            _chosen_line(by_id[i], i == args.primary, limit)
+            _chosen_line(by_id[i], i == args.primary, limit, short)
             if i in by_id
             else f"- {i}: not a proposed hypothesis"
             for i in ids
@@ -1609,7 +1618,9 @@ def describe_selection(args: SelectArgs) -> str:
                 shown_studied -= 1
             else:
                 shown -= 1
-        if len(text) <= _QUESTION_LIMIT:
+        # the gate shows the question up to its own length: a line of each selected hypothesis
+        # must fit there, so the full lines give way to brief ones before they are cut away
+        if len(text) <= _SHOWN_LIMIT:
             break
     return text
 

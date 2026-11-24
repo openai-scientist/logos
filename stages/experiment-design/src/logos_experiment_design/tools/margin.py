@@ -70,7 +70,7 @@ def event_share(ctx: RunContext | None, ws: Any, hid: str) -> tuple[str, float] 
     event = program.get("event_level")
     if event is None or len(program.get("outcome") or []) != 1:
         return None
-    outcome = program["outcome"][0]
+    outcome, named = event_source(program)
     wanted = releases.levels_args(ws, outcome)
     missing = (
         releases.release_missing(ctx, ws, [wanted])
@@ -82,9 +82,22 @@ def event_share(ctx: RunContext | None, ws: Any, hid: str) -> tuple[str, float] 
     levels = (releases.shown_levels(ws, outcome) or {}).get("levels") or []
     counts = {str(x["label"]): int(x["count"]) for x in levels}
     total = sum(counts.values())
-    if total <= 0 or not 0 < counts.get(str(event), 0) < total:
+    labels = named if named is not None else [str(event)]
+    hit = sum(counts.get(label, 0) for label in labels)
+    if total <= 0 or not 0 < hit < total:
         return None
-    return str(event), counts[str(event)] / total
+    return " or ".join(labels), hit / total
+
+
+def event_source(program: dict[str, Any]) -> tuple[str, list[str] | None]:
+    """The column of the data that holds the event of ``program`` and, when a binarize transform
+    makes the program's outcome from it, the labels of that column that count as the event (the
+    outcome is then a column no dictionary holds, and its event level is "1"); None otherwise."""
+    outcome = program["outcome"][0]
+    for t in program.get("transforms") or []:
+        if t.get("kind") == "binarize" and t.get("into") == outcome and t.get("variables"):
+            return str(t["variables"][0]), [str(label) for label in t.get("levels") or []]
+    return outcome, None
 
 
 def points_to_log_odds(share: float, points: float) -> float | None:
@@ -140,7 +153,7 @@ def choices(
 def _points_lines(ws: Any, hid: str, event: str, share: float) -> list[str]:
     """The margin question of an event in words a novice can answer: a change of its share."""
     program = mapping(ws, "programs")[hid]
-    outcome, exposure = program["outcome"][0], program["exposure"][0]
+    outcome, exposure = event_source(program)[0], program["exposure"][0]
     contrast = ((mapping(ws, "estimands").get(hid) or {}).get("exposure") or {}).get("contrast")
     between = (
         f"between {contrast[1]} and {contrast[0]} on {exposure}"

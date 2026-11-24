@@ -9,6 +9,7 @@ never says it. The stage never says which rival is right."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -419,12 +420,32 @@ def by_code(h: dict[str, Any]) -> list[dict[str, Any]]:
 # -- what the researcher reads --------------------------------------------------------------------
 
 
+#: The longest rival statement a line shows, in characters; a longer one is not cut: the line
+#: keeps the kind's words with the rival's place among those of its kind.
+OWN_WORDS_MAX = 140
+
+
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth")
+
+
+def _place(n: int) -> str:
+    return f"the {_ORDINALS[n - 1]} one" if n <= len(_ORDINALS) else f"number {n}"
+
+
+def _own_words(rival: dict[str, Any]) -> str:
+    """The rival's own statement, without its final stop, when it is short enough for a line."""
+    said = " ".join(str(rival.get("statement") or "").split()).rstrip(".")
+    return said if said and len(said) <= OWN_WORDS_MAX else ""
+
+
 def line(record: dict[str, Any] | None) -> str:
     """The rivals of one hypothesis in a few words for the selection question; empty without a
     record."""
     if not record:
         return ""
     parts = []
+    kinds = Counter(rival["kind"] for rival in record["rivals"])
+    seen: Counter[str] = Counter()
     for rival in record["rivals"]:
         named = ", ".join(rival.get("columns") or []) or "no column of the table"
         if not rival["distinguishable"]:
@@ -436,6 +457,10 @@ def line(record: dict[str, Any] | None) -> str:
         else:
             told = "the table can tell it apart"
         words = RIVAL_WORDS.get(rival["kind"], rival["kind"].replace("_", " "))
+        if kinds[rival["kind"]] > 1:
+            # two rivals of one kind read the same in the kind's words: each says its own
+            seen[rival["kind"]] += 1
+            words = _own_words(rival) or f"{words}, {_place(seen[rival['kind']])}"
         parts.append(f"{words} ({named}; {told})")
     text = f" Rivals: {'; '.join(parts)}."
     if record.get("surprise"):
