@@ -214,10 +214,42 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
     return shown
 
 
+#: What the data card says of a column's values, beside its filled and empty cells.
+VALUE_STATISTICS = ("n_distinct", "mean", "sd", "min", "p25", "median", "p75", "max")
+
+
+def outcome_read(ws: Workspace, variable: dict[str, Any], explored: bool) -> dict[str, Any]:
+    """``variable`` of the data card as it may be read before the lock. The card reads every row,
+    and with the profile of the exploration rows (``table_profile``) a statistic of an outcome
+    over every row gives the one over the rows that confirm: an outcome's level counts are
+    withheld, and so are its statistics, or with ``explored`` they are those of the exploration
+    rows while that profile stands for the stored split. Its filled and empty cells stay."""
+    name = variable.get("name")
+    if name not in declared_outcomes(ws):
+        return variable
+    profile = ws.get("table_profile") or {}
+    standing = profile.get("mask_digest") == (ws.get("split") or {}).get("mask_digest")
+    held = (profile.get("columns") or {}).get(name) if explored and standing else None
+    statistics = (held or {}).get("statistics") or {}
+    summary = {
+        **(variable.get("summary") or {}),
+        **{key: statistics.get(key) for key in VALUE_STATISTICS},
+    }
+    values = [{**x, "count": None} for x in variable.get("values") or []]
+    return {**variable, "summary": summary, "values": values}
+
+
 def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
-    """A data card as a model or a reader of the published card sees it."""
+    """A data card as a model or a reader of the published card sees it: an outcome's values are
+    described by the profile of the exploration rows, not here (``outcome_read``)."""
     min_cell = limits_of(ws).min_cell
-    return {**stored, "variables": [variable_shown(v, min_cell) for v in stored["variables"]]}
+    return {
+        **stored,
+        "variables": [
+            variable_shown(outcome_read(ws, v, explored=False), min_cell)
+            for v in stored["variables"]
+        ],
+    }
 
 
 #: A split whose counts would name few rows keeps its kind, fractions and reason.

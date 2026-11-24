@@ -20,6 +20,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     dictionary_of,
     limits_of,
+    outcome_read,
     variable_shown,
 )
 
@@ -228,7 +229,9 @@ def rule_refusal(
     found = next((v for v in variables if v["name"] == column), {})
     if not found:
         return None
-    if (low is not None or high is not None) and not _holds_numbers(found):
+    holds_numbers = _holds_numbers(found)
+    found = outcome_read(ws, found, explored=True)
+    if (low is not None or high is not None) and not holds_numbers:
         return (
             f"a range reads no row of {column}: the file holds no numbers there, so the rule "
             "covers nothing and is not kept; a categorical column takes levels"

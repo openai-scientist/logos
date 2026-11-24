@@ -53,6 +53,7 @@ from logos_dataset.workspace import (
     is_exploring,
     limits_of,
     outcome_column,
+    outcome_read,
     question_columns,
     question_rows,
     roles_of,
@@ -564,7 +565,10 @@ def data_check_draft(ws: Workspace) -> str:
     stored = ws.get("data_checks") or {}
     entries = [e for e in stored.get("checks", []) if e.get("origin") != CODE_ORIGIN]
     covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    variables = {
+        v["name"]: outcome_read(ws, v, explored=True)
+        for v in (ws.get("data_card") or {}).get("variables", [])
+    }
     numeric = numeric_columns(ws)
     lines = []
     for column in question_columns(ws):
