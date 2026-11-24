@@ -918,10 +918,46 @@ def ledger_lines(evidence: Evidence) -> list[str]:
     from logos_writing.paper import exploratory_keys
 
     marked = exploratory_keys(evidence)
+    shown = table_one_shown(evidence)
     return [
         f"{k} = {render_value(e, None)} ({e.label}{'; exploratory' if k in marked else ''})"
         for k, e in evidence.ledger.items()
+        if shown(k)
     ]
+
+
+#: A statistic of Table 1 a sentence never quotes: a count of one bin of a histogram, which only
+#: a figure shows.
+_TABLE_ONE = "-table-one-"
+_BIN = re.compile(r"-bin-\d+(?:\.n)?$")
+#: The count of rows of one group of Table 1 ("{entry}-table-one-{group}-n").
+_COUNT = re.compile(r"-table-one-[^-]+-n(?:\.n)?$")
+
+
+def table_one_shown(evidence: Evidence) -> Callable[[str], bool]:
+    """Whether a model reads a ledger key of Table 1. The ledger keeps every one, so code can still
+    check and print it; a model reads the group counts and the statistics of the columns the
+    analyses use (the inputs they name and the outcome), and no bin of a histogram. A table of
+    every column of a wide file is thousands of lines that every prompt of the stage would carry.
+    A package that names no column of its inputs shows every column."""
+    spec = evidence.pkg.protocol.specification
+    outcome = getattr(spec, "outcome", None)
+    source = getattr(outcome, "source_columns", None)
+    if source is None and isinstance(outcome, dict):
+        source = outcome.get("source_columns")
+    used = {c for g in spec.inputs if g.used for c in g.column_names} | set(source or [])
+    named = any(g.column_names for g in spec.inputs)
+
+    def shown(key: str) -> bool:
+        if _TABLE_ONE not in key:
+            return True
+        if _BIN.search(key):
+            return False
+        if not named or _COUNT.search(key):
+            return True
+        return any(f"-{c}-" in key for c in used)
+
+    return shown
 
 
 def sources_brief(sources: list[Source], atoms: list | None = None) -> list[dict[str, Any]]:
