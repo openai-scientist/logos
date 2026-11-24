@@ -212,3 +212,30 @@ def test_a_rival_added_for_a_request_is_the_researchers_and_closes_it():
     assert (done["by"], done["request_closed"]) == ("researcher", True)
     assert [r["state"] for r in requests.held(ws)] == ["done"]
     assert sorted(r.by for r in held_rivals(ledger.held(ws), "H1")) == ["agent", "researcher"]
+
+
+def _timeline(**tier_of: str):
+    from logos_contract.handoff_dataset import Claim, Timeline
+
+    return Timeline(
+        tiers=["before", "exposure", "after"],
+        columns={
+            c: Claim(value=t, source="researcher", status="confirmed") for c, t in tier_of.items()
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("columns", "distinguishable"),
+    [
+        (("T", "Y"), True),  # control: a reverse order of the outcome itself is told apart by it
+        (("Prior",), True),  # an earlier column is told apart by adjusting for it
+        (("Later",), False),  # a column after the exposure cannot have led to it
+        (("Unplaced",), False),  # no confirmed order: the outcome's order settles nothing
+    ],
+)
+def test_the_outcome_order_closes_only_a_reverse_order_of_the_outcome(columns, distinguishable):
+    h = {"variables": {"exposure": ["T"], "outcome": ["Y"]}}
+    timeline = _timeline(T="exposure", Y="after", Prior="before", Later="after")
+    rival = {"kind": "reverse_order", "columns": list(columns), "card_ids": []}
+    assert rivals.distinguish(rival, h, timeline, {})[0] is distinguishable
