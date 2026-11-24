@@ -303,6 +303,20 @@ def distinguish(
             "whose role is covariate or other is one)"
         )
     if kind == RivalKind.reverse_order.value:
+        if others:
+            # the time order of the outcome says nothing of a rival that names other columns: it
+            # is settled by where those columns stand relative to the exposure
+            named = ", ".join(others)
+            if all(timeline.precedes(c, e) for c in others for e in exposure):
+                return True, (
+                    f"{named} is confirmed before the exposure, so adjusting for it tells it apart"
+                )
+            if all(timeline.precedes(e, c) for c in others for e in exposure):
+                return False, (
+                    f"{named} is confirmed after the exposure, so it cannot have led to it; "
+                    "the table holds no column of the earlier state"
+                )
+            return False, f"the time order of {named} to the exposure is not confirmed"
         if ordered:
             return True, "a confirmed time order puts the exposure before the outcome"
         return False, "no confirmed time order, so the claim stays an association"
@@ -372,6 +386,7 @@ def as_records_stand(
     if not record:
         return record
     exposure, outcome = h["variables"]["exposure"], h["variables"]["outcome"]
+    own = {*exposure, *outcome}
     pairs = [(e, o) for e in exposure for o in outcome]
     settled = {pair: settled_order(records, *pair) for pair in pairs}
     named = list(
@@ -382,6 +397,8 @@ def as_records_stand(
         if (
             rival["kind"] == RivalKind.reverse_order.value
             and not rival["distinguishable"]
+            # the order of the outcome settles only a rival of the hypothesis's own columns
+            and set(rival.get("columns") or []) <= own
             and pairs
             and all(settled.values())
         ):

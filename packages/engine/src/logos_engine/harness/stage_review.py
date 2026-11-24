@@ -227,6 +227,14 @@ MORE_IN_REPORT = "- and {n} more in the stage report"
 _POINT_CHARS = 170
 
 
+def _account(reply: str) -> str:
+    """The part of ``reply`` the researcher reads first: the agent's own account, written in their
+    language, when it gave one; else what the tools did. The tools' tally, with the words of each
+    rule that refused a call (written for the agent), stays whole in the background."""
+    _, found, said = reply.partition(f"\n{AGENT_SAYS} ")
+    return said.strip() if found and said.strip() else reply
+
+
 def question_words(
     lines: Sequence[str],
     risks: Sequence[str],
@@ -247,7 +255,7 @@ def question_words(
     alone, the other findings, the rounds, what accepting leaves) follows a background line:
     the record and the stage report keep it, and the options say what each choice does."""
     points = [
-        *([f"{REPLY_LABEL} {short_text(reply, _POINT_CHARS)}"] if reply else []),
+        *([f"{REPLY_LABEL} {short_text(_account(reply), _POINT_CHARS)}"] if reply else []),
         *asked,
         *(f"Not finished: {_open_item(u, _POINT_CHARS)}" for u in unmet),
         *decided,
