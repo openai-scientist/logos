@@ -515,7 +515,8 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         if draft is not None:
             asked, options = proposal_ask(draft)
             answer = ctx.ask(
-                asked, options, STATE, _WHY, counted=False, yours=True, header=PROPOSED_HEADER
+                asked, options, options[0].id, _WHY, counted=False, yours=True,
+                header=PROPOSED_HEADER,
             )
             if answer.by != "researcher":  # an auto run states no claim
                 ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
