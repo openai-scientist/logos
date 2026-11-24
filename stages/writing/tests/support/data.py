@@ -95,6 +95,11 @@ def _parts(citation: str) -> tuple[str, int, str]:
     return m[1], int(m[2]), m[3]
 
 
+def _words(text: str) -> str:
+    """The words of ``text`` as the title search of OpenAlex reads them: no punctuation."""
+    return " ".join(re.sub(r"[^\w\s'-]|_", " ", text).lower().split())
+
+
 class FakeSources:
     """Crossref, arXiv and OpenAlex as the case's citations describe them; the planted DOI is
     not registered; DataCite holds the arXiv papers. ``down``: every lookup fails as a network
@@ -181,7 +186,7 @@ class FakeSources:
                     "biblio": {},
                 }
                 for author, year, title in self.titles
-                if title.lower().replace(":", " ") in params["filter"].lower()
+                if _words(title) in _words(params["filter"])
             ]
             return httpx.Response(200, json={"results": results}, request=request)
         return httpx.Response(404, request=request)
