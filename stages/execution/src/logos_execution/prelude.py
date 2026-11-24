@@ -87,6 +87,15 @@ def _fallback_reason(ctx: RunContext) -> str | None:
     return None
 
 
+def without_program(plan: AnalysisPlan) -> list[str]:
+    """The hypotheses of ``plan`` the design gave no program (no experiment id), in plan order."""
+    return [
+        str(h.get("id"))
+        for h in plan.hypotheses
+        if not (h.get("program") or {}).get("experiment_id")
+    ]
+
+
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot, the plan and the lock; match the Platform's files to the sources."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", DATASET_ADVICE)
@@ -100,6 +109,15 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     if not plan.hypotheses:
         raise StepError(INVALID_PARAMS, "The analysis plan names no hypothesis.")
+    if unplanned := without_program(plan):
+        # every part of this stage reads each hypothesis through its program: a hypothesis the
+        # design left with none cannot be run, and its result cannot be shown as anything
+        raise StepError(
+            INVALID_PARAMS,
+            f"The analysis plan gives {', '.join(unplanned)} no program, so this stage cannot "
+            "run or report them. Send the run back to the design stage to give each a program, "
+            "or set it aside there with its reason.",
+        )
     put(ws, "snapshot", snapshot.model_dump(mode="json"))
     put(ws, "plan", plan.model_dump(mode="json"))
     put(ws, "row_mode", row_mode)
