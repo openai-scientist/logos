@@ -268,3 +268,32 @@ def test_without_a_golden_output_or_the_researchers_approval_nothing_locks(tmp_p
     assert "golden output" in reason
     assert "error" in world.lock(ctx, ws)
     assert ws.get("lock") is None
+
+
+def test_a_difference_the_researcher_asked_to_follow_is_asked_once_and_then_stated(
+    tmp_path, monkeypatch
+):
+    """The review reads a column as one the design does not adjust for and the agent keeps it on
+    its own reason: the researcher is asked once, and the set the agent then chose decides."""
+    from logos_experiment_design import premises
+    from logos_experiment_design.tools import described
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+    column = held[0]
+    monkeypatch.setattr(
+        premises, "grounds", lambda w, hid: {column: {"enters": False}} if hid == "H1" else {}
+    )
+    ctx.reply = ("researcher", "follow", "")
+    asks = lambda: ctx.headers.count("Adjustment")  # noqa: E731
+    first = world.lock(ctx, ws)
+    assert "the described set: call set_adjustment" in first["error"] and asks() == 1
+    # before the agent acts again the researcher is not asked again, and the lock stays refused
+    assert "call set_adjustment" in world.lock(ctx, ws)["error"] and asks() == 1
+    kept = "the baseline value is kept as a cause of both ends"
+    assert world.call(ctx, ws, "set_adjustment", hypothesis_id="H1", covariates=held, reason=kept)
+    assert world.lock(ctx, ws).get("ok") and asks() == 1
+    with bound_workspace(ws):
+        (line,) = [x for x in described.lines(ws) if "does not adjust for" in x]
+    assert column in line and "you asked for the described set" in line
