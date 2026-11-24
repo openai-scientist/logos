@@ -14,7 +14,13 @@ from logos_engine import AskOption, RunContext, StepError, StepResult
 from logos_writing import checkpoints, craft
 from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoint
 from logos_writing.desk import editor_comments, kept_section
-from logos_writing.exhibits import draw, figure_caption, tables
+from logos_writing.exhibits import (
+    appendix_figures,
+    exhibit_caption,
+    figure_keys,
+    render_exhibit,
+    tables,
+)
 from logos_writing.feedback import Feedback
 from logos_writing.moves import recipes_for
 from logos_writing.paper import (
@@ -710,10 +716,24 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
 def figure_titles(frame: Frame) -> dict[str, str]:
     """Each figure's caption, which reads apart from the text."""
     return {
-        f"fig:{f.figure_id}": figure_caption(f, frame.evidence.pkg)
-        for f in frame.evidence.pkg.figures
-        if f"fig:{f.figure_id}" in frame.labels
+        key: exhibit_caption(frame.evidence.pkg, key, frame.language)
+        for key in figure_keys(frame.evidence.pkg)
+        if key in frame.labels
     }
+
+
+def appendix_of(frame: Frame) -> list[tuple[str, str, str]]:
+    """The figures the paper does not argue from, which code lists after the text: each as its
+    label ("Figure A1"), its caption and the file of its image."""
+    pkg = frame.evidence.pkg
+    return [
+        (
+            f"Figure A{n}",
+            exhibit_caption(pkg, e.key, frame.language),
+            f"figures/{e.key.split(':', 1)[1]}.png",
+        )
+        for n, e in enumerate(appendix_figures(pkg), 1)
+    ]
 
 
 def unchecked_paper(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[str, bytes, list[str]]:
@@ -722,15 +742,15 @@ def unchecked_paper(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[str, b
     (no model call), the same images the final package carries. The last item lists the figures
     that could not be drawn; the paper shows their captions alone."""
     titles = figure_titles(frame)
-    figures = {f.figure_id: f for f in frame.evidence.pkg.figures}
+    pkg = frame.evidence.pkg
     files: dict[str, bytes] = {}
     linked: dict[str, str] = {}
     undrawn: list[str] = []
-    for key in titles:
+    for key in [*titles, *(e.key for e in appendix_figures(pkg))]:
         ctx.checkpoint()
         fid = key.split(":", 1)[1]
         try:
-            files[f"figures/{fid}.png"] = draw(figures[fid], "png")
+            files[f"figures/{fid}.png"] = render_exhibit(pkg, key, "png", frame.language)
         except Exception as exc:  # noqa: BLE001 - a chart that cannot be drawn never ends the run
             undrawn.append(f"figure {fid} was not drawn: {exc}")
         else:
@@ -744,6 +764,7 @@ def unchecked_paper(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[str, b
         linked,
         banner=UNCHECKED,
         polish=frame.polish,
+        appendix=[a for a in appendix_of(frame) if a[2] in files],
     )
     files[PAPER] = md.encode()
     return md, zip_files(files), undrawn

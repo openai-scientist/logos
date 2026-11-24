@@ -174,6 +174,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "stat_mean": ("mean", "trung bình"),
     "stat_sd": ("sd", "độ lệch chuẩn"),
     "stat_share_of": ("share of {level}", "tỷ lệ {level}"),
+    "stat_p5": ("5th percentile", "phân vị thứ 5"),
+    "stat_p25": ("25th percentile", "phân vị thứ 25"),
+    "stat_median": ("median", "trung vị"),
+    "stat_p75": ("75th percentile", "phân vị thứ 75"),
+    "stat_p95": ("95th percentile", "phân vị thứ 95"),
+    "stat_bin": ("rows in bin {i} of the outcome", "số dòng ở khoảng {i} của kết quả"),
+    "stat_ci_low": ("lower 95% limit", "cận dưới 95%"),
+    "stat_ci_high": ("upper 95% limit", "cận trên 95%"),
     # checks
     "check_value": ("value {value}", "giá trị {value}"),
     "check_hc3": (
@@ -295,6 +303,7 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     # figures
     "figure_step": ("Step", "Bước"),
     "figure_rows": ("Rows", "Số dòng"),
+    "figure_primary": ("Planned analysis", "Phân tích theo kế hoạch"),
     # gates
     "gate_QG01": ("Objective and metric", "Mục tiêu và thước đo"),
     "gate_QG02": ("Data and environment provenance", "Nguồn gốc dữ liệu và môi trường"),

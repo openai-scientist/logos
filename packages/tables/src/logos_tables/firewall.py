@@ -105,7 +105,7 @@ TABLE_WORDS = frozenset(
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
         "complete_within", "per_level", "distinct", "filled", "within",
         "statistics", "min", "p1", "p25", "median", "p75", "p99", "max",
-        "level_rows", "unlisted",
+        "level_rows", "unlisted", "bins", "edges",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "unit_breaks", "cut",
         "mixed_units", "ratio",
