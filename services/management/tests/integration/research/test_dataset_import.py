@@ -103,6 +103,12 @@ async def test_dataset_import_stores_the_file_and_gives_the_run_its_dataset(pipe
         "citation": "Doe (2020). Exam scores.",
         "file_url": FILE_URL,
         "imported_at": version.source_details["imported_at"],
+        # The provenance of the bytes that arrived. This record publishes no digest, so the
+        # download had nothing to be held to and says so rather than claiming to be verified.
+        "licence_class": "attribution",
+        "checksum_state": "unverifiable",
+        "published_sha256": None,
+        "published_md5": None,
     }
     dataset = await db.get(Dataset, version.dataset_id)
     assert dataset.name == "Exam scores 2020" and dataset.project_id == run.project_id

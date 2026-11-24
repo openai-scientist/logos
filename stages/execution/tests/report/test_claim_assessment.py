@@ -2,12 +2,18 @@
 assessment of its claim. Each row of the rule table of the assessment has a test; the timing of a
 column and the flags act on the assessment only, never on the verdict."""
 
+from types import SimpleNamespace
+
 import pytest
+from logos_analysis.finding import exposure_of
+from logos_contract import PriorUnseal
 from logos_contract.artifacts import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.runs import Inputs
 
 from logos_execution import judging
 from logos_execution.report.assessment import assess, execution_status, with_layers
+from logos_execution.report.headline import column_meanings, forks_words
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -61,7 +67,23 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/6")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/10")
+
+
+@pytest.mark.parametrize(
+    ("verdict", "all_rows", "value"),
+    [
+        ("supported", True, "exploratory"),
+        ("supported", False, "supported"),  # control: a split run keeps its verdict
+        ("contradicted", True, "unsupported"),  # control: only a supported verdict changes
+    ],
+)
+def test_a_supported_verdict_on_every_row_is_an_exploratory_claim_and_never_supported(
+    verdict, all_rows, value
+):
+    found = assess(COMPUTED, verdict, all_rows=all_rows)
+    assert found["value"] == value
+    assert ("exploratory_all" in found["codes"]) is (value == "exploratory")
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -333,6 +355,45 @@ def test_a_main_result_whose_second_computation_did_not_run_is_not_a_supported_c
     assert stands["H1-main"]["assessment"]["codes"] == []
 
 
+def test_an_earlier_unseal_of_another_question_on_the_same_file_is_a_second_look(monkeypatch):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+    results = mains(None)
+
+    def main_with(unseals):
+        _, ws = assessed(monkeypatch, plan, results)
+        ctx = SimpleNamespace(request=SimpleNamespace(inputs=Inputs(prior_unseals=unseals)))
+        monkeypatch.setattr(judging, "listing", lambda _ws, name: ws[name])
+        judging.label_not_fresh(ctx, ws)
+        layered = with_layers(plan, ws["verdicts"], results, ws["deviations"], [])
+        return next(v for v in layered if v["experiment_id"] == "H1-main")
+
+    other = PriorUnseal(claim_key="another|claim|>0", claim_scope="x", run_ids=["r1"], count=1)
+    second = main_with([other])
+    seen = exposure_of(second, [], "H1")
+    assert (seen.rows, seen.same_question, seen.run_ids) == ("second_look", False, ["r1"])
+    assert "not_fresh" in second["assessment"]["codes"]
+    # positive control: no earlier unseal leaves the rows fresh and the claim without the code
+    fresh = main_with([])
+    new = exposure_of(fresh, [], "H1")
+    assert (new.rows, new.same_question) == ("fresh", None)
+    assert "not_fresh" not in fresh["assessment"]["codes"]
+
+
+def test_rows_dropped_for_an_unseen_level_are_a_weakness_of_the_grade_only_when_there_are_some(
+    monkeypatch,
+):
+    plan = AnalysisPlan.model_validate(s.plan_json())
+
+    def weaknesses(dropped):
+        results = mains(None)
+        if dropped:
+            results["H1-main"]["dropped_unseen_level"] = dropped
+        _, ws = assessed(monkeypatch, plan, results)
+        return [b for b in ws["grades"]["H1-main"]["bearing"] if b["kind"] == "weakness"]
+
+    assert len(weaknesses(1)) == len(weaknesses(0)) + 1
+
+
 def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_computed_once(
     monkeypatch,
 ):
@@ -416,3 +477,38 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
+
+
+# -- the gate words: a column's meaning and what the forks show ----------------------------------
+
+MEANING = "Whether the student receives paid extra classes in the subject."
+
+
+def test_a_meaning_the_researcher_did_not_confirm_is_a_suggestion():
+    model = {"column": "paid", "meaning": MEANING, "source_marks": {"meaning": "model"}}
+    meanings = column_meanings([model, {"column": "G3"}])
+    assert meanings["paid"] == {"text": MEANING.rstrip("."), "state": "suggested"}
+    assert meanings["G3"]["state"] == "none"
+    # positive control: the researcher's own meaning is confirmed
+    own = column_meanings([{**model, "source_marks": {"meaning": "researcher"}}])
+    assert own["paid"]["state"] == "confirmed"
+
+
+def test_the_forks_sentence_counts_the_planted_intervals_against_the_margin():
+    rule = {"sesoi": 1.0, "direction": "> 0", "metric": "linear_coefficient"}
+
+    def fork(low, high):
+        return {
+            "metric": "linear_coefficient",
+            "value": (low + high) / 2,
+            "ci_low": low,
+            "ci_high": high,
+        }
+
+    none = forks_words(rule, [fork(0.2, 0.9), fork(-0.5, 2.0)])
+    assert "Of 2 sensitivity runs, none has" in none and "margin of 1" in none
+    one = forks_words(rule, [fork(1.2, 2.0), fork(0.2, 0.9)])
+    assert "Of 2 sensitivity runs, 1 has" in one
+    # a fork on another metric, or a rule with no margin, is left out
+    assert forks_words(rule, [{**fork(1.2, 2.0), "metric": "log_odds_ratio"}]) == ""
+    assert forks_words({**rule, "sesoi": None}, [fork(1.2, 2.0)]) == ""

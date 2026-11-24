@@ -4,45 +4,49 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-from logos_contract import Inputs
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import AskOption, Tool
-from logos_engine.context import RunContext
+from logos_engine import Tool
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
+from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import APPROVE
+from logos_engine.harness.alternatives import chosen_key, options_of, plain_words
+from logos_engine.harness.loop import WORDS_LEFT
+from logos_engine.i18n.catalog import NO_CHANGE, NOT_LOCKED
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
+from logos_experiment_design import plan as plan_module
+from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
-from logos_experiment_design.preview import preview_words
-from logos_experiment_design.timing import UNCONFIRMED_NOTE, adjusting_ids, timing_of
+from logos_experiment_design.tools import described, folded, mediated
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
-from logos_experiment_design.tools.comparison import comparison_pending
 from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.own_question import considered_lines, own_question_lines
-from logos_experiment_design.tools.premortem import premortem_pending
-from logos_experiment_design.tools.prior import prior_pending
-from logos_experiment_design.tools.tiers import tiers_pending
-from logos_experiment_design.tools.timing import timing_pending
 from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
+    ALL_ROWS,
     diagnosis_alpha,
+    exploration_rows,
+    exploring,
     hypotheses_of,
     limits_of,
     mapping,
     margin_said,
-    own_earlier_runs,
-    prior_knowledge_of,
     put,
+    round_of,
+    split_kind,
     split_of,
 )
 
 LOCK_PLAN = "experiment_design.lock_plan"
+#: The records of the plan at each ask of the lock question, by the number of asks before it.
+LOCK_ASKS = "lock_asks"
 #: Pinned: only the researcher reopens a lock (S4); the call runs once they approve it.
 REOPEN = ActionType(name="experiment_design.reopen_lock", group=ActionGroup.pinned)
 REOPEN_LOCK = REOPEN.name
@@ -59,13 +63,54 @@ class ReopenArgs(BaseModel):
     )
 
 
+#: How far the first round tries directions on the exploration rows. The execution stage reads
+#: the one approved (``explore_scope`` of the plan's diagnosis): ``narrow`` follows no direction
+#: beyond the researcher's question, ``wide`` adds subgroups and modifiers from the columns the plan
+#: names, ``free`` lets the agent try every reasonable direction up to the tree caps.
+SCOPES = ("narrow", "wide", "free")
+_SCOPE_LABELS = {
+    "narrow": "Only my question",
+    "wide": "Add subgroups",
+    "free": "Try every direction",
+}
+_SCOPE_DOES = {
+    "narrow": "Only your question: no subgroup, no extra variable; the fewest tests.",
+    "wide": "Your question plus subgroups and modifiers from the plan's columns; more tests, "
+    "stricter BH correction.",
+    "free": "Every reasonable direction up to the tree caps; the most tests, the strictest BH "
+    "correction.",
+}
+
+
+class ScopeNote(BaseModel):
+    scope: Literal["narrow", "wide", "free"]
+    does: str = Field(
+        max_length=200,
+        description="One line: what this scope would try for this student's question. State no "
+        "number of your own.",
+    )
+
+
 class LockArgs(BaseModel):
     explanation: str = Field(
         default="",
         max_length=600,
-        description="Workbench runs only: two or three plain sentences that read the design for "
-        "the researcher, with no digits. Shown in the lock question under the plan, as your "
+        description="Two or three plain sentences that read the design for the researcher, "
+        "with no digits. Shown in the lock question under the plan, as your "
         "reading.",
+    )
+    scope: Literal["narrow", "wide", "free"] = Field(
+        default="wide",
+        description="First round only: how far to try directions on the exploration rows. "
+        "narrow: the student's question only; wide: also subgroups and modifiers from the plan's "
+        "own columns; free: every reasonable direction up to the tree caps. Your pick is shown "
+        "first and recommended; the other two are offered beside it.",
+    )
+    scope_notes: list[ScopeNote] = Field(
+        default_factory=list,
+        description="First round only: for each scope you want to word, one line of what it "
+        "would try for this question. Code keeps a line that holds no number the question does "
+        "not and words the others itself.",
     )
 
 
@@ -77,6 +122,8 @@ AGENT_READING = (
     "How the agent reads this design, in its own words. Code did not check these sentences; "
     "where they differ from the lines above, the lines above are the plan:"
 )
+#: The head of the gaps in the lock question: what the plan locks without, as limits.
+GAPS_HEAD = "Not done before the lock; the plan locks with each as a limit the result states:"
 TEACH_BACK_ASK = (
     "Before you approve, type one sentence in your own words that says what this design can tell "
     "and what it cannot. The lock records it with the plan."
@@ -88,29 +135,108 @@ TEACH_BACK_MISSING = (
 )
 
 
+def requests_open(ws: Workspace) -> str | None:
+    """Why nothing locks while the researcher has an open request: what they objected to or asked
+    for is answered before they lock (S4)."""
+    if not (waiting := asked.open_of(ws)):
+        return None
+    return (
+        f"nothing is locked: {len(waiting)} request(s) of the researcher are open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request, done by a "
+        "tool that changed the plan or declined with a reason they read, then call lock_plan "
+        "again, which asks them again"
+    )
+
+
 def lock_refusal(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet: another item is not met, code found a problem with the
-    figure slots, the renders or the rehearsal, the researcher has not yet been asked which
-    columns the exposure could have changed, what they have already seen of the data and what
-    could explain a result opposite to the prediction, or a tier of the lock is open: the
-    covariate set, or the rehearsal of a current program."""
+    """Why the plan cannot be locked yet: a hypothesis has no estimand, or no program the registry
+    accepts with a golden output on the twin. Nothing else waits: every other missing part is a gap
+    the plan states, and the researcher approves the lock with a teach-back sentence."""
     if ws.get("lock") is not None and items.check_lock(ws).ok:
         return "the plan is locked already"
+    if refusal := requests_open(ws):
+        return refusal
+    if not exploring(ws) and (refusal := after_held(ws)):
+        return refusal
     if others := items.unmet(ws):
-        return "these items are not met: " + first(others)
-    if found := items.build_problems(ws):
-        return first(found)
-    if workbench.on(ws):
-        from logos_experiment_design.workbench.task import unmeasured_words
+        return (
+            "the lock needs an estimand of each hypothesis and a program with a golden output on "
+            "the twin: " + first(others)
+        )
+    return None
 
-        return unmeasured_words(ws) or None
-    return (
-        comparison_pending(ws)
-        or timing_pending(ws)
-        or prior_pending(ws)
-        or premortem_pending(ws)
-        or tiers_pending(ws)
-    )
+
+def _owned(ws: Workspace, hid: str, column: str) -> bool:
+    """Whether the researcher decided, with their reason, to keep adjusting for ``column``."""
+    kept = ledger.mediated_answer(ws, hid, column)
+    return kept is not None and kept.value == ledger.KEPT_ADJUSTING
+
+
+def _after_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns the plan of ``hid`` adjusts for that the researcher said the exposure could
+    have changed, and whose adjustment they did not keep with their reason."""
+    return [
+        c
+        for c in _covariates(ws, hid)
+        if ledger.researcher_tier(ws, c) == "after" and not _owned(ws, hid, c)
+    ]
+
+
+def after_held(ws: Workspace) -> str | None:
+    """Why the plan cannot lock on a set that adjusts for a column the researcher said came after
+    the exposure: only their own answer, to keep adjusting for it with their reason, lets it stay.
+    None when no such column is held."""
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        if held := _after_columns(ws, hid):
+            return (
+                f"{hid}: the plan adjusts for {', '.join(held)}, which you said the exposure "
+                "could have changed, so adjusting for it would hide part of the effect: call "
+                f"set_adjustment for {hid} again without it"
+            )
+    return None
+
+
+#: The gap kinds the first round records instead of refusing or asking (see ``explore_gaps``).
+ADJUSTS_AFTER, MEDIATOR_OPEN, DESCRIBED_DIFFERS = (
+    "adjusts_after_exposure",
+    "mediator_not_decided",
+    "adjustment_described_differs",
+)
+
+
+def explore_gaps(ws: Workspace) -> None:
+    """In the first round what the confirmation round refuses or asks becomes a gap of the plan,
+    recorded again each time: an adjustment for a column the researcher said the exposure could
+    have changed, a mediator nobody decided on, and a set the review describes differently from the
+    program. The tries of the first round are exploration; the test round settles each."""
+    for kind in (ADJUSTS_AFTER, MEDIATOR_OPEN, DESCRIBED_DIFFERS):
+        workbench.drop_gaps(ws, kind)
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        if held := _after_columns(ws, hid):
+            workbench.add_gap(
+                ws,
+                ADJUSTS_AFTER,
+                hid,
+                f"{hid}: the design adjusts for {', '.join(held)}, which you said the exposure "
+                "could have changed, so the estimate may hide part of the effect",
+            )
+        if open_ := [
+            c
+            for c in _covariates(ws, hid)
+            if c in ledger.mediated_columns(ws, hid) and ledger.mediated_answer(ws, hid, c) is None
+        ]:
+            workbench.add_gap(
+                ws,
+                MEDIATOR_OPEN,
+                hid,
+                f"{hid}: the design adjusts for {', '.join(open_)}, which may be a step between "
+                "the exposure and the outcome; nobody decided",
+            )
+        missing, extra = described.differences(ws, hid)
+        if (missing or extra) and mapping(ws, described.ANSWERED).get(hid) != [*missing, *extra]:
+            workbench.add_gap(ws, DESCRIBED_DIFFERS, hid, described.words(hid, missing, extra))
 
 
 def claim_words(key: str) -> str:
@@ -121,36 +247,6 @@ def claim_words(key: str) -> str:
 
 def _runs(count: int) -> str:
     return f"{count} earlier run" + ("" if count == 1 else "s")
-
-
-def not_fresh_note(ws: Workspace) -> str:
-    """Which planned claims earlier runs on this dataset file already unsealed, with the number of
-    runs and not their ids, in words for the lock question. Empty on a first run. It labels the
-    plan and refuses nothing."""
-    prior = Inputs(prior_unseals=ws.get("prior_unseals") or [])
-    lines, chosen_after = [], []
-    for h in hypotheses_of(ws):
-        if earlier := prior.earlier_runs(h["claim_key"]):
-            lines.append(f"{h['id']} ({claim_words(h['claim_key'])}): {_runs(earlier.count)}.")
-        else:
-            chosen_after.append(h["id"])
-    if lines:
-        lines.insert(
-            0, "Not fresh: earlier runs already saw this result on this file. Hypotheses affected:"
-        )
-    if chosen_after and (own := own_earlier_runs(ws)):
-        lines.append(
-            f"Chosen after earlier results: {_runs(len(own))} of yours on this file unsealed "
-            f"results on the same rows before {', '.join(chosen_after)} "
-            f"{'was' if len(chosen_after) == 1 else 'were'} chosen, so "
-            f"{'it is' if len(chosen_after) == 1 else 'they are'} exploratory too."
-        )
-    if unreadable := prior.earlier_runs(""):
-        lines.append(
-            f"{_runs(unreadable.count)} on this dataset file unsealed results whose claims could "
-            "not be read, so any claim here may not be fresh."
-        )
-    return "\n".join(lines)
 
 
 _SOURCE_SHOWN = 120
@@ -189,6 +285,11 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
     fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    if split_kind(ws) == ALL_ROWS:
+        return (
+            "no confirmation part, by your choice: every row is used, and every result is "
+            "exploratory"
+        )
     if not fractions:
         return "no split: all rows are used for the confirmatory test"
     parts = [
@@ -264,13 +365,19 @@ def outcome_words(ws: Workspace) -> str:
     )
 
 
+def _forecast_words(probability: float | None) -> str:
+    return "none" if probability is None else f"{probability:g}"
+
+
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
-    from, the test level and the split of the rows. Nothing else of the plan is shown."""
+    from, the test level, the forecast of the student, and the split of the
+    rows. Nothing else of the plan is shown."""
     estimands = mapping(ws, "estimands")
     rules = mapping(ws, "decision_rules")
     dags = mapping(ws, "dags")
+    student = mapping(ws, "student_forecasts")
     lines = []
     for h in hypotheses_of(ws):
         hid = h["id"]
@@ -300,6 +407,7 @@ def plan_words(ws: Workspace) -> str:
             *([rows] if (rows := choices.rows_line(ws, hid)) else []),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
+            f"  Your forecast: {_forecast_words(student.get(hid))}.",
         ]
     if not lines:
         return ""
@@ -329,59 +437,6 @@ def capped_lines(ws: Workspace) -> list[str]:
             f"time cap after {power['reps']} of {limits.power_reps} simulated tables. "
             f"The power {power['value']:.2f} (Monte Carlo error {power['mcse']:.2f}) and the "
             "false-positive rate rest on fewer runs than planned, so they are less certain."
-        )
-    return lines
-
-
-def open_problems(ws: Workspace) -> list[str]:
-    """Each problem the plan still carries, in a sentence with what follows from it, in plain
-    words and from state that code holds: a column left out of an adjustment at the researcher's
-    request, units kept mixed, a hypothesis set aside, results already seen in an earlier run,
-    and prior sight of the data that was not recorded."""
-    lines = []
-    for h in hypotheses_of(ws):
-        hid = h["id"]
-        for name in sorted(programs.waived_of(ws, hid)):
-            lines.append(
-                f"{hid}: {name} is left out of the adjustment at your request. The estimate is "
-                f"not adjusted for it, so {name} can still bias the result."
-            )
-        lines += covariates.lock_not_before_lines(ws, hid)
-        lines += covariates.untested_problems(ws, hid)
-        program = programs.current(ws, hid)
-        if program is None:
-            continue
-        dumped = program.model_dump(mode="json")
-        for u in programs.unit_limitations(ws, hid, dumped):
-            if u["how"] != "excludes":
-                lines.append(
-                    f"{hid}: {u['column']} is recorded in more than one unit and the plan keeps "
-                    "it. The estimate mixes the units, so its size is hard to read."
-                )
-        for b in programs.break_limitations(ws, hid, dumped):
-            if b["how"] != "handled":
-                lines.append(
-                    f"{hid}: {b['column']} changes sharply where {b['by']} reaches "
-                    f"{b['cut']:.0f}, which looks like a change of unit. Values on the two sides "
-                    "may not be comparable."
-                )
-    lines += [
-        f"{hid}: {UNCONFIRMED_NOTE}" for hid in adjusting_ids(ws) if not timing_of(ws, hid)[0]
-    ]
-    lines += capped_lines(ws)
-    lines += [
-        f"{line} It is not in the plan, so its question stays unanswered."
-        for line in set_aside_words(ws)
-    ]
-    if not_fresh_note(ws):
-        lines.append(
-            "Earlier runs on this file already saw a result for a claim of this plan. The result "
-            "is not a fresh test of that claim."
-        )
-    if prior_knowledge_of(ws).get("status") == "not_recorded":
-        lines.append(
-            "You did not say what you had already seen of the data. A reader cannot rule out "
-            "that what you saw steered the plan."
         )
     return lines
 
@@ -419,28 +474,29 @@ def power_lines(ws: Workspace) -> list[str]:
     return ["What each design can detect:", *lines] if lines else []
 
 
-#: The ids of the replies to the lock question that place the columns the answer rests on.
-#: Each id is the word, a colon and the columns it places, comma separated, so a reader of the
-#: question finds the columns in the reply itself.
-ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
-
-
-def _order_id(word: str, columns: list[str]) -> str:
-    return f"{word}:{','.join(columns)}"
-
-
-#: The most column names a reply of the lock question lists.
-_NAMED = 4
-
-
 def open_columns(ws: Workspace, hid: str) -> list[str]:
     """The columns of ``hid`` whose order with the exposure is a premise nobody ruled: every one,
     whatever a projection foresees, since a projection from the exploration rows is no test."""
     from logos_experiment_design import timing  # noqa: PLC0415
 
-    # a column whose order stands on a ground code checked is a stated premise, not an open one
-    done = timing.settled(ws, hid) | set(ledger.standing_orders(ws, hid))
+    # a column whose order stands on a ground code checked is a stated premise, not an open one,
+    # and one the researcher placed before the exposure is ruled, whatever the plan does with it
+    done = timing.settled(ws, hid) | set(ledger.standing_orders(ws, hid)) | set(left_out(ws, hid))
     return [c for c in timing.impact_of(ws, hid) if c not in done]
+
+
+def left_out(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns the researcher placed before the exposure of ``hid`` that the plan does not
+    adjust for, each with the reason the researcher gave to leave it out, or "" when they gave
+    none (``ledger.left_out_by_researcher``)."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
+    theirs = ledger.left_out_by_researcher(ws, hid)
+    return {
+        c: theirs[c].reason if c in theirs else ""
+        for c, word in timing.words_of(ws, hid).items()
+        if word == timing.BEFORE and not timing.held_in_plan(ws, hid, c)
+    }
 
 
 def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
@@ -459,8 +515,12 @@ def order_columns(ws: Workspace) -> tuple[list[str], list[str]]:
 
 def premise_words(ws: Workspace) -> str:
     """Each premise about a column's order that the foreseen claim of the plan turns on, with its
-    state, and the replies that settle it; empty when it turns on none."""
+    state, and the orders the records settle that no exposure reads (a stated limit); empty when
+    there are none."""
+    from logos_experiment_design import timing  # noqa: PLC0415
+
     lines = []
+    askable = False  # an order the timing question can still place
     for h in hypotheses_of(ws):
         hid = h["id"]
         claim = outlook.foresee(ws, hid) or {}
@@ -470,101 +530,54 @@ def premise_words(ws: Workspace) -> str:
             f"confirmed ({reasons.get(c, 'no reason recorded')})"
             for c in claim.get("assumes") or []
         ]
+        unsure = timing.cannot_tell(ws, hid)
+        opened = [c for c in open_columns(ws, hid) if c not in unsure]
+        askable = askable or bool(opened) or bool(claim.get("assumes"))
         lines += [
             f"- {hid}: when {c} was recorded: open, no record rules it; the answer under each "
             "order is locked, and the claim says whether they agree"
-            for c in open_columns(ws, hid)
+            for c in opened
         ]
+        lines += [
+            f"- {hid}: {c} left out by you: {why}"
+            if why
+            else f"- {hid}: you placed {c} before the exposure; the plan does not adjust for it"
+            for c, why in left_out(ws, hid).items()
+        ]
+        lines += [
+            f"- {hid}: the researcher could not tell when {c} was recorded; its order stays "
+            "unconfirmed, a stated limit of the plan"
+            for c in unsure
+        ]
+    lines += [
+        f"- {column}: {why}; the order is a stated limit of the plan"
+        for column, why in timing.orders_unread(ws).items()
+    ]
+    lines += [
+        f"- {column}: you called it a common cause in the hypothesis stage ({role.id}) and "
+        f"said its order is {order.value} here ({order.id}); the order you gave here was used"
+        for column, (role, order) in sorted(ledger.order_conflicts(ws).items())
+    ]
     if not lines:
         return ""
-    return "\n".join(["The claim rests on these premises:", *lines, order_words(ws)])
-
-
-def _names(columns: list[str]) -> tuple[str, str]:
-    shown = ", ".join(columns[:_NAMED]) + (
-        f" and {len(columns) - _NAMED} more" if len(columns) > _NAMED else ""
-    )
-    return shown, "was" if len(columns) == 1 else "were"
-
-
-def lock_options(_args: Any) -> list[AskOption] | None:
-    """The replies of the lock question when the plan rests on the order of columns nobody
-    confirmed: lock as it is without knowing the orders, or place one column before the exposure
-    or after it, one reply per column, so that an answer about one never places another. None
-    keeps approve and reject."""
-    columns, exposures = order_columns(current_workspace())
-    if not columns:
-        return None
-    names, verb = _names(columns)
-    exposure = " or ".join(exposures) or "the exposure"
-    options = [
-        AskOption(
-            id=APPROVE,
-            label=f"Lock it: I do not know when {names} {verb} recorded",
-            description="The plan keeps this design. Its claim rests on orders nobody "
-            "confirmed, and the plan says so. Type your sentence with this reply.",
-        )
-    ]
-    # a question holds at most three replies: one column is asked at a time, the first still
-    # open; the answer rebuilds the design and the next column is asked
-    for column in columns[:1]:
-        options += [
-            AskOption(
-                id=_order_id(ORDER_BEFORE, [column]),
-                label=f"{column} was recorded before {exposure}",
-                description="Nothing is locked yet: code records your answer for this column "
-                "alone, the design is built again on it, and you are asked again.",
-            ),
-            AskOption(
-                id=_order_id(ORDER_AFTER, [column]),
-                label=f"{exposure} could have changed {column}",
-                description="Nothing is locked yet: code records your answer for this column "
-                "alone, the design stops adjusting for it, and you are asked again.",
-            ),
+    return "\n".join(
+        [
+            "The claim rests on these premises:",
+            *lines,
+            "The orders above stay as stated: approve to lock the plan with them as limits, or "
+            "reject it."
+            + (" To place a column, answer the timing question again." if askable else ""),
         ]
-    return options
-
-
-def record_lock_option(ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
-    """Record the researcher's order of the columns the lock question named, from their reply."""
-    from logos_experiment_design.timing import BEFORE, CHANGED  # noqa: PLC0415
-    from logos_experiment_design.tools.timing import record_order  # noqa: PLC0415
-
-    head, _, named = chosen.partition(":")
-    word = {ORDER_BEFORE: BEFORE, ORDER_AFTER: CHANGED}.get(head)
-    columns = [c for c in named.split(",") if c]
-    if word is None or not columns:
-        return None
-    found = record_order(ctx, current_workspace(), columns, word)
-    return {
-        **found,
-        "next": "the researcher placed these columns; the order is recorded as theirs and the "
-        "design is built again. Read the outlook, revise the plan if it no longer fits the "
-        "question, then call lock_plan again",
-    }
-
-
-def order_words(ws: Workspace) -> str:
-    """The sentence of the lock question that puts the order the answer rests on to the
-    researcher; empty when the foreseen claim rests on no order nobody confirmed."""
-    columns, exposures = order_columns(ws)
-    if not columns:
-        return ""
-    names, verb = _names(columns)
-    exposure = " or ".join(exposures) or "the exposure"
-    return (
-        f"If you know whether {names} {verb} recorded before {exposure}, pick the reply for one "
-        "column; you are asked again for the others. If you do not, the first reply locks this "
-        "design with these premises as stated."
     )
 
 
 def workbench_question_words(ws: Workspace, explanation: str) -> str:
-    """The question of a workbench lock: the design in words, as code reads the plan, then each
+    """The question of the lock: the design in words, as code reads the plan, then each
     choice of the agent with its reason, apart from what code decided and what the researcher
     answered, the hypotheses set aside, the agent's reading under its own name (a sentence of the
     agent is not a fact of the plan), the first answers, what was not done before the lock, the
     risks the reviewer raised, and the request for the teach-back sentence."""
+    risks.record_missing(ws)
     shown_elsewhere = {workbench.REVIEW_FINDING_OPEN}
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
     gaps += [
@@ -573,12 +586,14 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         if "estimate" not in answer
     ]
     reading = explanation.strip()
+    asked_head = "Your requests and where each stands:"
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
         # the open decision leads: the foreseen claim, then each premise it rests on
         "\n".join(["What this plan is likely to conclude:", *foreseen]) if foreseen else "",
         premise_words(ws),
+        "\n".join(f"- {line}" for line in described.lines(ws)),
         plan_words(ws),
         "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
         "\n".join(considered_lines(ws)),
@@ -587,43 +602,165 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join(power_lines(ws)),
         "\n".join([AGENT_READING, reading]) if reading else "",
         "\n".join(carried_lines(ws)),
-        "\n".join(["Not done before the lock:", *[f"- {g}" for g in gaps]]) if gaps else "",
+        "\n".join([GAPS_HEAD, *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(capped_lines(ws)),
         "\n".join(risks.risk_lines(ws)),
+        "\n".join([asked_head, *asked.lines(ws)]) if asked.held(ws) else "",
+        "\n".join(folded.lines(ws)),
         LOCK_NOTE,
         TEACH_BACK_ASK,
     ]
     return "\n\n".join(p for p in parts if p)
 
 
-def lock_question_words(ws: Workspace, explanation: str = "") -> str:
-    """The plan in words, the hypotheses it leaves out, the earlier-runs note when there is one,
-    each open problem with what follows from it, and one recommendation."""
-    if workbench.on(ws):
-        return workbench_question_words(ws, explanation)
-    aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
-    plan = "\n".join(
-        part
-        for part in (
-            plan_words(ws),
-            "\n".join(carried_lines(ws)),
-            outcome_words(ws),
-            preview_words(ws),
-            *aside,
-            not_fresh_note(ws),
+#: The most hypotheses, limits and adjustment columns a short gate names; the stage report holds
+#: the rest.
+_GATE_HYPOTHESES = 4
+_GATE_LIMITS = 3
+_GATE_COLUMNS = 8
+_GATE_LINE = 140
+
+
+def _sentence(text: str) -> str:
+    return _clip(text, _GATE_LINE)
+
+
+def _columns_words(ws: Workspace, hid: str) -> str:
+    """The columns the design of ``hid`` adjusts for, a few by name."""
+    dag = mapping(ws, "dags").get(hid)
+    names = list((dag or {}).get("adjustment_set") or _covariates(ws, hid))
+    if not names:
+        return "nothing"
+    shown = ", ".join(names[:_GATE_COLUMNS])
+    return shown + (f" and {len(names) - _GATE_COLUMNS} more" if len(names) > _GATE_COLUMNS else "")
+
+
+def _exposure_outcome(ws: Workspace, h: dict[str, Any]) -> str:
+    estimand = mapping(ws, "estimands").get(h["id"]) or {}
+    exposure = (estimand.get("exposure") or {}).get("variable") or ", ".join(h["exposure"])
+    outcome = (estimand.get("outcome") or {}).get("variable") or ", ".join(h["outcome"])
+    return f"{exposure} -> {outcome}"
+
+
+def direction_words(ws: Workspace, explanation: str = "") -> str:
+    """The question of the first round, short: the questions to try, the approaches, the rows and
+    the main limits. Every other part of the plan is in the stage report."""
+    explore_gaps(ws)
+    risks.record_missing(ws)
+    hypotheses = hypotheses_of(ws)
+    rows = exploration_rows(ws)
+    lines = ["Questions and approaches to try on the exploration rows:"]
+    for h in hypotheses[:_GATE_HYPOTHESES]:
+        hid = h["id"]
+        family = (mapping(ws, "programs").get(hid) or {}).get("family", "no model yet")
+        forks = len(plan_module.robustness_forks(ws, hid))
+        lines.append(
+            f"- {hid}{' (primary)' if h['primary'] else ''}: {_exposure_outcome(ws, h)}; "
+            f"{family.replace('_', ' ')}, adjusting for {_columns_words(ws, hid)}"
+            + (f", with {forks} comparison design{'s' if forks != 1 else ''}" if forks else "")
         )
-        if part
+    if len(hypotheses) > _GATE_HYPOTHESES:
+        lines.append(f"- and {len(hypotheses) - _GATE_HYPOTHESES} more questions")
+    lines.append(
+        "Rows: the exploration rows only"
+        + (f" ({rows} rows)" if rows else "")
+        + "; no confirmation row is read and nothing is confirmed in this round."
     )
-    problems = open_problems(ws)
-    if problems:
-        advice = (
-            "Lock only if you accept each problem above. To fix one first, answer no and type "
-            "which."
+    gaps = [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
+    if gaps:
+        lines.append("Main limits:")
+        lines += [f"- {_sentence(g)}" for g in gaps[:_GATE_LIMITS]]
+        if len(gaps) > _GATE_LIMITS:
+            lines.append(f"- and {len(gaps) - _GATE_LIMITS} more in the stage report")
+    if reading := explanation.strip():
+        lines.append(f"Agent's reading: {_clip(reading, 240)}")
+    return "\n".join(lines)
+
+
+def _prior_look_words(ws: Workspace) -> str:
+    tried = round_of(ws).get("tried")
+    where = (
+        f"after {tried} directions tried on the exploration rows"
+        if tried
+        else "from the directions tried on the exploration rows"
+    )
+    return (
+        f"Chosen {where}. The test accounts for that choice: it runs only on confirmation rows "
+        "no try has touched."
+    )
+
+
+def _detect_words(ws: Workspace, hid: str) -> str:
+    rule = mapping(ws, "decision_rules").get(hid)
+    if rule is None:
+        return (
+            "no smallest effect that matters is set, so the result gives a direction only and "
+            f"no power is measured (type 'margin {hid}: <number>' to set it)"
         )
-        listed = "\n".join(["Open problems:", *[f"- {p}" for p in problems], advice])
+    value = margin_said(ws, hid) or rule.get("sesoi")
+    shown = plan_module._rule(ws, hid) or {}  # noqa: SLF001
+    detects = (
+        f"; it detects an effect of {shown['mde']:g} with power {shown['mde_power']:.0%}"
+        if "mde" in shown
+        else "; power is not measured"
+    )
+    return f"smallest effect that matters {value}{detects}"
+
+
+def confirm_words(ws: Workspace, explanation: str = "") -> str:
+    """The lock of the second round, a short card: what is compared, adjusted for what, what
+    effect it can detect, each chosen finding as its own analysis with its method, and what the
+    researcher decides. Gaps, decided lines and review points are in the stage report."""
+    risks.record_missing(ws)
+    lines = [_prior_look_words(ws)]
+    for h in hypotheses_of(ws)[:_GATE_HYPOTHESES]:
+        hid = h["id"]
+        program = plan_module.main_program(ws, hid)
+        lines += [
+            f"{hid}: {_exposure_outcome(ws, h)}",
+            f"  Adjusted for: {_columns_words(ws, hid)}.",
+            f"  Level {diagnosis_alpha(ws, hid):.4g}; {_detect_words(ws, hid)}.",
+            *chosen_lock_lines(ws, hid, program.model_dump(mode="json") if program else {}),
+        ]
+    lines.append(f"Rows: {_split_words(ws)}.")
+    if reading := explanation.strip():
+        lines.append(f"Agent's reading: {_clip(reading, 240)}")
+    lines.append(
+        "You decide: lock this test, and type one sentence in your own words that says what it "
+        "can tell and what it cannot. Gaps and review points are in the stage report."
+    )
+    lines.append(LOCK_NOTE)
+    return "\n".join(lines)
+
+
+def lock_question_words(ws: Workspace, explanation: str = "") -> str:
+    """The short question of the round: the direction in the first, the lock of the test in the
+    second (``workbench_question_words`` is the full text). Asked again after the researcher did
+    not lock, it opens with that and with what changed in the records of the plan since the last
+    ask, so no ask shows the screen of the one before."""
+    body = (direction_words if exploring(ws) else confirm_words)(ws, explanation)
+    return f"{again}\n\n{body}" if (again := _asked_again(ws)) else body
+
+
+def _asked_again(ws: Workspace) -> str:
+    """The opening of a lock question that follows an ask the researcher did not approve; empty
+    for the first. The records of each ask are kept under its number, so describing one ask twice
+    says the same."""
+    earlier = sum(1 for e in ws.decision_entries() if e.action == LOCK_PLAN)
+    now = {r["id"]: r for r in ledger.plan_records(ws, order_columns(ws)[0])}
+    held = dict(ws.get(LOCK_ASKS) or {})
+    held.setdefault(str(earlier), now)
+    if held != ws.get(LOCK_ASKS):
+        put(ws, LOCK_ASKS, held, Actor.code)
+    if earlier == 0:
+        return ""
+    before = held.get(str(earlier - 1))
+    if before is None:
+        changed = []
     else:
-        listed = "Open problems: none found by the checks of this stage."
-    return "\n".join(part for part in (plan, listed, LOCK_NOTE) if part)
+        changed = sorted(i for i in {*before, *now} if before.get(i) != now.get(i))
+    seen = f"Changed since your last answer: {', '.join(changed)}" if changed else NO_CHANGE
+    return f"{NOT_LOCKED}\n{seen} (ask {earlier + 1})"
 
 
 def change_asked(named: list[str]) -> str:
@@ -635,19 +772,49 @@ def change_asked(named: list[str]) -> str:
     )
 
 
+def mediated_refusal(ctx: RunContext, ws: Workspace) -> str | None:
+    """Why the plan cannot lock on a set that adjusts for a column said to be a mediator: the
+    researcher has not decided (they are asked now, once), or removed it and the set still holds
+    it."""
+    for h in hypotheses_of(ws):
+        held = _covariates(ws, h["id"])
+        kept, refusal = mediated.settle(ctx, ws, h["id"], held)
+        if refusal:
+            return refusal
+        if kept != held:
+            return (
+                f"{h['id']}: the researcher removed {', '.join(c for c in held if c not in kept)} "
+                f"from the set; call set_adjustment for {h['id']} again, which leaves it out"
+            )
+    return None
+
+
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := lock_refusal(ws):
         return refuse(reason)
+    if exploring(ws):
+        # the first round asks nothing but the direction: what the test round refuses or asks
+        # is a gap of the plan
+        explore_gaps(ws)
+        put(ws, "explore_scope", {"scope": args.scope}, Actor.agent)
+    elif reason := mediated_refusal(ctx, ws) or described.refusal(ctx, ws):
+        return refuse(reason)
     said = answer_text()
+    if reason := folded.apply(ctx, ws, said):
+        return refuse(reason)
+    # the lines that changed a part are not an objection and not the teach-back sentence
+    said = folded.without_lines(said)
     if said and (named := ledger.object_to(ws, said)):
         # a reply that approves and names a record to change is a change request, not a lock
         return refuse(change_asked(named))
-    if workbench.on(ws):
-        if not said:
-            return refuse(TEACH_BACK_MISSING)
+    if not said and not exploring(ws):
+        return refuse(TEACH_BACK_MISSING)
+    if said and not exploring(ws):
         put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)
-        risks.record_gaps(ws)
+    risks.record_gaps(ws)
+    risks.record_missing(ws)
+    ledger.approve_adjustments(ws)
     ledger.sync_all(ws)
     plan = assemble(ws)
     lock = lock_for(ws, plan, LOCKED_BY, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -686,15 +853,85 @@ def lock_records(_args: Any) -> dict[str, Any]:
     return {"records": ledger.plan_records(ws, order_columns(ws)[0])}
 
 
-def record_objection(_ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:
-    """Keep the researcher's typed reply as an objection to each record of the plan it names."""
-    named = ledger.object_to(current_workspace(), text)
-    if not named:
-        return None
+def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:
+    """Apply the lines of the reply that set a part (``margin H1: 0.3``), then keep the rest as an
+    objection to each record of the plan it names. The lines applied are not given to the reader of
+    the words: ``WORDS_LEFT`` holds what stays for it."""
+    ws = current_workspace()
+    told: dict[str, Any] = {}
+    if reason := folded.apply(ctx, ws, text):
+        told["not_applied"] = reason
+    left = folded.without_lines(text)
+    told[WORDS_LEFT] = left
+    if left and (named := ledger.object_to(ws, left)):
+        told["objected"] = named
+        told["next"] = (
+            "the researcher objects to these records in their own words; choose each part "
+            "again with its tool, and the record of the new choice is theirs"
+        )
+    return told
+
+
+OBJECT = "object"
+OBJECT_WORDS = "The researcher objected to locking the plan and did not say why."
+
+
+def _scope_does(args: Any, held: str) -> dict[str, str]:
+    """What each scope does, in the agent's words when its line holds no number the question
+    lacks, else in the words of code."""
+    said = {n.scope: n.does for n in getattr(args, "scope_notes", [])}
     return {
-        "objected": named,
-        "next": "the researcher objects to these records in their own words; choose each part "
-        "again with its tool, and the record of the new choice is theirs",
+        s: plain_words(said.get(s, ""), [held, *_SCOPE_DOES.values()]) or _SCOPE_DOES[s]
+        for s in SCOPES
+    }
+
+
+def scope_options(args: Any) -> list[AskOption]:
+    """The first round's choices: how far the agent tries directions, its own pick first and
+    recommended. Typed words under other are an objection, so no option objects."""
+    does = _scope_does(args, direction_words(current_workspace(), ""))
+    pick = args.scope
+    rest = [(s, _SCOPE_LABELS[s], does[s]) for s in SCOPES if s != pick]
+    return options_of(_SCOPE_LABELS[pick], does[pick], rest)
+
+
+def scope_taken(args: Any, chosen: str) -> Any | None:
+    """The lock call of the scope the researcher picked: the same call with that scope."""
+    scope = chosen_key(chosen)
+    return args.model_copy(update={"scope": scope}) if scope in SCOPES else None
+
+
+def lock_options(args: Any) -> list[AskOption]:
+    """The lock question's own options: approve, or object. Typed words under other are an
+    objection too. The first round offers the scopes of the search, the second locks a test."""
+    if exploring(current_workspace()):
+        return scope_options(args)
+    return [
+        AskOption(
+            id=APPROVE,
+            label="Lock the test (recommended)",
+            description="Type your teach-back sentence with it; the plan and programs are pinned.",
+        ),
+        AskOption(
+            id=OBJECT,
+            label="I object: the plan is not right yet",
+            description="Nothing is locked; choose Other and type what is wrong, and it stays "
+            "open until the agent has done it or declined it with a reason.",
+        ),
+    ]
+
+
+def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
+    """The researcher's pick of ``object``: an open request, in their words when they typed any."""
+    if chosen != OBJECT:
+        return None
+    ws, words = current_workspace(), answer_text() or OBJECT_WORDS
+    asked.add(ws, [words], ledger.STAGE)
+    return {
+        **(record_objection(_ctx, _args, words) or {}),
+        "next": "the researcher objects to the lock: it is an open request; close it with "
+        "answer_request (done by a tool that changed the plan, or declined with why, which they "
+        "read), then call lock_plan again",
     }
 
 
@@ -703,9 +940,10 @@ def lock_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "lock_plan",
-                "Lock the plan once every other item is met. Code builds the figure slots, the "
-                "renders and the paper rehearsal and checks them; then the lock pins the plan, "
-                "the programs and the golden outputs. The researcher approves the call.",
+                "Ask the researcher to lock the plan. It needs an estimand and a program with a "
+                "golden output on the twin for each hypothesis; every other open part is a gap "
+                "the plan states. The lock pins the plan, the programs and the golden outputs. "
+                "The researcher approves the call with a teach-back sentence.",
                 LockArgs,
                 _lock,
                 mutates=True,
@@ -714,11 +952,12 @@ def lock_tools() -> list[HarnessTool]:
             describe=lambda args: lock_question_words(
                 current_workspace(), getattr(args, "explanation", "") or ""
             ),
-            # in a workbench run, the replies that settle the order the answer rests on
-            options=lambda args: lock_options(args) if workbench.on(current_workspace()) else None,
-            on_option=record_lock_option,
             data=lock_records,
             on_words=record_objection,
+            options=lock_options,
+            take=scope_taken,
+            on_option=object_to_lock,
+            precheck=lambda _args: requests_open(current_workspace()),
         ),
         HarnessTool(
             Tool(

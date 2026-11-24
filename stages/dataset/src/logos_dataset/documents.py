@@ -80,15 +80,17 @@ class Member:
     as_text: bool = False
 
 
-def text_of(filename: str, data: bytes, as_text: bool = False) -> str:
-    """The text of a documentation file, the pages of a PDF apart. A file it cannot parse raises.
-    With ``as_text`` the bytes are text whatever the extension says."""
+def text_of(filename: str, data: bytes, as_text: bool = False, max_pages: int | None = None) -> str:
+    """The text of a documentation file, the pages of a PDF apart, the first ``max_pages`` of them
+    when a limit is given. A file it cannot parse raises. With ``as_text`` the bytes are text
+    whatever the extension says."""
     if as_text:
         return data.decode("utf-8-sig", errors="replace")
     ext = _suffix(filename)
     if ext == ".pdf":
         pages = PdfReader(BytesIO(data)).pages
-        return PAGE_BREAK.join(page.extract_text() or "" for page in pages)
+        kept = pages if max_pages is None else pages[:max_pages]
+        return PAGE_BREAK.join(page.extract_text() or "" for page in kept)
     if ext == ".xlsx":
         sheets = pd.read_excel(BytesIO(data), sheet_name=None, header=None, dtype=str)
         return "\n".join(
@@ -251,7 +253,10 @@ def _suffix(filename: str) -> str:
 
 
 def stored(
-    members: list[Member], max_chars: int, columns: Collection[str] = ()
+    members: list[Member],
+    max_chars: int,
+    columns: Collection[str] = (),
+    max_pages: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The records of the ``documents`` object and the gap of each file that gave no usable text
     or that may hold data rows. Only prose goes through: a file is read when it is the matched
@@ -266,10 +271,19 @@ def stored(
             gaps.append(f"{member.filename} {_MAY_HOLD_ROWS}")
             continue
         try:  # documentation is help: a file that cannot be read is a gap, not a failed run
-            text = text_of(member.filename, member.data, member.as_text)
+            text = text_of(member.filename, member.data, member.as_text, max_pages)
+            cut = (
+                max_pages is not None
+                and not member.as_text
+                and _suffix(member.filename) == ".pdf"
+                and text.count(PAGE_BREAK) + 1 == max_pages
+                and len(PdfReader(BytesIO(member.data)).pages) > max_pages
+            )
         except Exception as exc:
             gaps.append(f"{member.filename} could not be read as documentation: {exc}"[:240])
             continue
+        if cut:
+            gaps.append(f"Only the first {max_pages} pages of {member.filename} were read.")
         if not text.replace(PAGE_BREAK, "").strip():
             gaps.append(f"{member.filename} holds no text that code can read (a scan, perhaps).")
             continue
@@ -309,9 +323,10 @@ def opened(ws: Workspace) -> list[str]:
 
 
 def mark_opened(ws: Workspace, document_id: str) -> None:
-    held = opened(ws)
-    if document_id not in held:
-        ws.put(OPENED, [*held, document_id], Actor.agent)
+    with ws.exclusive():
+        held = opened(ws)
+        if document_id not in held:
+            ws.put(OPENED, [*held, document_id], Actor.agent)
 
 
 def _flat(text: str) -> str:
@@ -428,7 +443,7 @@ _BLANK_LINE = re.compile(r"\n\s*\n")
 
 def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     """The start of a line that opens an entry of ``column``: its name or its own label, as whole
-    words, after nothing but marks (``- age``, ``### Age``)."""
+    words, after nothing but marks and a list number (``- age``, ``### Age``, ``33 G3 - grade``)."""
     names = [
         _flat(n)
         for n in (column, _own_label(ws, column))
@@ -436,7 +451,7 @@ def _head(ws: Workspace, column: str) -> re.Pattern[str] | None:
     ]
     if not names:
         return None
-    return re.compile(rf"\W*(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
+    return re.compile(rf"\W*(?:\d+[.):]?\s+)?(?:{'|'.join(re.escape(n) for n in names)})(?!\w)")
 
 
 def _entries(lines: list[str], opened: list[str | None]) -> dict[str, list[str]]:
@@ -510,6 +525,21 @@ def passages_about(
         if found:
             result[column] = sorted(dict.fromkeys(found), key=len)[:limit]
     return result
+
+
+def prose_of(ws: Workspace, columns: list[str], *, max_chars: int) -> str:
+    """The prose of the documentation that is about the dataset as a whole, as written, at most
+    ``max_chars`` long: the blocks of text (set apart by a blank line) in which no line opens the
+    entry of a column. The attribute list is left out; prose that merely names columns stays."""
+    heads = [h for c in columns if (h := _head(ws, c)) is not None]
+    blocks: list[str] = []
+    for document in documents_of(ws):
+        for page in document["text"].split(PAGE_BREAK):
+            for block in _BLANK_LINE.split(page):
+                lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                if lines and not any(h.match(_flat(ln)) for ln in lines for h in heads):
+                    blocks.append("\n".join(lines))
+    return "\n\n".join(dict.fromkeys(blocks))[:max_chars]
 
 
 _SENTENCE_END = re.compile(r"[.;!?](?=\s|$)")

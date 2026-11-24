@@ -1,3 +1,4 @@
+import codecs
 import logging
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -37,16 +38,18 @@ logger = logging.getLogger("management.project_files")
 
 router = APIRouter(prefix="/projects/{project_id}/files", tags=["project files"])
 
-FileKind = Literal["pdf", "csv", "excel"]
+FileKind = Literal["pdf", "csv", "excel", "text"]
 
 # Extension -> (kind, content type sent on download). The client's own content type is ignored.
 FILE_TYPES: dict[str, tuple[FileKind, str]] = {
     ".pdf": ("pdf", "application/pdf"),
+    ".txt": ("text", "text/plain; charset=utf-8"),
+    ".md": ("text", "text/markdown; charset=utf-8"),
     ".csv": ("csv", "text/csv; charset=utf-8"),
     ".xlsx": ("excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     ".xls": ("excel", "application/vnd.ms-excel"),
 }
-# Leading bytes every file of the format starts with; CSV is text and has none.
+# Leading bytes every file of the format starts with; CSV and plain text have none.
 SIGNATURES = {
     ".pdf": b"%PDF-",
     ".xlsx": b"PK\x03\x04",
@@ -62,7 +65,10 @@ FILE_ERRORS = {
 UPLOAD_ERRORS = {
     **FILE_ERRORS,
     413: {"model": ErrorResponse, "description": "The file is larger than the upload limit"},
-    415: {"model": ErrorResponse, "description": "Only PDF, CSV and Excel files are accepted"},
+    415: {
+        "model": ErrorResponse,
+        "description": "Only PDF, CSV, Excel, .txt and .md files are accepted",
+    },
     422: {"model": ErrorResponse, "description": "The file is empty or is not what its name says"},
 }
 
@@ -102,13 +108,31 @@ async def _get_file(db: AsyncSession, project_id: UUID, file_id: UUID) -> Projec
     return row
 
 
+def _is_utf8_text(handle) -> bool:
+    """Whether the whole file decodes as UTF-8 and holds no NUL byte; the file is rewound."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        while chunk := handle.read(1 << 20):
+            if b"\x00" in chunk:
+                return False
+            decoder.decode(chunk)
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    finally:
+        handle.seek(0)
+    return True
+
+
 async def _check_upload(upload: UploadFile) -> tuple[str, str]:
     """Return the cleaned file name and its extension, or refuse the upload."""
     filename = safe_filename(upload.filename, "")
     extension = PurePosixPath(filename).suffix.lower()
     if extension not in FILE_TYPES:
         raise APIError(
-            415, "UNSUPPORTED_FILE_TYPE", "Only .pdf, .csv, .xlsx and .xls files are accepted"
+            415,
+            "UNSUPPORTED_FILE_TYPE",
+            "Only .pdf, .csv, .xlsx, .xls, .txt and .md files are accepted",
         )
     head = await run_in_threadpool(upload.file.read, HEAD_BYTES)
     await run_in_threadpool(upload.file.seek, 0)
@@ -117,6 +141,8 @@ async def _check_upload(upload: UploadFile) -> tuple[str, str]:
     signature = SIGNATURES.get(extension)
     # A renamed file is refused, so what is stored always matches the type shown to members.
     looks_right = head.startswith(signature) if signature else b"\x00" not in head
+    if looks_right and FILE_TYPES[extension][0] == "text":
+        looks_right = await run_in_threadpool(_is_utf8_text, upload.file)
     if not looks_right:
         raise APIError(422, "INVALID_FILE", f"The file content is not a valid {extension} file")
     return filename, extension
@@ -163,7 +189,8 @@ async def list_project_files(
     status_code=201,
     summary="Upload a file to the project",
     description=(
-        "Send a multipart form with one `file`: PDF, CSV or Excel (`.xlsx`, `.xls`). "
+        "Send a multipart form with one `file`: PDF, CSV, Excel (`.xlsx`, `.xls`) or UTF-8 text "
+        "(`.txt`, `.md`). "
         "Project Manager or Researcher only. To give a run data, upload a dataset."
     ),
     responses=UPLOAD_ERRORS,
@@ -171,7 +198,7 @@ async def list_project_files(
 async def upload_project_file(
     project_id: UUID,
     request: Request,
-    file: UploadFile = File(description="A .pdf, .csv, .xlsx or .xls file"),
+    file: UploadFile = File(description="A .pdf, .csv, .xlsx, .xls, .txt or .md file"),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),

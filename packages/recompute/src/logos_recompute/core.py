@@ -43,6 +43,18 @@ MATCH, MISMATCH, UNPROVEN = "match", "mismatch", "unproven"
 
 #: A nominal or ordinal column of whole numbers with a range under this is read as a category.
 CODED_RANGE = 50
+#: The families that fit a number as the outcome: an ordinal outcome of whole numbers is one.
+NUMERIC_OUTCOME_FAMILIES = frozenset(
+    {
+        "linear_regression",
+        "mean_difference",
+        "rank_difference",
+        "anova",
+        "kruskal",
+        "pearson",
+        "spearman",
+    }
+)
 #: Strings a survey file uses for "no answer". The snapshot does not state them.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
 
@@ -374,6 +386,17 @@ def _in_population(frame: pd.DataFrame, population: list[dict[str, Any]]) -> pd.
     return keep
 
 
+def _unmeasured(frame: pd.DataFrame, rule: dict[str, Any]) -> pd.Series:
+    """The rows where the column holds the value the researcher read as unmeasured and any of the
+    earlier columns is above 0."""
+    names = [rule["variable"], *rule["when_above"]]
+    if absent := [n for n in names if n not in frame.columns]:
+        raise Unproven(f"a row rule names the column {absent[0]}, which the file lacks")
+    numbers = {n: pd.to_numeric(_cells(frame[n]), errors="coerce") for n in names}
+    earlier = pd.DataFrame({n: numbers[n] > 0 for n in rule["when_above"]}).any(axis=1)
+    return (numbers[rule["variable"]] == rule["value"]) & earlier
+
+
 def shown_levels(counts: pd.Series, given: list[str], min_cell: int, max_levels: int) -> list[str]:
     """The levels a release names: the given levels that no row holds or at least ``min_cell``
     rows hold, then the other levels of at least ``min_cell`` rows by falling count (ties by
@@ -476,14 +499,27 @@ class Release:
         level the release hides is the merged group."""
         if name not in self.kind:
             raise Unproven(f"the release does not describe the column {name}")
-        if self.kind[name] == "numeric" or (covariate and name in self.ordinal):
+        if self._as_number(name, covariate):
             numbers = pd.to_numeric(_cells(frame[name]), errors="coerce").astype(float)
             return numbers.mask(~np.isfinite(numbers))
-        text = _cells(frame[name])
-        text = text.map(lambda t: t if pd.isna(t) else _alias(t))
-        listed = set(self.shown[name])
-        hidden = text.notna() & ~text.isin(listed)
+        text = self._text(frame, name)
+        hidden = text.notna() & ~text.isin(set(self.shown[name]))
         return text.mask(hidden, _MERGED if self.merged[name] else np.nan)
+
+    def _as_number(self, name: str, covariate: bool) -> bool:
+        return self.kind[name] == "numeric" or (covariate and name in self.ordinal)
+
+    def _text(self, frame: pd.DataFrame, name: str) -> pd.Series:
+        text = _cells(frame[name])
+        return text.map(lambda t: t if pd.isna(t) else _alias(t))
+
+    def unseen(self, frame: pd.DataFrame, name: str, *, covariate: bool = False) -> pd.Series:
+        """The rows holding a level of a categorical column that the release never showed while
+        it hid nothing, so the analysis has no group to place them in and drops them."""
+        if self._as_number(name, covariate) or self.merged[name]:
+            return pd.Series(False, index=frame.index)
+        text = self._text(frame, name)
+        return text.notna() & ~text.isin(set(self.shown[name]))
 
 
 # -- one program -------------------------------------------------------------------------------
@@ -535,10 +571,11 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
 
 def analysed_frame(
     program: dict[str, Any], table: pd.DataFrame, labels: np.ndarray, release: Release
-) -> tuple[pd.DataFrame, dict[str, Any]]:
+) -> tuple[pd.DataFrame, dict[str, Any], int]:
     """The complete-case frame of a program: its part, its population, its transforms, then the
     rows with a value in every variable the program names. The program comes back with the
-    reference and event levels a binarized variable defaults to."""
+    reference and event levels a binarized variable defaults to, and the count of rows left out
+    only because a categorical column held a level the release never showed."""
     part = program.get("rows") or "confirmation"
     keep = {
         "confirmation": labels == CONFIRMATION,
@@ -550,12 +587,17 @@ def analysed_frame(
     kept = table.loc[keep]
     for rule in program.get("population") or []:
         kept = kept.loc[_in_population(kept, [rule]).to_numpy()]
+    for rule in program.get("drop_rows") or []:
+        kept = kept.loc[~_unmeasured(kept, rule).to_numpy()]
     names = list(dict.fromkeys([*program["outcome"], *program["exposure"], *program["covariates"]]))
     transforms = program.get("transforms") or []
+    # columns the program does not use but every design of its hypothesis must have a value in, so
+    # that a design and its forks read the same rows
+    shared = [n for n in program.get("complete_on") or [] if n not in names]
     # a transform that writes a column of the table in place (an ordered scale read as numbers)
     # reads that column first: only a name the release does not describe is made by a transform
     produced = {t["into"] for t in transforms if t.get("into")} - set(release.kind)
-    needed = {n for n in names if n not in produced} | {
+    needed = {n for n in [*names, *shared] if n not in produced} | {
         n for t in transforms for n in t["variables"] if n not in produced
     }
     roles = {
@@ -563,8 +605,22 @@ def analysed_frame(
         *program["exposure"],
         *(n for t in transforms for n in t["variables"]),
     }
-    adjusting = set(program["covariates"]) - roles
-    cols = {n: release.column(kept, n, covariate=n in adjusting) for n in sorted(needed)}
+    adjusting = {*program["covariates"], *shared} - roles
+    # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
+    # release never showed is still a score
+    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean")]
+    summed = {n for t in scales for n in t["variables"]}
+    # the outcome of a family that fits a number is read as numbers when its measure is ordinal,
+    # unless the exposure or a transform reads the same column
+    read = {*program["exposure"], *(n for t in transforms for n in t["variables"])}
+    scored = (
+        {n for n in program["outcome"] if n not in read}
+        if program.get("family") in NUMERIC_OUTCOME_FAMILIES
+        else set()
+    )
+    as_number = adjusting | summed | scored
+    cols = {n: release.column(kept, n, covariate=n in as_number) for n in sorted(needed)}
+    unseen = {n: release.unseen(kept, n, covariate=n in as_number) for n in needed}
     binarized: set[str] = set()
     for t in transforms:
         if any(n not in cols for n in t["variables"]):
@@ -580,7 +636,16 @@ def analysed_frame(
         program = {**program, "reference_level": _alias(str(program["reference_level"]))}
     if program.get("event_level") is None and program["outcome"][0] in binarized:
         program = {**program, "event_level": "1"}
-    return pd.DataFrame({n: cols[n] for n in names}).dropna(how="any"), program
+    frame = pd.DataFrame({n: cols[n] for n in names})
+    # the rows that would be complete but for an unseen level
+    none = pd.Series(False, index=kept.index)
+    missing = pd.DataFrame({n: cols[n].isna() & ~unseen.get(n, none) for n in names}).any(axis=1)
+    held = pd.DataFrame({n: unseen.get(n, none) for n in names}).any(axis=1)
+    frame = frame.dropna(how="any")
+    if shared:
+        absent = pd.DataFrame({n: cols[n].isna() for n in shared}).any(axis=1)
+        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
+    return frame, program, int((held & ~missing).sum())
 
 
 # -- estimators --------------------------------------------------------------------------------
@@ -1243,7 +1308,8 @@ def recompute_program(
         release = releases[hid]
         if isinstance(release, Unproven):
             raise release
-        frame, program = analysed_frame(program, table, labels, release)
+        frame, program, unseen = analysed_frame(program, table, labels, release)
+        entry["dropped_unseen_level"] = unseen
         units = _units(record, family, frame, table)
         found = (
             FAMILIES[family](frame, program)
@@ -1299,7 +1365,8 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         "The plan does not state how a whole-number column of a short range with a nominal or "
         "ordinal measure enters a model. The release calls it numeric; the analysis reads it as "
         "a category, one dummy column for each level but the first, except an ordinal column "
-        "that is only a covariate, which enters as one number. This script applies the same "
+        "that is only a covariate, or the outcome of a family that fits a number, which enters "
+        "as one number. This script applies the same "
         f"rule, a range under {CODED_RANGE}, to the values of the rows the release read.",
     ]
     families = {e.get("family") for e in entries}

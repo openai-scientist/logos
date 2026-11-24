@@ -44,7 +44,7 @@ def _claim_line(claim) -> str:
     cited = f" Sources: {sources}." if sources else ""
     ledger = ""
     if claim.e_product is not None:
-        ledger = f" E-value product {claim.e_product:.3g}" + (
+        ledger = f" Evidence product {claim.e_product:.3g}" + (
             ", promoted." if claim.promoted else ", not promoted."
         )
         if claim.e_bh_groups is not None:
@@ -76,8 +76,9 @@ def _how_to_read(report: PIReport) -> list[str]:
     lines = []
     if any(c.e_product is not None for c in report.claims):
         lines.append(
-            "- E-value: a measure of evidence against no effect. Evidence from separate rounds "
-            "multiplies, and a product that reaches 1 divided by alpha counts as promoted."
+            "- Evidence product: the product of betting e-values, each a measure of evidence "
+            "against no effect. Evidence from separate rounds multiplies, and a product that "
+            "reaches 1 divided by alpha counts as promoted."
         )
     if any(c.e_bh_groups is not None for c in report.claims):
         lines.append(
@@ -96,7 +97,19 @@ def render_report(report: PIReport, labels: Mapping[str, str] | None = None) -> 
     """Markdown of `report`. Every number and grade printed is a field of the report. `labels`
     maps a hypothesis id to the label of the locked plan."""
     labels = labels or {}
-    lines = [report.text.strip(), ""]
+    lines = [
+        report.text.strip()
+        if report.summary_available
+        else "PI summary not available (it did not pass the source check).",
+        "",
+        "## Facts from the records",
+        "",
+        "- Papers included by the literature review: "
+        + ("not known" if report.literature_included is None else str(report.literature_included)),
+        "- Columns whose order with the exposure the plan leaves unconfirmed: "
+        + (", ".join(report.open_orders) or "none"),
+        "",
+    ]
     sourced = [c for c in report.claims if c.status == "sourced"]
     unsourced = [c for c in report.claims if c.status != "sourced"]
     if sourced:

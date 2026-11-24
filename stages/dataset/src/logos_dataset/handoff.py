@@ -23,28 +23,33 @@ from logos_contract.artifacts import (
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
-from logos_engine import StepError
+from logos_contract.language import DEFAULT_LANGUAGE
+from logos_engine import StepError, research_ledger
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
 from logos_dataset import (
+    card_lines,
     confirmations,
     consequences,
+    ida_summary,
     impact,
     kinds,
     label_groups,
-    leads,
     ledger,
     method_notes,
     orders,
+    outcome_floor,
     record,
     table_profile,
     variants,
 )
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
+from logos_dataset.card_words import in_language
+from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
     cleaned_card,
     pair_fitness_of,
@@ -54,9 +59,12 @@ from logos_dataset.derived import (
     verdict,
 )
 from logos_dataset.figure import flow_svg
+from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
+from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
 from logos_dataset.tools.fitness import signal_not_fit
+from logos_dataset.tools.provenance import DOCS_READ
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
@@ -288,6 +296,12 @@ def _accepted(
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
+    """The card as text, with its fixed words in the language the run is read in."""
+    language = str((ws.get("intent") or {}).get("language") or DEFAULT_LANGUAGE)
+    return in_language(_data_card_text(ws), language)
+
+
+def _data_card_text(ws: Workspace) -> str:
     computed = verdict(ws)
     accepted = _accepted(ws, computed)
     snapshot = build_snapshot(ws)
@@ -297,7 +311,10 @@ def build_data_card_markdown(ws: Workspace) -> str:
         accepted_by="researcher" if accepted is not None else None,
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
-        provenance=ws.get("provenance"),
+        provenance=snapshot.origin.get("parts"),
+        origin=snapshot.origin,
+        asked_lines=card_lines.lines(ws.get(card_lines.LINES)),
+        provided_by_author=snapshot.origin.get("provided_by") == "author",
         key_points=impact.key_points(
             snapshot.findings,
             record.question_columns(snapshot),
@@ -310,7 +327,6 @@ def build_data_card_markdown(ws: Workspace) -> str:
         fix_lines=kinds.lines(ws),
         order_lines=orders.lines(ws),
         confirm_lines=confirmations.lines(ws),
-        lead_lines=leads.lines(ws),
         meaning_sources=Counter(
             (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
         ),
@@ -412,11 +428,140 @@ def _covered(row: dict[str, Any], records: list[Decision]) -> dict[str, Any]:
     return {**row, **found.value, "coverage_by": found.by}
 
 
-def _origin(records: list[Decision]) -> dict[str, Any]:
-    """Where the data came from, each part as the researcher's record in force states it."""
+#: The limits of data the author provided: how the package says where it came from, and the one
+#: statement it cannot make for the author. Neither is a question.
+_BY_AUTHOR = "source: the data were provided by the author"
+_ETHICS_TO_COME = "ethics/consent statement: to be provided by the author"
+
+
+def _read_for_upload(ws: Workspace) -> tuple[dict[str, str], dict[str, str]]:
+    """What code read of an upload's documentation: each part's value, and the quote it rests on
+    (a part a DOI record states has the record as its source and no quote)."""
+    read = (ws.get(DOCS_READ) or {}).get("parts") or {}
+    values = {part: said["value"] for part, said in read.items()}
+    quotes = {part: said["quote"] for part, said in read.items()}
+    held = ws.get(DATA_SOURCE) or {}
+    values.update(held.get("fields") or {})
+    return values, quotes
+
+
+def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
+    """Where the data came from, each part as the researcher's record in force states it. Data
+    the researcher uploaded is their own by origin: nothing is asked about its source; what the
+    documentation states of it is a proposal with its quote; the parts a published dataset has
+    (citation, DOI, address, licence, release) that nothing states are none by nature; and
+    whatever the researcher said of the source in their own words stands over all of that."""
     parts = dict.fromkeys(r.subject for r in records if r.kind == ORIGIN_PART)
     found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
-    return record.origin_of({p: r.value for p, r in found.items() if r is not None} or None)
+    given = {p: r.value for p, r in found.items() if r is not None}
+    if "data_kind" in given or not uploaded(ws):
+        return record.origin_of(given or None)
+    kind = "own_unpublished"
+    read, quotes = _read_for_upload(ws)
+    proposed = {p: v for p, v in read.items() if p not in given and p in record.FIELDS}
+    stated = {*given, *proposed}
+    nothing = [
+        name for name in (*record.NO_VALUE_UNPUBLISHED, *record.NO_VALUE_OWN) if name not in stated
+    ]
+    own = {
+        **given,
+        **proposed,
+        "data_kind": kind,
+        record.STATE_PREFIX + "data_kind": "proposed",
+        **{record.STATE_PREFIX + p: "proposed" for p in proposed},
+        **{name: record.NONE_BY_NATURE[kind] for name in nothing},
+        **{record.STATE_PREFIX + name: "none_by_nature" for name in nothing},
+    }
+    origin = record.origin_of(own)
+    extra = [_BY_AUTHOR] + ([] if "ethics" in stated else [_ETHICS_TO_COME])
+    return {
+        **origin,
+        "provided_by": "author",
+        "quotes": {p: q for p, q in quotes.items() if p in proposed},
+        # what the documentation said of a part the researcher then stated in their own words
+        "superseded": {p: q for p, q in quotes.items() if p in given},
+        "limits": [*origin["limits"], *extra],
+    }
+
+
+#: The parts of the origin that describe the source itself and go into its entry.
+_OF_THE_SOURCE = (
+    "licence",
+    "citation",
+    "source_url",
+    "doi",
+    "release",
+    "data_kind",
+    "availability",
+    "ethics",
+)
+
+
+def _documented(source: dict[str, Any], origin: dict[str, Any]) -> dict[str, Any]:
+    """What the source states of itself, from what the researcher confirmed of it and what its
+    record holds, with who stands behind each: a part the researcher said wins over the record; a
+    value only the record holds is proposed; a part nobody said is unknown and carries no value."""
+    parts, said = origin["parts"], origin["states"]
+    found: dict[str, Any] = {}
+    states: dict[str, str] = {}
+    for field in _OF_THE_SOURCE:
+        text = parts[field]
+        if text != record.NOT_STATED and said[field] != "unknown":
+            found[field], states[field] = text, said[field]
+        elif source.get(field):
+            states[field] = "proposed"
+        else:
+            states[field] = "unknown"
+    if "data_kind" not in found:
+        published = bool(source.get("doi")) or source.get("origin") == "public"
+        found["data_kind"] = "published" if published else "unknown"
+        states["data_kind"] = "proposed" if published else "unknown"
+    if found["data_kind"] not in record.NONE_BY_NATURE:  # these two are for unpublished data
+        states = {k: v for k, v in states.items() if k not in ("availability", "ethics")}
+    return {**found, "states": states}
+
+
+def _datacite(ws: Workspace, origin: dict[str, Any]) -> dict[str, Any]:
+    """The creators and the year DataCite states, as fields a citation is matched on, for the DOI
+    the researcher confirmed; nothing for any other DOI, so the fields never belong to a paper."""
+    held = ws.get(DATA_SOURCE) or {}
+    confirmed = origin["parts"]["doi"]
+    if str(held.get("doi")).lower() != confirmed.lower():
+        return {}
+    if held.get("lookup_failed"):
+        return {"datacite": "failed"}
+    if not (held.get("creators") and held.get("year")):
+        return {}
+    return {"creators": held["creators"], "year": held["year"]}
+
+
+def _found_by_agent(
+    ws: Workspace, source: dict[str, Any], origin: dict[str, Any]
+) -> dict[str, Any]:
+    """The source says the agent, not the researcher, stands behind its citation. A dataset the
+    agent imported by its DOI takes its citation from the record of that DOI, with the creators
+    and the year that record states."""
+    if uploaded(ws):  # a citation its documentation gives is the agent's proposal, with its quote
+        return {"by": "agent"} if origin["states"]["citation"] == "proposed" else {}
+    if source.get("origin") != "public" or not source.get("doi"):
+        return {}
+    if origin["states"]["doi"] == "confirmed":
+        return {}
+    imported = (ws.get("public_data") or {}).get("imported") or {}
+    held = {k: imported[k] for k in ("creators", "year") if imported.get(k)}
+    if not held:  # the record of the DOI could not be read: the citation stays a proposal
+        return {"by": "agent"}
+    # what the DOI record states stands as confirmed from that record
+    states = {**_documented(source, origin)["states"]}
+    states.update({k: "confirmed" for k in ("doi", "citation", "source_url") if source.get(k)})
+    return {"by": "agent", **held, "created_by": "; ".join(held["creators"]), "states": states}
+
+
+def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
+    """The findings with the closing sentence of a zero-outcome finding read from the researcher's
+    answer, so the card and the snapshot never say a 0 they excluded still counts as real."""
+    said = outcome_floor.answers(ws)
+    return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
 
 
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
@@ -434,9 +579,13 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
+    origin = _origin(records, ws)
     sources = [
         {
             **s,
+            **(_documented(s, origin) if s["id"] == PRIMARY else {}),
+            **(_datacite(ws, origin) if s["id"] == PRIMARY else {}),
+            **(_found_by_agent(ws, s, origin) if s["id"] == PRIMARY else {}),
             **({"tentative": False} if accepted else {}),
             **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
             **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
@@ -455,6 +604,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         }
         for r in (_covered(r, records) for r in question_rows(ws))
     ]
+    pairs = pair_fitness_of(ws)
+    profile = table_profile.published(ws, split_inputs(ws))
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
@@ -470,22 +621,37 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "question_map": rows,
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
-        "table_limits": computed[1] if computed else [],
+        "table_limits": [
+            *(computed[1] if computed else []),
+            *card_lines.limits(ws.get(card_lines.LINES)),
+        ],
+        "limit_records": [
+            r.model_dump(mode="json", exclude_none=True)
+            for r in limit_records(
+                computed[2] if computed else [],
+                computed[1] if computed else [],
+                rows,
+                attributes or {},
+                pairs,
+                _standing_split(ws).get("arms"),
+            )
+        ],
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
-        "findings": findings_of(ws),
+        "findings": _findings_as_answered(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
-        "pair_fitness": [p.model_dump(mode="json") for p in pair_fitness_of(ws)],
+        "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
-        "leads": [x.model_dump(mode="json") for x in leads.snapshot(ws)],
         "timeline": timeline.model_dump(mode="json") if (timeline := timeline_of(ws)) else None,
-        "origin": _origin(records),
-        "table_profile": table_profile.published(ws, split_inputs(ws)),
+        "origin": origin,
+        "table_profile": profile,
+        "ida_summary": ida_summary.build(ws, profile),
         "fitness_verdict": _verdict_of(computed, accepted),
         "sensitive_assumed": ledger.sensitive_assumed(records),
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
     }
+    snapshot["ledger"] = research_ledger.carry(ws, snapshot["limit_records"])
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 
 

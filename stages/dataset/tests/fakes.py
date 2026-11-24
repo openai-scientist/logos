@@ -23,6 +23,8 @@ SOURCES = {
     "complete the data card of a research dataset": "describe",
     "dataset-level fields": "dataset",
     "propose research questions": "propose",
+    "a text about where a researcher's data came from": "provenance_words",
+    "whether it confirms the exposure and the outcome": "roles_note",
 }
 
 
@@ -165,3 +167,10 @@ class Host(StandaloneHost):
 
 def host(llm: Any, settings: Any = None) -> Host:
     return Host(llm, settings)
+
+
+def give_model(ctx: Any, llm: Any) -> None:
+    """Let the in-memory context of a unit test make declared model calls, answered by ``llm``."""
+    held = host(llm, ctx.settings)
+    for name in ("budget", "usage", "claim_key", "llm", "llm_tools", "agent_logs", "asks_used"):
+        setattr(ctx, name, getattr(held, name))

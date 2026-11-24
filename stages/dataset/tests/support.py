@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, JobRequest, JobResult
+from logos_contract.actions import PermissionPolicy, Preset
 from logos_contract.artifacts import DataSource
 from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef, InteractionMode
@@ -78,6 +79,7 @@ class StubCtx:
     """What the prelude, the tools and the checks use of a run context, kept in memory."""
 
     engine_key = "dataset"
+    language = "en"
 
     def __init__(self, settings: DatasetSettings, params: dict[str, Any], inputs: list[InputFile]):
         self.run_id = f"stub-run-{next(_runs)}"
@@ -92,7 +94,9 @@ class StubCtx:
         self.emitted: list[tuple[str, dict[str, Any], str | None]] = []
         self.emit_checks: list[bool] = []
         self.request = SimpleNamespace(  # a policy reads only these three fields
-            permission_policy=None, interaction_mode=InteractionMode.light, stage_key="dataset"
+            permission_policy=PermissionPolicy(presets={"dataset": Preset.co_work}),
+            interaction_mode=InteractionMode.light,
+            stage_key="dataset",
         )
 
     def upload_blocking(self, name: str, schema_id: str, body: Any) -> None:
@@ -423,7 +427,7 @@ def per_batch(fake: Callable[..., None]) -> Callable[..., None]:
     card, names, notes, log)``, ``describe_parallel`` of them at a time in threads, as the model
     calls of the real one wait side by side."""
 
-    def run(ctx, client, card, batches, notes, logs) -> None:
+    def run(ctx, client, card, batches, notes, logs, documentation=None) -> None:
         def one(position: int) -> None:
             ctx.checkpoint()
             fake(ctx, client, card, batches[position], notes, logs[position])

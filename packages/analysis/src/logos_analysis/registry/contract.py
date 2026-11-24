@@ -66,7 +66,7 @@ _REGRESSION_REFERENCE = "tests/fixtures/regression_reference.R"
 
 CONTRACTS: dict[AnalysisFamily, MethodContract] = {
     AnalysisFamily.linear_regression: MethodContract(
-        version=3,
+        version=5,
         outcome_levels=("scale",),
         exposure=Exposure(scale=True, two_level=True, many_level=False),
         adjusts=True,
@@ -81,7 +81,7 @@ CONTRACTS: dict[AnalysisFamily, MethodContract] = {
         reference=_REGRESSION_REFERENCE,
     ),
     AnalysisFamily.logistic_regression: MethodContract(
-        version=5,
+        version=6,
         outcome_levels=("nominal",),
         exposure=Exposure(scale=True, two_level=True, many_level=False),
         adjusts=True,

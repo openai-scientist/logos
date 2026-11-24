@@ -11,6 +11,11 @@ records already there for the same kind and subject:
   with a stronger status unless it revises its own reading in its own stage (a one-shot model
   reading never does), and an agent overrules a standing record of an earlier stage's agent only
   with a reason and evidence. Such a write is refused (``DecisionRefused``) and changes nothing.
+- a ``column_time`` that names no tier (unknown, cannot tell) places nothing: it is kept and
+  overrules no record, except the researcher's own earlier tier, which they withdraw; ``in_force``
+  reads only tiers, so the order an agent argued stays in force, and ``researcher_answer`` finds
+  the researcher's "cannot tell" as their answer. A later order overrules it only when it is the
+  researcher's.
 
 ``in_force`` is the record a later reader acts on: of the records not overruled, the one with the
 strongest status, then the most authority, then the latest. It lives beside the record in the
@@ -48,6 +53,7 @@ from typing import Any
 
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
+    ASSIGNMENT,
     AUTHORITY,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -56,8 +62,12 @@ from logos_contract.handoff_decisions import (
     COLUMN_TYPE,
     COLUMN_UNIT,
     COVARIATE_ROLE,
+    DIRECTION,
+    EXPOSURE_FORM,
+    FITNESS,
     ROLE_PARTS,
     STATUS_RANK,
+    TIME_TIERS,
     Challenge,
     Decision,
     DecisionBy,
@@ -68,6 +78,7 @@ from logos_contract.handoff_decisions import (
     in_force,
     of_kind,
 )
+from logos_contract.words import DIRECTION_WORDS, TIER_WORDS, VERDICT_WORDS
 
 from logos_engine.harness import Actor, Workspace
 
@@ -97,9 +108,11 @@ __all__ = [
     "review_view",
     "overrule",
     "record",
+    "researcher_answer",
     "stands",
     "status_for",
     "usable",
+    "value_words",
 ]
 
 #: The workspace object that holds a stage's records.
@@ -107,8 +120,9 @@ OBJECT = "decisions"
 
 
 #: The kinds of record a claim rests on: the order of a column with the exposure, the role of a
-#: third column for the pair and the adjustment set of the main program.
-PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET})
+#: third column for the pair, the adjustment set of the main program and how the exposure was
+#: assigned.
+PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET, ASSIGNMENT})
 #: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
 #: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
 #: statement (``passage:file:...``). A literature card speaks of other populations, and a row of
@@ -323,14 +337,16 @@ def record(
     refutations: Sequence[Refutation] = (),
     time_reading: TimeReading | None = None,
     rests_on: Sequence[str] = (),
+    verified: bool = False,
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
     reasoning of a ``covariate_role``, ``refutations`` what the exploration rows say of it, and
     ``time_reading`` the independent reading of the passage an order cites. ``rests_on`` names
     the records it rests on: when one of them does not stand (``stands``), an agent's or code's
-    record is proposed. Raises ``DecisionRefused`` when it may not overrule the record in
-    force."""
+    record is proposed. ``verified`` says code checked the source the record cites (the words are
+    in a passage it holds), which is a ground for a premise. Raises ``DecisionRefused`` when it
+    may not overrule the record in force."""
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
@@ -340,7 +356,8 @@ def record(
         derived=derived,
         guess=guess,
         premise=kind in PREMISE_KINDS,
-        ground=grounded(
+        ground=verified
+        or grounded(
             evidence_refs,
             found,
             kind=kind,
@@ -398,11 +415,39 @@ def record(
         ):
             return found, current  # it adds nothing to the record in force
         return [*found, new], new
+    if kind == COLUMN_TIME and value not in TIME_TIERS:
+        return _not_knowing(found, new)
     if current is not None and (why := _refusal(current, new, guess)):
         raise DecisionRefused(why)
     for earlier in of_kind(found, kind, subject):
-        if earlier.status != "overruled" and earlier.value != value:
-            found = overrule(found, earlier.id, new.id)
+        if earlier.status == "overruled" or earlier.value == value:
+            continue
+        if _answered_cannot_tell(earlier) and by != "researcher":
+            continue  # the researcher's "cannot tell" stays their answer beside the new order
+        found = overrule(found, earlier.id, new.id)
+    return [*found, new], new
+
+
+def _answered_cannot_tell(record: Decision) -> bool:
+    return (
+        record.kind == COLUMN_TIME
+        and record.value not in TIME_TIERS
+        and (record.by, record.status) == ("researcher", "confirmed")
+    )
+
+
+def _not_knowing(found: list[Decision], new: Decision) -> tuple[list[Decision], Decision]:
+    """Keep a ``column_time`` that names no tier. It places nothing (``in_force`` reads only
+    tiers), so it overrules no record, but the researcher's own earlier tier: they withdrew it. The
+    same answer of the same decider is not written again."""
+    held = [r for r in of_kind(found, new.kind, new.subject) if r.status != "overruled"]
+    for earlier in held:
+        if (earlier.by, earlier.value, earlier.status) == (new.by, new.value, new.status):
+            return found, earlier  # said already
+    if new.by == "researcher":
+        for earlier in held:
+            if earlier.by == "researcher" and earlier.value in TIME_TIERS:
+                found = overrule(found, earlier.id, new.id)
     return [*found, new], new
 
 
@@ -531,11 +576,12 @@ def attach_review(
 ) -> list[str]:
     """``attach_findings`` on the stage's own list (before its first record, ``seen``: the
     records the reviewer was shown); the challenge ids attached."""
-    held = of_workspace(ws, seen)
-    found, attached = attach_findings(held, findings, stage)
-    if found != held:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
-    return attached
+    with ws.exclusive():
+        held = of_workspace(ws, seen)
+        found, attached = attach_findings(held, findings, stage)
+        if found != held:
+            ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+        return attached
 
 
 def review_view(records: Sequence[Decision]) -> dict:
@@ -581,6 +627,19 @@ def usable(records: Sequence[Decision], kind: str, subject: str) -> Decision | N
     return current if current is not None and stands(records, current) else None
 
 
+def researcher_answer(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
+    """The researcher's confirmed record in force of ``kind`` on ``subject``, or None. A tool that
+    would ask the researcher about ``kind`` of ``subject`` calls it first and, with an answer,
+    returns it (its ``evidence_refs`` say where it was given) instead of asking again. An answer
+    of "I do not know" is one: it is a confirmed record with no value, or, on when a column was
+    recorded, the researcher's "cannot tell" kept beside the order in force (``_not_knowing``)."""
+    current = in_force(records, kind, subject)
+    if current is not None and (current.by, current.status) == ("researcher", "confirmed"):
+        return current
+    said = [r for r in of_kind(records, kind, subject) if r.status != "overruled"]
+    return next((r for r in reversed(said) if _answered_cannot_tell(r)), None)
+
+
 def open_challenges(records: Sequence[Decision]) -> list[tuple[Decision, Challenge]]:
     """Each challenge nobody answered, with its record."""
     return [(r, c) for r in records for c in r.challenges if c.state == "open"]
@@ -597,8 +656,34 @@ def of_workspace(ws: Workspace, upstream: Iterable[Any] = ()) -> list[Decision]:
 def note(ws: Workspace, upstream: Iterable[Any] = (), **fields: Any) -> Decision:
     """Write one decision into the stage's records (``record``'s fields); the record in force for
     its subject afterwards. Raises ``DecisionRefused`` as ``record`` does, and writes nothing."""
-    held = of_workspace(ws, upstream)
-    found, current = record(held, **fields)
-    if found != held or ws.get(OBJECT) is None:
-        ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
-    return current
+    with ws.exclusive():  # read, add, write back: two writers at once never drop each other's
+        held = of_workspace(ws, upstream)
+        found, current = record(held, **fields)
+        if found != held or ws.get(OBJECT) is None:
+            ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
+        return current
+
+
+def value_words(value: Any, kind: str) -> str:
+    """The value of a record of ``kind`` in words a researcher reads: a direction as what it
+    expects, a verdict or a tier as its meaning, columns as the columns, a value not set as not
+    decided yet."""
+    if kind == ADJUSTMENT_SET:
+        if value is None:
+            return "no columns held steady (not decided yet)"
+        if not value:
+            return "no columns held steady"
+    if value is None:
+        return "nothing decided yet"
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "none"
+    if kind == EXPOSURE_FORM and isinstance(value, dict):
+        # the researcher's own reply on whom to compare: a pair [reference, compared] or per unit
+        contrast = value.get("contrast")
+        if isinstance(contrast, list) and len(contrast) == 2:
+            return f"{contrast[1]} compared with {contrast[0]}"
+        return str(contrast) if contrast else "the reply named no comparison"
+    by_kind = {DIRECTION: DIRECTION_WORDS, FITNESS: VERDICT_WORDS, COLUMN_TIME: TIER_WORDS}
+    if str(value) in by_kind.get(kind, {}):
+        return by_kind[kind][str(value)]
+    return str(value).replace("_", " ")

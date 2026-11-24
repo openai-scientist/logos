@@ -14,6 +14,7 @@ from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import programs
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
     aside_of,
@@ -57,7 +58,8 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
     if len(status.get("failed_shas") or []) < FAILED_PROGRAMS:
         return (
             f"{hid}: only one program of it has failed ({status['main']}). Change the program "
-            "with set_program once and run run_diagnosis again; set the hypothesis aside only if "
+            "once (change_family, set_comparison, set_adjustment or set_population) and run "
+            "run_diagnosis again; set the hypothesis aside only if "
             "the repaired program still does not compute"
         )
     if len(hypotheses_of(ws)) < 2:
@@ -96,22 +98,28 @@ def _set(ctx: RunContext, args: AsideArgs) -> dict[str, Any]:
     return {"ok": True, "set_aside": hid, "new_primary": aside_of(ws)[hid]["new_primary"]}
 
 
-def set_aside_words(ws: Workspace) -> list[str]:
-    """Each hypothesis set aside in a sentence: what it claimed, why it was set aside and, for a
-    primary, the hypothesis that took its place."""
+def _aside_texts(ws: Workspace, key: str) -> list[str]:
+    """Each hypothesis set aside in a sentence of template ``key`` (or ``key`` and ``_primary``):
+    what it claimed, why it was set aside and, for a primary, the hypothesis that took its place."""
     lines = []
     for hid, record in aside_of(ws).items():
         statement = next((h["statement"] for h in ws.get("hypotheses") or [] if h["id"] == hid), "")
-        line = f"{hid} ({statement}) is set aside: {record['reason']}"
+        parts = {"hid": hid, "statement": statement, "reason": record["reason"]}
         if record.get("was_primary"):
-            line += f" It was the primary; the new primary is {record['new_primary']}."
-        lines.append(line)
+            lines.append(say(f"{key}_primary", new=record["new_primary"], **parts))
+        else:
+            lines.append(say(key, **parts))
     return lines
+
+
+def set_aside_words(ws: Workspace) -> list[str]:
+    """Each hypothesis set aside in a sentence."""
+    return _aside_texts(ws, "aside_line")
 
 
 def aside_gaps(ws: Workspace) -> list[str]:
     """One gap for each hypothesis set aside, so the hand-off says it is not in the plan."""
-    return [f"hypothesis {line}" for line in set_aside_words(ws)]
+    return _aside_texts(ws, "aside_gap")
 
 
 def aside_tools() -> list[HarnessTool]:

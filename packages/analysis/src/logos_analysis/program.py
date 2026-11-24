@@ -10,10 +10,10 @@ from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Transform
 from logos_contract.jobs import Estimate
 
-from logos_analysis.frame import build_analysis
+from logos_analysis.frame import build_analysis, writes
 from logos_analysis.registry import Analysis, NotComputedError, estimate
 from logos_analysis.registry import diagnose as run_diagnostics
 
@@ -26,6 +26,27 @@ def program_sha256(program: IndexedExperiment) -> str:
     body = {"program": program.model_dump(mode="json"), "logos_analysis": version("logos-analysis")}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def outcome_sources(program: IndexedExperiment | dict) -> list[str]:
+    """The columns the outcome of ``program`` is made from, so a twin draws columns of the table
+    and the program's own transforms make the outcome on the drawn rows. An outcome that no
+    transform makes is its own source; one a transform writes (``into``) is replaced by the columns
+    that transform reads, through a chain of transforms. ``into`` counts as the analysis frame
+    applies it: a scale of several columns writes it, a transform of one column writes it, and any
+    other transform of several columns changes them in place."""
+    data = program if isinstance(program, dict) else program.model_dump(mode="json")
+    origin: dict[str, list[str]] = {}
+    for transform in data.get("transforms") or []:
+        if not transform.get("into"):
+            continue
+        made = Transform(
+            kind=transform["kind"], variables=transform["variables"], into=transform["into"]
+        )
+        for name, read in writes(made):
+            origin[name] = [source for column in read for source in origin.get(column, [column])]
+    outcome = data.get("outcome") or []
+    return list(dict.fromkeys(source for name in outcome for source in origin.get(name, [name])))
 
 
 def _try_estimate(analysis: Analysis, name: AnalysisFamily | None) -> Estimate | NotComputedError:

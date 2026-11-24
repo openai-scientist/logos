@@ -35,6 +35,7 @@ from logos_contract.handoff_decisions import (
     parts_words,
     role_of,
 )
+from logos_contract.words import DECISION_KIND_WORDS
 from pydantic import BaseModel, Field
 
 from logos_engine import decisions
@@ -48,6 +49,8 @@ MIN_FACT_WORDS = 3
 #: The turns of the answering agent: a base, and two for each open challenge, up to a cap.
 _BASE_TURNS, _TURNS_EACH, _MAX_TURNS = 3, 2, 16
 _ISSUE_SHOWN = 220
+#: What follows a challenge line cut after a sentence: the card holds the whole text.
+FULL_IN_CARD = "(see the full text in the card)"
 _VERB = {"keep": "reject", "limit": "accept"}
 _LEAD = {"keep": "Rejects", "limit": "Holds as a limit:"}
 
@@ -220,15 +223,16 @@ async def answer_challenges(
     return any(c.id in asked and c.state == "changed" for r in after for c in r.challenges)
 
 
-def _short(text: str, limit: int) -> str:
+def _sentences(text: str, limit: int = _ISSUE_SHOWN) -> str:
+    """``text`` cut after a whole sentence: as many sentences as fit in ``limit`` characters, and
+    at least the first, with ``FULL_IN_CARD`` after a cut. Never cut inside a sentence."""
     line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 3].rsplit(" ", 1)[0] + "..."
-
-
-def _value(value: Any) -> str:
-    if isinstance(value, list):
-        return ", ".join(map(str, value)) or "none"
-    return str(value).replace("_", " ")
+    if len(line) <= limit:
+        return line
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", line)]
+    fit = [e for e in ends if e <= limit]
+    end = fit[-1] if fit else (ends[0] if ends else len(line))
+    return line if end >= len(line) else f"{line[:end].rstrip()} {FULL_IN_CARD}"
 
 
 def _about(record: Decision) -> str:
@@ -239,6 +243,8 @@ def _about(record: Decision) -> str:
         return f"what {column} is to {exposure} and {outcome}"
     if record.kind == COLUMN_TIME:
         return f"when {record.subject} was recorded"
+    if record.kind in DECISION_KIND_WORDS:
+        return DECISION_KIND_WORDS[record.kind].format(subject=record.subject)
     return f"the {record.kind.replace('_', ' ')} of {record.subject}"
 
 
@@ -247,15 +253,20 @@ def _outcome(records: Sequence[Decision], record: Decision, raised: Any) -> str:
     settles the subject, an open challenge, a record kept, or a change, told apart from a record
     restated with the same value."""
     now = in_force(records, record.kind, record.subject)
+    held = decisions.value_words(record.value, record.kind)
     if now is not None and now.by == "researcher" and now.id != record.id:
-        return f"Settled by your answer: {_value(now.value)}."
+        return f"Settled by your answer: {decisions.value_words(now.value, now.kind)}."
     if raised.state == "open":
         return "The agent has not answered it yet."
+    if held.startswith("{"):
+        held = "its record"  # a stored dict is a code term, not words for the researcher
     if raised.state == "kept":
-        return f"The agent kept {_value(record.value)}."
+        return f"The agent kept: {held}."
     if now is not None and now.value == record.value:
-        return f"The agent restated its reasons and kept {_value(record.value)}."
-    return f"The agent changed it to {_value(now.value)}." if now else "The agent changed it."
+        return f"The agent restated its reasons and kept: {held}."
+    if now:
+        return f"The agent changed it to: {decisions.value_words(now.value, now.kind)}."
+    return "The agent changed it."
 
 
 def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
@@ -267,8 +278,12 @@ def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
         return []
     lines = ["Points the review raised on the decisions, and what became of each:"]
     for r, c in found:
-        line = f"- On {_about(r)}: {_short(c.issue, _ISSUE_SHOWN)} {_outcome(records, r, c)}"
+        # A limit the agent holds is a kept challenge, and a kept challenge has no mark that
+        # tells a limit from a rejection, so no kept line is cut.
+        whole = c.state == "kept"
+        issue = " ".join(c.issue.split()) if whole else _sentences(c.issue)
+        line = f"- On {_about(r)}: {issue} {_outcome(records, r, c)}"
         if c.answer and c.state != "open":
-            line += f" {_short(c.answer, _ISSUE_SHOWN)}"
+            line += f" {' '.join(c.answer.split()) if whole else _sentences(c.answer)}"
         lines.append(line)
     return lines

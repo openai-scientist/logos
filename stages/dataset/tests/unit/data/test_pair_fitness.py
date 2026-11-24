@@ -122,7 +122,7 @@ def _one(facts: PairFacts, limits: DatasetSettings = LIMITS):
 def test_a_pair_with_nothing_wrong_is_an_association_and_its_time_order_stays_unknown():
     pair = _one(_facts())
     assert pair.claim_ceiling == "association"
-    assert pair.timing.status == "unknown" and "after there are hypotheses" in pair.timing.reason
+    assert pair.timing.status == "unknown"
     for dimension in ("measurement", "sample_strength", "missing", "positivity"):
         assert getattr(pair, dimension).status == "ok", dimension
     assert pair.cluster.status == "ok" and pair.generalisation.status == "ok"

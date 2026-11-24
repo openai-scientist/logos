@@ -34,6 +34,103 @@ def test_the_package_imports_no_other_package_of_the_workspace():
         probe.unlink()
 
 
+def _unseen_level_case(covariate: str | None):
+    """An exploration part that never shows q = 0 (or the covariate level z), and a confirmation
+    part with one such row among 20 complete ones."""
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, EXPLORATION, Release
+
+    explore = pd.DataFrame(
+        {
+            "q": [1, 2, 3, 4, 5] * 12,
+            "x": ["a", "b"] * 30,
+            "c": ["u", "v", "w"] * 20,
+        }
+    )
+    confirm = pd.DataFrame(
+        {"q": [1, 2, 3, 4] * 5 + [0], "x": ["a", "b"] * 10 + ["a"], "c": ["u", "v", "w"] * 7}
+    )
+    if covariate:
+        confirm.loc[20, "c"] = "z"
+    table = pd.concat([explore, confirm], ignore_index=True)
+    labels = np.array([EXPLORATION] * len(explore) + [CONFIRMATION] * len(confirm))
+    columns = [{"name": n, "kind": k} for n, k in (("q", "numeric"), ("x", "categorical"))]
+    columns.append({"name": "c", "kind": "categorical"})
+    args = {"columns": columns, "min_cell": 5, "max_levels": 10}
+    release = Release(explore, args, {"q": "ordinal"})
+    return table, labels, release
+
+
+def test_a_score_or_level_the_exploration_release_never_showed_is_kept_or_counted():
+    from logos_recompute.core import analysed_frame
+
+    base = {"exposure": ["x"], "covariates": []}
+    # an ordinal outcome read through a one-column scale_mean keeps a score only confirmation holds
+    scale = {"kind": "scale_mean", "variables": ["q"], "into": "q_score"}
+    table, labels, release = _unseen_level_case(None)
+    frame, _, dropped = analysed_frame(
+        {**base, "outcome": ["q_score"], "transforms": [scale]}, table, labels, release
+    )
+    assert (len(frame), dropped) == (21, 0)
+    # a categorical covariate level the release never showed is dropped, and counted
+    table, labels, release = _unseen_level_case("z")
+    frame, _, dropped = analysed_frame(
+        {**base, "outcome": ["q_score"], "covariates": ["c"], "transforms": [scale]},
+        table,
+        labels,
+        release,
+    )
+    assert (len(frame), dropped) == (20, 1)
+
+
+def test_a_program_reads_the_rows_complete_on_the_columns_its_forks_use():
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, Release, analysed_frame
+
+    table = pd.DataFrame(
+        {"y": np.arange(1.0, 21.0), "x": ["a", "b"] * 10, "c": [np.nan] * 4 + list(range(16))}
+    )
+    labels = np.full(len(table), CONFIRMATION)
+    columns = [{"name": "y", "kind": "numeric"}, {"name": "x", "kind": "categorical"}]
+    columns.append({"name": "c", "kind": "numeric"})
+    release = Release(table, {"columns": columns, "min_cell": 1, "max_levels": 10})
+    main = {"outcome": ["y"], "exposure": ["x"], "covariates": []}
+    fork = {**main, "covariates": ["c"]}
+    assert len(analysed_frame(main, table, labels, release)[0]) == 20
+    shared = {**main, "complete_on": ["c"]}
+    same = analysed_frame(shared, table, labels, release)[0]
+    assert same.index.equals(analysed_frame(fork, table, labels, release)[0].index)
+
+
+def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_zero():
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, Release, analysed_frame
+
+    table = pd.DataFrame(
+        {
+            "g1": [0, 0, 5, 6, 7, 8] * 4,
+            "g3": [0, 0, 0, 4, 5, 6] * 4,
+            "x": ["a", "b"] * 12,
+        }
+    )
+    labels = np.full(len(table), CONFIRMATION)
+    columns = [{"name": n, "kind": "numeric"} for n in ("g1", "g3")]
+    columns.append({"name": "x", "kind": "categorical"})
+    release = Release(table, {"columns": columns, "min_cell": 1, "max_levels": 10})
+    main = {"outcome": ["g3"], "exposure": ["x"], "covariates": []}
+    rule = {"variable": "g3", "value": 0, "when_above": ["g1"], "source": "outcome_floor:g3"}
+    assert len(analysed_frame(main, table, labels, release)[0]) == 24
+    # the zero of g3 where g1 is 5 goes; the zeros where g1 is 0 stay
+    left = analysed_frame({**main, "drop_rows": [rule]}, table, labels, release)[0]
+    assert len(left) == 20
+
+
 def recompute(tmp_path, sha=None, rows=None):
     path = tmp_path / "t.csv"
     path.write_bytes(CSV)

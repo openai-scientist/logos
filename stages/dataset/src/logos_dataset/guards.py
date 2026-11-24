@@ -15,7 +15,6 @@ from logos_dataset.tools.public import (
     import_refusal,
     search_refusal,
 )
-from logos_dataset.tools.question import DEFINE_OUTCOME, outcome_refusal
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA, join_refusal
 
 
@@ -25,13 +24,6 @@ def join_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         return None
     ws = current_workspace()
     return join_refusal(ws.ctx, ws, args)[0]
-
-
-def outcome_guard(action: ActionType, args: dict[str, Any]) -> str | None:
-    """An outcome that is not a column, or a question that was not proposed."""
-    if action.name != DEFINE_OUTCOME:
-        return None
-    return outcome_refusal(current_workspace(), args)
 
 
 def public_data_guard(action: ActionType, args: dict[str, Any]) -> str | None:
@@ -51,4 +43,4 @@ def withdraw_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return withdraw_refusal(current_workspace(), args)
 
 
-GUARDS = [join_guard, outcome_guard, public_data_guard, withdraw_guard]
+GUARDS = [join_guard, public_data_guard, withdraw_guard]

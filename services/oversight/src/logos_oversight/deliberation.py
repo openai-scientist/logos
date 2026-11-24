@@ -1,5 +1,6 @@
 """One consultation: the PI agent investigates and decides."""
 
+import json
 from datetime import UTC, date, datetime
 from importlib import resources
 
@@ -60,7 +61,7 @@ def _case_lines(req: ConsultationRequest) -> list[str]:
     if case.context:
         lines.append(f"Context: {case.context}")
     lines += [f"case:constraints[{i}]: {value}" for i, value in enumerate(case.constraints)]
-    for reference in case.references:
+    for reference in (r for r in case.references if r.role == "literature"):
         note = f" ({reference.note})" if reference.note else ""
         lines.append(f"Reference: {reference.citation}{note}")
     if case.domains:
@@ -158,6 +159,13 @@ def briefing(
         if a.targets:
             extra.append(f"targets={a.targets}")
         out.append(f"- {a.action}" + (f" ({'; '.join(extra)})" if extra else ""))
+    if req.explorations:
+        out += ["", "# Exploration notes of this run (exploration rows only; read_explorations)"]
+        for e in req.explorations:
+            out.append(f"- Q: {e.question} [{e.status}] rows={e.row_count} columns={e.columns}")
+            out += [f"    {json.dumps(r, ensure_ascii=False)[:300]}" for r in e.rows[:5]]
+            if e.message:
+                out.append(f"    ({e.message})")
     recent = req.notebook[-8:]
     out += ["", f"# Lab notebook: {len(req.notebook)} entries (most recent below; read_notebook)"]
     out += [
@@ -315,7 +323,7 @@ async def deliberate(
         try:
             report = await build_report(
                 req.platform_run_id,
-                draft.decision.note or "",
+                "" if draft.note_dropped else draft.decision.note or "",
                 draft.claims,
                 session.ws,
                 req.situation.stage_key,
@@ -325,7 +333,12 @@ async def deliberate(
                 "report_failed", f"the report could not be built: {exc}"
             ) from exc
         report = report.model_copy(
-            update={"next_research": ranked_next_research(req, session.harness.ranking())}
+            update={
+                "next_research": ranked_next_research(req, session.harness.ranking()),
+                "literature_included": session.facts.literature_included,
+                "open_orders": list(session.facts.open_orders),
+                "summary_available": not draft.note_dropped,
+            }
         )
     return ConsultationResult(
         consultation_id=req.consultation_id,

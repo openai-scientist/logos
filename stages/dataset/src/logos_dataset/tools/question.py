@@ -16,7 +16,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
-from logos_engine.context import RunContext
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
     HarnessTool,
@@ -24,6 +24,12 @@ from logos_engine.harness import (
     answered_by,
     current_workspace,
     keep_answer,
+)
+from logos_engine.harness.alternatives import (
+    ALTERNATIVES_MAX,
+    chosen_key,
+    options_of,
+    plain_words,
 )
 from logos_engine.harness.tool_rules import (
     ToolRule,
@@ -36,7 +42,7 @@ from logos_tables.quality import names_small
 from logos_tables.split import EXPLORATION, PART_NAMES
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, population, propose, screen, tables
+from logos_dataset import derived, ledger, population, propose, screen, tables
 from logos_dataset.card import listed_levels
 from logos_dataset.case import OUTCOME_TOPIC, earlier_outcome_of, read_case
 from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
@@ -50,6 +56,8 @@ from logos_dataset.tools.common import (
     refuse,
     unknown_columns,
 )
+from logos_dataset.tools.fitness import role_row
+from logos_dataset.tools.roles import own_roles
 from logos_dataset.workspace import (
     PRIMARY,
     card_shown,
@@ -364,6 +372,21 @@ def _population_says_who(
     return None
 
 
+def _population_restricts_rows(
+    r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
+) -> str | None:
+    """A population that names every level the cleaned table holds for its column keeps every row,
+    so it says nothing about who the question is about and no filter could follow from it."""
+    real = (listed.get(r.columns[0]) or []) if len(r.columns) == 1 else []
+    if r.kind == "population" and r.levels and real and set(real) <= set(r.levels):
+        return (
+            f"{r.label}: {r.columns[0]} holds only {', '.join(real)}, so these levels keep every "
+            "row of the table: write no population requirement when every row of the table is "
+            "one of the people the question names"
+        )
+    return None
+
+
 def _levels_of_one_column(
     r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
 ) -> str | None:
@@ -436,14 +459,9 @@ _LEVEL_PROBLEMS = (
     _outcome_not_population,
     _levels_on_card,
     _levels_as_listed,
+    _population_restricts_rows,
     _exact_exposure_places_all,
 )
-
-
-def _levels_refusal(r: Requirement, listed: dict[str, list[str]], outcomes: set[str]) -> str | None:
-    """Why the levels of a requirement cannot stand: only a label the data card lists is one, and
-    the refusal hands the real labels back so the model can name them."""
-    return next((p for check in _LEVEL_PROBLEMS if (p := check(r, listed, outcomes))), None)
 
 
 def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], str | None]:
@@ -524,6 +542,11 @@ MAP_RULES = (
         "A level is a label the data card lists, spelled as it lists it.",
         _over_requirements(_levels_as_listed),
         "use the levels named in the refusal, spelled as listed",
+    ),
+    ToolRule(
+        "A population does not name every level its column holds in the cleaned table.",
+        _over_requirements(_population_restricts_rows),
+        "write no population requirement when every row of the table is one of them",
     ),
     ToolRule(
         "An exposure that is an exact cover places every level of its column: a column that "
@@ -641,6 +664,36 @@ def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     derived.refresh_split_and_findings(ctx, ws, defer=True)
 
 
+def kept_covariates(
+    ws: Any, mapped: list[dict[str, Any]], question: str
+) -> list[dict[str, Any]]:
+    """The covariate rows a new map keeps when it names none of its own: those of the map it
+    replaces, else those the agent chose in an earlier run (``carried_covariates``). A repair of
+    the meaning of a column or of the population must not drop the covariates the map had. A
+    column the dictionary no longer holds is not kept."""
+    if any(r["kind"] == "covariate" for r in mapped):
+        return []
+    columns = {r["column"] for r in dictionary_of(ws)} if ws.get("dictionary") else None
+    earlier = [r for r in question_rows(ws) if r["kind"] == "covariate" and r.get("column")]
+    if not earlier:
+        earlier = [
+            {
+                "requirement": r.subject.removeprefix("covariate:"),
+                "kind": "covariate",
+                "column": r.value["column"],
+                "coverage": r.value.get("coverage") or "exact",
+                "note": r.reason,
+            }
+            for r in ledger.carried_covariates(ws, mapped)
+            if r.value.get("column")
+        ]
+    return [
+        {**r, "question": question, "coverage_by": r.get("coverage_by") or "agent"}
+        for r in earlier
+        if columns is None or r["column"] in columns
+    ]
+
+
 def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, MapArgs) else MapArgs.model_validate(raw)
     ws = current_workspace()
@@ -663,6 +716,7 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
             rows.append({**base, "column": None})
         for column in r.columns:
             rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
+    rows += kept_covariates(ws, rows, args.question.strip())
     put(ws, "question_map", rows)
     set_population(ws)  # an answer given for these very columns replaces the model's row
     rows = question_rows(ws)
@@ -687,11 +741,26 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
 # -- define_outcome ----------------------------------------------------------------------------
 
 
+class OutcomeAlt(BaseModel):
+    column: str = Field(description="Another column of the dictionary the student could take.")
+    does: str = Field(
+        description="One line: what the study explains if the student takes this column instead. "
+        "State no number of your own."
+    )
+
+
 class OutcomeArgs(BaseModel):
     question_id: str | None = Field(
         None, description="The chosen question, when questions were proposed; otherwise none."
     )
     column: str = Field(description="The outcome column of the dictionary.")
+    alternatives: list[OutcomeAlt] = Field(
+        default_factory=list,
+        description="Up to two other columns that could reasonably be this study's outcome, each "
+        "with what it would mean; the student sees them as the choices beside your pick. Code "
+        "drops one that is not a valid outcome here. Leave it empty when your pick is the only "
+        "reasonable one.",
+    )
 
 
 _LEAKAGE_NOT_JUDGED = (
@@ -787,10 +856,68 @@ OUTCOME_RULES = (
 )
 
 
+def _valid_alternatives(ws: Workspace, args: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(column, does)`` of the alternatives the agent proposed that pass the rules of an outcome
+    here, at most ``ALTERNATIVES_MAX``; when none does, the other outcome columns of the question
+    map, in words code wrote."""
+    pick = args.get("column")
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found: list[tuple[str, str]] = []
+    for alt in args.get("alternatives") or []:
+        column = alt.get("column") if isinstance(alt, dict) else getattr(alt, "column", None)
+        says = alt.get("does") if isinstance(alt, dict) else getattr(alt, "does", "")
+        if column == pick or any(column == c for c, _ in found):
+            continue
+        call = _Outcome(ws, column, args.get("question_id"))
+        if violations(OUTCOME_RULES, call):
+            continue
+        card = [str(v) for v in variables if v.get("name") == column]
+        if (line := plain_words(str(says or ""), [*card, str(pick)])) is not None:
+            found.append((column, line))
+    if not found:
+        mapped = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome"]
+        for column in dict.fromkeys(c for c in mapped if c and c != pick):
+            if not violations(OUTCOME_RULES, _Outcome(ws, column, args.get("question_id"))):
+                found.append((column, f"The study explains {column} instead of {pick}."))
+    return found[:ALTERNATIVES_MAX]
+
+
+def _outcome_options(args: Any) -> list[AskOption] | None:
+    """The pick of the agent first and recommended, then the alternatives that passed; ``None``
+    when none did, so the gate keeps approve and reject."""
+    plain = args.model_dump() if isinstance(args, OutcomeArgs) else dict(args)
+    found = _valid_alternatives(current_workspace(), plain)
+    if not found:
+        return None
+    column = str(plain["column"])
+    return options_of(
+        column,
+        f"Fixes {column} as the outcome with the exposure shown; code then flags the columns that "
+        "predict it almost perfectly.",
+        [(c, c, says) for c, says in found],
+    )
+
+
+def _outcome_taken(args: Any, chosen: str) -> dict[str, Any] | None:
+    """The call of the alternative the researcher picked: the same question with its column."""
+    plain = args.model_dump() if isinstance(args, OutcomeArgs) else dict(args)
+    column = chosen_key(chosen)
+    valid = {c for c, _ in _valid_alternatives(current_workspace(), plain)}
+    if column is None or column not in valid:
+        return None
+    return {**plain, "column": column, "alternatives": []}
+
+
 def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
-    """Why an outcome cannot be defined; the guard asks it before the researcher is asked."""
+    """Why an outcome cannot be defined; the tool's precheck asks it before the researcher is
+    asked."""
     found = violations(OUTCOME_RULES, _Outcome(ws, args.get("column"), args.get("question_id")))
     return found[0][1] if found else None
+
+
+def _precheck_outcome(raw: Any) -> str | None:
+    plain = raw.model_dump() if isinstance(raw, BaseModel) else dict(raw)
+    return outcome_refusal(current_workspace(), plain)
 
 
 def _outcome_schema(ws: Workspace) -> dict[str, Any]:
@@ -855,6 +982,19 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         for r in dictionary_of(ws)
     ]
     put(ws, "dictionary", dictionary)
+    if answered_by() == "researcher":
+        # approving this column as the outcome is the researcher's confirmation of the map's row
+        # for it, so no later question asks the same thing again
+        mapped = question_rows(ws)
+        ours = [r["kind"] == "outcome" and r.get("column") == args.column for r in mapped]
+        if any(ours):
+            owned = [
+                {**r, "coverage_by": "researcher"} if mine else r
+                for r, mine in zip(mapped, ours, strict=True)
+            ]
+            put(ws, "question_map", owned, Actor.user)
+        # the gate showed the exposure with the outcome, so the same approval confirms it
+        own_roles(ws, ("exposure",))
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column
@@ -905,7 +1045,31 @@ def _describe_outcome(args: OutcomeArgs) -> str:
         if filled is None or empty is None
         else f"Filled in {filled} of {filled + empty} rows."
     )
+    if exposure := _exposure_shown(ws):
+        parts.append(
+            f"{exposure} Approving confirms both the outcome and the exposure; type a line to "
+            "change either one."
+        )
     return " ".join(parts)
+
+
+def _exposure_shown(ws: Workspace) -> str:
+    """The exposure of the question map with what its column is said to mean, or nothing when no
+    column covers it: the gate that fixes the outcome fixes the pair."""
+    row = next((r for r in question_rows(ws) if role_row(r) and r["kind"] == "exposure"), None)
+    if row is None or not row.get("column"):
+        return ""
+    named = next((r for r in dictionary_of(ws) if r["column"] == row["column"]), {})
+    meaning = str(named.get("meaning") or "").strip()
+    # the requirement is the researcher's own words for it; a model's reading of the column can
+    # drop what their question says (paid classes read as classes)
+    said = str(row.get("requirement") or "").strip()
+    head = (
+        f"The exposure is {said} (column {row['column']}, {row['coverage']})"
+        if said
+        else f"The exposure is {row['column']} ({row['coverage']})"
+    )
+    return head + (f": {meaning}." if meaning else ".")
 
 
 def question_tools() -> list[HarnessTool]:
@@ -943,7 +1107,10 @@ def question_tools() -> list[HarnessTool]:
             ),
             DEFINE_OUTCOME,
             describe=on(OutcomeArgs, _describe_outcome),
+            options=_outcome_options,
+            take=_outcome_taken,
             defers=True,
             schema=_outcome_schema,
+            precheck=_precheck_outcome,
         ),
     ]

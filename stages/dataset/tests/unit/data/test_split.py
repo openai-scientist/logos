@@ -38,6 +38,26 @@ def test_a_usual_run_has_three_parts_while_the_confirmation_part_keeps_its_power
     assert d.sizes["confirmation"] >= d.required_n
 
 
+def test_a_small_table_keeps_its_exploration_part_and_flags_the_power_it_costs():
+    d = decide_split(649, 649, False, **USUAL)  # 454 < 786
+    assert d.kind == SplitKind.two_way and d.code == "underpowered"
+    assert d.fractions == {"exploration": 0.3, "confirmation": 0.7}
+    assert "reserve" not in d.sizes and d.sizes["exploration"] > 0
+
+
+@pytest.mark.parametrize(
+    ("arms", "need"),
+    [(None, 786), ((50, 50), 786), ((39, 649), 3670)],  # the control: equal arms are unchanged
+)
+def test_the_rows_a_part_needs_come_from_the_real_arms(arms, need):
+    d = decide_split(688, 688, False, **USUAL, arms=arms)
+    assert d.required_n == need
+    share = 0.5 if arms is None else min(arms) / sum(arms)
+    # the rows it needs, split as the arms are, detect the wanted 0.2
+    found = detectable_effect(need * share, need * (1 - share), 0.05, 0.8)
+    assert found == pytest.approx(0.2, abs=0.003)
+
+
 def _units(**counts: int) -> list[dict]:
     return [{"column": name, "n_units": n, "n_rows": 10_000} for name, n in counts.items()]
 

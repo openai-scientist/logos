@@ -33,15 +33,11 @@ import pandas as pd
 from logos_engine.llm import LLMConfig, OpenAIClient
 
 from logos_eval.e2e import (
-    DEFAULT_EMAIL,
     DEFAULT_LOG_CONTAINER,
-    DEFAULT_ORIGIN,
-    DEFAULT_URL,
-    Platform,
     PlatformError,
-    read_code,
+    add_platform_flags,
+    platform_session,
 )
-from logos_eval.e2e import sign_in as platform_sign_in
 from logos_eval.e2e_checks import git_head
 from logos_eval.env import EnvError, ModelEnv, load_run_env
 from logos_eval.falsify import worlds
@@ -360,29 +356,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     twins = args.twins.split(",")
     variants = args.researchers.split(",")
     guard = TruthGuard()
-    platform = Platform(args.url, args.origin, transport=guard)
-    platform.confirmation_code = lambda ask: read_code(
-        args.log_container, args.email, "Confirmation code", ask
-    )
     reader = make_reader(env.review, args.out)
     rows: list[dict[str, Any]] = []
     truths: list[dict[str, Any]] = []
     models = {"stage": env.stage.model, "review": env.review.model, "reader": env.review.model}
+    cheap = None if args.full_review else CHEAP_HYPOTHESIS
     try:
-        if args.code is None and args.log_container:
-            args.code = read_code(
-                args.log_container,
-                args.email,
-                "Sign-in code",
-                lambda: platform.start_sign_in(args.email),
-            )
-        platform_sign_in(platform, args.email, args.code)
-        before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
-        if not args.full_review:
-            platform.set_engine_settings("hypothesis", {**before, **CHEAP_HYPOTHESIS})
-        design = platform.data("GET", "/admin/engines/experiment_design/settings")["overrides"]
-        platform.set_engine_settings("experiment_design", {**design, "mode": "workbench"})
-        try:
+        with platform_session(args, guard, cheap) as platform:
             for pair in chosen:
                 seed = world.fresh_seed()
                 for twin in twins:
@@ -412,9 +392,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                         rows.append(row)
                         truths.append(truth)
                         write_report(rows, truths, args.out, models)
-        finally:
-            platform.set_engine_settings("hypothesis", before)
-            platform.set_engine_settings("experiment_design", design)
     except (PlatformError, TruthLeak) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         if rows:
@@ -820,16 +797,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     run.add_argument("--hours", type=float, default=2.0, help="wall-clock limit of one run")
     run.add_argument("--poll", type=float, default=10.0)
-    run.add_argument("--url", default=DEFAULT_URL)
-    run.add_argument("--origin", default=DEFAULT_ORIGIN)
-    run.add_argument("--email", default=DEFAULT_EMAIL)
-    run.add_argument("--code", help="the sign-in code from the Platform log")
-    run.add_argument(
-        "--log-container",
-        default=DEFAULT_LOG_CONTAINER,
-        help="the Platform's docker container: the sign-in and confirmation codes are read from "
-        "its log instead of asked for (a developer machine only)",
-    )
+    add_platform_flags(run, DEFAULT_LOG_CONTAINER)
     free = sub.add_parser("free", help="run the free arm: one agent, no stage machinery")
     free.add_argument("--out", type=Path, required=True)
     free.add_argument("--pairs", help=f"pairs to run, comma separated: {', '.join(worlds.PAIRS)}")

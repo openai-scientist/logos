@@ -263,6 +263,8 @@ SCREENING = Derive(
         "data_checks",
         "cleaning_recipe",
         "split",
+        # its measurement groups say which columns come before an outcome in the same measure
+        "source_attributes",
     ),
     _screen,
 )

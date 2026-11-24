@@ -50,16 +50,17 @@ def forecast_scores(plan: AnalysisPlan, lock: Lock, bundle: EvidenceBundle) -> l
     """One entry per forecast of the lock and forecaster: the model's, then the student's when the
     student gave one. Empty when the lock holds no forecast."""
     verdicts = _verdicts(plan, bundle)
+    # a lock made before ``student_forecasts`` held the number on the model's forecast
+    student = {
+        f.hypothesis_id: f.student_probability
+        for f in lock.forecasts
+        if f.student_probability is not None
+    } | lock.student_forecasts
     by_forecaster = {
         "model": list(lock.forecasts),
         "student": [
-            Forecast(
-                hypothesis_id=f.hypothesis_id,
-                probability=f.student_probability,
-                reason="the student's forecast",
-            )
-            for f in lock.forecasts
-            if f.student_probability is not None
+            Forecast(hypothesis_id=hid, probability=p, reason="the student's forecast")
+            for hid, p in student.items()
         ],
     }
     found: list[dict[str, Any]] = []
@@ -102,7 +103,11 @@ def _estimand(plan: AnalysisPlan, hid: str, card: Mapping[str, Any]) -> str:
 
 
 def _not_computed(reason: str, source_id: str | None = None) -> dict[str, Any]:
-    return {"status": "not_computed", "source_id": source_id, "reason": reason}
+    return {
+        "status": "not_computed",
+        "source_id": source_id,
+        "reason": f"power on an external validation sample: not computed ({reason})",
+    }
 
 
 def validation_power(

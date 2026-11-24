@@ -27,6 +27,7 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.harness.review import Revision
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
@@ -88,7 +89,7 @@ PINNED_PROMPT = PROMPT + ' In the same turn also call select_set with ids ["a"].
 TOY = HarnessSpec(
     engine_key="toy",
     version="1",
-    contract=[ContractItem("greeting", "greeting", _check_greeting)],
+    contract=[ContractItem("greeting", "greeting", _check_greeting, boundary="S4")],
     prelude=[],
     tools=[HarnessTool(set_greeting_tool, SET_GREETING.name)],
     actions={SET_GREETING.name: SET_GREETING},
@@ -129,9 +130,9 @@ async def _verify(ctx: Any, finding: HarnessFinding) -> Verification:
     return Verification.confirmed
 
 
-async def _fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def _fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     ws.put("greeting", {"text": "Hello again"}, Actor.agent)
-    return {"text"}
+    return Revision(frozenset({"text"}))
 
 
 TOY_WITH_REVIEW = replace(
@@ -154,9 +155,9 @@ async def _review_from_workspace(ctx: Any, obj: Any) -> list[HarnessFinding]:
     return await _review(ctx, current_workspace().get("greeting"))
 
 
-async def _fail_to_fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def _fail_to_fix(ctx: Any, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     ws.put("greeting", {"text": "Hello world"}, Actor.agent)
-    return {"text"}
+    return Revision(frozenset({"text"}))
 
 
 def judged_review(fix: Any) -> HarnessSpec:
@@ -224,6 +225,7 @@ class ToyCtx:
     """What ``work`` and the agent loop use from a run context, with a scripted model."""
 
     engine_key = "toy"
+    language = "en"
 
     def __init__(
         self, replies: list[Reply], budget: int = 1_000, params: dict[str, Any] | None = None

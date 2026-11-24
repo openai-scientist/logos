@@ -119,6 +119,7 @@ class _Missingness(BaseModel):
     max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
     outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
     skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
+    ordinal_max_levels: int = Field(11, ge=2)  # whole-number columns up to this many levels: coded
     threads: int = Field(1, ge=1)  # oddities read side by side; the answer does not depend on it
     mixed_unit_ratio: float = Field(100.0, gt=1)  # spread of the medians of an amount by currency
 
@@ -293,6 +294,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             a.skew_max,
             a.min_cell,
             a.max_columns,
+            a.ordinal_max_levels,
         ),
     }
     # they only read the table: with threads they run side by side, and the answer is the same
@@ -717,6 +719,7 @@ def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
     a = _TableOne.model_validate(args)
     group, cuts = _groups(frame[a.exposure])
     order = [w for w in _TERTILES[3] if w in cuts] or sorted(group.dropna().unique())
+    edges = {name: _bin_edges(frame[name]) for name in a.covariates if name in frame}
     out: list[Answer] = []
     suppressed = 0
     for label in order:
@@ -724,7 +727,10 @@ def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
         if len(part) < a.min_cell:
             suppressed += 1
             continue
-        columns = [_summary(name, part[name].dropna(), a.min_cell) for name in a.covariates]
+        columns = [
+            _summary(name, part[name].dropna(), a.min_cell, edges.get(name))
+            for name in a.covariates
+        ]
         cut = {}
         if label in cuts:
             above, up_to = cuts[label]
@@ -742,29 +748,93 @@ def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
     }
 
 
-def _summary(name: str, cells: pd.Series, min_cell: int) -> Answer:
+def _summary(name: str, cells: pd.Series, min_cell: int, edges: np.ndarray | None = None) -> Answer:
     """One column over the non-missing ``cells`` of one group: the count, and the mean (a size and
     a sign, see ``_signed``) and standard deviation of a numeric column, or the share of each
-    level of at least ``min_cell`` rows of a categorical one."""
+    level of at least ``min_cell`` rows of a categorical one. A numeric column of at least
+    ``summary_floor(min_cell)`` rows, the floor that every other statistics answer keeps, also
+    gives its 5th, 25th, 50th, 75th and 95th percentile as ``quantiles``; a smaller group gives
+    none, since its quartiles are one or two rows each. A level gives the Wilson 95% interval of
+    its share."""
     if pd.api.types.is_numeric_dtype(cells):
-        return {
+        found: Answer = {
             "column": name,
             "kind": "numeric",
             "n": len(cells),
             "mean": _signed(float(cells.mean())) if len(cells) else None,
             "sd": float(cells.std(ddof=1)) if len(cells) > 1 else None,
         }
+        if len(cells) >= summary_floor(min_cell):
+            cuts = np.percentile(cells.to_numpy(dtype="float64"), _QUANTILE_POINTS)
+            found["quantiles"] = {
+                word: _signed(float(cut)) for word, cut in zip(_QUANTILE_WORDS, cuts, strict=True)
+            }
+            if edges is not None:
+                found["bins"] = {
+                    "edges": [_signed(float(e)) for e in edges],
+                    "counts": _bin_counts(cells, edges, min_cell),
+                }
+        return found
     counts = cells.astype(str).value_counts()
     return {
         "column": name,
         "kind": "categorical",
         "n": len(cells),
         "levels": [
-            {"label": str(level), "count": int(n), "share": int(n) / len(cells)}
+            {
+                "label": str(level),
+                "count": int(n),
+                "share": int(n) / len(cells),
+                **dict(zip(("ci_low", "ci_high"), _wilson(int(n), len(cells)), strict=True)),
+            }
             for level, n in sorted(counts.items())
             if n >= min_cell
         ],
     }
+
+
+_BINS = 10
+
+
+def _bin_edges(column: pd.Series) -> np.ndarray | None:
+    """The edges of ``_BINS`` equal bins between the 1st and 99th percentile of a numeric column
+    over all its rows (the tails that stand in for the extremes, ``number_tails``), shared by
+    every group so the groups' histograms compare; the first and last bin are open. None for a
+    column that is not numeric, has too few numbers for statistics or does not vary."""
+    if not pd.api.types.is_numeric_dtype(column):
+        return None
+    numbers = column.dropna().astype("float64")
+    numbers = numbers[np.isfinite(numbers)]
+    if len(numbers) < 2 or numbers.nunique() < 2:
+        return None
+    low, high = number_tails(numbers)
+    return np.linspace(low, high, _BINS + 1) if high > low else None
+
+
+def _bin_counts(cells: pd.Series, edges: np.ndarray, min_cell: int) -> list[int | None]:
+    """The rows of ``cells`` in each bin of ``edges``; a bin of fewer than ``min_cell`` rows, empty
+    ones included, is None, and the smallest shown count goes too when the rows left without a
+    count are fewer than ``min_cell`` (``_rows_per_level``, the rule of every other count)."""
+    index = np.digitize(cells.to_numpy(dtype="float64"), edges[1:-1])
+    shown = _rows_per_level(pd.Series(index), min_cell)
+    present = sorted(set(index.tolist()))
+    counts: list[int | None] = [None] * _BINS
+    for bin_, count in zip(present, shown, strict=True):
+        counts[bin_] = count
+    return counts
+
+
+_QUANTILE_WORDS = ("p5", "p25", "median", "p75", "p95")
+_QUANTILE_POINTS = (5, 25, 50, 75, 95)
+_Z95 = 1.959963984540054
+
+
+def _wilson(count: int, n: int) -> tuple[float, float]:
+    """The Wilson score interval, 95%, of ``count`` of ``n``."""
+    p = count / n
+    centre = (p + _Z95**2 / (2 * n)) / (1 + _Z95**2 / n)
+    half = _Z95 * np.sqrt(p * (1 - p) / n + _Z95**2 / (4 * n**2)) / (1 + _Z95**2 / n)
+    return float(max(centre - half, 0.0)), float(min(centre + half, 1.0))
 
 
 def _estimate(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -773,6 +843,44 @@ def _estimate(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     from logos_analysis.estimate_op import estimate_exploration
 
     return estimate_exploration(frame, args)
+
+
+def _leverage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``leverage``: hat values of a program's design, outcome-blind."""
+    from logos_analysis.diagnose_op import leverage
+
+    return leverage(frame, args)
+
+
+def _residuals(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``residuals``: studentized residuals of a program, exploration rows only."""
+    from logos_analysis.diagnose_op import residuals
+
+    return residuals(frame, args)
+
+
+def _influence(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``influence``: Cook's distances and the estimate without the most influential
+    rows, exploration rows only."""
+    from logos_analysis.diagnose_op import influence
+
+    return influence(frame, args)
+
+
+def _spread(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``spread``: Breusch-Pagan and the spread of residuals by group, exploration
+    rows only."""
+    from logos_analysis.diagnose_op import spread
+
+    return spread(frame, args)
+
+
+def _form(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``form``: RESET and the mean residual by bin of the exposure, exploration rows
+    only."""
+    from logos_analysis.diagnose_op import form
+
+    return form(frame, args)
 
 
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -812,6 +920,11 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "reliability": reliability,
     "estimate": _estimate,
     "partial_association": partial_association,
+    "leverage": _leverage,
+    "residuals": _residuals,
+    "influence": _influence,
+    "spread": _spread,
+    "form": _form,
 }
 
 #: Whether each operation is outcome-blind: given the outcomes of a sealed analysis in its
@@ -831,6 +944,7 @@ OUTCOME_BLIND: dict[str, bool] = {
             "missing_by",
             "reliability",
             "collinearity",
+            "leverage",
         ),
         True,
     ),

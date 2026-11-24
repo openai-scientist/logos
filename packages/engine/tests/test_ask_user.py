@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from logos_contract import Phase
+from logos_contract import Gate, Phase
 from pydantic import BaseModel
 
 from logos_engine import (
@@ -15,6 +15,10 @@ from logos_engine import (
     run_agent,
     runner,
 )
+from logos_engine.context import OptionFact
+from logos_engine.harness.actions import FRAMED_OPTIONS
+from logos_engine.harness.checkpoint import Checkpoint, render
+from logos_engine.language import language_rule
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import PROVIDER_WAITS
 from logos_engine.testing import EngineHarness, tool_reply
@@ -249,3 +253,149 @@ async def test_a_sealed_ask_keeps_the_recommendation_until_the_answer_is_stored(
         assert answered[0].payload["recommended"] == "a"
         assert "recommended" not in answered[1].payload
         assert output(h) == ["b", "b"]
+
+
+DROP_FACTS = [OptionFact(name="rows left", value=334, unit="rows", ref="column:exam_score")]
+DROP = [
+    AskOption(
+        id="drop",
+        label="Drop them",
+        description="The 12 rows leave the table.",
+        facts=DROP_FACTS,
+        source_refs=["card:missing-scores"],
+        strategy="complete cases",
+    ),
+    AskOption(id="keep", label="Keep them", description="The rows stay as blanks."),
+]
+
+
+async def vi_step(ctx) -> StepResult:
+    answer = await ctx.ask_async(
+        "Of 346 rows, 12 have no exam score. Drop them?", DROP, "drop", "it changes n",
+        counted=False, header="Blanks",
+    )  # fmt: skip
+    return StepResult(outputs={"out.md": json.dumps(answer.model_dump())})
+
+
+def _vi(score: str) -> dict:
+    return {
+        "header": "Ô trống",
+        "question": f"Trong 346 dòng có {score} dòng thiếu điểm thi. Bỏ các dòng đó?",
+        "why": "Việc này đổi cỡ mẫu.",
+        "options": [
+            {"id": "drop", "label": "Bỏ các dòng", "description": "12 dòng bị bỏ khỏi bảng."},
+            {"id": "keep", "label": "Giữ lại", "description": "Các dòng giữ nguyên là ô trống."},
+        ],
+    }
+
+
+async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tmp_path):
+    """S1 at the gate: the rewrite that keeps 346 and 12 is what the researcher reads; the one that
+    turns 12 into 21 is never shown, and the gate falls back to the words of code. In every case
+    the facts, sources and strategy of an option reach the Platform's gate as code wrote them."""
+    for language, score, kept in (("vi", "12", True), ("vi", "21", False), ("en", "12", False)):
+        script = Script(tool_reply(("finish", _vi(score))))
+        runs = tmp_path / f"{language}-{score}"
+        async with EngineHarness(spec(vi_step), runs, client_factory=script) as h:
+            run_id = await h.create("light", language=language)
+            gate = await next_gate(h, run_id)
+            words = [gate["prompt"], gate["header"]]
+            words += [f"{o['label']} {o['description']}" for o in gate["options"]]
+            assert ("Trong 346 dòng" in gate["prompt"]) is kept
+            assert not any("21" in w for w in words)
+            assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
+            assert gate["header"] == ("Ô trống" if kept else "Blanks")
+            (opened,) = h.platform.of_type("run.gate_opened")
+            drop, keep, _ = Gate.model_validate(opened.payload).options
+            assert [f.model_dump() for f in drop.facts] == [f.model_dump() for f in DROP_FACTS]
+            assert (drop.source_refs, drop.strategy) == (["card:missing-scores"], "complete cases")
+            assert (keep.facts, keep.source_refs, keep.strategy) == ([], [], "")
+            # the model that writes the question is told the run's language by the shared agent path
+            told = json.dumps(language_rule("vi"))[1:-1] in json.dumps(script.sent)
+            assert told is (language == "vi")
+            if kept:  # the facts never went to the model
+                assert "334" not in json.dumps(script.sent)
+            await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+            await finished(h, run_id)
+            assert output(h)["option_id"] == "keep"  # bound to the id, not to the words
+
+
+# Gate 004 of the student-journey run 2c: the question whose whole rewrite never passed.
+DECIDES = (
+    "Confirm how your data was collected: how it was measured, its design, how the sample was "
+    "drawn, which larger group it comes from and whether it represents that group."
+)
+DATA_BLOCK = [
+    "Collected by, per group of columns:",
+    "  G1, G2, G3: records kept for another purpose (administrative data).",
+    "Sample: the people who were within reach.",
+    "Larger group: students of Portuguese at two public schools in 2005-2006.",
+]
+FRAMED = render(
+    Checkpoint(
+        decides=DECIDES,
+        why="An assistant read these from the data and cannot know them.",
+        if_approved="The statements are marked as confirmed by you.",
+        risk="A wrong answer puts a false statement about the origin of the data on the card.",
+    ),
+    "\n".join(DATA_BLOCK),
+)
+
+
+async def framed_step(ctx) -> StepResult:
+    answer = await ctx.ask_async(
+        FRAMED, FRAMED_OPTIONS, "approve", "The agent did this work on its own.",
+        counted=False, header="Source",
+    )  # fmt: skip
+    return StepResult(outputs={"out.md": json.dumps(answer.model_dump())})
+
+
+class Routed(Script):
+    """A script that answers each declared call by the fields its answer must have."""
+
+    def __init__(self, replies: dict[str, dict]):
+        super().__init__()
+        self.by_field = replies
+
+    def complete(self, messages, tools):
+        self.sent.append(json.loads(json.dumps(messages)))
+        field = '"lines"' if '"lines"' in json.dumps(tools, default=str) else '"question"'
+        return tool_reply(("finish", self.by_field[field]))
+
+
+def _frame_said() -> dict:
+    return {
+        "header": "Nguồn",
+        "why": "Agent đã tự làm việc này.",
+        "lines": [
+            "Xác nhận dữ liệu của bạn được thu thập thế nào: đo ra sao, thiết kế, cách chọn mẫu.",
+            "Thu thập bởi, theo từng nhóm cột:",
+        ],
+        "options": [
+            {"id": "approve", "label": "Đồng ý (khuyến nghị)", "description": "Agent làm tiếp."},
+            {"id": "reject", "label": "Từ chối", "description": "Không có gì được chạy."},
+        ],
+    }
+
+
+async def test_a_framed_question_whose_rewrite_fails_still_has_its_frame_translated(tmp_path):
+    """The whole rewrite is rejected (it changes 2005-2006), so the second call translates the
+    sentences of the frame only: the decision line is no longer the English source, the data block
+    is the lines code wrote. In English nothing is translated."""
+    said = _frame_said()
+    rewrite = {**said, "question": FRAMED.replace("2005-2006", "2005-2007")}
+    del rewrite["lines"]
+    for language in ("vi", "en"):
+        script = Routed({'"question"': rewrite, '"lines"': said})
+        runs = tmp_path / language
+        async with EngineHarness(spec(framed_step), runs, client_factory=script) as h:
+            run_id = await h.create("light", language=language)
+            gate = await next_gate(h, run_id)
+            lines = gate["prompt"].split("\n")
+            decision = next(x for x in lines if x.startswith(("Quyết định: ", "Decision: ")))
+            assert (decision.partition(": ")[2] == DECIDES) is (language == "en")
+            assert all(row in lines for row in DATA_BLOCK[1:])  # the data block is code's
+            assert [o["option_id"] for o in gate["options"]] == ["approve", "reject", "other"]
+            assert gate["header"] == ("Nguồn" if language == "vi" else "Source")
+            await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
+            await finished(h, run_id)

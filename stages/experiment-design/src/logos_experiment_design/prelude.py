@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
-from logos_engine import RunContext, StepError
+from logos_engine import RunContext, StepError, research_ledger
 from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
@@ -20,7 +20,17 @@ from logos_experiment_design import families, ledger, names
 from logos_experiment_design.collinearity import prelude_collinearity, prelude_exposure_copies
 from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.speaks_for import QUESTION_POPULATION
-from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, findings_of, put
+from logos_experiment_design.workspace import (
+    CLAIM_TYPES,
+    CONFIRM,
+    EXPLORE,
+    LIMIT_FIELDS,
+    MAX_CHOSEN,
+    ROUND,
+    chosen_findings,
+    findings_of,
+    put,
+)
 
 INVALID_PARAMS = "INVALID_PARAMS"
 _HYPOTHESIS_FIELDS = (
@@ -45,7 +55,7 @@ _HYPOTHESIS_FIELDS = (
 #: exploration-derived hypothesis), ``population`` (who it is about, the question map's population
 #: rows) and ``construct_fit`` (how each concept is measured). Kept as given when present, left
 #: out when absent.
-_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration", "population", "construct_fit")
+_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration", "population", "construct_fit", "intent")
 
 
 def _read[M: (DatasetSnapshot, HypothesisSet)](
@@ -88,6 +98,48 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tried(ctx: RunContext) -> int | None:
+    """How many directions the experiment tree tried on the exploration rows, when the execution
+    stage sent the tree back; None when it did not, so no count is ever invented."""
+    file = ctx.input(names.RESEARCH_TREE)
+    if file is None:
+        return None
+    try:
+        tried = json.loads(file.path.read_bytes()).get("counts", {}).get("tried")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return tried if isinstance(tried, int) and tried > 0 else None
+
+
+def _round(
+    ctx: RunContext, ws: Workspace, hypotheses: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fix the round of the stage and, in the second round, keep only the hypotheses of the
+    findings the researcher chose (at most two). With no chosen finding this is the first
+    experiment brief: the plan reads the exploration rows only and nothing is confirmed."""
+    chosen = chosen_findings(ctx.request)[:MAX_CHOSEN]
+    ids = {str(c.get("hypothesis_id")) for c in chosen}
+    kept = [h for h in hypotheses if h["id"] in ids]
+    if chosen and not kept:
+        raise StepError(
+            INVALID_PARAMS,
+            "The chosen findings name hypotheses the set does not hold: "
+            + ", ".join(sorted(ids))
+            + ". Send the findings back from the execution stage again.",
+        )
+    put(
+        ws,
+        ROUND,
+        {
+            "row_mode": CONFIRM if chosen else EXPLORE,
+            "chosen": chosen,
+            "tried": _tried(ctx) if chosen else None,
+        },
+        Actor.code,
+    )
+    return kept or hypotheses
+
+
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot and the hypothesis set; write the objects built from them."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
@@ -97,6 +149,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     body = snapshot.model_dump(mode="json")
     entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
     hypotheses = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    hypotheses = _round(ctx, ws, hypotheses)
     rows = {r["column"]: r for r in body["dictionary"]}
     unknown = sorted(
         {
@@ -131,8 +184,10 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
-    ledger.seed(ws, hypothesis_set.decisions)
+    ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
+    research_ledger.seed(ws, hypothesis_set.ledger)
     put(ws, "hypotheses", hypotheses, Actor.code)
+    ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
     named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
     put(
@@ -204,6 +259,24 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     put(ws, "findings", body.get("findings") or [], Actor.code)
     put(ws, "sensitivity_requests", body.get("sensitivity_requests") or [], Actor.code)
+    # the outcomes whose 0s the researcher answered for at the data step, with the columns measured
+    # earlier and the answer: "exclude" sets a rule, "keep" sets none unless they type one
+    put(
+        ws,
+        "outcome_floors",
+        [
+            {
+                "column": c["column"],
+                "earlier": list(c["answer"]["earlier"]),
+                "status": c["answer"]["status"],
+            }
+            for c in body.get("confirmations") or []
+            if c["kind"] == "outcome_floor"
+            and c["answer"].get("status") in ("exclude", "keep")
+            and c["answer"].get("earlier")
+        ],
+        Actor.code,
+    )
     # A scale_shift finding lists the column first, then the column whose levels mark the rows.
     put(
         ws,

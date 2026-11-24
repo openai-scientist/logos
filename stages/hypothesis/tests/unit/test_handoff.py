@@ -2,14 +2,16 @@
 
 from typing import Any
 
-from logos_contract.artifacts.hypothesis import HypothesesArtifact
+from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import (
     DatasetSnapshot,
     HypothesisSet,
     content_hash,
 )
+from logos_contract.handoff_decisions import role_subject
 from logos_engine.harness import Actor, Workspace
 
+from logos_hypothesis import gaps, ledger
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -28,6 +30,7 @@ from logos_hypothesis.evidence.models import (
     SearchEntry,
 )
 from logos_hypothesis.handoff import (
+    build_evidence,
     build_hypotheses,
     build_hypothesis_set,
     build_literature_base,
@@ -214,6 +217,130 @@ def test_the_primary_artifact_maps_field_by_field_and_validates():
     assert (other.origin, other.new_reason) == ("user", "proposed by the researcher")
 
 
+def _chosen_gap(ws: Workspace) -> Workspace:
+    ranked = {
+        "id": "G1",
+        "exposure": "remote",
+        "outcome": "satisfaction",
+        "label": "Remote work and job satisfaction",
+        "kind": "search_limited",
+        "reasons": ["only cross-sectional"],
+        "studies": 2,
+        "card_ids": ["card-p-1", "card-p-2", "card-gone"],
+        "certainty": None,
+    }
+    ws.put(gaps.CANDIDATES, {"ranked": [ranked]}, Actor.code)
+    ws.put(gaps.SELECTED, {"ids": ["G1"], "by": "researcher", "confirmed": True}, Actor.code)
+    sentences = ["Two studies relate remote work to satisfaction.", "None used a clean design."]
+    ws.put(gaps.ANATOMY, [{"gap_id": "G1", "sentences": sentences, "tags": []}], Actor.code)
+    return ws
+
+
+def test_a_hypothesis_carries_the_margin_its_cards_suggest_and_the_gap_it_narrows():
+    ws = _chosen_gap(with_hypotheses(workspace()))
+    stored = ws.get("hypotheses")
+    stored[0]["sesoi_suggestion"] = {
+        "value": 0.1,
+        "metric": "correlation",
+        "source": "the smallest published effect, at most the conventional small effect",
+        "card_ids": ["card-p-1"],
+    }
+    ws.put("hypotheses", stored, Actor.code)
+    first, other = build_hypotheses(ws).hypotheses
+    # named as a suggestion, never as the study's margin: the locked one is the researcher's
+    (quantity,) = first.quantities
+    assert (quantity.name, quantity.value, quantity.unit) == (
+        "margin the cited studies suggest",
+        "0.1",
+        "correlation",
+    )
+    assert (quantity.provenance, quantity.ref) == ("source", "card-p-1")
+    assert quantity.why
+    assert first.gap_id == "G1"
+    # a claim whose cards give no size has no margin to state, and one off the chosen cell no gap
+    assert other.quantities == [] and other.gap_id is None
+
+
+def test_a_claim_on_raw_columns_gets_the_gap_whose_columns_it_names():
+    ws = _chosen_gap(with_hypotheses(workspace()))
+    candidates = ws.get(gaps.CANDIDATES)
+    candidates["ranked"][0].update(exposure_column="RemoteWork", outcome_column="JobSat")
+    ws.put(gaps.CANDIDATES, candidates, Actor.code)
+    stored = ws.get("hypotheses")
+    # the student's claim fell back to raw columns: no concept key of the cell
+    stored[0].update(exposure="RemoteWork", outcome="JobSat")
+    stored[0]["variables"] = {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
+    stored[1].update(exposure="RemoteWork", outcome="Pay")
+    stored[1]["variables"] = {"exposure": ["RemoteWork"], "outcome": ["Pay"], "covariates": []}
+    ws.put("hypotheses", stored, Actor.code)
+    raw, control = build_hypotheses(ws).hypotheses
+    assert (raw.gap_id, control.gap_id) == ("G1", None)
+
+
+def test_the_evidence_states_each_gap_on_cards_it_holds():
+    ws = _chosen_gap(with_hypotheses(workspace()))
+    artifact = build_evidence(ws)
+    EvidenceArtifact.model_validate(artifact.model_dump(mode="json"))
+    (gap,) = artifact.gaps
+    assert gap.model_dump() == {
+        "gap_id": "G1",
+        "text": "Two studies relate remote work to satisfaction. None used a clean design.",
+        "card_ids": ["card-p-1", "card-p-2"],
+        "hypothesis_ids": ["H1"],
+    }
+    assert [c.card_id for c in artifact.cards] == ["card-p-1", "card-p-2"]
+
+
+def test_a_card_carries_the_records_url_and_an_arxiv_doi_only_from_a_stated_arxiv_id():
+    ws = workspace()
+    records = ws.get("records")
+    records[0].update(doi="", url="https://arxiv.org/abs/2301.01234v2")
+    records[1].update(doi="", url="")
+    ws.put("records", records, Actor.code)
+    first, neither = build_evidence(ws).cards
+    assert first.doi == "10.48550/arXiv.2301.01234"
+    assert first.url == "https://arxiv.org/abs/2301.01234v2"
+    assert (neither.doi, neither.url) == (None, None)
+
+
+def test_the_evidence_lists_what_each_paper_found_and_says_it_in_one_sentence():
+    artifact = build_evidence(workspace())
+    EvidenceArtifact.model_validate(artifact.model_dump(mode="json"))
+    first, second = artifact.findings
+    assert (first.card_id, first.quote, first.direction) == ("card-p-1", "were related", "positive")
+    assert first.claim == "Remote work: goes with higher Job satisfaction"
+    assert (first.population, second.direction) == ("developers", "negative")
+    assert artifact.summary == (
+        "Searched 4 records in 1 source (openalex); included 2 papers; what they found: "
+        "1 positive, 1 negative."
+    )
+
+
+def test_an_evidence_card_carries_the_sample_size_and_setting_quotes_only_when_it_has_them():
+    ws = workspace()
+    cards = ws.get("cards")
+    cards[0]["sample_size"] = {"value": "8000", "quote": "approx. 8000 students"}
+    cards[0]["setting"] = {"value": "Jamaica", "quote": "in Jamaica"}
+    ws.put("cards", cards, Actor.code)
+    first, second = build_evidence(ws).cards
+    assert first.quotes["sample_size"] == ["approx. 8000 students"]
+    assert first.quotes["setting"] == ["in Jamaica"]
+    # a card that quotes none states none: a reader finds no key, never an invented value
+    assert "sample_size" not in second.quotes and "setting" not in second.quotes
+
+
+def test_a_finding_whose_quote_is_not_in_the_abstract_is_refused_and_counted():
+    ws = workspace()
+    cards = ws.get("cards")
+    cards[1]["effects"][0]["quote"] = "were never related"
+    ws.put("cards", cards, Actor.code)
+    artifact = build_evidence(ws)
+    assert [f.card_id for f in artifact.findings] == ["card-p-1"]
+    assert artifact.summary is not None and "1 finding was left out" in artifact.summary
+    # the card itself stays: only its unbacked line is not a finding
+    assert [c.card_id for c in artifact.cards] == ["card-p-1", "card-p-2"]
+
+
 # -- literature_base.json -------------------------------------------------------------------------
 
 
@@ -321,3 +448,16 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip
+    # a common cause that only the researcher's record names still reaches the hand-off
+    assert [c["name"] for c in first.confounders] == ["age"]
+    refused = ledger.note(
+        ws,
+        kind="covariate_role",
+        subject=role_subject("RemoteWork", "JobSat", "Tenure"),
+        value="common_cause",
+        by="researcher",
+        reason="said at the selection",
+    )
+    assert refused is None
+    reached = build_hypothesis_set(ws).hypotheses[0].confounders
+    assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]

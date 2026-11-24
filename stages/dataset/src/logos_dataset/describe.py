@@ -1,5 +1,5 @@
 """``describe``: model calls that fill in what code could not settle in the data card. The model
-sees the card only, never a data row.
+sees the card and the lines of the documentation that name each column, never a data row.
 
 Code checks provenance and shape only (names, lengths, a permutation of the listed values). A
 field the researcher set is kept in ``researcher_fields`` of the variable; a model never changes it.
@@ -43,8 +43,9 @@ from logos_dataset.workspace import TIME_AXES, variable_shown
 #: reason, which the card then holds as the model's reading.
 MEASURES: tuple[str, ...] = get_args(Measure)
 #: What a column of whole numbers can be: an ordered scale of labels (a 1 to 5 item), a count or
-#: amount (sessions, visits, children) or codes with no order.
-WHOLE_NUMBER_MEASURES = ("ordinal", "count", "nominal")
+#: amount (sessions, visits, children), a bounded score in points (a 0 to 20 grade) or codes
+#: with no order.
+WHOLE_NUMBER_MEASURES = ("ordinal", "count", "scale", "nominal")
 MAX_MEASURE_REASON = 200
 MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
@@ -192,8 +193,8 @@ def _measure(s: Item) -> str | None:
     if measure != "ordinal" or not can_become_ordinal(s.v):
         return (
             "measure can change only to ordinal, for a text variable that is nominal, "
-            "single and has no many_levels flag, or between ordinal, count and nominal for a "
-            "column of whole numbers"
+            "single and has no many_levels flag, or between ordinal, count, scale and nominal "
+            "for a column of whole numbers"
         )
     return None
 
@@ -261,7 +262,8 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
             "Propose measure ordinal only for a text variable that is nominal, single, and has no "
             "many_levels flag. For a numeric column of whole numbers whose measure code read "
             "(ordinal or count), send the measure its meaning gives: ordinal for an ordered "
-            "scale of labels, count for a count or amount, nominal for codes with no order, "
+            "scale of labels, count for a count or amount, scale for a score in points within "
+            "bounds (a 0 to 20 grade), nominal for codes with no order, "
             f"with measure_reason (at most {MAX_MEASURE_REASON} characters) when it differs.",
             _measure,
             "leave measure out unless the variable can become ordinal, or give measure_reason",
@@ -531,16 +533,34 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
+#: What the model reads of a column no line of the documentation names.
+NO_DOCUMENTATION = "none: no line of the documentation names this column"
+
+
 def batch_request(
-    ctx: Any, client: Any, data: dict[str, Any], names: list[str], notes: str
+    ctx: Any,
+    client: Any,
+    data: dict[str, Any],
+    names: list[str],
+    notes: str,
+    documentation: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of the call that describes ``names`` (all but the system prompt, which is
-    the same for every batch): what a model reads is only the columns of the batch."""
+    the same for every batch): what a model reads is only the columns of the batch, each with the
+    lines of the documentation that name it (``documentation``, by column, bounded by the
+    caller)."""
     template = load("describe")
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     min_cell = ctx.settings.min_cell
-    views = [variable_view(variable_shown(by_name[n], min_cell)) for n in names]
+    held = documentation or {}
+    views = [
+        {
+            **variable_view(variable_shown(by_name[n], min_cell)),
+            "documentation": held.get(n) or NO_DOCUMENTATION,
+        }
+        for n in names
+    ]
     nonce = nonce_for(ctx, label)
     user = render(
         template["user"],
@@ -577,12 +597,13 @@ def describe_batch(
     names: list[str],
     notes: str,
     log: Log,
+    documentation: dict[str, list[str]] | None = None,
 ) -> None:
     result = call_blocking(
         ctx,
         CALL,
         system=system_prompt(),
-        **batch_request(ctx, client, data, names, notes),
+        **batch_request(ctx, client, data, names, notes, documentation),
     )
     record_batch(result, data, names, log)
 
@@ -594,13 +615,14 @@ def describe_batches(
     batches: list[list[str]],
     notes: str,
     logs: list[Log],
+    documentation: dict[str, list[str]] | None = None,
 ) -> None:
     """Describe every batch: the calls wait for the model ``describe_parallel`` at a time, and the
     answers go into ``data`` and each batch's log in the order of the batches."""
 
     def request(names: list[str]) -> dict[str, Any]:
         ctx.checkpoint()
-        return batch_request(ctx, client, data, names, notes)
+        return batch_request(ctx, client, data, names, notes, documentation)
 
     answers = fan_out_blocking(
         ctx,
@@ -678,7 +700,14 @@ def _dataset_check(repair: str):
     return validate
 
 
-def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> None:
+NO_PROSE = "none: the documentation has no text about the dataset as a whole"
+
+
+def dataset_request(
+    ctx: Any, client: Any, data: dict[str, Any], prose: str | None = None
+) -> dict[str, Any]:
+    """The arguments of the call that writes the dataset-level fields (all but the system prompt):
+    the title, the variables, and the prose of the documentation about the dataset (``prose``)."""
     template = load("describe")
     nonce = nonce_for(ctx, "describe-dataset")
     views = [
@@ -691,25 +720,38 @@ def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> Non
             prompt_json({"title": data["title"], "description": data.get("description")}), nonce
         ),
         n_rows=data["n_rows"],
+        documentation=frame(prose or NO_PROSE, nonce),
         variables=frame(prompt_json(views), nonce),
     )
-    result = call_blocking(
-        ctx,
-        DATASET_CALL,
-        whole=True,
-        role="stage",
-        system=template["dataset_system"],
-        task=user,
-        finish=Finish(
+    return {
+        "whole": True,
+        "role": "stage",
+        "task": user,
+        "finish": Finish(
             DatasetAnswer,
             lambda output, trace: [],
             validate=_dataset_check(template["repair"]),
             parameters=DATASET_SCHEMA,
         ),
-        repairs=REPAIRS,
-        finish_name=SUBMIT,
-        llm=client,
+        "repairs": REPAIRS,
+        "finish_name": SUBMIT,
+        "llm": client,
+    }
+
+
+def dataset_fields(
+    ctx: Any, client: Any, data: dict[str, Any], log: Log, prose: str | None = None
+) -> None:
+    result = call_blocking(
+        ctx,
+        DATASET_CALL,
+        system=load("describe")["dataset_system"],
+        **dataset_request(ctx, client, data, prose),
     )
+    _record_dataset(result, data, log)
+
+
+def _record_dataset(result: Any, data: dict[str, Any], log: Log) -> None:
     if result is None:  # the call ran out of time
         log.gaps.append("describe: dataset: unit of observation and description not written")
         return

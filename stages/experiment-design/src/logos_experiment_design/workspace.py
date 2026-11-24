@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract import Inputs, PriorUnseal
+from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_contract.handoff_decisions import settled_order
 from logos_engine.decisions import of_workspace
@@ -55,7 +55,6 @@ LIMIT_FIELDS = (
     "twin_tv_max",
     "twin_corr_max",
     "tail_ratio_limit",
-    "min_main_figures",
     "max_levels",
     "min_cell",
     "covariate_alpha",
@@ -65,7 +64,6 @@ LIMIT_FIELDS = (
     "branch_sparse_rows",
     "branch_row_tolerance",
     "branch_missing_share",
-    "rehearsal_permutations",
 )
 
 
@@ -149,21 +147,34 @@ def timeline_of(ws: Workspace) -> Timeline:
     """The timeline every reading of an order uses: what the dataset stage confirmed plus what the
     researcher answered, a column they placed before an exposure and a column they said the
     exposure could have changed, and the order of an exposure and its outcome that a decision
-    record in force settles on a ground a reader can see (``settled_order``). Nothing else
-    confirms an order, a model's proposed tier least of all."""
-    timing = ws.get(TIMING) or {}
-    said = [*(timing.get("placed") or []), *(timing.get("after") or [])]
+    record in force settles on a ground a reader can see (``settled_order``). The order in force
+    of a column on such a ground (``grounded_time``) counts too, wherever it was said; it names
+    no exposure, so it is read against every exposure whose hypothesis lists the column
+    (``exposures_for``). Nothing else confirms an order, a model's proposed tier least of all.
+    Nothing is stored: the records are the only source."""
     held = of_workspace(ws)
-    said += [
+    said = [
         [e, o]
         for h in hypotheses_of(ws)
         for e in h.get("exposure") or []
         for o in h.get("outcome") or []
         if settled_order(held, e, o) is not None
     ]
+    from logos_experiment_design.timing import column_orders  # noqa: PLC0415
+
+    before, after = column_orders(ws)
     return _AnsweredTimeline(
-        **dataset_timeline(ws).model_dump(), answered=frozenset((a, b) for a, b in said)
+        **dataset_timeline(ws).model_dump(),
+        answered=frozenset((a, b) for a, b in [*said, *before, *after]),
     )
+
+
+def floor_dated(timeline: Timeline, name: str, other: str) -> bool:
+    """Whether the timeline settles the order of the two columns: both are confirmed, or the
+    researcher's reply placed one before the other."""
+    a, b = timeline.columns.get(name), timeline.columns.get(other)
+    both = a is not None and b is not None and a.status == "confirmed" and b.status == "confirmed"
+    return both or timeline.precedes(name, other) or timeline.precedes(other, name)
 
 
 def dated_before(timeline: Timeline, name: str, exposure: Sequence[str]) -> bool:
@@ -176,7 +187,9 @@ def margin_said(ws: Workspace, hid: str) -> str | None:
     """The margin of ``hid`` as the researcher typed it and what code made of it, when code
     converted it: "5 percentage points on the share of >50K, which is a log odds ratio of 0.2565
     at a share of 24.1%". None when the value the test reads is the value typed."""
-    statement = mapping(ws, "sesoi_statements").get(hid) or {}
+    from logos_experiment_design.tools.margin import read  # noqa: PLC0415
+
+    statement = read(ws, hid) or {}
     said, value = statement.get("stated"), statement.get("sesoi")
     if not said or not isinstance(value, int | float):
         return None
@@ -198,8 +211,80 @@ def split_of(ws: Workspace) -> dict[str, Any]:
     return mapping(ws, "split")
 
 
+#: The round of the stage: ``explore`` is the first experiment brief (no finding was chosen
+#: yet, programs read the exploration rows), ``confirm`` is the plan of the findings the
+#: researcher chose after the experiment tree. A workspace with no round object is ``confirm``,
+#: the way the stage has always worked.
+ROUND = "round"
+EXPLORE, CONFIRM = "explore", "confirm"
+#: The most findings one confirmation plan carries.
+MAX_CHOSEN = 2
+
+
+def chosen_findings(request: Any) -> list[dict[str, Any]]:
+    """The findings the researcher chose to confirm, as the execution stage sent them back
+    (``{node_id, hypothesis_id, line, method}``); empty on the first round."""
+    return [f.model_dump(mode="json") for f in request.inputs.chosen_findings]
+
+
+def round_of(ws: Workspace) -> dict[str, Any]:
+    return mapping(ws, ROUND)
+
+
+def row_mode_of(ws: Workspace) -> str:
+    return EXPLORE if round_of(ws).get("row_mode") == EXPLORE else CONFIRM
+
+
+def exploring(ws: Workspace) -> bool:
+    """Whether this is the first round: the researcher approves a direction and no confirmation
+    row is read."""
+    return row_mode_of(ws) == EXPLORE
+
+
+def chosen_of(ws: Workspace) -> list[dict[str, Any]]:
+    """The findings the confirmation round tests, each
+    ``{node_id, hypothesis_id, line, method}``."""
+    return list(round_of(ws).get("chosen") or [])
+
+
+def exploration_rows(ws: Workspace) -> int | None:
+    """The one count of exploration rows every line of the stage states: the rows the first
+    answers read, else the split's own count; None when neither is known."""
+    counts = [int(a["n_rows"]) for a in (ws.get("first_answers") or {}).values() if a.get("n_rows")]
+    if counts:
+        return max(counts)
+    size = (split_of(ws).get("sizes") or {}).get("exploration")
+    return int(size) if size else None
+
+
+SPLIT_CHOICE = "split_choice"
+ALL_ROWS = SplitKind.exploratory_all.value
+
+
+def split_choice_of(ws: Workspace) -> dict[str, Any]:
+    """The researcher's answer about the split (``{kind, option, power, reason}``); empty until
+    they answered. Only a researcher's recorded reply counts."""
+    return dict(ws.get(SPLIT_CHOICE) or {})
+
+
 def split_kind(ws: Workspace) -> str:
+    """The kind of split the plan uses: the dataset's, or ``exploratory_all`` when the researcher
+    chose every row with no confirmation part."""
+    if split_choice_of(ws).get("kind") == ALL_ROWS:
+        return ALL_ROWS
     return str(split_of(ws).get("kind") or "none")
+
+
+def no_split(ws: Workspace) -> bool:
+    """Whether the dataset made no split, so a release reads every row. A researcher who chose
+    every row still has the dataset's mask: a release keeps off its confirmation part."""
+    return str(split_of(ws).get("kind") or "none") == SplitKind.none.value
+
+
+def reads_all_rows(ws: Workspace) -> bool:
+    """Whether the programs read every row: the dataset made no split, or the researcher chose
+    every row."""
+    return split_kind(ws) in (SplitKind.none.value, ALL_ROWS)
 
 
 NOT_ASKED = "the researcher was not asked, or did not reply"
@@ -212,12 +297,6 @@ def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     if stored is None:
         return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
     return dict(stored)
-
-
-def premortem_of(ws: Workspace) -> list[dict[str, Any]]:
-    """The reasons the researcher gave for a result opposite to the prediction, each
-    ``{id, text}``; empty when none was given. An agent's text is never a reason."""
-    return [dict(item) for item in (ws.get("premortem") or {}).get("items") or []]
 
 
 def own_earlier_runs(ws: Workspace) -> list[str]:
@@ -237,6 +316,8 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
     was chosen. A claim that is not fresh cannot be a test of what the data do not yet show; one
     chosen after results on the same rows were seen is chosen with them in view."""
     found: list[str] = []
+    if (choice := split_choice_of(ws)).get("limit"):
+        found.append(str(choice["limit"]))
     prior = prior_knowledge_of(ws)
     if prior["status"] == "recorded":
         found.append(
@@ -263,6 +344,19 @@ def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]
     its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
     of a result that may be seen."""
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
+
+
+def intent_ceiling(ws: Workspace, hid: str) -> str | None:
+    """What the student said the analysis of ``hid`` is for, when that is less than a test
+    (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered.
+    A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
+    its rows are untouched and the plan is locked first; the answer stays a limit
+    (``chosen.intent_limit``)."""
+    if not exploring(ws) and any(c.get("hypothesis_id") == hid for c in chosen_of(ws)):
+        return None
+    intent = (hypothesis_of(ws, hid) or {}).get("intent")
+    return str(intent) if intent in ("exploratory", "descriptive") else None
 
 
 def emulation_held(ws: Workspace, hid: str) -> bool:
@@ -338,23 +432,23 @@ def short_list(names: list[str], shown: int = 6) -> str:
 #: data host are read by code alone, and the spec hides them. An object with no entry is not
 #: readable, so a new object stays closed until it is named here.
 READABLE = (
-    "answer_findings", "collinearity", "covariate_lock", "model_form", "rehearsals",
-    "sesoi_first_proposals",
-    "compile_status", "comparison", "dags", "decision_rules", "decisions", "default_covariates",
+    "answer_findings", "collinearity",
+    "compile_status", "dags", "decision_rules", "decisions", "default_covariates",
     "diagnosis", "objections",
     "estimand_approval", "estimands", "exposure_copies", "external_validation", "families",
     "findings", "forecasts",
     "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
     "not_studied", "plan_requirements", "population_limitations", "population_requirements",
     "question_population",
-    "premortem", "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
-    "robustness", "sensitivity_requests", "sesoi_declines", "sesoi_statements", "set_aside",
-    "snapshot", "split", "student_forecasts", "tail_choices", "timing", "unit_breaks",
-    "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources", "variables", "waivers",
-    "carried_answers", "family_menu", "first_answers", "lock_reminded", "teach_back",
+    "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
+    "robustness", "sensitivity_requests", "set_aside",
+    "snapshot", "split", "split_choice", "student_forecasts", "tail_choices", "timing",
+    "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
+    "variables", "waivers",
+    "outcome_floors", "floor_choices",
+    "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
-    "implication_tests",
 )  # fmt: skip
 
 

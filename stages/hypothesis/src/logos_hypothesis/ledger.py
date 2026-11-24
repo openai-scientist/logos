@@ -14,10 +14,14 @@ confounders, the prediction and the mechanism of each hypothesis from the record
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import (
+    ASSIGNMENT,
+    COLUMN_TIME,
     COVARIATE_ROLE,
     DIRECTION,
     EXPLORATION_SEEN,
@@ -33,7 +37,12 @@ from logos_contract.handoff_decisions import (
     role_subject,
 )
 from logos_engine import decisions, statements
+from logos_engine.decisions import COLUMN_KINDS
 from logos_engine.harness import Workspace
+from logos_engine.i18n import add_words
+from logos_engine.quotes import normalise_quote
+
+from logos_hypothesis import study_intent
 
 STAGE = "hypothesis"
 
@@ -84,7 +93,87 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
             if len(h["variables"]["exposure"]) == len(h["variables"]["outcome"]) == 1
         },
         upstream=upstream,
+        took=study_intent.took,
     )
+
+
+#: What a column the researcher placed after the exposure is, in words.
+MEDIATOR_NOT_ADJUSTED = "possible mediator, not adjusted"
+
+_MEDIATOR = ("Mediator: you placed ", " after ", ", so it is read as a possible mediator, not ")
+_MEDIATOR_TAIL = (
+    "adjusted for, and never as a cause of both ",
+    " and ",
+    ". To change it, say so in your note at this review.",
+)
+#: The line of what the stage decided for a column the researcher placed after the exposure.
+MEDIATOR_LINE = (
+    f"{_MEDIATOR[0]}{{column}}{_MEDIATOR[1]}{{exposure}}{_MEDIATOR[2]}{_MEDIATOR_TAIL[0]}"
+    f"{{exposure}}{_MEDIATOR_TAIL[1]}{{outcome}}{_MEDIATOR_TAIL[2]}"
+)
+
+add_words(
+    "vi",
+    anchored=[
+        (
+            re.compile(
+                rf"^((?:- )?){re.escape(_MEDIATOR[0])}(\S+){re.escape(_MEDIATOR[1])}(\S+)"
+                rf"{re.escape(_MEDIATOR[2] + _MEDIATOR_TAIL[0])}(\S+){re.escape(_MEDIATOR_TAIL[1])}"
+                rf"(\S+){re.escape(_MEDIATOR_TAIL[2])}$",
+                re.M,
+            ),
+            lambda m: (
+                f"{m[1]}Biến trung gian: bạn xếp {m[2]} sau {m[3]}, nên {m[2]} được coi là biến "
+                f"trung gian có thể có, không được điều chỉnh, và không bao giờ là nguyên nhân "
+                f"chung của {m[4]} và {m[5]}. Muốn đổi, hãy nói trong ghi chú ở bước duyệt này."
+            ),
+        )
+    ],
+)
+
+
+def after_exposure(ws: Workspace) -> dict[str, Decision]:
+    """The columns the researcher said were recorded after the exposure, each with their record:
+    their own confirmed order, read by code from their words (``typed_words.TIMES``)."""
+    rows = (ws.get("snapshot") or {}).get("dictionary") or []
+    records = held(ws)
+    found = {}
+    for column in dict.fromkeys(str(r["column"]) for r in rows if "column" in r):
+        said = decisions.researcher_answer(records, COLUMN_TIME, column)
+        if said is not None and said.value == "after":
+            found[column] = said
+    return found
+
+
+def record_after_roles(ws: Workspace) -> list[str]:
+    """Give each column the researcher placed after the exposure the role "possible mediator, not
+    adjusted" for each pair of the hypotheses, derived by code from their order; the refusals. The
+    agent cannot name such a column a confounder (``parts_problems``)."""
+    placed = after_exposure(ws)
+    refused: list[str] = []
+    for h in ws.get("hypotheses") or []:
+        for exposure, outcome in pairs(h):
+            for column, said in placed.items():
+                if column in (exposure, outcome):
+                    continue
+                found = note(
+                    ws,
+                    kind=COVARIATE_ROLE,
+                    subject=role_subject(exposure, outcome, column),
+                    value="mediator",
+                    by="code",
+                    derived=True,
+                    rests_on=[said.id],
+                    reason=f"{MEDIATOR_NOT_ADJUSTED}: you placed {column} after {exposure}",
+                    evidence_refs=list(said.evidence_refs),
+                )
+                if found:
+                    refused.append(found)
+                else:
+                    ws.note_decided(
+                        MEDIATOR_LINE.format(column=column, exposure=exposure, outcome=outcome)
+                    )
+    return refused
 
 
 def readable_refs(ws: Workspace) -> set[str]:
@@ -114,7 +203,7 @@ def role_fields(parts: RoleParts, cards: Sequence[str] = ()) -> dict[str, Any]:
     }
 
 
-def _pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
+def pairs(h: dict[str, Any]) -> list[tuple[str, str]]:
     """The column pairs of ``h``; its concepts when it names no column."""
     variables = h.get("variables") or {}
     found = [
@@ -137,7 +226,7 @@ def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             fields = {"value": "common_cause", "evidence_refs": cards}
         else:
             continue
-        for exposure, outcome in _pairs(h):
+        for exposure, outcome in pairs(h):
             found = note(
                 ws,
                 kind=COVARIATE_ROLE,
@@ -147,6 +236,113 @@ def _premises(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             )
             refused += [found] if found else []
     return refused
+
+
+#: The shortest quote (in characters, once folded) that can stand for a passage.
+MIN_ASSIGNMENT_QUOTE = 20
+
+
+def passages_of(ws: Workspace, columns: Sequence[str]) -> dict[str, list[str]]:
+    """The text of each passage (``passage:...``) the dataset stage found about ``columns``, by
+    ref: what its records of those columns say and the quote of their timeline claim."""
+    snapshot = ws.get("snapshot") or {}
+    found: dict[str, list[str]] = {}
+    for r in upstream(ws):
+        if r.get("kind") in COLUMN_KINDS and r.get("subject") in columns:
+            for ref in r.get("evidence_refs") or []:
+                if str(ref).startswith("passage:") and r.get("reason"):
+                    found.setdefault(str(ref), []).append(str(r["reason"]))
+    timeline = Timeline.of_snapshot(snapshot)
+    for column in columns:
+        claim = timeline.columns.get(column)
+        if claim is not None and claim.evidence is not None:
+            ref = f"passage:{claim.source}:{claim.evidence.locator}"
+            found.setdefault(ref, []).append(claim.evidence.quote)
+    return found
+
+
+def assignment_verified(ws: Workspace, h: dict[str, Any], quote: str, refs: Sequence[str]) -> bool:
+    """Whether ``quote`` is words of a cited passage the dataset stage found about an exposure
+    column of ``h``, compared as text with the passages the snapshot holds; the agent's word that
+    a passage says it is no ground. A passage about no exposure column, a ref the snapshot does not
+    hold and a quote too short to stand for a passage verify nothing."""
+    words = normalise_quote(quote)
+    if len(words) < MIN_ASSIGNMENT_QUOTE:
+        return False
+    held_passages = passages_of(ws, list((h.get("variables") or {}).get("exposure") or []))
+    return any(
+        _affirmed(words, normalise_quote(text))
+        for ref in refs
+        for text in held_passages.get(ref, [])
+    )
+
+
+#: Words that turn a sentence about an assignment into its denial ("not randomly assigned").
+_DENIAL = re.compile(r"\b(not|no|never|non|without|nor|isn't|wasn't|weren't|không|chưa)\b")
+
+
+def _affirmed(words: str, text: str) -> bool:
+    """Whether ``words`` occur in ``text`` with no denial in them or earlier in their sentence:
+    a quote cut out of "were not randomly assigned" states the opposite of what it says."""
+    at = text.find(words)
+    if at < 0:
+        return False
+    start = max(text.rfind(".", 0, at), text.rfind(";", 0, at)) + 1
+    return _DENIAL.search(text[start : at + len(words)]) is None
+
+
+def reading_refusal(
+    ws: Workspace, question_kind: str | None, claim_type: str, refs: Sequence[str]
+) -> str | None:
+    """Why the agent's reading of a question is refused, or None: a describe or compare question
+    takes no causal claim, and each assignment ref must be a passage the stage holds."""
+    if question_kind in ("describe", "compare") and claim_type == "causal":
+        return f"a {question_kind} question takes claim_type association"
+    if unknown := [r for r in refs if r not in readable_refs(ws)]:
+        return (
+            f"assignment_refs {unknown} are no passage the stage holds; cite a passage "
+            "a record of the snapshot rests on, or leave them out"
+        )
+    return None
+
+
+def has_kind(ws: Workspace, hid: str) -> bool:
+    """Whether a record of what the question of ``hid`` asks is in force."""
+    return in_force(held(ws), QUESTION_KIND, hid) is not None
+
+
+def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
+    """Record what the question of ``h`` asks and, for an effect, how its exposure was assigned
+    when the words or a passage say so (``assignment_quote``, ``assignment_refs``). The assignment
+    stands only when code finds the quote in a cited passage; otherwise it is proposed, and the
+    researcher confirms it (``statements``). Why any record was refused."""
+    hid, refused = h["id"], []
+    if kind := h.get("question_kind"):
+        refused.append(
+            note(
+                ws,
+                kind=QUESTION_KIND,
+                subject=hid,
+                value=kind,
+                by=by,
+                reason=str(h.get("kind_reason") or ""),
+            )
+        )
+    quote, refs = str(h.get("assignment_quote") or "").strip(), list(h.get("assignment_refs") or [])
+    if h.get("question_kind") == "effect" and (quote or refs):
+        refused.append(
+            note(
+                ws,
+                kind=ASSIGNMENT,
+                subject=hid,
+                value="random",
+                by=by,
+                reason=quote,
+                evidence_refs=refs,
+                verified=assignment_verified(ws, h, quote, refs),
+            )
+        )
+    return [r for r in refused if r]
 
 
 def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
@@ -163,19 +359,7 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             evidence_refs=cards,
         ),
     ]
-    if kind := h.get("question_kind"):
-        # what the question asks; an effect claim cites the passages its assignment rests on
-        refused.append(
-            note(
-                ws,
-                kind=QUESTION_KIND,
-                subject=hid,
-                value=kind,
-                by=by,
-                reason=str(h.get("kind_reason") or ""),
-                evidence_refs=list(h.get("assignment_refs") or []),
-            )
-        )
+    refused += record_kind(ws, h, by)
     if mechanism := str(h.get("mechanism") or "").strip():
         # the sentence is both what the agent states and its reason for the basis
         refused.append(
@@ -219,12 +403,12 @@ EXPLORATION_READS = "exploration_reads"
 def exploration_seen(ws: Workspace, h: dict[str, Any]) -> list[str]:
     """The objects that held exploration estimates of a pair of ``h`` and were served to the
     agent before now, sorted; empty when none was."""
-    pairs = set(_pairs(h))
+    mine = set(pairs(h))
     return sorted(
         {
             str(r.get("source"))
             for r in ws.get(EXPLORATION_READS) or []
-            if (r.get("exposure"), r.get("outcome")) in pairs
+            if (r.get("exposure"), r.get("outcome")) in mine
         }
     )
 
@@ -248,13 +432,24 @@ def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision |
 
 
 def confounders(records: Sequence[Decision], h: dict[str, Any]) -> list[dict[str, Any]]:
-    """The confounders of ``h`` as the hand-off publishes them: each third column the hypothesis
-    named whose record in force calls it a common cause of a pair, with the cards and the reason
-    of that record and who stands behind it."""
+    """The confounders of ``h`` as the hand-off publishes them: each third column whose record in
+    force calls it a common cause of a pair, with the cards and the reason of that record and who
+    stands behind it. The columns the hypothesis named come first; a column only a record names
+    (the researcher's confirmed common cause) follows, so no common cause in force is lost."""
+    entries = [{"name": e["name"], "column": e.get("column")} for e in h.get("confounders") or []]
+    ends = {c for pair in pairs(h) for c in pair}
+    for e, o in pairs(h):
+        prefix = role_subject(e, o, "")
+        for subject in dict.fromkeys(
+            r.subject for r in records if r.kind == COVARIATE_ROLE and r.subject.startswith(prefix)
+        ):
+            column = subject[len(prefix) :]
+            if column not in ends and column not in {x["column"] or x["name"] for x in entries}:
+                entries.append({"name": column, "column": column})
     found = []
-    for entry in h.get("confounders") or []:
-        key = entry.get("column") or entry["name"]
-        held = [in_force(records, COVARIATE_ROLE, role_subject(e, o, key)) for e, o in _pairs(h)]
+    for entry in entries:
+        key = entry["column"] or entry["name"]
+        held = [in_force(records, COVARIATE_ROLE, role_subject(e, o, key)) for e, o in pairs(h)]
         record = next((r for r in held if r is not None and r.value == "common_cause"), None)
         if record is None:
             continue
@@ -264,7 +459,7 @@ def confounders(records: Sequence[Decision], h: dict[str, Any]) -> list[dict[str
             {
                 "name": entry["name"],
                 "card_ids": cards,
-                **({"column": entry["column"]} if entry.get("column") else {}),
+                **({"column": entry["column"]} if entry["column"] else {}),
                 "source": "cards" if cards else "dictionary",
                 "reason": record.reason,
                 "by": record.by,

@@ -8,7 +8,7 @@ from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine.harness import bound_workspace
 
 from logos_dataset import derived, handoff, items
-from logos_dataset.tools.fitness import accepted_at_the_end
+from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
 from logos_dataset.workspace import put
 from tests.support import as_researcher, asks, call, mapped, one_check, prepared
 
@@ -64,6 +64,19 @@ def test_the_researcher_accepting_at_the_end_of_the_stage_is_what_the_card_recor
     assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {False}
     _outcome_gap(ctx, ws)  # a verdict that changed afterwards was not the one accepted
     assert "(accepted by" not in handoff.build_data_card_markdown(ws)
+
+
+def test_the_end_of_the_stage_names_the_unconfirmed_pair_and_accepting_confirms_it(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws)
+    with bound_workspace(ws):
+        shown = "\n".join(end_of_stage_lines(ws))
+        assert "RemoteWork measures the exposure" in shown
+        accepted_at_the_end(ws)
+    assert {r["coverage_by"] for r in ws.get("question_map")} == {"researcher"}
+    with bound_workspace(ws):
+        assert "have not confirmed this yet" not in "\n".join(end_of_stage_lines(ws))
 
 
 def _outcome_gap(ctx, ws):
@@ -141,12 +154,15 @@ def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_p
     assert "Sampling: not confirmed" in text and "Sampling: census" not in text
     assert any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
     with as_researcher():
-        call(ctx, ws, "confirm_source_attributes")
+        call(ctx, ws, "set_provenance")  # the one question about the source confirms them
     text = handoff.build_data_card_markdown(ws)
     assert "Sampling: every unit of the group (confirmed by the researcher)" in text
     assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
-    stated = text.split("## Source attributes")[1].split("## Open items")[0]
+    stated = text.split("## Source attributes")[1].split("\n## ")[0]
     assert "not confirmed" not in stated
+    # the one question confirms the attributes, not a kind of data nobody stated: an upload read
+    # as the researcher's own stays a proposal
+    assert handoff.build_snapshot(ws).origin["states"]["data_kind"] == "proposed"
 
 
 def _signals(ws):

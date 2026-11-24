@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
+from logos_connectors.licence import classify
 from logos_contract import DatasetImport
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts.discovery import (
@@ -32,12 +34,20 @@ from logos_contract.artifacts.discovery import (
 )
 from logos_contract.runs import ArtifactRef
 from logos_discovery.own import is_own_dataset
-from logos_discovery.pipeline import DiscoveryError, discover
+from logos_discovery.pipeline import DiscoveryError, discover, public_client
 from logos_discovery.render import render, render_candidates
+from logos_discovery.sources.datacite import Record, lookup
 from logos_engine import ProviderError, ProviderUnavailable, StageCapReached, StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, policy_for
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+    policy_for,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -51,7 +61,9 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import names
 from logos_dataset.case import read_case
+from logos_dataset.plain import CONFIRMS_TERMS
 from logos_dataset.prelude import Planned, read_sources
+from logos_dataset.tools import data_source
 from logos_dataset.tools.common import enum_of, on, refuse
 from logos_dataset.workspace import (
     PRIMARY,
@@ -83,13 +95,7 @@ NOTES = {
         "carry over."
     ),
 }
-UNSAMPLED = ("self_selected", "unknown")
-#: Whole licence names: "mit" inside "permission" or "ogl" inside "google" is no licence.
-_OPEN = re.compile(
-    r"(?<![a-z0-9])(cc0|cc-zero|public-domain|pddl|cc-by|odc-by|odbl|open-government|ogl|etalab|"
-    r"nlod|dl-de-by|mit|apache)(?![a-z])"
-)
-_CLOSED = re.compile(r"(^|-)(nc|nd)(-|$)|noncommercial|non-commercial|no-?deriv")
+UNSAMPLED = ("self_selected", "convenience", "unknown")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _REFUSALS = {
     "IMPORT_HOST_NOT_ALLOWED": "The Platform does not download from this repository.",
@@ -99,14 +105,18 @@ _REFUSALS = {
     "RUN_HAS_DATASET": (
         "A dataset was attached to this run while it ran; start a new run with that dataset."
     ),
+    "IMPORT_LICENCE_NOT_REDISTRIBUTABLE": (
+        "The terms of this dataset forbid copying it to the Platform."
+    ),
+    "IMPORT_LICENCE_UNCONFIRMED": "The Platform has no record of terms that allow copying it.",
 }
 
 
 def is_open_licence(text: str | None) -> bool:
     """An open licence: public domain or attribution, with no non-commercial or no-derivatives
-    clause. An unknown licence is not open."""
-    found = re.sub(r"[\s_]+", "-", (text or "").strip().lower())
-    return bool(found) and not _CLOSED.search(found) and bool(_OPEN.search(found))
+    clause. An unknown licence is not open. The Platform's import gate reads the same classes, so
+    a candidate called open here is one the Platform takes."""
+    return classify(text) in ("open", "attribution")
 
 
 def public_data(ws: Any) -> dict[str, Any]:
@@ -285,7 +295,7 @@ def _sample_unsure(call: _Search) -> str | None:
     sampling = (call.ws.get("source_attributes") or {}).get("sampling")
     if sampling in UNSAMPLED:
         return None
-    return "the sample is not recorded as self_selected or unknown"
+    return "the sample is not recorded as self_selected, convenience or unknown"
 
 
 SEARCH_RULES = (
@@ -311,7 +321,8 @@ SEARCH_RULES = (
         "name gap requirements from the question map",
     ),
     ToolRule(
-        "A representativeness search needs a sample recorded as self_selected or unknown.",
+        "A representativeness search needs a sample recorded as self_selected, convenience or "
+        "unknown.",
         _sample_unsure,
         "state the source attributes first, or search for another reason",
     ),
@@ -364,6 +375,11 @@ def _concepts(ws: Any, args: SearchArgs) -> list[str] | None:
 
 
 def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
+    if not candidate.doi:
+        return (
+            f"{candidate.candidate_id} has no DOI, so it cannot be cited; it is listed as a "
+            "suggestion and never imported"
+        )
     if candidate.access != "open":
         why = candidate.access_note or "it needs an account, a registration or an agreement"
         return f"{candidate.candidate_id} is not open access ({why}); it is never downloaded"
@@ -372,6 +388,13 @@ def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
     size = candidate.file.size_bytes or 0
     if size > max_bytes:
         return f"{candidate.candidate_id} is {size} bytes, above the cap of {max_bytes}"
+    if classify(candidate.license) == "no_redistribution":
+        # Refused before the researcher is asked: no answer of theirs can waive another party's
+        # terms, and the Platform refuses such a file whatever the request says.
+        return (
+            f"{candidate.candidate_id} is under terms that forbid copying it to the Platform "
+            f"({candidate.license}); the researcher can download it and add it with a local runner"
+        )
     return None
 
 
@@ -572,8 +595,9 @@ IMPORT_RULES = (
         "name an id from the candidates of the last search",
     ),
     ToolRule(
-        "The candidate is open access and has a file under the size cap; a candidate that needs "
-        "an account, a registration or an agreement is never downloaded.",
+        "The candidate is open access, has a file under the size cap and terms that do not "
+        "forbid a copy; a candidate that needs an account, a registration or an agreement is "
+        "never downloaded.",
         _importable,
         "pick another candidate, or ask the researcher for an upload",
     ),
@@ -615,12 +639,57 @@ def import_hint(args: Any) -> Level | None:
     return None
 
 
+#: Column names a question about an import names at most.
+_COLUMNS_NAMED = 12
+
+
+def _columns_words(candidate: Any) -> str:
+    """The candidate's columns as the repository's file header gave them, so the researcher can
+    judge the fit before the import; when the header was not read, that they are read after it."""
+    names = [c.name for c in candidate.columns]
+    if not names:
+        return "The repository lists no columns: they are read after the import."
+    more = max(len(names), candidate.n_columns or 0) - _COLUMNS_NAMED
+    listed = ", ".join(names[:_COLUMNS_NAMED]) + (f" and {more} more" if more > 0 else "")
+    return f"Its columns: {listed}."
+
+
+def import_words(args: Any) -> str:
+    """The import in plain words for the researcher who approves it, written by code.
+
+    Terms the Platform does not recognise are named as such, and approving is said to record that
+    the researcher read them and that they allow the Platform to keep a copy: the import then sends
+    that confirmation as the researcher's, so the question has to say it is one."""
+    _, candidate = import_refusal(current_workspace(), args.model_dump())
+    if candidate is None:
+        return f"Import candidate {args.candidate_id} as the run's dataset."
+    words = (
+        f"Import {candidate.candidate_id} from {candidate.repository} as the run's dataset: "
+        f'"{" ".join(candidate.title.split())}", licence {candidate.license or "not stated"}.'
+    )
+    words += " " + _columns_words(candidate)
+    if classify(candidate.license) == "unknown":
+        words += f" The Platform does not recognise these terms. {CONFIRMS_TERMS}"
+    return words
+
+
 def citation_of(candidate: Candidate) -> str | None:
     """Title, repository and DOI, written by code; None when the record has no DOI."""
     if not candidate.doi:
         return None
     doi = candidate.doi if candidate.doi.startswith("http") else f"https://doi.org/{candidate.doi}"
     return f"{candidate.title.rstrip('.')}. {candidate.repository}. {doi}"
+
+
+def _doi_record(candidate: Candidate) -> Record | None:
+    """What DataCite states of the candidate's DOI (only the DOI is sent), or None when it cannot
+    be read or holds no dataset record; the citation then falls back to the repository's record."""
+    try:
+        with public_client() as client:
+            found = lookup(client, data_source.normal_doi(candidate.doi or ""))
+    except (httpx.HTTPError, OSError, ValueError, KeyError):
+        return None
+    return found if found is not None and found.kind == "Dataset" else None
 
 
 def _stored_name(filename: str) -> str:
@@ -641,11 +710,19 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
     candidate = call.candidate
     assert candidate is not None
     assert candidate.file is not None  # an importable candidate has a file
-    citation = citation_of(candidate)
+    found = _doi_record(candidate)
+    citation = data_source.citation_of(found) if found else citation_of(candidate)
     cid = candidate.candidate_id
     state = public_data(ws)
     pending = state.get("pending")
     if pending is None:
+        unread = classify(candidate.license) == "unknown"
+        if unread and answered_by() != "researcher":
+            return refuse(
+                f"the terms of {cid} ({candidate.license or 'not stated'}) are not ones the "
+                "Platform recognises, and only the researcher can confirm them; pick another "
+                "candidate, or ask the researcher for an upload"
+            )
         body = DatasetImport(
             source=candidate.source,
             record_id=candidate.record_id,
@@ -654,6 +731,14 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
             filename=candidate.file.filename,
             title=candidate.title,
             license=candidate.license,
+            # The digests the repository published for this file, so the Platform can hold the
+            # bytes it downloads to what the record says they are. A repository that publishes
+            # none sends nothing, and the Platform records the file as unverifiable.
+            published_sha256=candidate.file.published_sha256,
+            published_md5=candidate.file.published_md5,
+            # Only the researcher's approval of a question that said so (``import_words``)
+            # confirms terms the Platform does not recognise; a default never does.
+            licence_confirmed=unread and answered_by() == "researcher",
             citation=citation,
             source_url=candidate.source_url,
         )
@@ -694,6 +779,7 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
         citation=citation,
         source_url=candidate.source_url,
         title=candidate.title,
+        doi=candidate.doi,
     )
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / planned.filename
@@ -713,6 +799,7 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "title": candidate.title,
         "license": candidate.license,
         "citation": citation,
+        **({"creators": list(found.creators), "year": found.year} if found else {}),
     }
     put(ws, "public_data", {**state, "imported": imported}, Actor.agent)
     (source,) = [s for s in sources_of(ws) if s["id"] == PRIMARY]
@@ -817,6 +904,7 @@ def public_tools() -> list[HarnessTool]:
             ),
             IMPORT_PUBLIC_DATA.name,
             hint=on(ImportArgs, import_hint),
+            describe=on(ImportArgs, import_words),
             schema=_import_schema,
         ),
     ]

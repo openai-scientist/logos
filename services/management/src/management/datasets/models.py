@@ -64,6 +64,13 @@ class DatasetVersion(Base):
         CheckConstraint(
             "disclosure IN ('standard', 'strict')", name="ck_dataset_versions_disclosure"
         ),
+        # Only a local runner applies a disclosure level; nothing limits a Platform file. A
+        # Platform-held version marked 'strict' would therefore claim a protection that is never
+        # in force, so the pair is constrained the way storage and location already are.
+        CheckConstraint(
+            "disclosure = 'standard' OR storage = 'local'",
+            name="ck_dataset_versions_disclosure_storage",
+        ),
         CheckConstraint(
             "(storage = 'platform' AND storage_key IS NOT NULL) "
             "OR (storage = 'local' AND runner_id IS NOT NULL)",

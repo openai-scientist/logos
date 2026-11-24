@@ -30,7 +30,7 @@ from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
 
-from logos_dataset import ledger, screen, table_profile, tables
+from logos_dataset import ledger, outcome_floor, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
@@ -39,6 +39,8 @@ from logos_dataset.data.pair_fitness import (
     incomplete_reason,
     pair_fitness,
     pairs_of,
+    weakest_arm_name,
+    weakest_arms,
 )
 from logos_dataset.data.recipe import (
     CUT_BY,
@@ -48,7 +50,8 @@ from logos_dataset.data.recipe import (
     UNCONFIRMED_RULE,
     UNPLACED_PREFIX,
 )
-from logos_dataset.data.split import SplitDecision, decide_split
+from logos_dataset.data.split import SplitDecision, decide_split, detectable_effect
+from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.workspace import (
     CROSS_PREFIX,
     PRIMARY,
@@ -352,6 +355,16 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] == UNCONFIRMED_RULE
         for column in anomaly["columns"]
         if column in asked
+    ]
+    requests += [
+        SensitivityRequest(
+            id=f"floor:{item['column']}",
+            column=item["column"],
+            kind="suspect_code",
+            reason=outcome_floor.reason_of(item),
+            value=outcome_floor.ZERO,
+        )
+        for item in outcome_floor.doubted(ws)
     ]
     from logos_dataset import kinds as column_kinds  # it reads this module
 
@@ -884,7 +897,9 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
     }
 
 
-def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
+def decide(
+    ws: Workspace, n_rows: int, n_complete: int, arms: tuple[int, int] | None = None
+) -> SplitDecision:
     limits = limits_of(ws)
     return decide_split(
         n_rows,
@@ -900,6 +915,48 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         limits.split_min_units,
         limits.min_cell,
         limits.split_keeps_exploration,
+        arms,
+        limits.split_target_effect,
+        limits.split_min_exploration,
+        limits.split_small_exploration,
+    )
+
+
+def lowered_share_line(
+    decision: SplitDecision,
+    arms: tuple[int, int],
+    n_complete: int,
+    limits: Any,
+    arm_name: str | None = None,
+) -> str:
+    """The decided line that says the exploration share was lowered: the share, why (the smaller
+    exposure group, named when its level is known, and the difference the confirming rows detect
+    at the default share). The difference aimed at is the default level of the
+    setting: the researcher has stated no threshold at this stage. It reads group sizes only."""
+    default = float(decision.exploration_default or 0)
+    share = min(arms) / sum(arms)
+    rows = n_complete * (1 - default)
+    at_default = detectable_effect(
+        rows * share, rows * (1 - share), limits.split_alpha, limits.split_power
+    )
+    kept = decision.fractions.get("exploration", 0.0)
+    still = decision.mde is not None and decision.mde > limits.split_target_effect
+    return (
+        f"Exploration share: the agent took {kept:.0%} of the rows for exploration, not the "
+        f"default {default:.0%}. The smaller exposure group"
+        + (f" ({arm_name})" if arm_name else "")
+        + f" has {min(arms)} rows in the whole table; at the default the rows "
+        f"that confirm would detect a difference of {at_default:.2f} standard deviations or "
+        f"more. You have not stated a threshold, so the default level of "
+        f"{limits.split_target_effect:.2f} standard deviations is aimed at and the share was "
+        f"lowered to keep rows for confirming (the lowest it goes is "
+        f"{limits.split_min_exploration:.0%})"
+        + (
+            f"; even so they detect {decision.mde:.2f} or more, a limit the plan states"
+            if still
+            else ""
+        )
+        + "."
     )
 
 
@@ -993,7 +1050,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     )
     if not columns:
         return None
-    decision = decide(ws, n_rows, n_complete)
+    arms = weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    decision = decide(ws, n_rows, n_complete, arms)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     outcomes = declared_outcomes(ws)
     split = tables.ask_one(
@@ -1021,6 +1079,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             **decision.model_dump(mode="json"),
             "n_rows": n_rows,
             "n_complete": n_complete,
+            **({"arms": list(arms)} if arms else {}),
             "parts": parts,
             "mask_digest": mask,
             "overlap": split.get("overlap"),
@@ -1030,6 +1089,14 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
+    if arms and decision.exploration_default is not None:
+        arm_name = weakest_arm_name(
+            sorted({e for e, _ in pairs}),
+            variables,
+            counted.get("per_level", {}),
+            listed_levels,
+        )
+        ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
     if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     table_profile.refresh(
@@ -1068,7 +1135,19 @@ def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = Fal
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
-    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code", "method", "unit_column")
+    keys = (
+        "kind",
+        "fractions",
+        "sizes",
+        "required_n",
+        "mde",
+        "exploration_default",
+        "row_use",
+        "reason",
+        "code",
+        "method",
+        "unit_column",
+    )
     return SplitDecision.model_validate({k: split.get(k) for k in keys if k in split})
 
 
@@ -1096,6 +1175,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         anomalies_of(ws),
         wide_failures(ws),
         incomplete_reason(ws.get("pair_complete") or {}, limits_of(ws)),
+        [outcome_floor.limit_of(item) for item in outcome_floor.doubted(ws)],
     )
 
 
@@ -1103,8 +1183,10 @@ def time_claim(records: list[Decision], column: str) -> Claim:
     """When one column was fixed, from the record in force of its tier. Code cannot tell whether a
     passage speaks of time or fits the tier a model chose, so a passage is evidence for the
     researcher. A tier stays a proposal until the researcher confirms it; who stands behind it is
-    in the record."""
-    return ledger.time_claim(ledger.in_force(records, COLUMN_TIME, column))
+    in the record. A column no tier places is unknown, named after whoever said so
+    (``ledger.unplaced``)."""
+    found = ledger.in_force(records, COLUMN_TIME, column) or ledger.unplaced(records, column)
+    return ledger.time_claim(found)
 
 
 def timeline_of(ws: Workspace) -> Timeline | None:
@@ -1115,6 +1197,17 @@ def timeline_of(ws: Workspace) -> Timeline | None:
     records = ledger.held(ws)
     columns = {r["column"]: time_claim(records, r["column"]) for r in rows}
     return Timeline(tiers=list(TIME_TIERS), columns=columns)
+
+
+def drawn_confirmation_share(ws: Workspace) -> float | None:
+    """The share of rows the draw put in the confirmation part: each row is drawn on its own, so
+    the part holds about the planned share, not exactly. The planned share while no draw is
+    stored."""
+    split = ws.get("split") or {}
+    parts, n_rows = split.get("parts") or {}, split.get("n_rows")
+    if n_rows and parts.get("confirmation") is not None and parts["confirmation"] <= n_rows:
+        return parts["confirmation"] / n_rows
+    return (split.get("fractions") or {}).get("confirmation")
 
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
@@ -1128,6 +1221,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
     from logos_dataset import confirmations  # it reads this module
 
     counted = ws.get("pair_complete") or {}
+    said_zero = outcome_floor.answers(ws)
     return PairFacts(
         question_map=[
             {
@@ -1142,14 +1236,18 @@ def pair_facts(ws: Workspace) -> PairFacts:
         complete={(e, o): n for e, o, n in counted.get("pairs", [])},
         level_counts=counted.get("level_counts", {}),
         n_rows=counted.get("rows"),
-        confirmation_share=((ws.get("split") or {}).get("fractions") or {}).get("confirmation"),
-        findings=[Finding.model_validate(f) for f in findings_of(ws)],
+        confirmation_share=drawn_confirmation_share(ws),
+        findings=[
+            Finding.model_validate(with_zero_answer(f, said_zero.get(f["columns"][0])))
+            for f in findings_of(ws)
+        ],
         attributes=ws.get("source_attributes") or {},
         repeated=ws.get("repeated_units") or [],
         time_columns=repeated_of(None, dictionary_of(ws))["time_columns"],
         analysis_unit=analysis_unit(ws),
         skipped_checks=screen.skipped_for_pairs(ws),
         ordered=confirmations.confirmed_orders(ws),
+        times=timeline.columns if (timeline := timeline_of(ws)) else {},
     )
 
 

@@ -77,7 +77,8 @@ class Settings(BaseSettings):
     model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
-    # The AI PI service. Unset: no PI, and the pipeline runs as before.
+    # The AI PI service. A URL cannot be known here, so the code default is none; the deployments
+    # turn the PI on, and PI_SERVICE=null opts out (no PI, the pipeline runs without it).
     pi_service: EngineSettings | None = None
     default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
@@ -127,6 +128,13 @@ class Settings(BaseSettings):
     # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
     # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
     alert_webhook_url: SecretStr | None = None
+    # The explorer service that answers a researcher's question about the exploration rows of a
+    # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
+    explorer_url: str = ""
+    explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
+    # How many times the PI may ask the explorer a question at one stage outcome before it must
+    # accept or send the stage back. 0 turns the PI's exploring off.
+    pi_explore_per_stage: int = Field(default=2, ge=0, le=10)
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
@@ -149,10 +157,16 @@ class Settings(BaseSettings):
     # How many times the Platform starts one failed stage again by itself before it hands the stage
     # to a person; 0 turns the automatic reruns off. A starting value until calibration.
     stage_max_heals: int = Field(default=3, ge=0, le=10)
+    # In a light run the Platform answers an ordinary question of the writing stage with the
+    # option the stage recommends and records what it decided; the claim, its wording, the sign-off
+    # and the export stay questions. false (default): every question waits for the researcher.
+    writing_auto_ordinary_gates: bool = False
     # A claimed job goes back to the queue once its own time limit plus this margin has passed.
     job_claim_margin_seconds: int = Field(default=300, ge=0)
     # A job claimed this many times without a result is finished as a technical failure.
     job_max_claims: int = Field(default=3, ge=1)
+    # Commit entries one lock's envelope takes; each commit is confirmed at most once.
+    envelope_max_commits: int = Field(default=3, ge=1)
     # How long one claim call waits for a job before it answers that there is none.
     job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
     # A local runner that has not called the Platform for this long counts as offline.

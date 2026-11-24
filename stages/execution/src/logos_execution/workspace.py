@@ -5,11 +5,10 @@ Code writes: ``snapshot``, ``plan``, ``lock`` (the inputs as JSON), ``files``, `
 ``lock_check``, ``rehearsal``, ``skipped``, ``dry_runs``, ``drift``, ``envelope`` (receipts
 only), ``envelope_log``, ``run_record`` (the start, the runs, their attempts and the environment),
 and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
-``grades``, ``evalues``, ``replication``, ``replicator``, ``rival_tests`` and ``screen``. The tools
-write
-``ledger``, ``candidates``, ``post_hoc``, ``deviations``, ``claim_acceptances`` (the claims the
-researcher accepted) and, before the unseal, ``investigation``
-(the blind checks and the findings, closed with a hash). Every value is JSON-able. No data row
+``grades``, ``evalues``, ``replication``, ``replicator`` and ``rival_tests``. The tools write
+``redesigns``, ``post_hoc``, ``deviations``, ``claim_acceptances`` (the claims the researcher
+accepted) and ``finding_choice`` (the findings chosen to confirm, in an explore round). Every
+value is JSON-able. No data row
 is ever in one: a frame lives in the cache below, outside the workspace, and the result of a
 confirmatory or robustness program is posted to the Platform and kept in the workspace only after
 the unseal.
@@ -29,7 +28,7 @@ import numpy as np
 import pandas as pd
 from logos_contract.artifacts import DataCard
 from logos_contract.data_content import content_sha256
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock, SplitKind
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.reading import TableError
@@ -82,6 +81,22 @@ def _run_record_shown(ws: Workspace, record: Any) -> Any:
     return shown
 
 
+def _search_shown(ws: Workspace, record: Any) -> Any:
+    """The approaches tried as the table code computed, each row from a run result, without the
+    code itself, and the limits of the search."""
+    from logos_execution import search  # the search reads this module
+
+    return {
+        "approaches": search.multiverse(ws),
+        "commits": [
+            {k: v for k, v in c.items() if k != "code_sha256"}
+            for c in (record or {}).get("commits", [])
+        ],
+        "limits": search.gaps(ws),
+        "researcher_approaches": search.researcher_approaches(ws),
+    }
+
+
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
 #: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
 #: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
@@ -108,7 +123,6 @@ AGENT_VIEWS = {
             "evalues",
             "replication",
             "replicator",
-            "screen",
             "ledger",
             "candidates",
             "post_hoc",
@@ -117,7 +131,7 @@ AGENT_VIEWS = {
             "redesigns",
             "interpretation",
             "claim_acceptances",
-            "investigation",
+            "finding_choice",
             "table_one",
             "exposure_shape",
             "blind_end",
@@ -132,6 +146,7 @@ AGENT_VIEWS = {
         _as_stored,
     ),
     "run_record": _run_record_shown,
+    "search": _search_shown,
 }
 
 
@@ -166,14 +181,23 @@ def lock_of(ws: Workspace) -> Lock:
 
 def base_seed(lock: Lock) -> int:
     """The seed every random step of the run counts from: the first eight hex digits of the spec
-    hash. Program ``i`` permutes with ``base + i``, exploration procedure ``j`` with ``base + 1000 +
-    j``, a reserve confirmation uses ``base + 2000``, a replication ``base + 3000`` and post hoc
-    analysis ``n`` ``base + 4000 + n``."""
+    hash. Program ``i`` permutes with ``base + i``, a reserve confirmation uses ``base + 2000``, a
+    replication ``base + 3000`` and post hoc analysis ``n`` ``base + 4000 + n``."""
     return int(lock.spec_hash[:8], 16)
 
 
 def sealed(ws: Workspace) -> bool:
     return ws.get("unseal") is None
+
+
+def all_rows_chosen(ws: Workspace) -> bool:
+    """Whether the locked plan records the researcher's choice of every row with no confirmation
+    part for every hypothesis: the Platform then holds no confirmatory seal, and the results open
+    without a question."""
+    hypotheses = AnalysisPlan.model_validate(ws.get("plan")).hypotheses
+    return bool(hypotheses) and all(
+        (h.get("split_choice") or {}).get("kind") == SplitKind.exploratory_all for h in hypotheses
+    )
 
 
 def hypothesis_ids(plan: AnalysisPlan) -> list[str]:

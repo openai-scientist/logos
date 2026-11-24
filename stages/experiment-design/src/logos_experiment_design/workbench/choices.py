@@ -1,13 +1,13 @@
-"""The agent's choices in a workbench run: the design of a hypothesis is code's default plus the
-parts the agent set, each with its reason.
+"""The agent's choices: the design of a hypothesis is code's default plus the parts the agent
+set, each with its reason.
 
 A choice is a record in the workspace (``state.ADJUSTMENT``, ``state.COMPARISON``,
 ``state.POPULATION``, ``state.CONTROL``, ``state.FORKS``; the family is ``state.KEY``). Code
 applies each one again on every rebuild of the design, so an answer of the researcher that
 rebuilds it never loses what the agent chose. A choice that does not hold on the design as it now
 stands is not applied and not dropped: the record stays, a gap says why, and the next rebuild on
-which it holds applies it again. The checks are those of the repair mode (``fork_problems``,
-``control_problems``, ``programs.problems``); none is new and none blocks the lock."""
+which it holds applies it again. The checks are ``fork_problems``, ``control_problems`` and
+``programs.problems``; none blocks the lock."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_experiment_design import ledger, programs, releases
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import (
     hypotheses_of,
     hypothesis_of,
@@ -29,7 +30,7 @@ from logos_experiment_design.workspace import (
     put,
 )
 
-#: The words of a program problem that a population filter answers: in a workbench run they are
+#: The words of a program problem that a population filter answers: they are
 #: gaps the agent can close with set_population, not a reason to refuse a design.
 REQUIREMENT_SIGNS = ("the snapshot requires for", "the question map of the snapshot sets")
 
@@ -38,18 +39,33 @@ def requirement(problem: str) -> bool:
     return any(sign in problem for sign in REQUIREMENT_SIGNS)
 
 
+#: The unit of work of a repair pass of an item: ``repair-<item>-<attempt>``.
+REPAIR_UNIT = "repair-"
+
+
+def repaired_by(ws: Workspace, hid: str) -> str | None:
+    """The item whose repair pass chose the adjustment of ``hid`` (``lock`` for the repair of
+    the lock), or None when no repair pass chose it."""
+    unit = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("unit") or ""
+    if not unit.startswith(REPAIR_UNIT):
+        return None
+    return unit.removeprefix(REPAIR_UNIT).rsplit("-", 1)[0]
+
+
 def adjustment_lines(ws: Workspace, hid: str) -> list[str]:
     """The adjustment of ``hid`` when the agent or the researcher set it in this stage, from its
     record in force, with each column of the set that rests on an agent's reason for its order;
-    empty when the set is code's."""
+    empty when the set is code's. A set a repair pass chose says so."""
     found = ledger.records(ws)
     chosen = in_force(found, ADJUSTMENT_SET, hid)
     if chosen is None or chosen.by == "code" or chosen.stage != ledger.STAGE:
         return []
     columns = list(chosen.value or [])
     resting = {c: why for c, why in ledger.standing_orders(ws, hid).items() if c in columns}
+    repair = repaired_by(ws, hid)
+    who = f"changed by the {repair} repair, the {chosen.by}" if repair else f"the {chosen.by}"
     return [
-        f"{hid}: the {chosen.by} set the adjustment to {', '.join(columns) or 'no column'}: "
+        f"{hid}: {who} set the adjustment to {', '.join(columns) or 'no column'}: "
         f"{chosen.reason}"
         + "".join(
             f" {c} is in the set on the agent's own reason for its order, which the researcher "
@@ -137,9 +153,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 ws,
                 state.CHOICE_NOT_APPLIED,
                 f"{hid}.fork.{name}",
-                f"{hid}: the comparison design '{name}' the agent chose does not hold on the "
-                f"design as it now stands ({why}), so the plan leaves it out; it applies again "
-                "once it holds, and set_fork changes or removes it",
+                say("choice_fork", hid=hid, name=name, why=why),
             )
             continue
         forks.append({"name": name, "change": chosen["change"], "program": row})
@@ -151,8 +165,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 ws,
                 state.CHOICE_NOT_APPLIED,
                 f"{hid}.control",
-                f"{hid}: the negative control the agent chose does not hold on the design as it "
-                f"now stands ({why}), so the plan has none; set_negative_control chooses again",
+                say("choice_control", hid=hid, why=why),
             )
         else:
             entry["negative_control"] = made
@@ -260,9 +273,7 @@ def choice_lines(ws: Workspace) -> list[str]:
     rows or the claim, for the lock question. A researcher's answer and what code decided are
     not here; a choice that does not hold is a gap."""
     said = {
-        hid
-        for hid, entry in ((ws.get("comparison") or {}).get("hypotheses") or {}).items()
-        if entry.get("contrast")
+        h["id"] for h in hypotheses_of(ws) if ledger.comparison_reply(ws, h["id"]).get("contrast")
     }
     lines = []
     for h in hypotheses_of(ws):
@@ -320,16 +331,8 @@ def _robustness_made(ws: Workspace) -> bool:
     )
 
 
-def _tiers_made(ws: Workspace) -> bool:
-    """The covariate set is locked and each current program was rehearsed under it."""
-    from logos_experiment_design.tools.tiers import tiers_pending  # noqa: PLC0415
-
-    return bool(mapping(ws, "programs")) and tiers_pending(ws) is None
-
-
 #: The gaps of a part the agent can make, each with what makes it: the gap is not shown while
 #: that holds, and shows again when a rebuild makes it stale.
 DONE_WHEN: dict[str, Callable[[Workspace], bool]] = {
     "robustness_not_done": _robustness_made,
-    "tiers_not_done": _tiers_made,
 }

@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 from collections.abc import Callable, Iterable
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
+from logos_contract.words import DIRECTION_WORDS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
@@ -33,16 +33,11 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.split import snapshot_unit
 from scipy import stats
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
-from logos_hypothesis.hypotheses import (
-    DIRECTION_WORDS,
-    EXPLORATION_SCANS,
-    _hypotheses,
-    _pair,
-    question_columns,
-)
+from logos_hypothesis.hypotheses import EXPLORATION_SCANS, _hypotheses, _pair, question_columns
 
 OP = "exposure_scan"
 PART = "exploration"
@@ -83,7 +78,7 @@ def rows_arg(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     seed = _primary(snapshot).get("sha256")
     if not fractions.get(PART) or not seed:
         return None
-    unit = split.get("unit_column") if split.get("method") == "by_unit" else None
+    unit = snapshot_unit(split)
     return {
         "seed_sha256": seed,
         "fractions": dict(fractions),
@@ -217,6 +212,23 @@ def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
     }
 
 
+def _open_scan(ws: Workspace, fields: dict[str, Any]) -> dict[str, Any]:
+    """Log a scan as asked, under the next id, and return its entry; the id and the log are one
+    step, so two scans at once never take the same id or drop each other's entry."""
+    with ws.exclusive():
+        reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
+        entry = {"scan_id": f"scan-{len(reads) + 1}", **fields}
+        ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    return entry
+
+
+def _close_scan(ws: Workspace, closed: dict[str, Any]) -> None:
+    """Replace the asked entry of a scan by how it ended, keeping every other entry."""
+    with ws.exclusive():
+        reads = [r for r in ws.get(EXPLORATION_SCANS) or [] if r["scan_id"] != closed["scan_id"]]
+        ws.put(EXPLORATION_SCANS, [*reads, closed], Actor.code)
+
+
 def exploration_scan(ctx: RunContext, ws: Workspace) -> None:
     """Scan the exploration rows and log the read. It runs in the prelude; a scan that cannot be
     read is recorded as a gap of the stage and never fails the run."""
@@ -227,22 +239,16 @@ def exploration_scan(ctx: RunContext, ws: Workspace) -> None:
     args = scan_args(ws, ctx.settings)
     if args is None:
         return
-    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
-    entry = {
-        "scan_id": f"scan-{len(reads) + 1}",
-        "op": OP,
-        "args_digest": _digest(args),
-        "part": PART,
-        "status": "asked",
-    }
-    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    entry = _open_scan(
+        ws, {"op": OP, "args_digest": _digest(args), "part": PART, "status": "asked"}
+    )
     try:
         answer = _answer(ctx, ws.get("snapshot"), args)
         read = _read(answer, ctx.settings.exploration_fdr)
     except (_NoAnswer, TableError) as exc:
         read = {"status": "failed", "reason": str(exc)}
         ws.put(EXPLORATION_GAP, f"The exploration scan could not be read: {exc}.", Actor.code)
-    ws.put(EXPLORATION_SCANS, [*reads, {**entry, **read}], Actor.code)
+    _close_scan(ws, {**entry, **read})
 
 
 #: The purpose of a scan that tells a rival from a hypothesis; it proposes no hypothesis.
@@ -270,22 +276,22 @@ def adjusted_scan(
         "min_cell": settings.exploration_min_cell,
         "rows": rows,
     }
-    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
-    entry = {
-        "scan_id": f"scan-{len(reads) + 1}",
-        "op": OP,
-        "args_digest": _digest(args),
-        "part": PART,
-        "status": "asked",
-        "purpose": RIVAL_CHECK,
-    }
-    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    entry = _open_scan(
+        ws,
+        {
+            "op": OP,
+            "args_digest": _digest(args),
+            "part": PART,
+            "status": "asked",
+            "purpose": RIVAL_CHECK,
+        },
+    )
     try:
         read = _read(_answer(ctx, snapshot, args), settings.exploration_fdr)
     except (_NoAnswer, TableError) as exc:
         read = {"status": "failed", "reason": str(exc)}
     done = {**entry, **read}
-    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    _close_scan(ws, done)
     return done
 
 
@@ -319,21 +325,21 @@ def logged_scans(
     before it is made, so the project record counts every test among those tried on those rows.
     Returns the ``exposure_scan`` of each answer, or the reason when the read could not be made."""
     snapshot = ws.get("snapshot") or {}
-    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
-    entry = {
-        "scan_id": f"scan-{len(reads) + 1}",
-        "op": OP,
-        "args_digest": _digest(argses),
-        "part": PART,
-        "status": "asked",
-        "purpose": purpose,
-    }
-    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    entry = _open_scan(
+        ws,
+        {
+            "op": OP,
+            "args_digest": _digest(argses),
+            "part": PART,
+            "status": "asked",
+            "purpose": purpose,
+        },
+    )
     try:
         found = [found_scan(a) for a in _answers(ctx, snapshot, argses)]
     except (_NoAnswer, TableError) as exc:
         failed = {**entry, "status": "failed", "reason": str(exc)}
-        ws.put(EXPLORATION_SCANS, [*reads, failed], Actor.code)
+        _close_scan(ws, failed)
         return str(exc)
     done = {
         **entry,
@@ -343,7 +349,7 @@ def logged_scans(
         "pairs_tested": sum(len(f["tests"]) for f in found),
         "skipped": sum(f["skipped"] for f in found),
     }
-    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    _close_scan(ws, done)
     return found
 
 
@@ -354,21 +360,21 @@ def logged_answers(
     ``rows`` names that part alone), asked together and logged as one read before it is made, as
     ``logged_scans`` logs a scan; or the reason the read could not be made."""
     snapshot = ws.get("snapshot") or {}
-    reads: list[dict[str, Any]] = ws.get(EXPLORATION_SCANS) or []
-    entry = {
-        "scan_id": f"scan-{len(reads) + 1}",
-        "op": op,
-        "args_digest": _digest(argses),
-        "part": PART,
-        "status": "asked",
-        "purpose": purpose,
-    }
-    ws.put(EXPLORATION_SCANS, [*reads, entry], Actor.code)
+    entry = _open_scan(
+        ws,
+        {
+            "op": op,
+            "args_digest": _digest(argses),
+            "part": PART,
+            "status": "asked",
+            "purpose": purpose,
+        },
+    )
     try:
         found = _answers(ctx, snapshot, argses, op)
     except (_NoAnswer, TableError) as exc:
         failed = {**entry, "status": "failed", "reason": str(exc)}
-        ws.put(EXPLORATION_SCANS, [*reads, failed], Actor.code)
+        _close_scan(ws, failed)
         return str(exc)
     answered = [a.get(op) or {} for a in found]
     done = {
@@ -377,7 +383,7 @@ def logged_answers(
         "rows": max((int(a.get("n_rows") or 0) for a in answered), default=0),
         "pairs_tested": sum(len(a.get("tests") or []) for a in answered),
     }
-    ws.put(EXPLORATION_SCANS, [*reads, done], Actor.code)
+    _close_scan(ws, done)
     return found
 
 
@@ -393,14 +399,11 @@ def direction(test: dict[str, Any]) -> str:
     return "< 0" if test["estimate"]["negative"] else "> 0"
 
 
-_READS_LOCK = threading.Lock()
-
-
 def log_reads(ws: Workspace, source: str, pairs: Iterable[tuple[str, str]]) -> None:
     """Add each pair of ``source`` not yet in the log of served exploration reads
-    (``ledger.EXPLORATION_READS``). Two looks may run at once, so the log is written under a
-    lock."""
-    with _READS_LOCK:
+    (``ledger.EXPLORATION_READS``). Two looks may run at once, so the log is written under the
+    workspace lock."""
+    with ws.exclusive():
         held = list(ws.get(ledger.EXPLORATION_READS) or [])
         seen = {(r.get("source"), r.get("exposure"), r.get("outcome")) for r in held}
         new = [

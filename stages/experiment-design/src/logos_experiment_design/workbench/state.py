@@ -1,4 +1,4 @@
-"""What the workbench keeps in the workspace: whether the run is one, and the gaps of its design.
+"""What the workbench keeps in the workspace: the mark of its build, and the gaps of its design.
 
 A gap is a part of the design that code did not make or could not make before the lock. It is a
 named record with its field and a plain sentence; the plan, the lock question and the statistical
@@ -10,7 +10,7 @@ from typing import Any
 
 from logos_engine.harness import Actor, Workspace
 
-#: The workspace object that marks a workbench run; the prelude step writes it.
+#: The workspace object that marks the finished build of the design; the prelude step writes it.
 KEY = "workbench"
 #: The gaps of the design, each ``{kind, field, text}``.
 GAPS = "workbench_gaps"
@@ -42,8 +42,6 @@ TIMING_NOT_ASKED = "timing_not_asked"
 FIRST_ANSWER_NOT_COMPUTED = "first_answer_not_computed"
 #: The questions to the researcher the agent was reminded of when it asked for the lock.
 LOCK_REMINDED = "lock_reminded"
-#: The hypotheses whose researcher was asked the smallest effect that matters and stated none.
-MARGIN_NOT_KNOWN = "margin_not_known"
 #: The adjustment the agent chose for a hypothesis in place of the one code built, with its
 #: reason and who decided it (``ledger.decider``): ``{hypothesis: {"covariates": [...], "reason":
 #: "...", "by": ..., "refs": [...]}}``. The order of a column it rests on is a decision record.
@@ -68,18 +66,9 @@ FORKS = "fork_choices"
 CHOICE_NOT_APPLIED = "choice_not_applied"
 
 
-def note_margin_not_known(ws: Workspace, hid: str) -> None:
-    ws.put(MARGIN_NOT_KNOWN, sorted({*(ws.get(MARGIN_NOT_KNOWN) or []), hid}), Actor.code)
-
-
-def on(ws: Workspace) -> bool:
-    """Whether this run is a workbench run."""
-    return bool((ws.get(KEY) or {}).get("on"))
-
-
 #: A part the workbench does not make by itself, and the object that holds the researcher's reply
 #: once the agent put its question: the gap stands only while nobody was asked.
-ASKED_SINCE = {"premortem_not_done": "premortem", "forecasts_not_done": "student_forecasts"}
+ASKED_SINCE = {"forecasts_not_done": "student_forecasts"}
 
 
 def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
@@ -101,6 +90,18 @@ def stored_gaps(ws: Workspace) -> list[dict[str, Any]]:
     """Every gap recorded, with those that are met for now: a change of the design may open one
     again, so recording another gap keeps them."""
     return list(ws.get(GAPS) or [])
+
+
+def gap_line(gap: dict[str, Any]) -> str:
+    """``kind at field: text``, without the id the text opens with when the field already names
+    it (``H1: ...`` under ``H1``, ``H1.rows``)."""
+    head, _, rest = gap["text"].partition(": ")
+    text = (
+        rest
+        if rest and (gap["field"] == head or gap["field"].startswith(f"{head}."))
+        else gap["text"]
+    )
+    return f"{gap['kind']} at {gap['field']}: {text}"
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:

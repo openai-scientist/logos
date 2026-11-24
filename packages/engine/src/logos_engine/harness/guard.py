@@ -20,8 +20,9 @@ from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
 from .contract import Actor, Workspace
-from .loop import current_tools, current_workspace
-from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Verification
+from .loop import current_tools, current_workspace, revision_tools
+from .requests import open_of, unanswered
+from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Revision, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
 VALUE_CHARS = 800
@@ -366,48 +367,67 @@ class Revised(BaseModel):
     note: str
 
 
-Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]]
+Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision]]
 
 
-def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
+def agent_fix(
+    system_prompt: str, render: Render, *, turns: int, close_requests: bool = False
+) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
-    top-level fields of the rendered object whose text changed."""
+    top-level fields of the rendered object whose text changed, and the agent's finish note: the
+    researcher reads it when the findings were their note. With ``close_requests`` the agent's
+    finish is refused while a request of the researcher is open, and a revision that answers
+    open requests is offered only the tools that record or edit."""
 
-    async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+    async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
         before = flatten(render(ws))
-        # the same share of the stage budget a contract item may spend
-        cap = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
+        # the share of the stage budget a contract item may spend, and one share more for each
+        # request of the researcher still open, up to the cap
+        s = ctx.settings
+        waiting = len(open_of(ws)) if close_requests else 0
+        share = min(s.revise_budget_cap, s.item_budget_share + s.revise_request_share * waiting)
+        cap = max(1, int(share * ctx.budget.remaining))
         task = (
-            "An independent review found these problems in the output. Repair what your tools "
-            "can repair, then call finish. Leave what they cannot repair as it is.\n\n"
+            "An independent review or the researcher found these problems in the output. Repair "
+            "what your tools can repair, then call finish. Leave what they cannot repair as it "
+            "is. The researcher reads your finish note: when their note asks a question, answer "
+            "it there from what the output holds, and say what you changed or why you could "
+            "not.\n\n"
             + "\n\n".join(
                 f"- [{f.severity.value}] {f.anchor}\n  quote: {f.evidence!r}\n"
                 f"  problem: {f.failure_scenario}\n  fix: {f.fix}"
                 for f in findings
             )
         )
-        await run_agent(
+        result = await run_agent(
             ctx,
             "revise",
             role="stage",
             system=system_prompt,
             task=task,
             frame_results=True,
-            tools=current_tools(),
-            finish=Finish(Revised, lambda *_: []),
+            # the reduced set only answers the researcher's note; a repair of review findings
+            # with no request open keeps every tool
+            tools=revision_tools() if waiting else current_tools(),
+            finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
             limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
         after = flatten(render(ws))
-        return {
+        changed = frozenset(
             path.split(".")[0]
             for path in before.keys() | after.keys()
             if before.get(path) != after.get(path)
-        }
+        )
+        said = result.output.note.strip() if result.output is not None else ""
+        ran_out = (
+            close_requests and result.stopped in ("tokens", "turns") and bool(open_of(ws))
+        )
+        return Revision(changed, said, ran_out)
 
     return fix
 
 
-async def no_fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
+async def no_fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> Revision:
     """A fix that changes nothing, for an output that code computed and locked: its blocking
     findings become known risks."""
-    return set()
+    return Revision(frozenset())

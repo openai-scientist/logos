@@ -6,7 +6,8 @@ from logos_contract.artifacts import PROJECT_VIEWS, carried_from
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 
 from logos_experiment_design import ledger
-from logos_experiment_design.plan import assemble
+from logos_experiment_design.plan import assemble, plan_program_hashes, program_hashes
+from logos_experiment_design.workspace import mapping
 from tests.support import world
 from tests.support.world import call, input_file
 
@@ -57,6 +58,55 @@ def fork_names(ws, hid="H1"):
 
 
 @pytest.mark.parametrize(
+    ("how", "names_by_covariates"),
+    [
+        # an agent fork equal to the timing fork of the unconfirmed columns is that fork, which
+        # keeps the kind execution finds it by
+        ("agent_fork_like_timing", {"timing": {"timing_Country", "mine"}}),
+        # an agent fork that adjusts for nothing equals no_adjustment: one program
+        ("agent_fork_without_covariates", {(): {"no_adjustment", "mine"}}),
+        # control: an agent fork that adjusts for another set stays beside the others
+        ("agent_fork_with_another_set", {("Age",): {"mine"}}),
+    ],
+)
+def test_forks_that_compute_the_same_are_one_program_that_answers_to_every_name(
+    at_timing, how, names_by_covariates
+):
+    ctx, ws = at_timing
+    program = next(f["program"] for f in entry_of(ws)["forks"] if f["name"] == "no_adjustment")
+    asked(ctx, ws, ("agent", "approve", ""))  # a model's answer confirms nothing: forks open
+    timing = next(f for f in entry_of(ws)["forks"] if f["name"] == "timing_Country")
+    covariates = {
+        "agent_fork_like_timing": timing["program"]["covariates"],
+        "agent_fork_without_covariates": [],
+    }.get(how, ["Age"])
+    fork = {
+        "name": "mine",
+        "change": "the agent's fork",
+        "program": {**program, "experiment_id": "H1-fork-mine", "covariates": covariates},
+    }
+    mapping(ws, "robustness")["H1"]["forks"].append(fork)
+    forks = entry_of(ws)["forks"]
+    by_covariates: dict[tuple, list[dict]] = {}
+    for f in forks:
+        by_covariates.setdefault(tuple(sorted(f["program"]["covariates"])), []).append(f)
+    # no two forks compute the same thing
+    assert all(len(same) == 1 for same in by_covariates.values())
+    for covariates, names in names_by_covariates.items():
+        like = tuple(sorted(timing["program"]["covariates"]))
+        key = like if covariates == "timing" else covariates
+        (kept,) = by_covariates[key]
+        assert names <= {kept["name"], *kept.get("also", [])}
+        if covariates == "timing":
+            assert kept["comparison"] == "unconfirmed_timing_column"
+    # every name still resolves to a program the plan holds
+    resolved = {n for f in forks for n in (f["name"], *f.get("also", []))}
+    assert {"no_adjustment", "wide_adjustment"} <= resolved
+    # the lock pins every program the plan holds, none twice
+    assert program_hashes(ws) == plan_program_hashes(assemble(ws))
+
+
+@pytest.mark.parametrize(
     ("by", "option", "text"),
     [("agent", "approve", ""), ("agent", "other", "Age came first")],
 )
@@ -72,34 +122,144 @@ def test_a_model_answer_and_auto_mode_confirm_nothing(at_timing, by, option, tex
 TYPED = "Age was fixed long before anyone worked remotely; Country I cannot say."
 
 
+AFTER_TYPED = "Age came after the remote work began; Country I cannot say."
+OPEN_TYPED = "Age I cannot say."
+
+
 @pytest.mark.parametrize(
-    ("quote", "confirmed", "word"),
+    ("said", "item", "quote", "confirmed", "word"),
     [
-        ("Age was fixed long before anyone worked remotely", "record", "before"),  # control
-        ("Age came first", "record", "unknown"),  # S4: words never typed place nothing
+        (
+            TYPED,
+            ("order", "before"),
+            "Age was fixed long before anyone worked remotely",
+            "record",
+            "before",
+        ),  # control
+        (TYPED, ("order", "before"), "Age came first", "record", "unknown"),  # S4: no typed words
         # S4: what was read is the researcher's only on their yes
-        ("Age was fixed long before anyone worked remotely", "not_meant", "unknown"),
+        (
+            TYPED,
+            ("order", "before"),
+            "Age was fixed long before anyone worked remotely",
+            "not_meant",
+            "unknown",
+        ),
+        # one vocabulary: a column the exposure changed is placed after it, and recorded as such
+        (
+            AFTER_TYPED,
+            ("order", "after"),
+            "Age came after the remote work began",
+            "record",
+            "after",
+        ),
+        # a column the researcher cannot place stays open: shown, not recorded, no part unplaced
+        (OPEN_TYPED, ("open", ""), "Age I cannot say", "not_meant", "unknown"),
     ],
 )
 def test_a_typed_reply_places_a_column_only_on_the_researchers_own_words(
-    at_timing, monkeypatch, quote, confirmed, word
+    at_timing, monkeypatch, said, item, quote, confirmed, word
 ):
     from types import SimpleNamespace
 
     from logos_engine import statements
 
     def read(ctx, name, **kwargs):
-        found = [statements._Item(kind="order", column="Age", value="before", quote=quote)]
+        found = [statements._Item(kind=item[0], column="Age", value=item[1], quote=quote)]
         return SimpleNamespace(output=statements._Read(items=found))
 
+    shown = []
+    real_ask = statements._ask
+
+    def spy(ctx, key, reading):
+        shown.append(reading)
+        return real_ask(ctx, key, reading)
+
     monkeypatch.setattr(statements, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "_ask", spy)
     ctx, ws = at_timing
-    result = asked(ctx, ws, ("researcher", "other", TYPED), ("researcher", confirmed, ""))
+    result = asked(ctx, ws, ("researcher", "other", said), ("researcher", confirmed, ""))
     assert result["answers"]["Age"] == word
     # a column the reply does not place stays unanswered, never placed with another
     assert result["answers"]["Country"] == "unknown"
     held = in_force(ledger.records(ws), COLUMN_TIME, "Age")
-    assert (held is not None and held.by == "researcher") == (word == "before")
+    assert (held is not None and held.by == "researcher") == (word != "unknown")
+    if held is not None:
+        assert held.value == word
+    if item[0] == "open":
+        assert [(r.open, r.unplaced) for r in shown] == [((("Age", quote),), ())]
+
+
+def test_the_word_of_an_order_line_is_the_time_the_reply_gives_the_outcome(placed, monkeypatch):
+    """One vocabulary: "JobSat after RemoteWork" is the word ``after`` on the line that asks the
+    order of RemoteWork and JobSat, and ``before`` is the word of the reverse."""
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.timing import ranked_columns
+    from logos_experiment_design.tools.timing import read_typed_reply
+
+    ctx, ws = placed
+    world.open_timeline(ws, "RemoteWork", "JobSat", "ConvertedCompYearly", "AISelect")
+    line = next(r for r in ranked_columns(ws) if r.column == "RemoteWork before JobSat")
+    for value in ("after", "before"):
+        quote = f"JobSat {value} RemoteWork"
+
+        def read(ctx, name, quote=quote, value=value, **kwargs):
+            found = [statements._Item(kind="order", column="JobSat", value=value, quote=quote)]
+            return SimpleNamespace(output=statements._Read(items=found))
+
+        monkeypatch.setattr(statements, "run_call_blocking", read)
+        script(ctx, ("researcher", "record", ""))
+        with bound_workspace(ws):
+            found = read_typed_reply(ctx, ws, [line], quote)
+        assert found == {line.column: (value, quote)}
+
+
+def test_what_the_researcher_types_in_each_round_joins_what_they_typed_before(
+    at_timing, monkeypatch
+):
+    """Type, type again, then record: the round-one statement survives, and the union is asked."""
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+
+    reads = iter([[("Age", "before")], [("Country", "after")], []])
+
+    def read(ctx, name, **kwargs):
+        reply = json.loads(kwargs["task"])["reply"]
+        found = [
+            statements._Item(kind="order", column=c, value=v, quote=reply) for c, v in next(reads)
+        ]
+        return SimpleNamespace(output=statements._Read(items=found))
+
+    shown = []
+    real_ask = statements._ask
+
+    def spy(ctx, key, reading):
+        shown.append(sorted(s.subject for s in reading.statements))
+        return real_ask(ctx, key, reading)
+
+    monkeypatch.setattr(statements, "run_call_blocking", read)
+    monkeypatch.setattr(statements, "_ask", spy)
+    ctx, ws = at_timing
+    result = asked(
+        ctx,
+        ws,
+        ("researcher", "other", "Age before"),
+        ("researcher", "other", "Country after"),
+        ("researcher", "other", "nothing more"),
+        ("researcher", "record", ""),
+    )
+    # the last typed words are followed by one question on everything said so far
+    assert shown == [["Age"], ["Age", "Country"], ["Age", "Country"]]
+    assert (result["answers"]["Age"], result["answers"]["Country"]) == ("before", "after")
+    for column, tier in (("Age", "before"), ("Country", "after")):
+        held = in_force(ledger.records(ws), COLUMN_TIME, column)
+        assert (held.by, held.value) == ("researcher", tier)
 
 
 EARLIER_RUN = "run-earlier-0001"
@@ -161,3 +321,167 @@ def test_an_order_settled_in_an_earlier_run_holds_only_for_its_exposure(
         carried = column not in asked_again
         assert (carried_from(record) == EARLIER_RUN) is carried
         assert (column in result.get("carried", [])) is carried
+
+
+def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the_limits(at_timing):
+    """A record written at the lock's "other" path, not by this question, settles the premise and
+    places the column for the limit line."""
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import settled
+    from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason
+    from logos_experiment_design.tools.lock import open_columns
+    from logos_experiment_design.workspace import timeline_of
+
+    ctx, ws = at_timing
+    # a record names no exposure, so it is read against one only when every hypothesis has the
+    # same: the world's third hypothesis has another exposure
+    ws.put("hypotheses", [h for h in ws.get("hypotheses") if h["id"] != "H3"], Actor.code)
+    with bound_workspace(ws):
+        # positive control: with no record of the researcher the columns are open and unplaced
+        assert {"Country", "WorkExp"} <= set(open_columns(ws, "H1"))
+        assert barred_reason(ws, "H1", "Age", "JobSat").startswith(NOT_PLACED)
+        for column, word in (("Country", "before"), ("WorkExp", "before"), ("Age", "after")):
+            ledger.researcher_order(ws, column, word)
+        assert {"Country", "WorkExp"} <= settled(ws, "H1")
+        assert not {"Country", "WorkExp"} & set(open_columns(ws, "H1"))
+        reason = barred_reason(ws, "H1", "Age", "JobSat")
+        assert reason is not None and not reason.startswith(NOT_PLACED)
+        assert timeline_of(ws).precedes("RemoteWork", "Age")
+        assert timeline_of(ws).precedes("Country", "RemoteWork")
+
+
+def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_exposure(at_timing):
+    """A common cause of the pair came before the exposure, so the timing question does not ask
+    its order and the column stays in the adjustment set; the researcher's own order wins."""
+    from logos_contract.handoff_decisions import COVARIATE_ROLE, role_subject
+    from logos_engine.decisions import note
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.timing import planned_set, ranked_columns
+
+    ctx, ws = at_timing
+    with bound_workspace(ws):
+        asked_before = {item.column for item in ranked_columns(ws)}
+        assert {"Country", "WorkExp"} <= asked_before
+        assert "Country" in planned_set(ws, "H1")
+        note(
+            ws,
+            kind=COVARIATE_ROLE,
+            subject=role_subject("RemoteWork", "JobSat", "Country"),
+            value="common_cause",
+            by="researcher",
+            reason="Country drives both",
+            stage="hypothesis",
+        )
+        ledger.imply_orders(ws)
+        implied = in_force(ledger.records(ws), COLUMN_TIME, "Country")
+        assert (implied.by, implied.value, implied.status) == ("code", "before", "standing")
+        assert implied.rests_on  # it stands only while the role does
+        asked_now = {item.column for item in ranked_columns(ws)}
+        assert "Country" not in asked_now and "WorkExp" in asked_now
+        assert "Country" in planned_set(ws, "H1")
+        # the researcher's own word on the order wins, and the disagreement is stated
+        ledger.researcher_order(ws, "Country", "after")
+        ledger.imply_orders(ws)
+        assert in_force(ledger.records(ws), COLUMN_TIME, "Country").value == "after"
+        assert "Country" in ledger.order_conflicts(ws)
+
+
+@pytest.mark.parametrize(
+    ("said", "stage", "in_force_by", "asked_again"),
+    [
+        # the tier the researcher confirmed is not asked again
+        ("before", "dataset", "researcher", False),
+        # the same for a tier the researcher stated in their own words in the hypothesis stage
+        ("before", "hypothesis", "researcher", False),
+        # "cannot tell" places nothing: the agent's argued order stays in force, the answer is
+        # theirs, it is not asked again, and the plan states it as a limit
+        ("unknown", "dataset", "agent", False),
+        # the same answer given to this stage's own question holds after a redo
+        ("unknown", "experiment_design", "agent", False),
+        (None, None, "agent", True),  # the control: nothing said, it is asked
+    ],
+)
+def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
+    at_timing, said, stage, in_force_by, asked_again
+):
+    from logos_engine.decisions import note, researcher_answer
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import KEY, ranked_columns
+
+    ctx, ws = at_timing
+    ledger.agent_order(ws, "Country", "Country is fixed at birth, before the work setting.")
+    if stage == "experiment_design":
+        reply = world.timing_reply(ws)
+        reply[3]["Country"] = said
+        asked(ctx, ws, reply)
+        ws.put(KEY, None, Actor.code)  # a redo of the stage: the records stay, the question not
+    elif said:
+        note(
+            ws,
+            kind=COLUMN_TIME,
+            subject="Country",
+            value=said,
+            by="researcher",
+            reason=f"what the researcher said in the {stage} stage",
+            stage=stage,
+            evidence_refs=["said:said:8806eccac99c"],  # the shape stored in run2a
+        )
+    held = ledger.records(ws)
+    assert in_force(held, COLUMN_TIME, "Country").by == in_force_by
+    answer = researcher_answer(held, COLUMN_TIME, "Country")
+    assert (answer.value if answer else None) == said
+    with bound_workspace(ws):
+        ranked = {item.column for item in ranked_columns(ws)}
+    assert ("Country" in ranked) is asked_again
+    assert "WorkExp" in ranked
+
+    asked(ctx, ws)
+
+    assert ("Country" in ws.get(KEY)["asked"]) is asked_again
+    assert "WorkExp" in ws.get(KEY)["asked"]
+    limits = entry_of(ws).get("timing_cannot_tell") or []
+    assert ("Country" in limits) is (said == "unknown")
+
+
+def test_a_column_placed_before_that_the_set_leaves_out_is_reported(at_timing):
+    from logos_experiment_design.tools.family import placed_before_left_out
+
+    ctx, ws = at_timing
+    asked(ctx, ws, world.timing_reply(ws))  # Country is in the planned set: its word is before
+    assert ledger.researcher_tier(ws, "Country") == "before"
+
+    assert "Country" in placed_before_left_out(ws, "H1", ["WorkExp"])
+    assert "Country" not in placed_before_left_out(ws, "H1", ["Country", "WorkExp"])
+
+
+@pytest.mark.parametrize("placed_by_researcher", [False, True])
+def test_the_timing_gap_names_only_the_columns_nobody_placed(at_timing, placed_by_researcher):
+    from logos_engine.decisions import note
+
+    from logos_experiment_design.timing import ranked_columns
+    from logos_experiment_design.workbench import state
+    from logos_experiment_design.workbench.prelude import _note_open_timing
+
+    ctx, ws = at_timing
+    if placed_by_researcher:  # their words, given in the hypothesis stage, already place each one
+        _, _, _, words = world.timing_reply(ws)
+        for column, word in words.items():
+            note(
+                ws,
+                kind=COLUMN_TIME,
+                subject=column,
+                value=ledger.TIER_OF_WORD[word],
+                by="researcher",
+                reason="what the researcher said in the hypothesis stage",
+                stage="hypothesis",
+                evidence_refs=["said:said:8806eccac99c"],
+            )
+    open_ = [item.column for item in ranked_columns(ws)]
+    _note_open_timing(ws)
+    gaps = [g for g in state.gaps_of(ws) if g["kind"] == state.TIMING_NOT_ASKED]
+    assert bool(gaps) is bool(open_)  # nothing left to ask: no gap
+    assert [c for c in RANK if c in open_] == [c for c in RANK if gaps and c in gaps[0]["text"]]
+    assert open_ == [] if placed_by_researcher else set(RANK) <= set(open_)

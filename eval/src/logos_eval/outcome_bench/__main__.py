@@ -29,15 +29,11 @@ from typing import Any
 import httpx
 
 from logos_eval.e2e import (
-    DEFAULT_EMAIL,
     DEFAULT_LOG_CONTAINER,
-    DEFAULT_ORIGIN,
-    DEFAULT_URL,
-    Platform,
     PlatformError,
-    read_code,
+    add_platform_flags,
+    platform_session,
 )
-from logos_eval.e2e import sign_in as platform_sign_in
 from logos_eval.env import EnvError, load_run_env
 from logos_eval.outcome_bench import report, world
 from logos_eval.outcome_bench.drive import (
@@ -86,29 +82,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"models: {exc}", file=sys.stderr)
         return 2
     guard = TruthGuard()
-    platform = Platform(args.url, args.origin, transport=guard)
-    platform.confirmation_code = lambda ask: read_code(
-        args.log_container, args.email, "Confirmation code", ask
-    )
     rows: list[dict[str, Any]] = []
     models = {"stage": env.stage.model, "review": env.review.model}
+    cheap = None if args.full_review else CHEAP_HYPOTHESIS
     try:
-        if args.code is None and args.log_container:
-            args.code = read_code(
-                args.log_container,
-                args.email,
-                "Sign-in code",
-                lambda: platform.start_sign_in(args.email),
-            )
-        platform_sign_in(platform, args.email, args.code)
-        before = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
-        if not args.full_review:
-            platform.set_engine_settings("hypothesis", {**before, **CHEAP_HYPOTHESIS})
-        # the design agent chooses the method in the workbench; the other mode repairs a plan
-        # code wrote
-        design = platform.data("GET", "/admin/engines/experiment_design/settings")["overrides"]
-        platform.set_engine_settings("experiment_design", {**design, "mode": "workbench"})
-        try:
+        with platform_session(args, guard, cheap) as platform:
             for index, structure in enumerate(_structures(args)):
                 frame, truth = world.build(structure, world.fresh_seed(), docs=args.docs)
                 table, _ = world.write(frame, truth, args.out)
@@ -141,9 +119,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 row["ended"] = reached
                 rows.append(row)
                 report.write(rows, args.out, models)
-        finally:
-            platform.set_engine_settings("hypothesis", before)
-            platform.set_engine_settings("experiment_design", design)
     except (PlatformError, TruthLeak) as exc:
         print(f"stopped: {exc}", file=sys.stderr)
         if rows:
@@ -293,16 +268,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     run.add_argument("--hours", type=float, default=2.0, help="wall-clock limit of one run")
     run.add_argument("--poll", type=float, default=10.0)
-    run.add_argument("--url", default=DEFAULT_URL)
-    run.add_argument("--origin", default=DEFAULT_ORIGIN)
-    run.add_argument("--email", default=DEFAULT_EMAIL)
-    run.add_argument("--code", help="the sign-in code from the Platform log")
-    run.add_argument(
-        "--log-container",
-        default=DEFAULT_LOG_CONTAINER,
-        help="the Platform's docker container: the sign-in and confirmation codes are read from "
-        "its log instead of asked for (a developer machine only)",
-    )
+    add_platform_flags(run, DEFAULT_LOG_CONTAINER)
     book = sub.add_parser("codebook", help="dry check of the documentation settings; no model")
     book.add_argument("--out", type=Path, required=True)
     book.add_argument("--structure", type=int, default=5, help="index of the family to show")

@@ -218,6 +218,44 @@ def test_the_agent_revises_its_own_claim_and_never_replaces_the_students():
     assert hypotheses[0] == before[0]
 
 
+def test_the_students_hypothesis_cites_the_cards_of_its_cell_as_evidence_on_the_gap():
+    own = Card(
+        card_id="c2",
+        record_id="r2",
+        effects=[
+            Effect(
+                exposure="remote",
+                outcome="satisfaction",
+                measure="correlation",
+                direction="positive",
+                quote="r",
+            )
+        ],
+    )
+    appraised = [
+        *APPRAISALS,
+        Appraisal(
+            card_id="c2",
+            design=Design.cohort,
+            risk_of_bias="low",
+            population_match=True,
+            reason="x",
+        ),
+    ]
+    ws = workspace()
+    ws.put("cards", [c.model_dump(mode="json") for c in [*CARDS, own]], Actor.code)
+    built = build_map(PROTOCOL, [*CARDS, own], appraised, SNAPSHOT)
+    ws.put("evidence_map", built.model_dump(mode="json"), Actor.code)
+    stated(ws)
+    [h] = ws.get("hypotheses")
+    assert h["card_ids"] == ["c2"]
+    assert h["evidence_trail"][0]["card_ids"] == ["c2"]
+    assert h["evidence_trail"][0]["label"] == "evidence on this gap"
+    bare = workspace()  # control: a cell that holds no card gives the claim none
+    stated(bare)
+    assert bare.get("hypotheses")[0]["card_ids"] == []
+
+
 def test_the_hand_off_carries_the_origin_student():
     ws = two_claims()
     select(ws, ["H2"], "H1")

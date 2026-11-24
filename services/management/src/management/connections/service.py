@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
     ensure_writable_project,
+    manages,
     require_project_access,
 )
 from management.audit.service import record_audit
@@ -35,7 +36,6 @@ from management.connections.models import DataConnection, GoogleConnectionGrant
 from management.connections.schemas.connections import PREVIEW_CELL_CHARS, ConnectionItem
 from management.core.errors import APIError
 from management.core.responses import ErrorResponse
-from management.core.roles import ProjectRole
 from management.core.sessions import Principal
 from management.infra.secret_box import SecretBox, SecretBoxError
 from management.projects.models import ProjectMembership
@@ -96,10 +96,6 @@ async def find_connection(
     if row is None:
         raise APIError(404, "NOT_FOUND", "Connection was not found")
     return row
-
-
-def manages(membership: ProjectMembership) -> bool:
-    return membership.role_code == ProjectRole.MANAGER
 
 
 def own_account(row: DataConnection, principal: Principal) -> bool:

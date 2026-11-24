@@ -4,9 +4,9 @@ and the evidence map. Code fills every count; a model fills only the judged fiel
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class _Record(BaseModel):
@@ -56,6 +56,31 @@ class GapType(StrEnum):
     theory = "theory"
 
 
+#: The one word set of the gap types: what each says of the map cells that carry it, after a
+#: count of them ("3 map cells ..."). Every place that renders a gap type reads this.
+GAP_WORDS: dict[GapType, str] = {
+    GapType.no_studies: "map cells hold no included study",
+    GapType.conflicting: "map cells hold studies whose results disagree",
+    GapType.only_cross_sectional: (
+        "map cells rest on cross-sectional studies only, which cannot show the order of events"
+    ),
+    GapType.not_in_this_population: (
+        "map cells hold studies of another population than the one this review asks about"
+    ),
+    GapType.high_risk_of_bias: (
+        "map cells rest on studies a quick appraisal of the abstract judged at high risk of bias"
+    ),
+    GapType.magnitude_shape: (
+        "map cells have cards but no effect number, or only a dichotomised one"
+    ),
+    GapType.measurement: "map cells measure the concept in different ways or weakly",
+    GapType.heterogeneity: (
+        "map cells know the average effect but not how it differs between groups"
+    ),
+    GapType.theory: "map cells have no mechanism, or a theory not tried in this setting",
+}
+
+
 class Design(StrEnum):
     """Study designs, strongest first."""
 
@@ -91,16 +116,56 @@ class Concept(_Record):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     label: str
     columns: list[str] = Field(default_factory=list)
-    #: Other words the literature uses for the concept (at most two). Code composes the search
-    #: strings of the protocol from the label and these terms.
-    terms: list[str] = Field(default_factory=list, max_length=2)
+    #: English words the field uses for the concept (at most three). Code composes the search
+    #: strings of the protocol from these terms and from the label when the label is English.
+    terms: list[str] = Field(default_factory=list, max_length=3)
 
 
 class Peco(_Record):
-    population: str
+    #: The kind of person the question is about, as the field names it (for example "secondary
+    #: school students"). The only part of the population that excludes a record.
+    kind_of_person: str = Field(
+        description="The kind of person the question is about, as the field names it, with no "
+        "country, school, course or table (for example 'secondary school students'). A paper "
+        "about another kind of person is the only one excluded for its population."
+    )
+    #: Where or in which group the researcher's own rows sit (for example "learning Portuguese in
+    #: Portugal"). A comment for the relevance note; it never excludes a record.
+    stratum: str = Field(
+        "",
+        description="Optional: the stratum of the researcher's own table (a country, a course, a "
+        "school). It is a comment: it may colour a relevance note and never excludes a paper.",
+    )
     exposure: str
     comparator: str
     outcome: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _plain_population(cls, data: Any) -> Any:
+        """A protocol stored with one ``population`` string reads as its ``kind_of_person``."""
+        if isinstance(data, dict) and "population" in data:
+            rest = {k: v for k, v in data.items() if k != "population"}
+            if "kind_of_person" in data:
+                return rest
+            return {"kind_of_person": data["population"], **rest}
+        return data
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def population(self) -> str:
+        """The kind of person and, when given, the stratum in brackets: the one string this field
+        always held, kept in the stored shape so a reader of the base sees what it saw before."""
+        return f"{self.kind_of_person} ({self.stratum})" if self.stratum else self.kind_of_person
+
+
+class StopRule(_Record):
+    """When a brief stops searching, written before the first round and frozen with the protocol:
+    another round runs while a testable cell of the evidence map holds fewer placed studies than
+    ``min_studies_per_cell``, up to ``max_rounds`` rounds."""
+
+    min_studies_per_cell: int = Field(ge=1)
+    max_rounds: int = Field(ge=1)
 
 
 class Protocol(_Record):
@@ -121,6 +186,8 @@ class Protocol(_Record):
     #: edit made after screening began.
     amendment_reason: str = ""
     locked: bool = False
+    #: Set by code for a brief; left out for a protocol without one.
+    stop_rule: StopRule | None = Field(None, exclude_if=lambda rule: rule is None)
 
 
 # -- search ---------------------------------------------------------------------------------------
@@ -167,66 +234,9 @@ class Record(_Record):
     #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
     type: str = Field("", exclude_if=lambda text: not text)
     url: str = Field("", exclude_if=lambda text: not text)
-
-
-#: What the capture-recapture estimate assumes, printed with every estimate.
-CAPTURE_ASSUMPTION = (
-    "Chapman's capture-recapture estimate assumes that the two sources search independently. "
-    "Literature sources index the same journals and favour the same papers, so they do not: the "
-    "estimate is a lower bound of the eligible records the search missed."
-)
-
-
-class CaptureEstimate(_Record):
-    """Chapman's form of the Lincoln-Petersen estimate over two sources: the eligible records
-    each found, the ones both found, and the eligible records neither found. ``total`` and
-    ``missed`` are None when the estimate is not defined, and ``undefined`` says why."""
-
-    sources: list[str] = Field(default_factory=list)
-    first: int = Field(0, ge=0)
-    second: int = Field(0, ge=0)
-    both: int = Field(0, ge=0)
-    #: Eligible records either source found.
-    found: int = Field(0, ge=0)
-    total: float | None = None
-    missed: float | None = None
-    undefined: str = ""
-    assumption: str = CAPTURE_ASSUMPTION
-
-
-class SourceOverlap(_Record):
-    """Eligible records that both sources of a pair returned."""
-
-    sources: list[str] = Field(min_length=2, max_length=2)
-    both: int = Field(ge=0)
-
-
-class Coverage(_Record):
-    """What the search reached, counted by code from the search log and the screening. Only a
-    screened, included record is eligible; a found record with no screening is counted in
-    ``unscreened``, never as eligible."""
-
-    hits_by_source: dict[str, int] = Field(default_factory=dict)
-    eligible_by_source: dict[str, int] = Field(default_factory=dict)
-    overlap: list[SourceOverlap] = Field(default_factory=list)
-    estimate: CaptureEstimate = Field(default_factory=CaptureEstimate)
-    #: Found records that are not screened (left out by code, or not screened yet).
-    unscreened: int = Field(0, ge=0)
-
-
-class CellCoverage(Coverage):
-    """The coverage of the search strings of one exposure x outcome cell."""
-
-    exposure: str
-    outcome: str
-
-
-class RoundCoverage(Coverage):
-    """The coverage of the search up to and including one round, over every search string, with
-    the coverage of each cell."""
-
-    round: int = Field(ge=1)
-    cells: list[CellCoverage] = Field(default_factory=list)
+    #: Where the source says an open-access copy can be read: the only place the full-text step
+    #: asks, and only for an included record.
+    oa_url: str = Field("", exclude_if=lambda text: not text)
 
 
 class ReviewMethod(_Record):
@@ -267,11 +277,6 @@ class Prisma(_Record):
     #: ``excluded_by_reason["no_abstract"]`` is a part of this count, not a second count of it;
     #: the rest were excluded on their title for another reason.
     title_only: int = Field(0, ge=0, exclude_if=lambda count: not count)
-    #: The coverage of the search after each round; left out when empty, so a flow stored
-    #: before the field existed reads the same.
-    coverage: list[RoundCoverage] = Field(
-        default_factory=list, exclude_if=lambda rounds: not rounds
-    )
     #: How the review was run and what it did not do; set in the published base, left out in the
     #: workspace.
     method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)
@@ -302,6 +307,9 @@ class Screening(_Record):
     screener."""
 
     record_id: str
+    #: The record's title, kept so the screened base can be audited without the record list; left
+    #: out on a screening stored before the field existed.
+    title: str = Field("", exclude_if=lambda text: not text)
     #: The protocol version the record was screened against; an amendment of the eligibility
     #: criteria screens it again.
     protocol_version: int = Field(1, ge=1)
@@ -455,6 +463,11 @@ class MapCell(_Record):
     exposure: str
     outcome: str
     card_ids: list[str] = Field(default_factory=list)
+    #: Cards with a result the concept check judged to measure another construct than this cell's
+    #: concepts. They are related studies the researcher can read: counted in no ``study_count``
+    #: and no direction vote. The judge's reason and the quote are in the stored concept check and
+    #: on the card. Left out when none.
+    related_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     study_count: int = Field(ge=0)
     #: The cards by direction on the good side of the outcome; a card with only descriptive results
     #: is not counted.

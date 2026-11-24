@@ -108,18 +108,6 @@ METRIC: dict[AnalysisFamily, tuple[str, str]] = {
 }
 
 
-#: The metrics whose estimate cannot leave an interval, as (lower, upper) bounds that no data
-#: reaches: a SESOI must lie strictly between them. A metric not listed is unbounded.
-BOUNDS: dict[str, tuple[float, float]] = {
-    **{c.metric: c.bounds for c in CONTRACTS.values() if c.bounds is not None},
-    "a12_minus_half": (-0.5, 0.5),
-    "pearson_r": (-1.0, 1.0),
-    "spearman_rho": (-1.0, 1.0),
-    "cramers_v": (0.0, 1.0),
-    "difference_of_proportions": (-1.0, 1.0),
-    "eta_squared": (0.0, 1.0),
-    "epsilon_squared": (0.0, 1.0),
-}
 #: The values an estimand's effect measure can take: the metric names above.
 EFFECT_MEASURES: tuple[str, ...] = tuple(sorted({metric for metric, _ in METRIC.values()}))
 

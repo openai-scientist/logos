@@ -13,7 +13,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from logos_contract import (
     REVIEW_FINDINGS,
@@ -46,9 +46,19 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
+from .ask_text import (
+    ASK_MAX_CHARS,
+    IN_REPORT,
+    YOURS_TAG,
+    agent_text_problems,
+    asks_more,
+    capped,
+    split_background,
+)
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
+from .narrate import narrate
 from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
@@ -316,10 +326,22 @@ MAX_ASKS = 3  # per step; the limit when the settings have no ``ask_limit``
 ASKED_FILE = "asked.json"
 
 
+class OptionFact(BaseModel):
+    """One code-computed fact about an option: a trade-off the researcher weighs, and its source."""
+
+    name: str
+    value: str | float | int | None = None
+    unit: str = ""
+    ref: str = ""  # where the value comes from: a card, a column, a record
+
+
 class AskOption(BaseModel):
     id: str
     label: str
     description: str = ""  # what happens if the researcher picks this option
+    facts: list[OptionFact] = Field(default_factory=list)  # computed by code, never by a model
+    source_refs: list[str] = Field(default_factory=list)
+    strategy: str = ""  # how the option was built, when options come from different strategies
 
 
 class Answer(BaseModel):
@@ -330,6 +352,8 @@ class Answer(BaseModel):
     #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
     #: edits to what it showed); empty when they only chose.
     params: dict[str, Any] = Field(default_factory=dict)
+    #: The id of the gate the researcher answered; empty for an answer no gate carried.
+    gate_id: str = ""
 
 
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.
@@ -340,9 +364,72 @@ OTHER_OPTION = AskOption(
     label="None of these: type the answer",
     description="Write your own answer in your own words.",
 )
+WHY_LABEL = "Why you are asked"
+#: The option that types an answer also asks more: a typed text that is a question goes to the
+#: agent, which answers it, and the same decision is asked again.
+TYPE_OR_ASK_LABEL = "Type your answer or ask more"
+TYPE_OR_ASK_DOES = "Write your answer; a question gets an answer and this decision is asked again."
+#: The engines whose gates do not take a typed question: their gates are matched by option ids.
+NO_ASK_MORE = frozenset({"writing"})
+#: How many times one ask is put again after the researcher's question.
+ASK_MORE_ROUNDS = 3
+ASKED_LABEL = "You asked: "
+ANSWER_LABEL = "The agent answers: "
+
+
+def without_repeated_why(prompt: str) -> str:
+    """The gate prompt with its last block (the ``WHY_LABEL`` line, in any language) dropped when
+    the text after its label is the text after a label earlier in the prompt: a text is shown
+    once."""
+    head, sep, last = prompt.rpartition("\n\n")
+    why = last.partition(": ")[2].strip()
+    if not sep or not why:
+        return prompt
+    if any(line.partition(": ")[2].strip() == why for line in head.splitlines()):
+        return head
+    return prompt
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A question as the gate shows it: the prompt (the question and why it is asked), every
+    option with ``other`` last, and the topic label. The option ids are those of code."""
+
+    prompt: str
+    options: list[AskOption]
+    header: str
+
+
+class Presenter(Protocol):
+    """How a question reads at the gate in the researcher's language. What the run stores keeps
+    the words of code: only the words shown change, never an option id."""
+
+    async def present(
+        self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
+    ) -> Shown: ...
+
+    def gate(self, prompt: str) -> str:
+        """The prompt of an artifact-review gate, which has no options, in the language."""
+        ...
+
+
+class AsWritten:
+    """The question as code wrote it, in English."""
+
+    def gate(self, prompt: str) -> str:
+        return prompt
+
+    async def present(
+        self, ctx: RunContext, question: str, options: list[AskOption], why: str, header: str
+    ) -> Shown:
+        return Shown(question, [*options, OTHER_OPTION], header)
+
+
 # (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
 # Bound by the runner, together with a call that closes the gate once the answer is stored.
-Asker = Callable[[str, list[AskOption], str, str, dict[str, Any] | None], Awaitable[GateAnswer]]
+Asker = Callable[
+    [str, list[AskOption], str, str, dict[str, Any] | None, str], Awaitable[GateAnswer]
+]
 
 
 class RunContext:
@@ -389,7 +476,11 @@ class RunContext:
         self._deliverer: Deliverer | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
+        self._presenter: Presenter = AsWritten()
+        self._own_columns: Callable[[], list[str]] | None = None
         self._ask_close: Callable[[], None] | None = None
+        #: The id of the gate the last answered ask was put through; the runner sets it.
+        self.last_gate_id = ""
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         #: Seconds this process's questions waited for an answer: the stage clock leaves them out.
@@ -427,6 +518,23 @@ class RunContext:
         self._asker = asker
         self._ask_close = close
 
+    def bind_presenter(self, presenter: Presenter) -> None:
+        """Runner only: how a question reads at the gate in the run's language."""
+        self._presenter = presenter
+
+    def present_gate(self, prompt: str) -> str:
+        """Runner only: the prompt of an artifact-review gate in the run's language."""
+        return self._presenter.gate(prompt)
+
+    def bind_own_columns(self, names: Callable[[], list[str]] | None) -> None:
+        """Harness steps: where a stage that builds the data's description reads the column names
+        it holds in its own workspace, which no input of the run carries."""
+        self._own_columns = names
+
+    def own_columns(self) -> list[str]:
+        """The column names the stage holds in its workspace; empty when it binds none."""
+        return [] if self._own_columns is None else list(self._own_columns())
+
     def bind_answer_log(self, log: AnswerLog | None) -> None:
         """Harness steps: a call that records each newly settled answer in the step's decision log.
         A stored answer that a rerun replays is not passed to it again."""
@@ -453,6 +561,11 @@ class RunContext:
     @property
     def profile(self) -> ResearchProfile:
         return self.request.profile
+
+    @property
+    def language(self) -> str:
+        """The language the researcher reads and writes ("en" or "vi")."""
+        return self.request.language
 
     @property
     def params(self) -> dict[str, Any]:
@@ -524,6 +637,13 @@ class RunContext:
         self._deps[f"{step_key}/{name}"] = sha256(data)
         return data
 
+    def read_written(self, name: str) -> bytes:
+        """Read back an output this step has written. It records no dependency: a step never
+        depends on its own output. A name this step did not write is refused."""
+        if name not in self._written:
+            raise KeyError(f"{name!r} was not written by step {self.step_key!r}")
+        return self._store.read_output(self.step_key, name)
+
     def read_text(self, step_key: str, name: str) -> str:
         return self.read_bytes(step_key, name).decode("utf-8")
 
@@ -556,11 +676,16 @@ class RunContext:
         poll_seconds: float = 5.0,
         timeout_seconds: float,
         fresh: bool = False,
+        on_offline: Literal["pause", "fail"] = "pause",
+        queued_timeout_seconds: float | None = None,
     ) -> JobResult:
         """Run a job on the runner and wait for it. The job id is saved in the step directory
         before the first poll, so a resumed step waits for the same job instead of submitting
         again; ``fresh`` submits a new job instead (a retry after a failed one). A wait past
-        ``timeout_seconds`` returns a ``failed_technical`` result."""
+        ``timeout_seconds`` returns a ``failed_technical`` result; it counts from the moment a
+        runner claims the job, and a job still queued waits up to ``queued_timeout_seconds`` (no
+        bound when None). When no runner is online the run pauses, or with ``on_offline="fail"``
+        the result is ``failed_technical`` with ``logos_engine.jobs.NO_RUNNER`` at once."""
         if self._platform is None:
             raise RuntimeError("run_job is only available while a run is being driven")
         return await run_job(
@@ -572,6 +697,8 @@ class RunContext:
             checkpoint=self.checkpoint,
             request_pause=self._control.request_pause,
             fresh=fresh,
+            on_offline=on_offline,
+            queued_timeout_seconds=queued_timeout_seconds,
         )
 
     def run_job_blocking(
@@ -581,11 +708,18 @@ class RunContext:
         poll_seconds: float = 5.0,
         timeout_seconds: float,
         fresh: bool = False,
+        on_offline: Literal["pause", "fail"] = "pause",
+        queued_timeout_seconds: float | None = None,
     ) -> JobResult:
         """``run_job`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
             self.run_job(
-                request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
+                request,
+                poll_seconds=poll_seconds,
+                timeout_seconds=timeout_seconds,
+                fresh=fresh,
+                on_offline=on_offline,
+                queued_timeout_seconds=queued_timeout_seconds,
             )
         )
 
@@ -699,7 +833,7 @@ class RunContext:
             self._record_activity(
                 f"{self._engine_key}.{payload.KIND}",
                 body,
-                f"{payload.KIND}: {payload.key}"[:240],
+                narrate(self, f"content.{payload.KIND}", f"{payload.KIND}: {payload.key}")[:240],
                 step_key=step_key,
             )
             sent[slot] = digest
@@ -726,7 +860,12 @@ class RunContext:
         self._record_activity(
             f"{self._engine_key}.usage.assumed",
             {"role": role, "tokens": tokens, "bound": bound},
-            f"The provider reported no usage; {tokens} tokens were charged ({bound}).",
+            narrate(
+                self,
+                "usage.assumed",
+                f"The provider reported no usage; {tokens} tokens were charged ({bound}).",
+                tokens=tokens,
+            ),
         )
 
     def _record_activity(
@@ -857,7 +996,13 @@ class RunContext:
             self.emit(
                 f"{self._engine_key}.assumption",
                 {"question": question, "default": default, "reason": reason},
-                summary=f"Assumed {default!r} for: {question}",
+                summary=narrate(
+                    self,
+                    "assumption",
+                    f"Assumed {default!r} for: {question}",
+                    default=default,
+                    question=question,
+                ),
             )
         return default
 
@@ -873,12 +1018,47 @@ class RunContext:
         counted: bool = True,
         sealed: bool = False,
         header: str = "",
+        action: str = "",
+        yours: bool = False,
+        held: Sequence[str] | None = None,
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
             self.ask_async(
-                question, options, recommended, why, counted=counted, sealed=sealed, header=header
+                question,
+                options,
+                recommended,
+                why,
+                counted=counted,
+                sealed=sealed,
+                header=header,
+                action=action,
+                yours=yours,
+                held=held,
             )
+        )
+
+    @property
+    def translates(self) -> bool:
+        """Whether the words of a question are rewritten in the researcher's language before the
+        gate shows them; when not, the words an agent wrote go out as written."""
+        return not isinstance(self._presenter, AsWritten)
+
+    def text_problems(
+        self, question: str, options: Sequence[AskOption], why: str, held: Sequence[str]
+    ) -> list[str]:
+        """What keeps the words an agent wrote for the researcher from going out: a number that is
+        not in ``held`` (the values of the workspace and the question's own data), a prompt too
+        long for the gate, and, when nothing translates it, a language other than the run's."""
+        return agent_text_problems(
+            [
+                question,
+                why,
+                *(f"{o.label} {o.description}" for o in options),
+            ],
+            held,
+            shown=split_background(question)[0],
+            language=None if self.translates else self.language,
         )
 
     async def ask_async(
@@ -892,11 +1072,21 @@ class RunContext:
         sealed: bool = False,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
+        yours: bool = False,
+        held: Sequence[str] | None = None,
     ) -> Answer:
-        """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
+        """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
+        the option that asks more). The prompt shows the part of ``question`` before its
+        background line, at most ``ASK_MAX_CHARS`` characters; ``yours`` adds the mark that the
+        decision is the researcher's alone. ``held`` is given when an agent wrote the words: the
+        texts that hold the values the question may state. The words then pass the one gate of
+        student-facing text (``text_problems``) or the call raises ``ValueError`` saying why;
+        code that built the question leaves ``held`` out.
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
         ``header`` is a short topic label the researcher sees above the question; ``data`` is
-        what the gate carries beside the words (``Gate.data``).
+        what the gate carries beside the words (``Gate.data``); ``action`` names what the
+        question decides (``Gate.action``).
 
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
@@ -919,6 +1109,8 @@ class RunContext:
             )
         if recommended not in ids:
             raise ValueError("recommended must be the id of one of the options")
+        if held is not None and (found := self.text_problems(question, options, why, held)):
+            raise ValueError("; ".join(found))
         async with self._ask_lock:
             n = self._asked
             entries = self._read_asked()
@@ -946,7 +1138,16 @@ class RunContext:
                 asked_at = time.monotonic()
                 try:
                     answer = await self._settle_ask(
-                        question, options, recommended, why, fresh, sealed, header, data
+                        question,
+                        options,
+                        recommended,
+                        why,
+                        fresh,
+                        sealed,
+                        header,
+                        data,
+                        action,
+                        yours,
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
@@ -964,7 +1165,12 @@ class RunContext:
                         **answer.model_dump(),
                         **({"recommended": recommended} if sealed else {}),
                     },
-                    f"Answered by the {answer.by}: {answer.label}",
+                    narrate(
+                        self,
+                        f"ask_user_answered.{answer.by}",
+                        f"Answered by the {answer.by}: {answer.label}",
+                        label=answer.label,
+                    ),
                 )
             return Answer.model_validate(entry["answer"])
 
@@ -978,6 +1184,8 @@ class RunContext:
         sealed: bool,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
+        yours: bool = False,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -990,16 +1198,45 @@ class RunContext:
                     **shown,
                     "why": why,
                 },
-                summary=f"Asking: {question}",
+                summary=narrate(self, "ask_user", f"Asking: {question}", question=question),
             )
         if self.mode == InteractionMode.auto:
             self.assume(question, list(labels.values()), labels[recommended], why)
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
-        prompt = f"{question}\n\nWhy you are asked: {why}"
         default = OTHER_OPTION.id if sealed else recommended
-        given = await self._asker(prompt, [*options, OTHER_OPTION], default, header, data)
+        body, background = split_background(question)
+        # the writer of the prompt reads the background and the agent's own reason; neither is
+        # shown, both stay in the event and the stored question
+        shown = await self._presenter.present(
+            self, body, options, "\n".join(x for x in (background, why) if x), header
+        )
+        more = self._engine_key not in NO_ASK_MORE
+        reply = ""
+        for round_ in range(ASK_MORE_ROUNDS + 1):
+            prompt = self._prompt_of(shown.prompt, yours, reply)
+            # the option that types an answer also takes a question: it says so
+            offered = [self._typing(o) if more else o for o in shown.options]
+            given = await self._asker(
+                prompt,
+                offered,
+                default,
+                shown.header,
+                data,
+                action,
+            )
+            if not (
+                more
+                and round_ < ASK_MORE_ROUNDS
+                and given.option_id == OTHER_OPTION.id
+                and given.actor == "user"
+                and asks_more(given.text or "")
+            ):
+                break
+            if self._ask_close is not None:
+                self._ask_close()  # this answer is spent: the next ask opens its own gate
+            reply = await self._answer_more(body, background, options, given.text or "")
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
         return Answer(
@@ -1009,7 +1246,39 @@ class RunContext:
             # an answer sent by the system (a reviewing agent) is not the researcher's
             by="researcher" if given.actor == "user" else "agent",
             params=dict(given.params),
+            gate_id=self.last_gate_id,
         )
+
+    def _typing(self, option: AskOption) -> AskOption:
+        """The option that types an answer, worded as the one that also asks more."""
+        if option.id != OTHER_OPTION.id:
+            return option
+        gate = self._presenter.gate
+        return option.model_copy(
+            update={"label": gate(TYPE_OR_ASK_LABEL), "description": gate(TYPE_OR_ASK_DOES)}
+        )
+
+    def _prompt_of(self, prompt: str, yours: bool, reply: str) -> str:
+        """What the gate shows: the prompt within ``ASK_MAX_CHARS``, the mark of a decision that is
+        the researcher's alone, and the answer to the question they just asked."""
+        gate = self._presenter.gate
+        tail = [gate(YOURS_TAG)] if yours else []
+        if reply:
+            tail.append(reply)
+        room = ASK_MAX_CHARS - sum(len(x) + 2 for x in tail)
+        head = capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        return "\n\n".join([head, *tail])
+
+    async def _answer_more(
+        self, body: str, background: str, options: list[AskOption], typed: str
+    ) -> str:
+        """The lines that show the researcher's question and the agent's answer to it."""
+        from .ask_more import answer  # noqa: PLC0415 - the call machinery imports this module
+
+        gate = self._presenter.gate
+        said = await answer(self, body, background, options, typed)
+        asked = " ".join(typed.split())[:200]
+        return f"{gate(ASKED_LABEL)}{asked}\n{gate(ANSWER_LABEL)}{said}"
 
     def _read_asked(self) -> list[dict[str, Any]]:
         try:
@@ -1017,6 +1286,23 @@ class RunContext:
         except (OSError, ValueError):
             return []
         return data if isinstance(data, list) else []
+
+    def researcher_said(self, limit: int = 6) -> list[dict[str, str]]:
+        """The researcher's own answers at the gates of this step so far, newest last: the decision
+        they were asked (its first line) and the words or option they gave."""
+        found = []
+        for entry in self._read_asked():
+            answer = entry.get("answer") or {}
+            if answer.get("by") != "researcher":
+                continue
+            asked = split_background(str(entry.get("question", "")))[0].split("\n")[0]
+            found.append(
+                {
+                    "asked": asked[:160],
+                    "answer": (answer.get("text") or answer.get("label") or "")[:200],
+                }
+            )
+        return found[-limit:]
 
     def _write_asked(self, entries: list[dict[str, Any]]) -> None:
         write_atomic(self._store.step_dir(self.step_key) / ASKED_FILE, encode(entries))

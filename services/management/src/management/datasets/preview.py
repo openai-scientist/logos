@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pyreadstat
+from logos_contract.delimited import delimiter_of
 
 from management.core.errors import APIError
 from management.datasets.table_inspection import (
@@ -101,7 +102,7 @@ async def read_rows(store: FileStore, key: str, limit: int) -> tuple[list[str], 
     extension = extension_of(key)
     if extension in (".csv", ".tsv"):
         buffer, complete = await _head(store, key)
-        return _text_rows(buffer, complete, "\t" if extension == ".tsv" else ",", limit)
+        return _text_rows(buffer, complete, extension, limit)
     with tempfile.TemporaryDirectory(prefix="logos-preview-") as folder:
         path = Path(folder) / f"data{extension}"
         with path.open("wb") as target:
@@ -122,14 +123,14 @@ async def _head(store: FileStore, key: str) -> tuple[bytes, bool]:
 
 
 def _text_rows(
-    buffer: bytes, complete: bool, delimiter: str, limit: int
+    buffer: bytes, complete: bool, extension: str, limit: int
 ) -> tuple[list[str], list[list[str]]]:
     if not complete:
         # Cut at a line end so no character is split; the last row may still be partial.
         buffer = buffer[: buffer.rfind(b"\n") + 1]
-    reader = csv.reader(
-        io.StringIO(buffer.decode("utf-8-sig", errors="replace"), newline=""), delimiter=delimiter
-    )
+    text = buffer.decode("utf-8-sig", errors="replace")
+    delimiter = delimiter_of(text.partition("\n")[0], f"data{extension}")
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(reader, [])
     rows = [row for row in reader if row]
     if not complete and rows:
@@ -167,9 +168,7 @@ def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[
             if inner in (".csv", ".tsv"):
                 buffer = member.read(PREVIEW_MAX_BYTES + 1)
                 complete = len(buffer) <= PREVIEW_MAX_BYTES
-                return _text_rows(
-                    buffer[:PREVIEW_MAX_BYTES], complete, "	" if inner == ".tsv" else ",", limit
-                )
+                return _text_rows(buffer[:PREVIEW_MAX_BYTES], complete, inner, limit)
             target = path.with_name(f"member{inner}")
             with target.open("wb") as out:
                 # The size in the header can lie: stop at the cap while copying.

@@ -50,6 +50,8 @@ def _scan(parts: list[str] | None, op: str = "exposure_scan") -> TableCall:
     args = {"outcomes": ["y"], "exposures": ["x"], "min_rows": 30, "min_cell": 5}
     if op == "partial_association":
         args = {"column": "w", "anchors": ["a"], "given": ["x", "y"]}
+    if op in ("residuals", "influence", "spread", "form"):
+        args = {"program": {"outcome": ["y"], "exposure": ["x"], "covariates": ["w"]}}
     if parts is not None:
         args["rows"] = {"seed_sha256": "0" * 64, "fractions": {}, "parts": parts}
     return TableCall(op=op, args=args)
@@ -58,6 +60,10 @@ def _scan(parts: list[str] | None, op: str = "exposure_scan") -> TableCall:
 def test_the_exploration_scan_alone_reads_an_outcome_relation_before_unseal():
     allowed = _scan(["exploration"])
     assert tier_of(allowed) == InfoTier.I4
+    for op in ("residuals", "influence", "spread", "form"):
+        diagnosis = _scan(["exploration"], op)
+        assert tier_of(diagnosis) == InfoTier.I4
+        assert refused_before_unseal(TableAsk(filename="t.csv", calls=[diagnosis])) == [False]
     relation = TableCall(
         op="relations",
         args={"columns": [], "related": ["y", "x"], "min_cell": 5, "max_levels": 5},
@@ -76,6 +82,11 @@ def test_the_exploration_scan_alone_reads_an_outcome_relation_before_unseal():
         (["reserve"], "exposure_scan"),
         (["exploration", "reserve"], "exposure_scan"),
         (["confirmation"], "partial_association"),
+        *[
+            (parts, op)
+            for op in ("residuals", "influence", "spread", "form")
+            for parts in (None, ["confirmation"], ["exploration", "reserve"])
+        ],
     ],
 )
 def test_a_scan_of_any_other_rows_is_the_highest_tier_and_refused_before_unseal(parts, op):

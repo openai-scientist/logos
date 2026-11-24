@@ -54,6 +54,7 @@ def _merge(primary: Paper, other: Paper) -> Paper:
         issue=primary.issue or other.issue,
         pages=primary.pages or other.pages,
         pub_type=primary.pub_type or other.pub_type,
+        oa_url=primary.oa_url or other.oa_url,
         source_records=tuple(records),
     )
 

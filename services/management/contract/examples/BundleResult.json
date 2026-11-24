@@ -1,0 +1,12 @@
+{
+  "diagnostics": null,
+  "error": {
+    "line": 2,
+    "module": null,
+    "phase": "analyze",
+    "type": "KeyError"
+  },
+  "estimate": null,
+  "n_rows": 36,
+  "negative_control": null
+}

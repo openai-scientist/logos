@@ -38,6 +38,9 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.i18n import add_templates
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -61,6 +64,19 @@ SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment
 #: The activity event of the screening's progress: one each time a batch of records is stored, and
 #: at least every ``progress_seconds`` while the abstracts are looked up or a batch is out.
 SCREEN_PROGRESS = f"{ENGINE_KEY}.screen_progress"
+_LOOKUP = f"{SCREEN_PROGRESS}.lookup"
+add_sentences(
+    {
+        "en": {
+            SCREEN_PROGRESS: "Reading {total} papers to keep the ones that fit: {done} done.",
+            _LOOKUP: "Looking up the abstracts of {count} papers by their DOI.",
+        },
+        "vi": {
+            SCREEN_PROGRESS: "Đang đọc {total} bài để giữ những bài phù hợp: xong {done} bài.",
+            _LOOKUP: "Đang tìm tóm tắt của {count} bài theo mã DOI.",
+        },
+    }
+)
 
 
 #: The reasons a screener may give. Code alone excludes a retracted record, and code alone gives
@@ -71,16 +87,71 @@ REASONS = [
     if reason not in (ExclusionReason.retracted, ExclusionReason.no_abstract)
 ]
 
+#: The limit lines of the screening, each as ``(English source, Vietnamese)``. A slot is filled by
+#: code; the Vietnamese form is registered with the catalog, so the gate and the package show it
+#: translated whatever number it holds.
+LIMIT_TEMPLATES: dict[str, tuple[str, str]] = {
+    "unscreened_round_cap": (
+        "{n} records were not screened (round cap)",
+        "{n} tài liệu chưa được sàng lọc (giới hạn mỗi vòng)",
+    ),
+    "unscreened_budget": (
+        "{n} records were not screened (token budget)",
+        "{n} tài liệu chưa được sàng lọc (hết ngân sách token)",
+    ),
+    "one_screener": (
+        "one screener, no agreement check",
+        "một người sàng lọc, không kiểm tra đồng thuận",
+    ),
+}
+add_templates("vi", LIMIT_TEMPLATES.values())
+
+
+def limit_line(key: str, **slots: object) -> str:
+    """The English limit line ``key`` with its slots filled."""
+    return LIMIT_TEMPLATES[key][0].format(**slots)
+
+
+def unscreened_lines(reasons: list[NotScreenedReason]) -> list[str]:
+    """One limit line for each reason code left records out of the screening, with its count."""
+    return [
+        limit_line(key, n=count)
+        for key, reason in (
+            ("unscreened_round_cap", NotScreenedReason.round_cap),
+            ("unscreened_budget", NotScreenedReason.budget),
+        )
+        if (count := reasons.count(reason))
+    ]
+
+
+def backlog_hint(left_over: int, cap: int) -> str:
+    """What the review round tells the agent when the round cap left records unscreened."""
+    return (
+        f"{left_over} records are left over by the round cap of {cap}. Call review_round with "
+        "backlog true to screen up to one more cap of them, and again while some remain and the "
+        "review can still use them; those left at the end are published as a limit of the review."
+    )
+
+
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
     "(true or false), score (0 to 1, your confidence in your own decision) and reason. Apply "
     "every criterion as written, the study design included: a design that the inclusion criteria "
-    "do not name does not meet them, and is excluded as wrong_design. When "
+    "do not name does not meet them, and is excluded as wrong_design. For wrong_population read "
+    "only peco.kind_of_person: a paper about the same kind of people in any school, city, "
+    "country or course meets it, and a paper about another kind of people is wrong_population "
+    "only when its findings cannot bear on the question. stratum_comment, when shown, says where "
+    "the researcher's own table sits; it is a comment and never a reason to exclude, and where an "
+    "inclusion criterion also names that place or course, apply the criterion to the kind of "
+    "person alone. When "
     "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
-    "record whose abstract is empty is judged from its title alone: answer include true only when "
-    "the title alone fits the criteria; code keeps such a record as not read in full and never "
-    "includes it. " + RULE
+    "record whose abstract is empty is judged from its title alone, and you exclude only on what "
+    "the record itself shows: when a criterion (the study design above all) cannot be judged "
+    "from the title, the record is unclear, never excluded for that criterion. Answer include "
+    "true with a low score (below 0.5) for an unclear record, and false only when the title "
+    "itself shows a criterion is not met; code keeps such a record as not read in full and "
+    "never includes it. " + RULE
 )
 FIRST_SYSTEM = (
     "You are the first screener of a rapid review. You decide, record by record, whether a paper "
@@ -111,6 +182,9 @@ class _Answer(BaseModel):
 
 class ScreenArgs(BaseModel):
     record_ids: list[str] = []
+    #: Screen the records the round cap left over, up to one more cap of them, in the order the
+    #: round would have picked them; the rest stay counted as not screened.
+    backlog: bool = False
 
 
 def cohen_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
@@ -176,14 +250,18 @@ def _task(
         if earlier is not None:
             item["earlier_decisions"] = earlier[record.record_id]
         items.append(item)
-    return {
+    peco = protocol.peco.model_dump(mode="json", exclude={"stratum", "population"})
+    task: dict[str, Any] = {
         "question": protocol.question,
-        "peco": protocol.peco.model_dump(mode="json"),
+        "peco": peco,
         "inclusion": protocol.inclusion,
         "exclusion": protocol.exclusion,
         "exclusion_reasons": REASONS,
         "records": items,
     }
+    if protocol.peco.stratum:
+        task["stratum_comment"] = protocol.peco.stratum
+    return task
 
 
 async def _decide(
@@ -376,6 +454,18 @@ async def _screen(
                 }
         wanted = set(args.record_ids)
         todo = [r for r in records if r.record_id in wanted]
+    elif args.backlog:
+        over = [i for i, why in left_out.items() if why is NotScreenedReason.round_cap]
+        if not over:
+            return {"error": "No record is left over by the round cap."}
+        now = round_robin(ws.get("search_ranks") or {}, over)[:cap]
+        ws.put(
+            "not_screened",
+            [n for n in ws.get("not_screened") or [] if n["record_id"] not in set(now)],
+            Actor.code,
+        )
+        by_record = {r.record_id: r for r in records}
+        todo = [by_record[i] for i in now]
     else:
         beyond = [i for _, (_, over) in sorted(rooms.items()) for i in over]
         _leave_out(ws, beyond, NotScreenedReason.round_cap)
@@ -389,7 +479,11 @@ async def _screen(
         if beyond and not todo:
             # Nothing is left to screen; the records beyond the cap still count in the flow.
             ws.put("prisma", _flow(ws), Actor.code)
-            return {"screened": 0, "not_screened_beyond_round_cap": len(beyond)}
+            return {
+                "screened": 0,
+                "not_screened_beyond_round_cap": len(beyond),
+                "next": backlog_hint(len(beyond), cap),
+            }
     if not todo:
         return {"error": "Every record already has a screening."}
 
@@ -419,7 +513,12 @@ async def _screen(
             ctx.emit(
                 SCREEN_PROGRESS,
                 {"done": 0, "total": len(todo), "running": 0, "looking_up": len(blank)},
-                summary=f"screening: looking up the abstracts of {len(blank)} records by DOI",
+                summary=narrate(
+                    ctx,
+                    _LOOKUP,
+                    f"screening: looking up the abstracts of {len(blank)} records by DOI",
+                    count=len(blank),
+                ),
             )
 
         looking_up()
@@ -446,7 +545,7 @@ async def _screen(
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
     share = ctx.settings.search_budget_share
-    single = ctx.settings.review_depth == "brief"
+    single = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth) == "brief"
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
     ws.put("screening_screeners", 1 if single else 2, Actor.code)
@@ -477,6 +576,7 @@ async def _screen(
                 Screening(
                     protocol_version=protocol.version,
                     record_id=record.record_id,
+                    title=record.title,
                     decisions=ds,
                     title_only=unread,
                     include=last.include and not unread,
@@ -495,7 +595,7 @@ async def _screen(
     def ended(reason: str) -> dict[str, Any]:
         return {
             "error": f"{reason}. {len(added)} of {len(todo)} records are screened and stored; "
-            f"{len(todo) - len(added)} are left: call screen again to screen them.",
+            f"{len(todo) - len(added)} are left: call review_round with no queries to go on.",
             "screened": len(added),
             "left": len(todo) - len(added),
         }
@@ -577,7 +677,13 @@ async def _screen(
         ctx.emit(
             SCREEN_PROGRESS,
             {"done": len(added), "total": len(todo), "running": running},
-            summary=f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+            summary=narrate(
+                ctx,
+                SCREEN_PROGRESS,
+                f"screening: {len(added)} of {len(todo)} records, {running} batches running",
+                done=len(added),
+                total=len(todo),
+            ),
         )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
@@ -641,6 +747,8 @@ async def _screen(
             1 for r in left.values() if r is NotScreenedReason.round_cap
         ),
     }
+    if result["not_screened_beyond_round_cap"] and not stopped:
+        result["next"] = backlog_hint(result["not_screened_beyond_round_cap"], cap)
     if stopped:
         result["stopped"] = (
             f"the stage spent more than {share:.0%} of its tokens, so screening stopped: "
@@ -656,7 +764,6 @@ def _flow(ws: Workspace) -> dict[str, Any]:
         ws.get("records") or [],
         ws.get("screening") or [],
         ws.get("not_screened") or [],
-        ws.versions("protocol"),
     ).model_dump(mode="json")
 
 
@@ -668,27 +775,27 @@ def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[Harness
         "screen",
         "Screen records against the locked protocol's eligibility criteria. record_ids lists "
         "the records to screen; empty means every record not yet screened against the current "
-        "protocol's eligibility criteria (after an amendment of the criteria, all of them).",
+        "protocol's eligibility criteria (after an amendment of the criteria, all of them). "
+        "backlog true screens the records the round cap left over, up to one more cap of them.",
         ScreenArgs,
         run,
     )
     return [HarnessTool(screen, SCREEN.name)]
 
 
-def screen_call(ws: Workspace) -> tuple[str, ScreenArgs] | None:
-    """The screening of every record not yet screened against the criteria of the locked protocol:
-    the call the tool makes with no record ids."""
+def screening_pending(ws: Workspace) -> bool:
+    """Whether a record is not yet screened against the criteria of the locked protocol (or left
+    out of the screening by code)."""
     raw = ws.get("protocol")
     if raw is None:
-        return None
+        return False
     protocol = Protocol.model_validate(raw)
     if not protocol.locked:
-        return None
+        return False
     valid = valid_versions(ws, protocol)
     done = {s["record_id"] for s in ws.get("screening") or [] if s["protocol_version"] in valid}
     done |= set(_left_out(ws))
-    todo = [r for r in ws.get("records") or [] if r["record_id"] not in done]
-    return ("screen", ScreenArgs()) if todo else None
+    return any(r["record_id"] not in done for r in ws.get("records") or [])
 
 
 def check_screening(ws: Workspace) -> CheckResult:
@@ -699,19 +806,24 @@ def check_screening(ws: Workspace) -> CheckResult:
     covered = {*by_id, *_left_out(ws)}
     missing = [r.record_id for r in records if r.record_id not in covered]
     if missing:
-        return CheckResult(False, f"these records have no screening: {', '.join(missing)}")
+        return CheckResult(
+            False,
+            f"these records have no screening: {', '.join(missing)}; review_round with no "
+            "queries screens them",
+        )
     raw = ws.get("protocol")
     if raw is not None:
         protocol = Protocol.model_validate(raw)
         if not protocol.locked:
-            return CheckResult(False, "the protocol was amended; lock it and screen again")
+            return CheckResult(False, "the protocol was amended; lock it, then call review_round")
         valid = valid_versions(ws, protocol)
         old = [s.record_id for s in screenings if s.protocol_version not in valid]
         if old:
             return CheckResult(
                 False,
-                f"{len(old)} records were screened against older eligibility criteria; screen "
-                f"them again against version {protocol.version}",
+                f"{len(old)} records were screened against older eligibility criteria; "
+                "review_round with no queries screens them again against version "
+                f"{protocol.version}",
             )
     unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]
     if unreasoned:

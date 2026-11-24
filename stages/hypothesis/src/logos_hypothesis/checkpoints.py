@@ -1,6 +1,8 @@
 """The words of each question the researcher meets in the hypothesis stage."""
 
 from logos_engine.harness import Checkpoint
+from logos_engine.harness.requests import checkpoint_words
+from logos_engine.i18n import add_words
 
 CHECKPOINTS: dict[str, Checkpoint] = {
     "hypothesis.draft_protocol": Checkpoint(
@@ -21,35 +23,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="If the plan has a weakness, every search and screening step that follows "
         "inherits it.",
     ),
-    "hypothesis.search": Checkpoint(
-        decides="Run a search of the literature with the search strings of the locked plan.",
-        why="The papers it finds are the evidence the hypotheses are built on.",
-        if_approved="New papers are added as records. The search log and the counts are updated.",
-        risk="The strings can miss relevant papers, and a gap in the search becomes a gap in the "
-        "evidence.",
-    ),
-    "hypothesis.screen": Checkpoint(
-        decides="Screen papers against the rules of the locked plan.",
-        why="Screening decides which papers count as evidence and which are left out.",
-        if_approved="Each paper is marked as included, or as excluded with a reason. Code keeps "
-        "the counts.",
-        risk="A paper wrongly excluded is lost from the evidence, and one wrongly included "
-        "adds noise.",
-    ),
-    "hypothesis.extract_cards": Checkpoint(
-        decides="Fill an evidence card from the abstract of each included paper.",
-        why="A card holds what a paper found, in a quote you can check, so later claims point back "
-        "to the source.",
-        if_approved="A model writes a card for each included paper that has none. Code checks that "
-        "each quote is in the abstract.",
-        risk="A card reads only the abstract, so it can miss details that the full paper gives.",
-    ),
-    "hypothesis.appraise": Checkpoint(
-        decides="Judge the quality of the evidence cards.",
-        why="A weak study should count for less than a strong one.",
-        if_approved="A model rates the design, the risk of bias and how well the population "
-        "matches yours, for each card that has no rating.",
-        risk="A rating from an abstract can be too kind or too harsh to a study.",
+    "hypothesis.review_round": Checkpoint(
+        decides="Run one round of the literature review: search with strings of the locked plan, "
+        "screen the new papers, fill an evidence card for each included one and rate the cards.",
+        why="The papers it finds, keeps and reads are the evidence the hypotheses are built on. "
+        "A card holds what a paper found, in a quote you can check.",
+        if_approved="New papers are added as records, each marked as included or as excluded with "
+        "a reason, and each included paper gets a card and a rating. Code keeps the counts and "
+        "checks that each quote is in the abstract.",
+        risk="The strings can miss relevant papers, a paper wrongly excluded is lost from the "
+        "evidence, and a card or a rating from an abstract can miss details of the full paper.",
     ),
     "hypothesis.build_map": Checkpoint(
         decides="Build the map of the evidence.",
@@ -83,6 +66,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A column that is a key, is measured after the outcome or repeats the outcome makes "
         "a weak claim. The checks show this, and the claim stays until you choose otherwise.",
         otherwise="Skip: the review proposes the claims itself and records that you stated none.",
+        yours=True,
     ),
     "hypothesis.record_claim": Checkpoint(
         decides="Store the claim you stated as a hypothesis.",
@@ -133,6 +117,24 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code forgets the earlier answer and asks you, showing what you said before.",
         risk="A changed claim or choice of gaps can change the hypotheses the agent proposed.",
     ),
+    "hypothesis.confirm_covariate_roles": Checkpoint(
+        decides="Say what each third column is to the exposure and the outcome.",
+        why="The design adjusts for a column only on a role you stand behind. A role nobody "
+        "confirmed is a proposal, and a conflict between readings is yours to settle.",
+        if_approved="Each role you confirm or state is recorded as yours, with its sources. A "
+        "role you leave stays a proposal.",
+        risk="A column called a common cause that is a step between the two hides part of the "
+        "effect when the design adjusts for it.",
+    ),
+    "hypothesis.add_rival": Checkpoint(
+        decides="Add a rival explanation of a hypothesis, in the words it was given.",
+        why="A rival named before the results are seen can be tested fairly against them later. "
+        "A rival you typed is recorded as yours; one the agent adds is recorded as the agent's.",
+        if_approved="The rival is recorded with who wrote it, travels with the hypotheses and "
+        "joins the rivals of the plan.",
+        risk="A rival that names no column of the table stays a stated limit; the table cannot "
+        "tell it from the hypothesis.",
+    ),
     "hypothesis.select_set": Checkpoint(
         idea=(
             "A claim fixed in advance is a confirmatory test; a claim found while looking at "
@@ -148,3 +150,26 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         header="Hypotheses",
     ),
 }
+
+#: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
+_LABELS_VI = {
+    "hypothesis.draft_protocol": "viết kế hoạch tổng quan tài liệu",
+    "hypothesis.accept_protocol": "khóa kế hoạch tổng quan tài liệu",
+    "hypothesis.review_round": "chạy một vòng tổng quan: tìm bài, sàng, điền thẻ bằng chứng và "
+    "đánh giá chất lượng",
+    "hypothesis.build_map": "dựng bản đồ bằng chứng",
+    "hypothesis.write_brief": "viết điều các nghiên cứu nói về từng cặp biến",
+    "hypothesis.dictionary_columns": "liệt kê các cột của từ điển dữ liệu",
+    "hypothesis.state_claim": "ghi lại điều khẳng định bạn muốn kiểm định",
+    "hypothesis.record_claim": "lưu điều khẳng định bạn nêu thành một giả thuyết",
+    "hypothesis.select_gaps": "chọn khoảng trống tài liệu mà các giả thuyết sẽ giải quyết",
+    "hypothesis.record_gaps": "lưu và giải thích các khoảng trống bạn đã chọn",
+    "hypothesis.propose": "đề xuất một giả thuyết trên một ô của bản đồ bằng chứng",
+    "hypothesis.check_prior_art": "tìm bài đã kiểm định giả thuyết này",
+    "hypothesis.ask_again": "hỏi lại bạn một câu đã trả lời ở lần chạy trước",
+    "hypothesis.confirm_covariate_roles": "nói mỗi cột thứ ba là gì với yếu tố và kết quả",
+    "hypothesis.add_rival": "thêm một giải thích đối lập của giả thuyết",
+    "hypothesis.select_set": "chọn các giả thuyết đi tiếp sang thiết kế thí nghiệm",
+}
+_english = checkpoint_words(CHECKPOINTS)
+add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})

@@ -515,7 +515,9 @@ class CostEntry(Base):
 
     __tablename__ = "cost_entries"
     __table_args__ = (
-        CheckConstraint("source IN ('stage','consultation')", name="ck_cost_entries_source"),
+        CheckConstraint(
+            "source IN ('stage','consultation','translation')", name="ck_cost_entries_source"
+        ),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
         Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
         Index("ix_cost_entries_occurred", "occurred_at"),
@@ -837,6 +839,33 @@ class ReviewAssignment(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TextTranslation(Base):
+    """A paragraph a stage wrote in English, in the language the run's project is read in.
+
+    Kept per run so a second download costs nothing and the tokens are the run's. ``translated``
+    is False when no rewrite kept every number and name: ``text`` is then the English as written.
+    """
+
+    __tablename__ = "text_translations"
+    __table_args__ = (
+        UniqueConstraint("run_id", "language", "source_sha256", name="uq_text_translations_source"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    translated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The tokens of the call that wrote this row and the rows written with it, on its first row.
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
 class ConflictDeclaration(Base):
     """A member declares a conflict of interest on a run; their independent review votes on it
     are refused from then on, whatever they say about their independence."""
@@ -851,6 +880,40 @@ class ConflictDeclaration(Base):
     )
     user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class ExplorationNote(Base):
+    """One question a researcher asked of the exploration rows of a run's table, with the code the
+    explorer ran and the rows it returned. Every number in it is exploratory: the rows are the
+    exploration part of the run's split, and ``split_digest`` names that split. A failed question
+    is kept too (``status`` "error", a short ``message``)."""
+
+    __tablename__ = "exploration_notes"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'error')", name="ck_exploration_notes_status"),
+        Index("ix_exploration_notes_run", "research_run_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    research_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    code: Mapped[str | None] = mapped_column(Text)
+    # At most 200 result rows; ``row_count`` is the size of the whole result.
+    rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    columns: Mapped[list[str] | None] = mapped_column(JSON)
+    chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    split_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    df_version: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

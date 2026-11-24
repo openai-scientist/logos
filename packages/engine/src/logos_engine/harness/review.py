@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ..budget import BudgetExhausted, StageCapReached
 from ..context import RunContext
+from ..narrate import narrate
 from .contract import Actor, Workspace
 from .timing import emit_span
 
@@ -174,12 +175,23 @@ async def _round(
     return found
 
 
+@dataclass(frozen=True)
+class Revision:
+    """What one repair did: the top-level fields of the object whose text changed, and what its
+    agent said back (why it changed what it did, or why it could not)."""
+
+    changed: frozenset[str]
+    reply: str = ""
+    #: True when the agent stopped for lack of tokens or turns with a request still open.
+    out_of_budget: bool = False
+
+
 async def review_loop(
     ctx: RunContext,
     obj_name: str,
     ws: Workspace,
     reviewers: Sequence[Reviewer],
-    fix: Callable[[list[HarnessFinding]], Awaitable[set[str]]],
+    fix: Callable[[list[HarnessFinding]], Awaitable[Revision]],
     max_rounds: int = 2,
     *,
     together: bool = False,
@@ -283,7 +295,14 @@ async def _rounds(
                 "blocking": len(blocking),
                 "ms": ms,
             },
-            summary=f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+            summary=narrate(
+                ctx,
+                "review.blocking" if blocking else "review.clean",
+                f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+                round=round_no,
+                findings=len(found),
+                blocking=len(blocking),
+            ),
         )
         if not blocking:
             break
@@ -291,7 +310,7 @@ async def _rounds(
             _keep_risks(outcome, blocking)
             pending.clear()
             break
-        changed = await fix(blocking)
+        changed = (await fix(blocking)).changed
         pending.clear()
         awaiting.extend(f for f in blocking if _touches(f.anchor, changed))
         _keep_risks(outcome, [f for f in blocking if not _touches(f.anchor, changed)])
@@ -560,7 +579,14 @@ async def review_before(
                 "blocking": blocking,
                 "ms": ms,
             },
-            summary=f"Review round {round_no} of {obj_name}: {blocking} blocking",
+            summary=narrate(
+                ctx,
+                "review.blocking" if blocking else "review.clean",
+                f"Review round {round_no} of {obj_name}: {blocking} blocking",
+                round=round_no,
+                findings=len(new),
+                blocking=blocking,
+            ),
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
 
@@ -621,5 +647,10 @@ async def review_stable(
             "blocking": blocking,
             "ms": ms,
         },
-        summary=f"Review of {obj_name} once it was stable: {blocking} blocking",
+        summary=narrate(
+            ctx,
+            "review.stable.blocking" if blocking else "review.stable.clean",
+            f"Review of {obj_name} once it was stable: {blocking} blocking",
+            blocking=blocking,
+        ),
     )

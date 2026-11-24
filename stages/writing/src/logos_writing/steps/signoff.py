@@ -22,7 +22,7 @@ from logos_writing.decisions import undecided as undecided_issues
 from logos_writing.desk import STATE as DESK
 from logos_writing.desk import held_back
 from logos_writing.evidence import source_conflicts
-from logos_writing.exhibits import draw, tables
+from logos_writing.exhibits import appendix_figures, render_exhibit, tables
 from logos_writing.feedback import Feedback
 from logos_writing.gates import GateResult, Signature, evaluate, look_alikes, open_blockers
 from logos_writing.package import reporting
@@ -65,7 +65,7 @@ from logos_writing.steps.common import (
     stage_event,
     tree_of,
 )
-from logos_writing.steps.draft import figure_titles
+from logos_writing.steps.draft import appendix_of, figure_titles
 from logos_writing.steps.guard import faults_of
 from logos_writing.structure import definition_problems, structure_problems
 from logos_writing.style import stems
@@ -422,6 +422,7 @@ def render_files(
     ``banner`` when the paper is a draft."""
     titles = figure_titles(frame)
     tabs = tables(frame.evidence)
+    appendix = appendix_of(frame)
     md = markdown(
         paper,
         frame.ledger,
@@ -431,16 +432,16 @@ def render_files(
         {k: f"figures/{k.split(':', 1)[1]}.png" for k in titles},
         banner=banner,
         polish=frame.polish,
+        appendix=appendix,
     )
     files: dict[str, bytes] = {}
     paths: dict[str, str] = {}
-    figures = {f.figure_id: f for f in pkg.figures}
-    for key in titles:
+    for key in [*titles, *(e.key for e in appendix_figures(pkg))]:
         ctx.checkpoint()
         fid = key.split(":", 1)[1]
         paths[key] = f"figures/{fid}.pdf"
-        files[paths[key]] = draw(figures[fid], "pdf")
-        files[f"figures/{fid}.png"] = draw(figures[fid], "png")
+        files[paths[key]] = render_exhibit(pkg, key, "pdf", frame.language)
+        files[f"figures/{fid}.png"] = render_exhibit(pkg, key, "png", frame.language)
     files["paper.tex"] = latex(
         paper,
         frame.ledger,
@@ -450,6 +451,7 @@ def render_files(
         profile_of(ctx),
         banner=banner,
         polish=frame.polish,
+        appendix=appendix,
     ).encode()
     files["references.bib"] = bibtex(frame.sources, cited_keys(paper)).encode()
     compiled = compile_pdf(

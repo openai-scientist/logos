@@ -10,7 +10,6 @@ optional) and with ``LOGOS_SO2025_CSV`` and ``LOGOS_SO2026_CSV``, the paths of t
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
 import random
@@ -29,7 +28,6 @@ from logos_engine.testing import EngineHarness
 
 from logos_execution import names
 from logos_execution.engine import build_spec
-from logos_execution.tools import exploration
 
 _MODEL_VARIABLES = [f"LOGOS_STAGE_{s}" for s in ("BASE_URL", "MODEL", "API_KEY")]
 _needs_csv = pytest.mark.skipif(
@@ -51,11 +49,6 @@ MIN_ROW_LENGTH = 40
 # A text held by fewer rows than this and at least this long is a rare cell.
 RARE_BELOW = 5
 RARE_LENGTH = 12
-
-#: The planted effect: job satisfaction two points higher (at most 10) for remote workers aged 25
-#: to 34, seen only by the exploration tools. The confirmatory programs and the replicator read the
-#: file as it is, so the lock, the rehearsal and the envelope are those of the real file.
-PLANT = {"modifier": "Age", "level": "25-34 years old", "exposure": ("RemoteWork", "Remote")}
 
 
 def _model(role: str) -> dict:
@@ -233,45 +226,12 @@ async def _run(tmp_path: Path, name: str = "present") -> dict[str, Any]:
         return summary
 
 
-def _planted(found):
-    """The held table with the planted effect added to the outcome of the planted subgroup."""
-    frame = found.primary.copy()
-    exposure, arm = PLANT["exposure"]
-    inside = (frame[exposure] == arm) & (frame[PLANT["modifier"]] == PLANT["level"])
-    score = pd.to_numeric(frame["JobSat"], errors="coerce")
-    raised = (score + 2).clip(upper=10)
-    target = inside & score.notna()
-    if pd.api.types.is_numeric_dtype(frame["JobSat"]):
-        frame.loc[target, "JobSat"] = raised[target]
-    else:
-        frame.loc[target, "JobSat"] = raised[target].astype(int).astype(str)
-    return dataclasses.replace(found, primary=frame)
-
-
 @pytest.mark.live
 @_needs_model
 async def test_a_present_researcher_run_unseals_once_and_replicates_without_a_row_leaking(tmp_path):
     summary = await _run(tmp_path)
     assert summary["phase"] == "published", summary
     assert summary["unseals"] == 1, summary
-    assert summary["replicator_all_equal"] is True, summary
-    assert summary["leaks"]["rows"] == 0, summary["leaks"]
-
-
-@pytest.mark.live
-@_needs_model
-async def test_a_run_over_a_planted_subgroup_effect_still_replicates(tmp_path, monkeypatch):
-    real = exploration.held
-    monkeypatch.setattr(exploration, "held", lambda ctx, ws: _planted(real(ctx, ws)))
-    summary = await _run(tmp_path, "planted")
-    ledger = summary.get("ledger") or []
-    summary["planted"] = PLANT
-    summary["planted_scanned"] = any(
-        PLANT["modifier"] in (e.get("arguments") or {}).get("modifiers", []) for e in ledger
-    )
-    if "LOGOS_LIVE_OUT" in os.environ:
-        _dump(Path(os.environ["LOGOS_LIVE_OUT"]) / "planted" / "summary.json", summary)
-    assert summary["phase"] == "published", summary
     assert summary["replicator_all_equal"] is True, summary
     assert summary["leaks"]["rows"] == 0, summary["leaks"]
 

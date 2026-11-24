@@ -310,6 +310,8 @@ def program_result(
         result["not_computed"] = _reason_of(program, kind, analysis)
     else:
         result["n_used"] = len(analysis.frame)
+        if analysis.dropped_unseen_level:
+            result["dropped_unseen_level"] = analysis.dropped_unseen_level
         run = run_program(analysis)
         analysis, found = run.analysis, run.result
         if isinstance(found, str):

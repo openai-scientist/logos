@@ -19,7 +19,6 @@ from management.connections.models import DataConnection
 from management.core.urls import avatar_url
 from management.datasets.models import Dataset
 from management.identity.models import User
-from management.integrations.models import ProjectIntegration
 from management.projects.models import ProjectFile
 from management.projects.schemas.activity import (
     ActivityActor,
@@ -175,20 +174,6 @@ ACTIONS: dict[str, Entry] = {
     "project.reopened": Entry(
         "settings", "project", _fixed("project.reopened", "reopened the project")
     ),
-    "integration.created": Entry(
-        "settings", "project_integration", _fixed("integration.created", "added an integration")
-    ),
-    "integration.updated": Entry(
-        "settings", "project_integration", _fixed("integration.updated", "updated an integration")
-    ),
-    "integration.deleted": Entry(
-        "settings", "project_integration", _fixed("integration.deleted", "deleted an integration")
-    ),
-    "integration.auto_disabled": Entry(
-        "settings",
-        "project_integration",
-        _fixed("integration.auto_disabled", "integration was turned off after failures"),
-    ),
 }
 
 
@@ -250,7 +235,6 @@ LABEL_QUERIES = {
     "dataset": (Dataset, Dataset.name),
     "data_connection": (DataConnection, DataConnection.name),
     "project_file": (ProjectFile, ProjectFile.original_filename),
-    "project_integration": (ProjectIntegration, ProjectIntegration.name),
     "user": (User, User.display_name),
 }
 

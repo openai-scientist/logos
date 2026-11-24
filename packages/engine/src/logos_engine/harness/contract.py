@@ -80,6 +80,15 @@ class Workspace:
         self._watchers.append(watcher)
         return lambda: self._watchers.remove(watcher) if watcher in self._watchers else None
 
+    def note_decided(self, line: str) -> None:
+        """Keep one line of what the agent decided in place of a question the researcher was not
+        owed (what, why, how to reverse); the stage review and the next owed question list it."""
+        if self._journal is None:
+            return
+        with self._journal.changing() as state:
+            if line not in state.decided:
+                state.decided.append(line)
+
     @property
     def ctx(self) -> Any:  # a stage's host is its RunContext; its code reads the run's files
         """The host, for code that reads the run's stored files (a guard has no other way to
@@ -118,6 +127,12 @@ class Workspace:
         with self._lock:
             return self.put(name, change(self.get(name)), actor)
 
+    def exclusive(self) -> Any:
+        """The lock every put takes, for a caller that reads an object and writes it back (or
+        writes several objects that belong together): ``with ws.exclusive():``. It is re-entrant,
+        so a put or an ``update`` inside it is fine."""
+        return self._lock
+
     def put_mark(self) -> int:
         """A point in the order of puts; ``written_since`` names what was put after it."""
         return len(self._put_log)
@@ -137,18 +152,21 @@ class Workspace:
         """Every version of ``name``, oldest first."""
         return list(self._versions.get(name, []))
 
-    def researcher_words(self, action: str | None = None) -> list[str]:
+    def researcher_words(self, action: str | None = None, with_approved: bool = False) -> list[str]:
         """What the researcher typed when they did not approve an action of this stage, oldest
         first and without repeats; only those about ``action`` when it is given. They stand as
         instructions for the rest of the stage: the decision log keeps them through a pause, a
-        restart and a send-back. Empty without a journal."""
+        restart and a send-back. ``with_approved`` adds the words typed together with an approval.
+        Empty without a journal."""
         if self._journal is None:
             return []
         return list(
             dict.fromkeys(
                 e.typed
                 for e in self._journal.state.entries
-                if e.typed and (action is None or e.action == action)
+                if e.typed
+                and (with_approved or e.outcome != "done")
+                and (action is None or e.action == action)
             )
         )
 
@@ -203,6 +221,14 @@ class ContractItem:
     #: gap; a call that is queued for an away researcher leaves the item waiting, not a gap.
     #: ``None`` when the item asks nothing at the limit.
     at_time_limit: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: The one tool call code makes for this red item when its repair has ended with the item still
+    #: red (the agent gave up, or the task spent its turns or its budget), so the question that
+    #: only the researcher can answer is put by code on the evidence held, and put again until the
+    #: item is met. Each ask is a gate for the researcher, so there is no cap. It is made through
+    #: the action pipeline like ``by_code``. The item gets no further agent task meanwhile, except
+    #: one to make a change the researcher typed. ``None`` when the item asks nothing then, or
+    #: when the call is not ready (the answer of the function).
+    at_task_end: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
     #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
     #: recipe"). Empty: the key with spaces for underscores.
     label: str = ""
@@ -245,6 +271,10 @@ class ContractItem:
     budget_share: float | None = None
     #: The most turns of one task of this item. ``None``: the stage's ``repair_turns``.
     turns: int | None = None
+    #: The name of the hard boundary this item protects ("S2"). Empty: the item is evidence only,
+    #: so when its repair ends unmet it is left as a stated limit and the items that need it go on.
+    #: An item with a boundary must be met, and goes to the researcher when it cannot be.
+    boundary: str = ""
 
     @property
     def plain_label(self) -> str:
@@ -259,6 +289,17 @@ class ContractOutcome:
     key: str
     #: The goal in plain words, one sentence with no final full stop.
     goal: str
+    #: The opening of the task, written by the stage from the workspace: one goal for the agent to
+    #: reach in its own order, in place of "reach this outcome". Its items are feedback rows, not
+    #: separate tasks: the agent finishes when it judges the work done, and an item without a
+    #: boundary that is still red then stays a stated limit, with the check's reason. An item with
+    #: a boundary must still be met. ``None``: the outcome is met when every item of it is.
+    task: Callable[[Workspace], str] | None = None
+    #: The share of the stage budget the task of this outcome may spend, in place of the setting
+    #: ``outcome_budget_share``. ``None``: the setting.
+    budget_share: float | None = None
+    #: The most turns of one task of this outcome. ``None``: the setting ``outcome_max_turns``.
+    turns: int | None = None
 
 
 class ItemStatus(BaseModel):

@@ -4,6 +4,7 @@ scripted model as the Engineer, the Platform's envelope behind it."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections import Counter
@@ -55,14 +56,8 @@ def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "unseal": [[turn(("request_unseal", {}))]],
-    "exploration": [
-        [
-            turn(("explore", {"hypothesis_id": "H1", "modifiers": ["site"]})),
-            turn(("propose_candidate", {"ledger_index": 0, "statement": "Site s differs."})),
-            turn(("confirm_candidates", {})),
-            turn(("explore", {"hypothesis_id": "H2", "modifiers": ["site"]})),
-        ]
-    ],
+    # the Engineer writes the reading itself, once the results are judged
+    "interpretation": [[turn(("interpret", {}))]],
 }
 
 
@@ -83,6 +78,7 @@ def interpretation_answer(task: str) -> dict[str, Any]:
             "explanations": [
                 {
                     "kind": KINDS[0],
+                    "tag": "speculation",
                     "statement": "Another factor could sit behind the gap.",
                     "support": "The main result fits it.",
                     "against": "Nothing in this run.",
@@ -104,7 +100,7 @@ def interpretation_answer(task: str) -> dict[str, Any]:
                 "refs": [ref],
             }
         readings.append(reading)
-    return {"readings": readings, "premortem": []}
+    return {"readings": readings}
 
 
 class ScriptedModel:
@@ -126,7 +122,8 @@ class ScriptedModel:
             answer = interpretation_answer(messages[1]["content"])
             call = ToolCall("call-interpretation", "finish", json.dumps(answer))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
-        item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
+        opening = messages[1]["content"]
+        item = re.search(r"^Task of contract item (\w+)\.", opening, re.MULTILINE).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
             self.tasks[item] += 1
@@ -211,8 +208,8 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("execution.item")}
 
 
-async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
-    h, model, made = await start(tmp_path)
+async def test_a_full_run_posts_unseals_judges_and_publishes(tmp_path):
+    h, model, made = await start(tmp_path, ScriptedModel(SCRIPT))
     asked: list[str] = []
     async with h:
         state = await drive(h, made, asked=asked)
@@ -233,9 +230,12 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         }
         assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
         assert len(h.platform.unseal_log) == 1
-        assert h.platform.unseal_log[0].approved_by == "user"
+        assert h.platform.unseal_log[0].approved_by == "auto"
         states = last_states(h)
-        assert len(states) == 13 and set(states.values()) == {"green"}, states
+        # a confirm round has no tree and no choice of findings: those two items do not apply
+        assert len(states) == 14, states
+        assert {k for k, v in states.items() if v != "green"} == {"tree", "choice"}, states
+        assert {states["tree"], states["choice"]} == {"not_applicable"}, states
         files = uploaded(h)
         # the skeptic's review reaches the Platform too
         assert set(files) == {
@@ -258,9 +258,6 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "H1",
             "H2",
         }
-        (candidate,) = bundle.candidates
-        assert candidate.confirmation_tier.value == "replicated"
-        assert bundle.tried_ledger[0]["surprise"] is True
         assert bundle.replicator_report["all_equal"] is True
         # the researcher accepted each main claim with the sentence they typed
         assert {
@@ -273,10 +270,27 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert bundle.replication_package["envelope_result_sha256"] == envelope_hashes
         records = EvidenceRecords.model_validate(json.loads(files["records.json"][1]))
         assert files["records.json"][0].schema_id == names.RECORDS
-        assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation", "C1"}
+        assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation"}
         assert files["results.md"][0].schema_id == names.RESULTS
         results_text = files["results.md"][1].decode()
         assert "H1" in results_text
+        # the package lists the sibling files with the digest of the bytes the Platform got, and
+        # not itself
+        listed = {a["uri"]: a for a in json.loads(files["experiment_result.json"][1])["artifacts"]}
+        assert set(listed) == {
+            "evidence_bundle.json",
+            "records.json",
+            "results.md",
+            "finding.md",
+            "story.json",
+        }
+        # the data checks the snapshot states reach the primary source of the package unchanged
+        data = json.loads(files["experiment_result.json"][1])["provenance"]["data"]
+        stated = [d["ida_summary"] for d in data if d.get("ida_summary")]
+        assert stated == [made.snapshot["ida_summary"]]
+        for name, record in listed.items():
+            assert record["sha256"] == hashlib.sha256(files[name][1]).hexdigest()
+            assert record["size_bytes"] == len(files[name][1]) and record["checksum_verified"]
         # each forecast of the lock is scored against the verdict of its main program
         main_verdict = {
             v["hypothesis_id"]: v["verdict"]
@@ -306,8 +320,45 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         first_tries = [m for m in model.seen if INTERPRETER[:40] in m and '"assistant"' not in m]
         assert len(first_tries) == 1
         # the Engineer saw a receipt, never an estimate, before it opened the results
-        sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
+        sealed_task = next(m for m in model.seen if "Task of contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("refuses", "dropped", "named_search"),
+    [
+        # the Platform refuses the held search entries: the search stops and the anchor still
+        # unseals, asked again with the programs alone
+        (True, True, [True, False]),
+        # control: nothing is refused, the search stays and its entries are named once
+        (False, False, [True]),
+    ],
+)
+def test_a_refused_search_entry_stops_the_search_and_the_anchor_still_unseals(
+    tmp_path, refuses, dropped, named_search
+):
+    from logos_execution import search
+    from logos_execution.workspace import put
+
+    ctx, ws = world.prepared(world.build(tmp_path))
+    held = {
+        "node_id": "n1",
+        "entry_id": "commit:n1",
+        "code_sha256": "c" * 64,
+        "committed_at": "2026-10-28T00:00:00.000000Z",
+        "confirm": {"status": "held", "failure": None, "entry_id": "confirm:n1"},
+    }
+    put(ws, search.KEY, {"nodes": [], "commits": [held]})
+    ctx.platform.refuses_search = refuses
+    done = world.call(ctx, ws, "request_unseal")
+    assert done["ok"] is True and set(done["verdicts"]) == {"H1", "H2"}
+    assert (search.dropped(ws) is not None) is dropped
+    named = [
+        any(search.is_search_entry(i) for i in request.entry_ids)
+        for request in ctx.platform.requests
+    ]
+    assert named == named_search
+    assert ctx.platform.unsealed is not None
 
 
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
@@ -418,7 +469,9 @@ MILESTONES = {"presets": {"execution": "milestones"}, "presence": "present"}
 STAGE_QUESTION = "The agent did this for you without asking first:"
 
 
-async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp_path):
+async def test_execution_asks_no_stage_question_and_no_question_shows_an_estimate_before_accept(
+    tmp_path,
+):
     asked: list[str] = []
     h, _, made = await start(tmp_path)
     async with h:
@@ -426,52 +479,14 @@ async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp
         assert state["phase"] == "published", state
         numbers = _estimate_texts(h.platform.envelope)
         bundle = uploaded(h)["evidence_bundle.json"][1].decode()
-    assert any("Open the results" in a for a in asked)
     assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
-    # no question up to the unseal shows an estimate; the matcher finds the numbers where they
-    # are written, and in the acceptance questions, which come after the unseal and show them
-    unseal = next(i for i, a in enumerate(asked) if "Open the results" in a)
+    # the unseal asks nothing; no question before the claim acceptance shows an estimate (the
+    # matcher finds the numbers where they are written, and in the acceptance questions)
     accepts = [i for i, a in enumerate(asked) if ACCEPT_WORDS in a]
-    assert accepts and min(accepts) > unseal
+    assert accepts
     assert [n for n in numbers if n in bundle]
-    assert not [n for n in numbers if any(n in a for a in asked[: unseal + 1])]
+    assert not [n for n in numbers if any(n in a for a in asked[: min(accepts)])]
     assert [n for n in numbers if any(n in asked[i] for i in accepts)]
-
-
-async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
-    asked: list[str] = []
-    h, _, made = await start(tmp_path)
-    async with h:
-        state = await drive(h, made, answer="reject", asked=asked)
-        assert state["phase"] == "published", state
-        assert [a for a in asked if "Open the results" in a]
-        assert h.platform.unseal_log == []
-        meta, _ = uploaded(h)["evidence_bundle.json"]
-        gaps = meta.metadata["gaps"]
-        assert any(g.startswith("unseal: ") for g in gaps), gaps
-        assert "ready_to_unseal" not in gaps
-        actions = [e.payload for e in h.platform.of_type("execution.action")]
-        assert any(a["action"] == "execution.unseal" and a["outcome"] == "refused" for a in actions)
-    # nothing opened, so no saved object holds an estimate
-    assert_no_estimate_saved(tmp_path / "runs")
-
-
-async def test_an_away_researcher_leaves_the_unseal_queued_and_the_run_ends_with_the_gap(tmp_path):
-    asked: list[str] = []
-    h, _, made = await start(tmp_path)
-    away = {"presets": {"execution": "autopilot"}, "presence": "away"}
-    async with h:
-        state = await drive(h, made, away, asked=asked)
-        assert state["phase"] == "published", state
-        assert asked == []
-        assert h.platform.unseal_log == []
-        meta, _ = uploaded(h)["evidence_bundle.json"]
-        assert "ready_to_unseal" in meta.metadata["gaps"]
-        actions = [e.payload for e in h.platform.of_type("execution.action")]
-        assert any(a["action"] == "execution.unseal" and a["outcome"] == "queued" for a in actions)
-        items = [e.payload for e in h.platform.of_type("execution.inbox_item")]
-        assert any(i["action"] == "execution.unseal" and i["kind"] == "question" for i in items)
-    assert_no_estimate_saved(tmp_path / "runs")
 
 
 async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_the_gap(tmp_path):
@@ -555,7 +570,7 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     before, after = [], []
     for seen in model.seen:
         messages = json.loads(seen)
-        if "Repair contract item unseal" in messages[1]["content"]:
+        if "Task of contract item unseal" in messages[1]["content"]:
             turns = sum(m["role"] == "assistant" for m in messages)
             (before if turns <= 2 else after).append(seen)
     # the same check finds the estimates once the Engineer reads the opened results
@@ -566,52 +581,3 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
         assert not [n for n in numbers if _holds_number(seen, n)]
-
-
-async def test_a_blind_investigation_before_the_unseal_shows_the_model_no_estimate(tmp_path):
-    investigate = [
-        ("investigate", {"hypothesis_id": "H1", "check": check})
-        for check in ("marginals", "balance", "positivity", "missing_by", "sparsity")
-    ]
-    finding = {
-        "hypothesis_id": "H1",
-        "check_id": "C2",
-        "refers_to": "positivity",
-        "observation": "The arms differ in age.",
-    }
-    script = {
-        **SCRIPT,
-        "unseal": [
-            [
-                turn(*investigate),
-                turn(("record_finding", finding)),
-                turn(("read_object", {"name": "investigation"})),
-                turn(("request_unseal", {})),
-                turn(("read_object", {"name": "results"})),
-            ]
-        ],
-    }
-    h, model, made = await start(tmp_path, ScriptedModel(script))
-    async with h:
-        state = await drive(h, made)
-        assert state["phase"] == "published", state
-        numbers = _estimate_texts(h.platform.envelope)
-        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
-    assert numbers
-    before, after = [], []
-    for seen in model.seen:
-        messages = json.loads(seen)
-        if "Repair contract item unseal" in messages[1]["content"]:
-            turns = sum(m["role"] == "assistant" for m in messages)
-            (before if turns <= 4 else after).append(seen)
-    # the checks reached the model, and the same matchers find the estimates once it opened them
-    assert any('marginals\\"' in seen and 'balance\\"' in seen for seen in before)
-    assert any(_holds_number(seen, n) for seen in after for n in numbers)
-    for seen in before:
-        assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
-        assert not [n for n in numbers if _holds_number(seen, n)]
-    # the finding is a limitation the results carry, and the report was closed with a hash
-    assert any("limitation found before the unseal (F1, H1, positivity)" in g for g in gaps), gaps
-    reports = sorted((tmp_path / "runs").rglob("investigation.v*.json"))
-    closed = [json.loads(p.read_text(encoding="utf-8"))["closed"] for p in reports]
-    assert any(c and c["ended_by"] == "unseal" and len(c["sha256"]) == 64 for c in closed)

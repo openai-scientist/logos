@@ -8,8 +8,9 @@ and the rows complete on the pair. The ceiling follows from the dimensions alone
                  one column that copies or leaks the other, so that their link is mechanical
     association  every other pair
 
-This stage never publishes a causal ceiling: the researcher is asked the time order only after there
-are hypotheses, so the timing of a pair stays unknown here and a later stage opens a causal claim.
+This stage never publishes a causal ceiling: a later stage opens a causal claim. The timing of a
+pair reads the tier the researcher gave the outcome on the timeline (before, concurrent or after
+the exposure); a tier nobody confirmed, or none, leaves the timing unknown.
 
 Generalisation describes who the result speaks for, and it leaves the ceiling where it is: the
 ceiling follows from what the pair can show, and the sample can only change whom that is shown
@@ -22,7 +23,7 @@ which no dimension reads."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -34,16 +35,21 @@ from logos_contract.handoff_dataset import (
     MIXED_UNIT,
     NEAR_COPY,
     SCALE_SHIFT,
+    TIME_TIERS,
     UNIT_BREAK,
+    Claim,
     Finding,
     PairDimension,
     PairFitness,
 )
 from logos_tables.profiling import is_merged
 
-from logos_dataset.data.split import detectable_effect
+from logos_dataset.data.split import detectable_correlation, detectable_effect
 from logos_dataset.settings import DatasetSettings
 
+#: The samplings that are not a draw by chance: the people who took part chose to, or were within
+#: reach. Their results describe these people, not the larger group.
+NON_PROBABILITY = ("self_selected", "convenience")
 #: The checks that say a column may not measure what it is read as. A check of the shape of a
 #: column (rounding, zero inflation, sparse levels) is left out: the plan answers it by its model.
 _MEASUREMENT_CHECKS = frozenset(
@@ -131,6 +137,9 @@ class PairFacts:
     analysis_unit: str | None
     skipped_checks: Sequence[Mapping[str, Any]] | None
     ordered: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    # the tier of each column on the timeline, relative to the exposure (the researcher's word
+    # once confirmed, else a proposal)
+    times: Mapping[str, Claim] = field(default_factory=dict)
 
 
 def _skip_reaches(check_id: str, columns: set[str], read: set[str]) -> bool:
@@ -264,12 +273,54 @@ def _weakest_contrast(variable: Mapping[str, Any], counts: Sequence[int]) -> tup
     return best, total - best
 
 
-def _weak_contrast(
-    exposure: str, complete: int, share: float, facts: PairFacts, limits: DatasetSettings
+def weakest_arms(
+    exposures: Sequence[str],
+    variables: Mapping[str, Mapping[str, Any]],
+    level_counts: Mapping[str, Sequence[int | None]],
+) -> tuple[int, int] | None:
+    """The two group sizes of the exposure whose weakest comparison is the most unequal, or None
+    when no exposure reads its rows per level. Sizes the split by the real arms."""
+    arms = []
+    for exposure in exposures:
+        variable = variables.get(exposure)
+        counts = [c for c in level_counts.get(exposure) or [] if c]
+        if variable is not None and reads_levels(variable) and len(counts) >= 2:
+            arms.append(_weakest_contrast(variable, counts))
+    return min(arms, key=lambda a: min(a) / sum(a), default=None)
+
+
+def weakest_arm_name(
+    exposures: Sequence[str],
+    variables: Mapping[str, Mapping[str, Any]],
+    level_counts: Mapping[str, Sequence[int | None]],
+    levels_of: Callable[[Mapping[str, Any]], Sequence[str]],
 ) -> str | None:
-    """What the rows that confirm cannot show about ``exposure``, or None. A level under the
-    minimum cell is left out: no analysis can compare it, and the positivity of the pair says when
-    too few remain. This warns only: the power of the planned analysis is computed later."""
+    """Which group is the smaller one of ``weakest_arms``, as ``exposure = level`` when its level
+    is known (the counts line up with the levels the card lists) and as the exposure alone
+    otherwise; None when no exposure reads its rows per level."""
+    best: tuple[float, str] | None = None
+    for exposure in exposures:
+        variable = variables.get(exposure)
+        raw = list(level_counts.get(exposure) or [])
+        counts = [c for c in raw if c]
+        if variable is None or not reads_levels(variable) or len(counts) < 2:
+            continue
+        arms = _weakest_contrast(variable, counts)
+        share = min(arms) / sum(arms)
+        names = list(levels_of(variable))
+        name = exposure
+        if _measure(variable) != "ordinal" and len(names) == len(raw) and all(raw):
+            name = f"{exposure} = {names[raw.index(min(raw))]}"
+        if best is None or share < best[0]:
+            best = (share, name)
+    return None if best is None else best[1]
+
+
+def _confirming_arms(
+    exposure: str, complete: int, share: float, facts: PairFacts
+) -> tuple[float, float] | None:
+    """The expected sizes of the two groups of the weakest comparison of ``exposure`` in the rows
+    that confirm, or None when the exposure does not read its rows per level."""
     variable = facts.variables.get(exposure)
     if not reads_levels(variable) or variable is None:
         return None
@@ -279,9 +330,48 @@ def _weak_contrast(
         return None
     scale = complete / valid * share
     one, other = (n * scale for n in _weakest_contrast(variable, counts))
-    if one <= 0 or other <= 0:
+    return None if one <= 0 or other <= 0 else (one, other)
+
+
+def _pair_mde(
+    exposure: str,
+    complete: int | None,
+    share: float | None,
+    facts: PairFacts,
+    limits: DatasetSettings,
+) -> tuple[float | None, str | None]:
+    """The smallest effect the rows that confirm detect for one pair, and its unit. Two groups
+    give a standardised difference of means, a number a correlation; with no split every row
+    confirms."""
+    if complete is None:
+        return None, None
+    share = 1.0 if share is None else share
+    arms = _confirming_arms(exposure, complete, share, facts)
+    if arms is not None:
+        found = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+        return (
+            found,
+            "standard deviations of the outcome (approximate, before the method is chosen)",
+        )
+    variable = facts.variables.get(exposure)
+    rows = complete * share
+    if variable is not None and not reads_levels(variable) and rows > 3:
+        return detectable_correlation(rows, limits.split_alpha, limits.split_power), (
+            "correlation (approximate, before the method is chosen)"
+        )
+    return None, None
+
+
+def _weak_contrast(
+    exposure: str, complete: int, share: float, facts: PairFacts, limits: DatasetSettings
+) -> str | None:
+    """What the rows that confirm cannot show about ``exposure``, or None. A level under the
+    minimum cell is left out: no analysis can compare it, and the positivity of the pair says when
+    too few remain. This warns only: the power of the planned analysis is computed later."""
+    arms = _confirming_arms(exposure, complete, share, facts)
+    if arms is None:
         return None
-    effect = detectable_effect(one, other, limits.split_alpha, limits.split_power)
+    effect = detectable_effect(*arms, limits.split_alpha, limits.split_power)
     if effect <= limits.split_effect_size:
         return None
     return (
@@ -374,11 +464,50 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
     return PairDimension(status="ok")
 
 
+_TIER_WORDS = {
+    "before": "before the exposure",
+    "concurrent": "at the same time as the exposure",
+    "after": "after the exposure",
+}
+
+
+def _tier(facts: PairFacts, column: str) -> tuple[str, bool] | None:
+    """The tier of ``column`` relative to the exposure and whether the researcher confirmed it;
+    None when no tier is placed."""
+    claim = facts.times.get(column)
+    if claim is None or claim.value not in TIME_TIERS:
+        return None
+    return str(claim.value), claim.status == "confirmed" and claim.source == "researcher"
+
+
 def _timing(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
-    reason = (
-        f"the time order of {exposure} and {outcome} is not confirmed: the researcher is asked it "
-        "only after there are hypotheses"
+    placed = _tier(facts, outcome)
+    after = [
+        c
+        for c in covariates_of(facts.question_map, exposure, outcome)
+        if (t := _tier(facts, c)) and t == ("after", True)
+    ]
+    mediators = "".join(
+        f"; {c} was recorded after {exposure}, so it is a possible mediator and not a column to "
+        "adjust for"
+        for c in after
     )
+    if placed is not None:
+        word, confirmed = placed
+        said = f"{outcome} was recorded {_TIER_WORDS[word]} {exposure}"
+        if not confirmed:
+            return PairDimension(
+                status="unknown",
+                reason=f"{said} by a proposal the researcher has not confirmed{mediators}",
+            )
+        if word == "after":
+            return PairDimension(status="ok", reason=f"{said}, as the researcher said{mediators}")
+        return PairDimension(
+            status="limited",
+            reason=f"{said}, as the researcher said, so {exposure} is not shown to come "
+            f"first{mediators}",
+        )
+    reason = f"the time order of {exposure} and {outcome} is not confirmed by the researcher"
     if any(
         f.check_id == ORDER_UNCONFIRMED and set(f.columns) == {exposure, outcome}
         for f in facts.findings
@@ -387,7 +516,7 @@ def _timing(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
             f"; {exposure} is closely linked to {outcome} and may have been recorded after it, "
             "so it is not an exposure that was fixed first"
         )
-    return PairDimension(status="unknown", reason=reason)
+    return PairDimension(status="unknown", reason=reason + mediators)
 
 
 def _lost_said(n_rows: int, complete: int, min_cell: int) -> str:
@@ -495,11 +624,45 @@ def _no_contrast(
     return sum(c is not None and c >= min_cell for c in counts) < 2
 
 
+def _tiny_levels(
+    variable: Mapping[str, Any] | None, counts: Sequence[int | None] | None, min_cell: int
+) -> str:
+    """The levels of a column with too few rows to compare, as "level a is empty, level b"; empty
+    when the column lists no level."""
+    if variable is None or not reads_levels(variable) or counts is None:
+        return ""
+    values = [str(v.get("value")) for v in variable.get("values") or []]
+    named = [
+        f"level {value} is empty" if count == 0 else f"level {value}"
+        for value, count in zip(values, counts, strict=False)
+        if count is None or count < min_cell
+    ]
+    return ", ".join(named)
+
+
 def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) -> PairDimension:
     if _no_contrast(facts.variables.get(exposure), facts.level_counts.get(exposure), min_cell):
-        return PairDimension(status="limited", reason=f"{exposure} has no contrast to compare")
-    if any(f.check_id == "positivity" and f.columns[:1] == [exposure] for f in facts.findings):
+        tiny = _tiny_levels(
+            facts.variables.get(exposure), facts.level_counts.get(exposure), min_cell
+        )
+        reason = f"{exposure} has no contrast to compare"
+        if tiny:
+            reason += f": {tiny} (fewer than {min_cell} rows each)"
+        return PairDimension(status="limited", reason=reason)
+    if found := [
+        f for f in facts.findings if f.check_id == "positivity" and f.columns[:1] == [exposure]
+    ]:
         reason = f"for some rows the chance of a level of {exposure} is far from its overall share"
+        counts = found[0].counts
+        outside, rows = counts.get("n_outside"), counts.get("n_rows")
+        strata = ", ".join(found[0].columns[1:])
+        if outside is not None and rows is not None:
+            reason = (
+                f"for {outside} of {rows} rows the chance of a level of {exposure} is far from "
+                "its overall share, so that level is nearly empty among them"
+            )
+        if strata:
+            reason += f" (rows alike on {strata})"
         return PairDimension(status="limited", reason=reason)
     # the check judges the exposure against its covariates; the outcome takes no part
     no_covariate = not covariates_of(facts.question_map, exposure, outcome)
@@ -507,12 +670,17 @@ def _positivity(exposure: str, outcome: str, facts: PairFacts, min_cell: int) ->
     if reason := _not_judged(("positivity",), (exposure,), facts, skips_fine):
         return PairDimension(status="unknown", reason=reason)
     if no_covariate:
-        reason = (
-            f"the question names no covariate, so nothing shows whether every kind of row could "
-            f"have received each level of {exposure}"
-        )
-        return PairDimension(status="unknown", reason=reason)
+        return PairDimension(status="unknown", reason=no_covariate_reason(exposure))
     return PairDimension(status="ok")
+
+
+def no_covariate_reason(exposure: str) -> str:
+    """The positivity reason of a pair whose question names no covariate; the plan may name them
+    later, so the snapshot also records it as a limit a later record settles."""
+    return (
+        f"the question names no covariate, so nothing shows whether every kind of row could "
+        f"have received each level of {exposure}"
+    )
 
 
 def _clusters_errors(exposure: str, outcome: str, facts: PairFacts) -> bool:
@@ -627,7 +795,7 @@ def _generalisation(outcome: str, facts: PairFacts) -> PairDimension:
             "the rows follow units over time: this stage is proven on cross-sections only"
         )
     sampling, represents = attributes.get("sampling"), attributes.get("represents")
-    self_selected = sampling == "self_selected" or represents == "no"
+    self_selected = sampling in NON_PROBABILITY or represents == "no"
     if self_selected:
         limits.append(f"the sample ({sampling}) does not stand for the larger set")
     if who := _who_answered(outcome, facts):
@@ -687,8 +855,17 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
             f.check_id in _RELATION_CHECKS and _touches(f, exposure, outcome)
             for f in facts.findings
         )
+        mde, mde_unit = _pair_mde(
+            exposure,
+            facts.complete.get((exposure, outcome)),
+            facts.confirmation_share,
+            facts,
+            limits,
+        )
         found.append(
             PairFitness(
+                mde=mde,
+                mde_unit=mde_unit,
                 exposure=exposure,
                 outcome=outcome,
                 timing=_timing(exposure, outcome, facts),

@@ -42,6 +42,7 @@ __all__ = [
     "NO_TIMELINE",
     "OUTSIDE_SCOPE",
     "PairDimension",
+    "DataLimit",
     "PairFitness",
     "RARE_EVENT",
     "SCALE_OUTSIDE",
@@ -204,6 +205,22 @@ class PairDimension(_Fact):
     reason: str = ""
 
 
+class DataLimit(_Fact):
+    """One limit of the data as a record: the rule that raised it, its ``kind`` (``measurement``,
+    ``covariates``, ``allocation``), what it is about (``subject``: columns, a pair as
+    ``exposure/outcome``, ``allocation``), its default ``text`` and ``settled_by``, the later
+    record that settles or rewords it (``measurement``, ``plan.covariates``,
+    ``split.allocation``). A reader that holds that record re-evaluates the limit. ``arms`` are
+    the row counts of the two groups of the weakest comparison, on an allocation limit."""
+
+    rule: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    settled_by: str = Field(min_length=1)
+    arms: list[int] | None = None
+
+
 class PairFitness(_Fact):
     """How far one exposure and outcome pair can carry a claim."""
 
@@ -217,6 +234,10 @@ class PairFitness(_Fact):
     cluster: PairDimension
     generalisation: PairDimension
     claim_ceiling: ClaimCeiling
+    # the smallest effect the rows that confirm detect for this pair, at the alpha and power of the
+    # split, in the unit named by ``mde_unit``; None while no count of the pair's rows is recorded
+    mde: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    mde_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _order_before_cause(self) -> Self:
@@ -225,13 +246,16 @@ class PairFitness(_Fact):
         return self
 
 
-ConfirmationKind = Literal["na_word", "key_meaning", "order_coding", "column_order"]
+ConfirmationKind = Literal[
+    "na_word", "key_meaning", "order_coding", "column_order", "column_time", "outcome_floor"
+]
 
 
 class Confirmation(_Fact):
     """An answer the researcher gave that only confirms a suggestion: what a word read as missing
     means in a column, what a key column means, the numbers of ordered labels, whether a column's
-    labels have an order and which. It names the file
+    labels have an order and which, when a column was recorded relative to the exposure. It names
+    the file
     it was given on (``sha256`` of the primary source), so a later run on the same file reuses it
     and a run on another file asks again."""
 
@@ -239,7 +263,10 @@ class Confirmation(_Fact):
     column: str = Field(min_length=1)
     #: What was confirmed: ``{"word", "answer"}``, ``{"meaning"}``, ``{"labels"}`` or, for a
     #: ``column_order``, ``{"status": "confirmed", "labels": [...]}`` (lowest first) or
-    #: ``{"status": "not_ordered"}``.
+    #: ``{"status": "not_ordered"}``; for a ``column_time``, ``{"tier": ...}``, one of the tiers
+    #: of the timeline or ``unknown``; for an ``outcome_floor``, ``{"status": "keep" | "exclude",
+    #: "earlier": [...]}``: whether the 0s of an outcome that an earlier column of its group
+    #: measured above 0 are real scores (keep) or missing values (exclude).
     answer: dict[str, Any] = Field(default_factory=dict)
     sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
     at: str = Field(min_length=1)  # the day it was given, ISO 8601

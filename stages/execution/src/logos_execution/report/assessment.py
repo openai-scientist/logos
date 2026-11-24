@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import typing
 from collections.abc import Mapping, Sequence
+from itertools import product
 from typing import Any
 
-from logos_analysis.verdict import judge_claim
-from logos_contract.handoff import AnalysisPlan
+from logos_analysis.rivals import unclosed
+from logos_analysis.verdict import judge_claim, weak_confirmation
+from logos_contract.handoff import AnalysisPlan, SplitKind
+from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
 from logos_engine.harness import Actor
 
@@ -28,7 +31,7 @@ from logos_execution.report.bundle import (
 from logos_execution.report.flags import FLAGS
 from logos_execution.report.headline import headline
 from logos_execution.report.judge import claim_inputs, fork_verdict
-from logos_execution.report.rivals import open_words
+from logos_execution.report.rivals import name_of
 
 NOT_POSTED = "not_posted"
 _LIBRARY_CODES = frozenset(typing.get_args(NotComputed))
@@ -123,10 +126,15 @@ def assess(
     flags: Sequence[str] = (),
     not_fresh: bool = False,
     rivals: Sequence[Mapping[str, Any]] | None = None,
-    evalue: Mapping[str, Any] | None = None,
     unproven: str | None = None,
     differs: str | None = None,
     claim: Mapping[str, Any] | None = None,
+    records: Sequence[Decision] = (),
+    hypothesis_id: str = "",
+    all_rows: bool = False,
+    exposure_outcome: Sequence[tuple[str, str]] = (),
+    evalue_computed: bool = False,
+    weak: str | None = None,
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
 
@@ -134,8 +142,7 @@ def assess(
     ``not_fresh`` says
     that earlier runs on the same rows saw the claim; ``rivals`` are the rival explanations the
     plan names, each with its ``statement``, ``kind``, ``columns`` and whether the design
-    ``handled`` it (None when the plan names none); ``evalue`` is the E-value of the main result,
-    which the reason quotes for a cause no column measures; ``unproven`` is the reason the second
+    ``handled`` it (None when the plan names none); ``unproven`` is the reason the second
     computation of the estimate did not run (None when it ran); ``differs`` is the reason of a
     second computation that gave another number (None when the two agree); ``claim`` is what
     ``report.judge.claim_inputs`` reads of the plan and the fork verdicts: the comparisons that
@@ -144,7 +151,10 @@ def assess(
     The rule table is ``logos_analysis.verdict.judge_claim``, the one the experiment design stage
     applies before the lock to state the foreseen claim; this function turns the confirmation
     results into its inputs. A handled rival does not close another one: an adjustment for two
-    measured causes says nothing of a step on the way or of a cause no column measures."""
+    measured causes says nothing of a cause no column measures. Only a rival that can produce the
+    relation without the exposure causing the outcome is open, and the records close one by a
+    random assignment of the exposure of ``hypothesis_id`` or by rows not cut on its columns
+    (``logos_analysis.rivals``, the rule the finding's claim kind reads too)."""
     state = status["state"]
     if state not in (*_STANDS, "blind_end", "control_failed", "not_computed"):
         raise ValueError(f"{state} is not a run status")
@@ -156,7 +166,18 @@ def assess(
         differs=differs,
         graded=grade_flags(flags),
         not_fresh=not_fresh,
-        open_rivals=[open_words(r, evalue) for r in rivals or () if not r.get("handled")],
+        open_rivals=[
+            name_of(r)
+            for r in unclosed(
+                records,
+                hypothesis_id,
+                rivals or (),
+                pairs=exposure_outcome,
+                evalue_computed=evalue_computed,
+            )
+        ],
+        all_rows=all_rows,
+        weak=weak,
     )
     return {
         key: found[key]
@@ -173,11 +194,14 @@ def with_layers(
     blind_end: Sequence[str],
     evalues: Mapping[str, Mapping[str, Any] | None] | None = None,
     dry_runs: Mapping[str, Mapping[str, Any]] | None = None,
+    meanings: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Copies of ``verdicts`` with layer 1 on each (main program, fork, validation) and layer 3 on
     each main verdict, read from its flags, its timing condition, its freshness label, the rivals
     the plan names and the E-value of its hypothesis (``evalues``, by hypothesis id); the headline
-    reads the row counts of the main program's dry run (``dry_runs``, by program). The
+    reads the row counts of the main program's dry run (``dry_runs``, by program), names the
+    columns by the dictionary meanings given (``column_meanings``) and says what the forks of the
+    hypothesis show together. The
     workspace keeps no layer: the records and the bundle compute them from what it holds when
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
@@ -195,13 +219,37 @@ def with_layers(
                 flags=verdict.get("flags") or [],
                 # the fork verdicts are found among ``verdicts`` by their program
                 claim=claim_inputs(plan, verdict, verdicts, results),
-                not_fresh=bool((verdict.get("not_fresh") or {}).get("earlier_runs")),
+                # a second look at the same rows, whatever the question (S2)
+                not_fresh=bool(
+                    (verdict.get("not_fresh") or {}).get("seen_runs")
+                    or (verdict.get("not_fresh") or {}).get("earlier_runs")
+                ),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
-                evalue=evalue,
+                records=plan.decisions,
+                hypothesis_id=verdict["hypothesis_id"],
+                exposure_outcome=list(
+                    product(
+                        hypothesis["program"].get("exposure") or [],
+                        hypothesis["program"].get("outcome") or [],
+                    )
+                ),
+                evalue_computed=bool(evalue) and "gap" not in evalue,
+                weak=weak_confirmation(hypothesis),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
+                # the researcher chose every row with no confirmation part: the claim is exploratory
+                all_rows=(hypothesis.get("split_choice") or {}).get("kind")
+                == SplitKind.exploratory_all,
             )
+            if verdict.get("not_judged"):
+                # the judge could not read the plan: the claim stays inconclusive and says why
+                layered["assessment"] = {
+                    **layered["assessment"],
+                    "value": "inconclusive",
+                    "codes": ["inconclusive"],
+                    "reason": verdict["reason"],
+                }
             entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
             # the answer the claim follows gives the headline's numbers, never the planned set's
             # alone when another locked answer leads
@@ -214,6 +262,12 @@ def with_layers(
                 evalue,
                 entry.get("timing_agent_order"),
                 ((dry_runs or {}).get(experiment_id) or {}).get("steps"),
+                meanings,
+                [
+                    (results.get(s.entry_id) or {}).get("estimate")
+                    for s in slots(plan)
+                    if s.kind == FORK and s.hypothesis_id == verdict["hypothesis_id"]
+                ],
             )
             if word:
                 layered["headline"]["text"] = (

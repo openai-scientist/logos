@@ -1,4 +1,3 @@
-
 from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 
 from logos_experiment_design import handoff, items

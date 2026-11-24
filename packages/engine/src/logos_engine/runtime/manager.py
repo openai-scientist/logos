@@ -30,6 +30,7 @@ from logos_contract import (
 )
 
 from ..context import ClientFactory, RunControl, Secrets, UsageMeter
+from ..narrate import narrate
 from ..publish import PlatformClient
 from ..redact import register
 from ..runner import Runner, finish, set_phase
@@ -364,10 +365,14 @@ class RunManager:
                 phase=store.record.phase,
                 step_key=steps[-1],
                 actor=self.spec.engine_key,
-                summary=(
+                summary=narrate(
+                    store.request.language,
+                    "run_revising",
                     f"Revising from run {prior_id}: reused step(s) "
                     + ", ".join(steps)
-                    + f"; {count} finding(s) to address"
+                    + f"; {count} finding(s) to address",
+                    count=len(steps),
+                    findings=count,
                 ),
             )
             return
@@ -380,7 +385,12 @@ class RunManager:
             phase=store.record.phase,
             step_key=steps[-1],
             actor=self.spec.engine_key,
-            summary=f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
+            summary=narrate(
+                store.request.language,
+                "run_reused",
+                f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
+                count=len(steps),
+            ),
         )
 
     @staticmethod

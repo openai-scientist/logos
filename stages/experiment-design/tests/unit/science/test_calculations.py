@@ -11,7 +11,8 @@ from tests.support.calculations import q, request
     "case", ["independent51", "cluster20", "cluster24", "reversed20", "superiority64"]
 )
 def test_preserved_independent_r_reference(case):
-    ref = json.loads(Path("tests/fixtures/power_reference.json").read_text())["cases"][case]
+    fixture = Path(__file__).parents[2] / "fixtures" / "power_reference.json"
+    ref = json.loads(fixture.read_text())["cases"][case]
     req = request(case in {"cluster20", "cluster24", "reversed20"})
     if req.cluster:
         req.cluster.clusters_per_arm = ref["n"]

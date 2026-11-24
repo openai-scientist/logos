@@ -22,6 +22,7 @@ from logos_contract.handoff_decisions import (
     settled_order,
     unmeasured_causes,
 )
+from logos_contract.words import RIVAL_WORDS
 from logos_engine.harness.tool_rules import ToolRule, describe
 from pydantic import BaseModel, Field
 
@@ -31,15 +32,6 @@ from logos_hypothesis.framing import RULE
 RIVALS = "rivals"
 KINDS = tuple(kind.value for kind in RivalKind)
 _DIGIT = re.compile(r"\d")
-#: What each kind says, in the words of the prompt and the question.
-KIND_WORDS = {
-    RivalKind.direct_effect: "another column acts on the outcome directly",
-    RivalKind.confounder: "a cause of both the exposure and the outcome",
-    RivalKind.reverse_order: "the outcome comes first and shapes the exposure",
-    RivalKind.selection: "who is in the table depends on the exposure and the outcome",
-    RivalKind.measurement_error: "a column measures its concept badly",
-    RivalKind.mediator: "the exposure acts through a third column",
-}
 
 
 class RivalAnswer(BaseModel):
@@ -69,6 +61,8 @@ class Entry:
     answer: EntryAnswer
     columns: frozenset[str]  # the dictionary columns
     cards: frozenset[str]  # the stored cards of the task
+    records: tuple[Decision, ...]  # the decision records held now
+    exposure: tuple[str, ...]  # the exposure columns of the hypothesis the entry is for
 
 
 @dataclass(frozen=True)
@@ -128,6 +122,30 @@ def _statement_problem(subject: Entry) -> str | None:
     return None
 
 
+def after_exposure(records: Sequence[Decision], exposure: Sequence[str], column: str) -> bool:
+    """Whether the records settle that ``column`` was fixed after an exposure column (the rule
+    every stage reads an order with, ``settled_order``)."""
+    return any(settled_order(records, e, column) is not None for e in exposure)
+
+
+def _order_problem(subject: Entry) -> str | None:
+    late = sorted(
+        {
+            c
+            for r in subject.answer.rivals
+            if r.kind == RivalKind.confounder
+            for c in r.columns
+            if after_exposure(subject.records, subject.exposure, c)
+        }
+    )
+    if not late:
+        return None
+    return (
+        f"{subject.answer.hypothesis_id}: {', '.join(late)} is fixed after the exposure, so it is "
+        "not a cause of the exposure"
+    )
+
+
 ANSWER_RULES = (
     ToolRule(
         "Give one entry for each hypothesis id of the task, and no other id.",
@@ -160,6 +178,13 @@ ENTRY_RULES = (
         "or a card.",
     ),
     ToolRule(
+        "A confounder rival names no column the records place after the exposure: such a column "
+        "cannot cause the exposure.",
+        _order_problem,
+        "Name that column as a mediator (a step on the way from the exposure to the outcome) or "
+        "leave it out.",
+    ),
+    ToolRule(
         "A statement is one plain sentence and holds no number.",
         _statement_problem,
         "Write the statement as a sentence without any digit.",
@@ -173,12 +198,14 @@ from the hypothesis and never says which one is right; you do not judge that eit
 gives each hypothesis (its id, statement, exposure and outcome columns, prediction and the
 surprise code found in it, if any), the columns of the dictionary and the stored cards.
 
-The kinds: {"; ".join(f"{k.value}: {w}" for k, w in KIND_WORDS.items())}.
+The kinds: {"; ".join(f"{k}: {w}" for k, w in RIVAL_WORDS.items())}.
 A confounder, a direct effect, a mediator or a selection names the columns that measure it; a
 reverse order names the exposure and outcome columns; a measurement error names a second column
-that measures the same concept when one exists. Cite a card when a study names the explanation.
+that measures the same concept when one exists. Cite a card when a study names the explanation;
+each card lists what it found (found), lines whose quote code has found in its abstract.
 Each hypothesis lists third_columns: every column of the dictionary that is not its exposure, its
-outcome or a key. columns gives each one's meaning and its order: when it was fixed relative to
+outcome or a key, and fixed_after_exposure: the third columns the records place after the
+exposure. columns gives each one's meaning and its order: when it was fixed relative to
 the exposure and how far that is settled, or "no order known". Name a third column in a rival
 only when you can say from what it means how it would produce the pattern; you need not name
 any, and no column is owed a judgment. A column the exposure could set is a mediator, and a
@@ -195,9 +222,16 @@ def answer_problems(answer: RivalsAnswer, ids: list[str]) -> list[str]:
     return [p for rule in ANSWER_RULES if (p := rule.check(Answer(answer, tuple(ids))))]
 
 
-def entry_problems(entry: EntryAnswer, columns: set[str], cards: set[str]) -> list[str]:
-    """Every rule one entry breaks, in the words the model reads."""
-    subject = Entry(entry, frozenset(columns), frozenset(cards))
+def entry_problems(
+    entry: EntryAnswer,
+    columns: set[str],
+    cards: set[str],
+    records: Sequence[Decision],
+    exposure: Sequence[str],
+) -> list[str]:
+    """Every rule one entry breaks, in the words the model reads. ``records`` are the decision
+    records held now and ``exposure`` the exposure columns of the entry's hypothesis."""
+    subject = Entry(entry, frozenset(columns), frozenset(cards), tuple(records), tuple(exposure))
     return [p for rule in ENTRY_RULES if (p := rule.check(subject))]
 
 
@@ -311,6 +345,21 @@ def with_line(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*found, dict(UNMEASURED_LINE)]
 
 
+def with_brief_cards(
+    found: list[dict[str, Any]], third_cards: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """``found`` where each confounder rival also cites the cards that the brief of the cell names
+    for a third variable measured by one of its columns (``third_cards``, by column). A card the
+    model already cited stays; no other kind of rival changes."""
+    confounder = RivalKind.confounder.value
+
+    def cited(r: dict[str, Any]) -> list[str]:
+        named = (c for column in r.get("columns") or [] for c in third_cards.get(column, []))
+        return list(dict.fromkeys([*(r.get("card_ids") or []), *named]))
+
+    return [{**r, "card_ids": cited(r)} if r["kind"] == confounder else r for r in found]
+
+
 def as_records_stand(
     record: dict[str, Any] | None, h: dict[str, Any], records: Sequence[Decision]
 ) -> dict[str, Any] | None:
@@ -377,7 +426,7 @@ def line(record: dict[str, Any] | None) -> str:
         return ""
     parts = []
     for rival in record["rivals"]:
-        named = ", ".join(rival.get("columns") or []) or "no column"
+        named = ", ".join(rival.get("columns") or []) or "no column of the table"
         if not rival["distinguishable"]:
             told = "it cannot"
         elif rival["kind"] in ADJUSTED and (
@@ -386,7 +435,8 @@ def line(record: dict[str, Any] | None) -> str:
             told = "the table could tell it apart, not checked on it yet"
         else:
             told = "the table can tell it apart"
-        parts.append(f"{rival['kind'].replace('_', ' ')} ({named}; {told})")
+        words = RIVAL_WORDS.get(rival["kind"], rival["kind"].replace("_", " "))
+        parts.append(f"{words} ({named}; {told})")
     text = f" Rivals: {'; '.join(parts)}."
     if record.get("surprise"):
         text += f" Surprise: {'; '.join(record['surprise'])}."

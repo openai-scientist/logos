@@ -99,13 +99,15 @@ class Env(SimpleNamespace):
         self.run = response.json()["data"]
 
     async def settle_charter(self):
-        request = self.pi.of_kind("charter")[0]
+        """The PI answers the charter auto mode asks for; a light run asks for none."""
+        requests = self.pi.of_kind("charter")
+        if not requests:
+            return None
+        request = requests[0]
         response = await self.pi.respond(
             request, decided(request, {"action": "charter", "charter": CHARTER})
         )
         assert response.status_code == 200, response.text
-        if request.authority == "advise":
-            assert (await self.endorse(request)).status_code == 200
         return request
 
 

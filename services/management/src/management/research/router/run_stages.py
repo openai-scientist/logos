@@ -36,7 +36,7 @@ from management.research.quality import stage_quality
 from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
 from management.research.schemas.runs import RUN_ERRORS, CurrentStage, Quality
-from management.research.seal import seals_on_accept
+from management.research.seal import plan_explores, seals_on_accept
 from management.research.service import current_stage_item, get_run
 from management.research.stage_runs import previous_published_artifact
 
@@ -278,7 +278,9 @@ async def accept(
     stage = await _stage(db, run, stage_run_id, lock=True)
     if stage.status != "COMPLETED":
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
-    if await seals_on_accept(db, run, stage):
+    if await seals_on_accept(db, run, stage) and not await plan_explores(
+        db, request.app.state, stage
+    ):
         ensure_recent_auth(request, principal)  # the accept locks the plan
     validate_selection(stage, body.selection)
     next_stage = await accept_stage(

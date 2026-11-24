@@ -53,7 +53,8 @@ class ConsultationKind(StrEnum):
 
 #: The default of `OversightSettings.pi_steps_by_kind`. The charter writes the charter, a failure
 #: chooses between a rerun and a stop, and the close ranks the next research list: each owns a
-#: choice and keeps its loop. A stage outcome only accepts.
+#: choice and keeps its loop. A stage outcome answers in one call from a briefing that holds
+#: what it needs.
 PI_STEPS_BY_KIND: dict[ConsultationKind, int] = {
     ConsultationKind.charter: 24,
     ConsultationKind.stage_outcome: 1,
@@ -87,6 +88,8 @@ class PIAction(StrEnum):
     stop = "stop"
     rerun = "rerun"
     report = "report"
+    #: Ask the explorer a question about the exploration rows, then be asked again.
+    explore = "explore"
 
 
 class PipelineStageView(ContractModel):
@@ -132,6 +135,23 @@ class ConsultArtifact(ArtifactRef):
     size_bytes: int | None = Field(None, ge=0)
 
 
+class ExplorationDigest(ContractModel):
+    """One exploration note of the run: a question over the exploration rows and its answer.
+    Confirmation and reserve rows never appear in it."""
+
+    question: str
+    status: Literal["ok", "error"]
+    columns: list[str] = Field(default_factory=list)
+    row_count: int | None = Field(None, ge=0)
+    #: The first rows of the answer, at most ``EXPLORATION_DIGEST_ROWS``.
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    message: str | None = None
+
+
+#: Rows of an exploration answer the PI request carries.
+EXPLORATION_DIGEST_ROWS = 20
+
+
 class NotebookEntry(ContractModel):
     kind: Literal[
         "decision",
@@ -159,7 +179,7 @@ class Obligation(ContractModel):
     source_stage_key: str
     item_id: str | None = None
     finding_id: str | None = None
-    text: str = Field(max_length=600)
+    text: str
     target_stage_key: str
     status: Literal["open", "controlled", "unresolved"] = "open"
     #: Set with ``controlled``.
@@ -236,6 +256,8 @@ class ConsultationRequest(ContractModel):
     artifacts: list[ConsultArtifact] = Field(default_factory=list)
     notebook: list[NotebookEntry] = Field(default_factory=list)
     obligations: list[Obligation] = Field(default_factory=list)
+    #: The run's exploration notes, oldest first.
+    explorations: list[ExplorationDigest] = Field(default_factory=list)
     #: For kind `close`: the next research list code built, in code order, for the PI to rank.
     next_research: list[ResearchProposal] = Field(default_factory=list)
     models: PIModels
@@ -282,6 +304,8 @@ class PIDecision(ContractModel):
     selection: dict[str, list[str]] = Field(default_factory=dict)
     target_stage_key: str | None = None
     charter: Charter | None = None
+    #: For `explore`: the question to ask over the exploration rows.
+    question: str | None = None
     #: Gate answer parameters, sent as ``GateAnswer.params`` (for example ``dropped`` ids).
     params: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -295,6 +319,8 @@ class PIDecision(ContractModel):
             raise ValueError("send_back requires target_stage_key")
         if self.action == PIAction.charter and self.charter is None:
             raise ValueError("charter requires charter")
+        if self.action == PIAction.explore and not (self.question or "").strip():
+            raise ValueError("explore requires question")
         return self
 
 
@@ -405,6 +431,13 @@ class PIReport(ContractModel):
     failed_job_attempts: int = Field(0, ge=0)
     #: The next research list code built, in the PI's order with its reason lines.
     next_research: list[ResearchProposal] = Field(default_factory=list)
+    #: Papers the literature review included, read from its flow by code; None when no review
+    #: was handed off.
+    literature_included: int | None = None
+    #: The columns whose order with the exposure the plan leaves unconfirmed, read by code.
+    open_orders: list[str] = Field(default_factory=list)
+    #: False when the PI's text did not pass the source check and was dropped (``text`` is empty).
+    summary_available: bool = True
 
 
 class ConsultationResult(ContractModel):

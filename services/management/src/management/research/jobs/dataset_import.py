@@ -12,6 +12,9 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, Request
+from logos_connectors.checksum import Digests, Hashing, compare
+from logos_connectors.errors import ConnectorError
+from logos_connectors.licence import classify, refuse_unless_redistributable
 from logos_contract import IMPORT_HOSTS, ArtifactRef, DatasetImport, paths
 from sqlalchemy import select
 
@@ -117,6 +120,59 @@ async def _peer_guard(response: httpx.Response) -> None:
         raise _not_allowed(f"The host {response.request.url.host!r} is not a public address.")
 
 
+#: One stable code per refusal the gate and the verification can produce. The messages say what
+#: to do next: a refusal with no next step is how someone is pushed into looking for a workaround.
+_REFUSALS = {
+    "checksum_mismatch": (
+        422,
+        "IMPORT_CHECKSUM_MISMATCH",
+        "The downloaded file is not the file this repository published, so nothing was stored. "
+        "The record may have been replaced since it was found. Search for it again.",
+    ),
+    "licence_not_redistributable": (
+        422,
+        "IMPORT_LICENCE_NOT_REDISTRIBUTABLE",
+        "The terms of this dataset forbid copying it to shared storage, so it cannot be imported "
+        "here. Read it with a local runner instead, where the file stays on your own machine.",
+    ),
+    "licence_unconfirmed": (
+        422,
+        "IMPORT_LICENCE_UNCONFIRMED",
+        "The terms of this dataset are not recorded. Confirm that you read them and they allow "
+        "redistribution, or read it with a local runner instead, where the file stays on your "
+        "own machine.",
+    ),
+}
+
+
+def _refused(error: ConnectorError) -> APIError:
+    """Turn a core refusal into the Platform's own answer, keeping the reason stable."""
+    status, code, message = _REFUSALS[error.reason]
+    return APIError(status, code, message)
+
+
+def _require_redistributable(licence: str | None, *, confirmed: bool) -> str:
+    """Refuse a dataset whose terms do not allow it to reach shared storage, and say which class
+    it fell in so the version can record the decision.
+
+    Asked before anything is downloaded or created, so a refusal leaves no dataset, no version and
+    no stored object behind.
+
+    The two refusals are not symmetric. Unrecorded terms are confirmable because confirming them
+    asserts a fact the researcher can establish by reading them and the system cannot. Terms that
+    already forbid redistribution are not confirmable at all: there is no fact left to assert, and
+    the researcher is not a party to those terms and cannot waive them on the rights holder's
+    behalf. Making the two classes behave alike would turn the gate into a documented route to
+    breaking someone else's terms.
+    """
+    licence_class = classify(licence)
+    try:
+        refuse_unless_redistributable(licence_class, confirmed=confirmed)
+    except ConnectorError as error:
+        raise _refused(error) from None
+    return licence_class
+
+
 def _download_failed(detail: str) -> APIError:
     return APIError(
         502,
@@ -136,9 +192,19 @@ def _too_large(max_bytes: int) -> APIError:
 
 async def _download(
     transport: httpx.AsyncBaseTransport | None, source: str, file_url: str, max_bytes: int
-) -> IO[bytes]:
-    """The file at `file_url` in a temporary file. The caller closes it."""
+) -> tuple[IO[bytes], Digests]:
+    """The file at `file_url` in a temporary file, with the digests of the bytes that arrived.
+
+    The digests are taken in this loop rather than from the finished file. The file may have
+    spilled to disk, so a second pass would read a dataset-sized file again for nothing; and an
+    Excel workbook is stored as the CSV of its first sheet, so the stored object's own hash
+    describes converted content and could never equal what the repository published. What a
+    repository published is about the bytes it served, which is what goes past here.
+
+    The caller closes the handle.
+    """
     handle = SpooledTemporaryFile(max_size=MEMORY_BYTES)  # noqa: SIM115 - the caller closes it
+    hashing = Hashing()
     try:
         async with (
             httpx.AsyncClient(
@@ -161,6 +227,7 @@ async def _download(
                 if size > max_bytes:
                     raise _too_large(max_bytes)
                 handle.write(chunk)
+                hashing.update(chunk)
     except httpx.HTTPError as exc:
         handle.close()
         raise _download_failed(type(exc).__name__) from None
@@ -168,7 +235,7 @@ async def _download(
         handle.close()
         raise
     handle.seek(0)
-    return handle
+    return handle, hashing.done()
 
 
 def _dataset_name(title: str, filename: str) -> str:
@@ -207,6 +274,7 @@ async def import_public_dataset(
     if stage.status in CLOSED_STAGE_STATUSES:
         raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
     _require_allowed_url(body.source, body.file_url)
+    licence_class = _require_redistributable(body.license, confirmed=body.licence_confirmed)
     run = await db.get(ResearchRun, stage.research_run_id)
     _require_no_dataset(run)
     project_id, run_id, creator_id = run.project_id, run.id, run.created_by_user_id
@@ -222,7 +290,7 @@ async def import_public_dataset(
     settings = request.app.state.settings
     # No transaction stays open while the file downloads.
     await db.rollback()
-    handle = await _download(
+    handle, digests = await _download(
         request.app.state.public_download_transport,
         body.source,
         body.file_url,
@@ -230,6 +298,17 @@ async def import_public_dataset(
     )
     imported_at = datetime.now(UTC)
     with handle:
+        # Before the file is stored: a file that is not the one the repository published must not
+        # reach the store, where a later reader cannot tell it from a good one. A repository that
+        # publishes no digest yields 'unverifiable', which is a recorded state and not a failure.
+        try:
+            checksum_state = compare(
+                digests,
+                published_sha256=body.published_sha256,
+                published_md5=body.published_md5,
+            )
+        except ConnectorError as error:
+            raise _refused(error) from None
         csv = await receive_csv(
             filename,
             handle,
@@ -252,6 +331,24 @@ async def import_public_dataset(
             "citation": body.citation,
             "file_url": body.file_url,
             "imported_at": imported_at.isoformat().replace("+00:00", "Z"),
+            # The provenance of the bytes that arrived: which class the terms fell in, whether the
+            # download could be held to a published digest, and that digest itself so the
+            # comparison can be repeated by anyone later.
+            "licence_class": licence_class,
+            "checksum_state": checksum_state,
+            "published_sha256": body.published_sha256,
+            "published_md5": body.published_md5,
+            # Who asserted that unrecorded terms allow redistribution, and when. Recorded per
+            # version, beside the licence it concerns: one confirmation must not silently cover a
+            # later dataset whose unknown licence is a different one.
+            **(
+                {
+                    "licence_confirmed_by": str(creator_id),
+                    "licence_confirmed_at": imported_at.isoformat().replace("+00:00", "Z"),
+                }
+                if licence_class == "unknown"
+                else {}
+            ),
         },
         audit_details={
             "run_id": str(run_id),

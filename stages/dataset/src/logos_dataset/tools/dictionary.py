@@ -35,7 +35,17 @@ from logos_engine.harness.tool_rules import (
 from logos_tables.checks import compile_dictionary
 from pydantic import BaseModel, Field
 
-from logos_dataset import anomalies, confirmations, derived, describe, documents, kinds, progress
+from logos_dataset import (
+    anomalies,
+    confirmations,
+    derived,
+    describe,
+    documents,
+    kinds,
+    progress,
+    screen,
+)
+from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
@@ -73,12 +83,6 @@ CONFIRM_KEY_MEANING = ActionType(
 )
 SET_SOURCE_ATTRIBUTES = ActionType(
     name="dataset.set_source_attributes", group=ActionGroup.content_judgment
-)
-
-CONFIRM_SOURCE_ATTRIBUTES = ActionType(
-    name="dataset.confirm_source_attributes",
-    group=ActionGroup.content_judgment,
-    floor=Level.must_ask,
 )
 
 _MEANING_MAX = 300
@@ -147,7 +151,8 @@ def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
 _DESCRIBE_SUMMARY = (
     "Have a model write the meaning, the time axis and the unit of columns, from the data card "
     "(names, labels, types, value counts and summaries; never a row, and no extreme value of an "
-    "identifier). One call per batch of columns. With no columns it covers every column without a "
+    "identifier) and the lines of the documentation that name each column. "
+    "One call per batch of columns. With no columns it covers every column without a "
     "meaning, a time axis (a key needs none) or the unit of a numeric column."
 )
 _DESCRIBE_EXAMPLE = 'describe_columns(columns=["Age", "JobSat"])'
@@ -207,17 +212,26 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     notes = with_lead_feedback("", ctx)
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
+    documentation = documents.passages_about(
+        ws,
+        names,
+        limit=ctx.settings.dating_passages,
+        max_chars=ctx.settings.dating_passage_chars,
+    )
 
     # a batch shows the model only its own columns and changes only them, so the batches wait for
     # the model side by side (``describe_parallel`` at once); what each answered goes into the card
     # in the order of the file, as when one follows the other
     with progress.reporting(ctx, progress.DESCRIBING):
-        describe.describe_batches(ctx, client, card, batches, notes, logs)
+        describe.describe_batches(
+            ctx, client, card, batches, notes, logs, documentation=documentation
+        )
     for part in logs:
         log.merge(part)
     if not card.get("unit_of_observation"):
         ctx.checkpoint()
-        describe.dataset_fields(ctx, client, card, log)
+        prose = documents.prose_of(ws, names, max_chars=ctx.settings.describe_prose_chars)
+        describe.dataset_fields(ctx, client, card, log, prose)
     by_name = {v["name"]: v for v in card["variables"]}
     numeric = numeric_columns(ws)
     described = []
@@ -881,7 +895,11 @@ def _describe_key(args: ConfirmArgs) -> str:
     return f"{args.column}: {meaning}"
 
 
-_KEY_SUMMARY = "Ask the researcher to confirm the meaning a model wrote for a key column."
+_KEY_SUMMARY = (
+    "Ask the researcher to confirm the meaning a model wrote for a key column. Code puts every "
+    "key meaning on the card of readings first; call this only for a key the researcher put "
+    "aside there."
+)
 _KEY_EXAMPLE = 'confirm_key_meaning(column="ResponseId")'
 
 
@@ -904,6 +922,13 @@ def _is_key(call: _Key) -> str | None:
     return f"{call.column} is not a key; there is nothing to confirm"
 
 
+def _key_open(call: _Key) -> str | None:
+    row = row_of(call.ws, call.column)
+    if row is None or not row.get("key_confirmed"):
+        return None
+    return f"the researcher confirmed the meaning of {call.column} already; nothing is left to ask"
+
+
 KEY_RULES = (
     ToolRule(
         "The column is a column of the dictionary.",
@@ -915,6 +940,11 @@ KEY_RULES = (
         _is_key,
         "name a column whose role is key",
     ),
+    ToolRule(
+        "The meaning of the key is not confirmed by the researcher yet.",
+        _key_open,
+        "leave this key: its meaning stands as they confirmed it",
+    ),
 )
 
 
@@ -925,6 +955,13 @@ def _key_schema(ws: Workspace) -> dict[str, Any]:
         "properties": {"column": {"type": "string", **({"enum": keys} if keys else {})}},
         "required": ["column"],
     }
+
+
+def _precheck_key(raw: Any) -> str | None:
+    """Refuse before the researcher is asked: a key they confirmed on the card needs no question."""
+    args = raw if isinstance(raw, ConfirmArgs) else ConfirmArgs.model_validate(raw)
+    found = violations(KEY_RULES, _Key(current_workspace(), args.column))
+    return "; ".join(f"{error} ({rule.fix})" for rule, error in found) or None
 
 
 def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
@@ -956,10 +993,26 @@ def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
 # -- set_source_attributes ---------------------------------------------------------------------
 
 
+Measurement = Literal["self_report", "instrument", "administrative"]
+
+
+class MeasurementGroup(BaseModel):
+    columns: list[str] = Field(min_length=1, description="Dictionary columns made the same way.")
+    measurement: Measurement
+
+
 class AttributesArgs(BaseModel):
-    measurement: Literal["self_report", "instrument", "administrative"]
+    measurement: Measurement = Field(
+        description="How the table as a whole was measured: self_report when any column is."
+    )
+    measurement_groups: list[MeasurementGroup] = Field(
+        default_factory=list,
+        description="Columns made in different ways, each group with its measurement (for "
+        "example grades from school records, the other columns from a questionnaire). Leave "
+        "empty when one way made the whole table.",
+    )
     design: Literal["cross_section", "panel", "repeated_cross_section"]
-    sampling: Literal["probability", "self_selected", "census", "unknown"]
+    sampling: Literal["probability", "self_selected", "convenience", "census", "unknown"]
     larger_set: str = Field(
         "",
         max_length=_LARGER_SET_MAX,
@@ -978,10 +1031,12 @@ class AttributesArgs(BaseModel):
 
 
 _ATTRIBUTES_SUMMARY = (
-    "State how the primary source was measured (self_report, instrument or administrative), its "
-    "design and its sampling, the larger set the sample is drawn from (empty only for a census) "
-    "and whether the sample represents it (yes, no or unknown; a self-selected sample is never "
-    "yes), with where the statements come from. The fitness verdict reads them."
+    "State how the primary source was measured (self_report, instrument or administrative; "
+    "measurement_groups when columns were made in different ways), its design and its sampling "
+    "(convenience when the people were those within reach), the larger set the sample is drawn "
+    "from (empty only for a census) and whether the sample represents it (yes, no or unknown; a "
+    "self-selected or convenience sample is never yes), with where the statements come from. The "
+    "fitness verdict reads them."
 )
 _ATTRIBUTES_EXAMPLE = (
     'set_source_attributes(measurement="self_report", design="cross_section", '
@@ -1010,11 +1065,28 @@ def _attributes_quote(call: _Attributes) -> str | None:
 
 
 def _self_selected(call: _Attributes) -> str | None:
-    if call.args.sampling == "self_selected" and call.args.represents == "yes":
+    if call.args.sampling in NON_PROBABILITY and call.args.represents == "yes":
         return (
-            "a self-selected sample cannot be said to represent the larger set: use represents "
-            "no or unknown, or change the sampling"
+            "a self-selected or convenience sample cannot be said to represent the larger set: "
+            "use represents no or unknown, or change the sampling"
         )
+    return None
+
+
+def _groups(call: _Attributes) -> str | None:
+    groups = call.args.measurement_groups
+    if not groups:
+        return None
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    columns = [c for g in groups for c in g.columns]
+    if unknown := sorted({c for c in columns if c not in known}):
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
+    if twice := sorted({c for c in columns if columns.count(c) > 1}):
+        return f"a column belongs to one group: {', '.join(twice)} are in several"
+    if call.args.measurement != "self_report" and any(
+        g.measurement == "self_report" for g in groups
+    ):
+        return "a group is self-reported, so the measurement of the whole table is self_report"
     return None
 
 
@@ -1031,9 +1103,16 @@ ATTRIBUTES_RULES = (
         "copy the passage exactly from read_document, or use file or model as the source",
     ),
     ToolRule(
-        "A self-selected sample is never said to represent the larger set.",
+        "A self-selected or convenience sample is never said to represent the larger set.",
         _self_selected,
         "use represents no or unknown, or change the sampling",
+    ),
+    ToolRule(
+        "Each group of measurement names dictionary columns that no other group names, and the "
+        "measurement of the whole table is self_report when any group is.",
+        _groups,
+        "name each column once, in columns of the dictionary, and keep the whole table "
+        "self_report while a group is",
     ),
 )
 
@@ -1044,11 +1123,14 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if found := violations(ATTRIBUTES_RULES, _Attributes(ctx, ws, args)):
         return observation(found)
     evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
+    groups = [g.model_dump() for g in args.measurement_groups]
+    regrouped = groups != ((ws.get("source_attributes") or {}).get("measurement_groups") or [])
     put(
         ws,
         "source_attributes",
         {
             "measurement": args.measurement,
+            "measurement_groups": groups,
             "design": args.design,
             "sampling": args.sampling,
             "larger_set": args.larger_set.strip(),
@@ -1061,10 +1143,14 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
             **({"evidence": evidence} if evidence else {}),
         },
     )
+    if regrouped:
+        # the groups say which columns come before an outcome in the same measure, and the
+        # screening reads them: a screening that ran before them must run again
+        screen.defer(ws)
     return accepted()
 
 
-# -- confirm_source_attributes -----------------------------------------------------------------
+# -- what the one question about the source shows and confirms ---------------------------------
 
 
 class ConfirmAttributesArgs(BaseModel):
@@ -1084,6 +1170,7 @@ _DESIGN = {
 _SAMPLING = {
     "probability": "a random draw from the larger group",
     "self_selected": "people chose to take part",
+    "convenience": "the people who were within reach",
     "census": "every unit of the group",
     "unknown": "not known",
 }
@@ -1121,7 +1208,15 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     )
     return "\n".join(
         [
-            f"Collected by: {measurement}.",
+            # the table-level word is the fallback for columns no group names: with groups, the
+            # groups' kinds are what is shown
+            "Collected by, per group of columns:"
+            if stored.get("measurement_groups")
+            else f"Collected by: {measurement}.",
+            *[
+                f"  {', '.join(g['columns'])}: {_MEASUREMENT.get(g['measurement'])}."
+                for g in stored.get("measurement_groups") or []
+            ],
             f"Timing: {_DESIGN.get(stored.get('design'), stored.get('design'))}.",
             f"Sample: {_SAMPLING.get(stored.get('sampling'), stored.get('sampling'))}.",
             f"Larger group: {stored.get('larger_set') or 'none stated'}.",
@@ -1134,55 +1229,23 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     )
 
 
-_CONFIRM_ATTRIBUTES_SUMMARY = (
-    "Ask the researcher to confirm the measurement, design, sampling, larger set and "
-    "representativeness you stated with set_source_attributes. Until they confirm, the data card "
-    "marks the statements as not confirmed."
-)
-_CONFIRM_ATTRIBUTES_EXAMPLE = "confirm_source_attributes()"
+def attributes_question() -> str:
+    """The stated source attributes in plain words, for a question that also asks about them."""
+    return _describe_attributes(ConfirmAttributesArgs())
 
 
-def _stated(ws: Workspace) -> str | None:
-    if ws.get("source_attributes") is not None:
-        return None
-    return "no source attributes are stated yet; call set_source_attributes first"
-
-
-CONFIRM_ATTRIBUTES_RULES = (
-    ToolRule(
-        "Source attributes were stated with set_source_attributes.",
-        _stated,
-        "call set_source_attributes first",
-    ),
-)
-
-
-def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if found := violations(CONFIRM_ATTRIBUTES_RULES, ws):
-        return observation(found)
-    stored = ws.get("source_attributes")
-    if answered_by() != "researcher":
-        # a default or an assumed answer is not the researcher reading the statements
-        return {
-            "ok": True,
-            "confirmed": False,
-            "note": "the researcher did not answer, so the statements stay a proposal",
-        }
+def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+    """Store the statements as the researcher's, who saw them in the question and approved them,
+    and the statements that stay open. Approving a sample that is not known makes no claim about
+    the larger group, so those statements stay open."""
     open_ = _not_known(stored)
     confirmed = {
         **stored,
         "confirmed": not open_,
         "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
     }
-    # The researcher saw these statements in the question and approved them. Approving a sample
-    # that is not known makes no claim about the larger group, so those statements stay open.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return accepted(
-        confirmed=not open_,
-        **({"not_known": sorted(open_)} if open_ else {}),
-        **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS},
-    )
+    return confirmed, open_
 
 
 _SAMPLE_KEYS = ("sampling", "larger_set", "represents")
@@ -1236,6 +1299,7 @@ def dictionary_tools() -> list[HarnessTool]:
             CONFIRM_KEY_MEANING.name,
             describe=on(ConfirmArgs, _describe_key),
             schema=_key_schema,
+            precheck=_precheck_key,
         ),
         HarnessTool(
             Tool(
@@ -1246,20 +1310,5 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_SOURCE_ATTRIBUTES.name,
-        ),
-        HarnessTool(
-            Tool(
-                "confirm_source_attributes",
-                describe_rules(
-                    _CONFIRM_ATTRIBUTES_SUMMARY,
-                    CONFIRM_ATTRIBUTES_RULES,
-                    [_CONFIRM_ATTRIBUTES_EXAMPLE],
-                ),
-                ConfirmAttributesArgs,
-                _confirm_source_attributes,
-                mutates=True,
-            ),
-            CONFIRM_SOURCE_ATTRIBUTES.name,
-            describe=_describe_attributes,
         ),
     ]

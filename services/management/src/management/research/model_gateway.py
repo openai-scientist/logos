@@ -7,9 +7,11 @@ data-use grant or the end of its stage.
 """
 
 import hashlib
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from logos_contract import Models
 from pydantic import SecretStr
 from sqlalchemy import func, select
@@ -29,6 +31,9 @@ from management.research.stage_runs import pause_running_stage_over_budget, reco
 
 GATEWAY_PATH = "/model-gateway"
 ROLES = ("stage", "review", "vision")
+#: The role of a researcher's question about the exploration rows. It is served by the stage
+#: model, on the lease of the run's newest stage run, and works after that stage has closed.
+EXPLORE_ROLE = "explore"
 #: A stage in one of these states makes no more model calls.
 CLOSED_STAGES = frozenset({"ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED"})
 #: The PI calls a model only while its consultation waits for its answer.
@@ -49,6 +54,31 @@ async def lease_models(db: AsyncSession, settings, stage: StageRun, run, models:
 
     The provider, model and extra stay, so what the engine records and checks is unchanged."""
     return await _lease(db, settings, run, models, ROLES, stage_run_id=stage.id)
+
+
+async def lease_exploration(db: AsyncSession, settings, run, stage: StageRun) -> str:
+    """A fresh lease token for one exploration question of ``run``. Its tokens are booked to
+    ``stage``, so they count in the run's budget as an engine's calls do."""
+    token = secrets.token_urlsafe(32)
+    db.add(
+        ModelLease(
+            token_sha256=token_hash(token),
+            stage_run_id=stage.id,
+            research_run_id=run.id,
+            project_id=run.project_id,
+            role=EXPLORE_ROLE,
+            expires_at=datetime.now(UTC)
+            + timedelta(seconds=settings.model_gateway_lease_ttl_seconds),
+        )
+    )
+    await db.flush()
+    return token
+
+
+async def revoke_lease(db: AsyncSession, token: str, reason: str) -> None:
+    lease = await db.scalar(select(ModelLease).where(ModelLease.token_sha256 == token_hash(token)))
+    if lease is not None and lease.revoked_at is None:
+        lease.revoked_at, lease.revoked_reason = datetime.now(UTC), reason
 
 
 async def lease_pi_models(db: AsyncSession, settings, consultation, run, models):
@@ -148,18 +178,21 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         tracked = f"pi:{consultation.id}"
     else:
         stage = await db.get(StageRun, lease.stage_run_id)
-        if stage is None or run is None or stage.status in CLOSED_STAGES:
+        closed = stage is None or stage.status in CLOSED_STAGES
+        if stage is None or run is None or (closed and role != EXPLORE_ROLE):
             raise LeaseRefused(
                 403, "stage_closed", "The stage of this lease has ended", revoke=True
             )
         if run.status in FINISHED_RUN_STATUSES or run.status in ("paused", "stopped"):
             raise LeaseRefused(403, "run_not_active", f"The run is {run.status}")
-        tracked = stage.engine_run_id or f"stage:{stage.id}"
+        tracked = f"explore:{lease.id}" if role == EXPLORE_ROLE else None
+        tracked = tracked or stage.engine_run_id or f"stage:{stage.id}"
     used = (run.dataset_version_id, run.validation_dataset_version_id)
     if not await versions_allowed(db, run.project_id, used):
         raise LeaseRefused(403, "data_use_denied", "The run's data has no data-use grant in force")
     try:
-        config = await role_config(db, app_state.secret_box, role)
+        profile = "stage" if role == EXPLORE_ROLE else role
+        config = await role_config(db, app_state.secret_box, profile)
     except Exception as exc:  # noqa: BLE001 - any refusal of the key ends this call closed
         raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
     ttl = timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
@@ -208,3 +241,36 @@ async def book_call(db: AsyncSession, lease_id, usage: dict | None):
     if stage.status == "RUNNING":
         return await pause_running_stage_over_budget(db, run)
     return None
+
+
+def response_usage(response: httpx.Response) -> dict | None:
+    """``usage`` of a JSON answer, or of the last ``data:`` chunk of a streamed one."""
+    text = response.text
+    if "text/event-stream" in response.headers.get("content-type", ""):
+        for line in reversed(text.splitlines()):
+            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
+                try:
+                    found = json.loads(line[5:]).get("usage")
+                except ValueError:
+                    continue
+                if found:
+                    return found
+        return None
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    return body.get("usage") if isinstance(body, dict) else None
+
+
+def provider_client(app_state, settings) -> httpx.AsyncClient:
+    """One client for every provider call, so its connections are pooled instead of a new TLS
+    handshake per call. A transport set on the app (a test's provider) gets its own client."""
+    transport = getattr(app_state, "model_gateway_transport", None)
+    cached = getattr(app_state, "model_gateway_client", None)
+    if cached is None or cached[0] is not transport:
+        client = httpx.AsyncClient(
+            timeout=settings.model_gateway_timeout_seconds, transport=transport
+        )
+        cached = app_state.model_gateway_client = (transport, client)
+    return cached[1]

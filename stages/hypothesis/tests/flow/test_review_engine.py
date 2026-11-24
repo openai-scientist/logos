@@ -28,6 +28,7 @@ from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
+from logos_hypothesis.hypotheses import SET_BY_POLICY
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 
@@ -211,13 +212,14 @@ H2 = hypothesis(
 )
 
 REASON = "the stopping rule asks for another round"
+OUTCOME_SIDES = [{"outcome": "satisfaction", "good": "up"}, {"outcome": "pay", "good": "up"}]
 
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
-    "search_log": [[("run_search", {"queries": [ROUND_1]})]],
+    # no queries: the first round searches the strings the locked protocol holds
+    "search_log": [[("review_round", {"reason": "the first round"})]],
     "stopping": [
-        [("screen", {})],
         [
             (
                 "write_protocol",
@@ -229,18 +231,22 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
             )
         ],
         [("lock_protocol", {})],
-        [("run_search", {"queries": [ROUND_3]})],
-        [("screen", {})],
+        [("review_round", {"queries": [ROUND_3], "reason": REASON})],
     ],
-    "cards": [[("extract_cards", {})]],
-    "appraisal": [[("appraise", {})]],
-    "evidence_map": [[("build_map", {})]],
+    "evidence_map": [[("build_map", {"outcome_sides": OUTCOME_SIDES})]],
+    "selected_gaps": [[("record_gap_choice", {"ids": ["G1"], "reason": "It is the top gap."})]],
     "hypotheses": [
         [("propose_hypothesis", H1)],
         [("propose_hypothesis", H2)],
         [("check_prior_art", {"hypothesis_id": "H1"})],
+        [("write_rivals", {})],
+        [("confirm_covariate_roles", {})],
     ],
-    "selected_set": [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]],
+    "selected_set": [
+        [("write_rivals", {})],
+        [("confirm_covariate_roles", {})],
+        [("select_set", {"ids": ["H1", "H2"], "primary": "H1"})],
+    ],
 }
 
 
@@ -523,7 +529,9 @@ async def gap_gate(h: EngineHarness, run: str) -> dict[str, Any]:
     assert skipped.status_code == 200, skipped.text
     gate = await next_gate(h, run, first)
     assert GAP_QUESTION in gate["prompt"]
-    assert [o["option_id"] for o in gate["options"]][:2] == ["choose", "top"]
+    # the agent proposed G1, so its proposal is the first option and the recommended one
+    assert [o["option_id"] for o in gate["options"]][:2] == ["proposal", "choose"]
+    assert gate["default_option_id"] == "proposal"
     return gate
 
 
@@ -546,6 +554,12 @@ async def selection_gate(
 async def run_light(h: EngineHarness, picked: list[str] | None = None) -> None:
     run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
     gate = await selection_gate(h, run, picked)
+    if [o["option_id"] for o in gate["options"]][:2] == ["leave", "confirm"]:
+        # the roles question comes first when the agent proposed a role for a third column; the
+        # roles stay proposals, as these runs assert
+        left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
+        assert left.status_code == 200, left.text
+        gate = await next_gate(h, run, gate)
     answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
     assert answered.status_code == 200, answered.text
     await h.wait_phase(run, "published", timeout=60)
@@ -650,10 +664,11 @@ def tier(column: str, value: str, by: str) -> dict[str, Any]:
 async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_none(
     tmp_path, monkeypatch
 ):
-    """The agent argues three columns as common causes: two whose order the dataset stage only
-    proposed, one whose order the researcher confirmed as after the exposure. The set carries
-    every order as the snapshot held it, the researcher's still in force, and each role as the
-    agent's proposal."""
+    """The agent argues two columns as common causes, whose order the dataset stage only proposed;
+    the researcher confirmed a third as after the exposure, which the agent cannot argue as a
+    common cause. The set carries every order as the snapshot held it, the researcher's still in
+    force, the argued roles as the agent's proposal and the placed column as a mediator by
+    code."""
     with_records = assessed_snapshot()
     with_records["decisions"] = [
         tier("Age", "concurrent", "agent"),
@@ -661,7 +676,7 @@ async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_non
         tier("YearsCode", "after", "researcher"),
     ]
     monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_records)
-    columns = ("Age", "OrgSize", "YearsCode")
+    columns = ("Age", "OrgSize")
     argued = {
         **H1,
         "direction_reason": "the cited cards report higher satisfaction",
@@ -686,6 +701,8 @@ async def test_the_set_carries_the_snapshots_orders_and_an_argued_role_moves_non
     for column in columns:
         held = in_force(records, "covariate_role", f"RemoteWork->JobSat:{column}")
         assert (held.value, held.by, held.status) == ("common_cause", "agent", "proposed")
+    placed = in_force(records, "covariate_role", "RemoteWork->JobSat:YearsCode")
+    assert (placed.value, placed.by) == ("mediator", "code")
 
 
 def brief_of(exposure: str, outcome: str, third: list[dict[str, Any]], direction: dict[str, Any]):
@@ -773,7 +790,10 @@ async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_i
     ]
     monkeypatch.setitem(globals(), "assessed_snapshot", lambda: with_timeline)
     monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
-    h, model = await start(tmp_path, {"review_depth": "brief"})
+    # each cell of the scripted search holds two studies, so the stop rule asks for two
+    h, model = await start(
+        tmp_path, {"review_depth": "brief", "brief_search_rounds": 1, "min_studies_per_cell": 2}
+    )
     async with h:
         await run_light(h)
         files = uploaded(h)
@@ -879,9 +899,11 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
         # the away researcher states no claim, and the run records that it assumed so
-        claim, gap_choice = h.platform.of_type("hypothesis.assumption")
+        claim, gap_choice, by_policy = h.platform.of_type("hypothesis.assumption")
         assert claim.payload["question"].startswith("Does the student state a claim")
         assert gap_choice.payload["question"].startswith("Which gaps")
+        # and that the set it handed over was chosen by the policy, not approved by a researcher
+        assert by_policy.payload["question"] == SET_BY_POLICY
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]
 
 
@@ -1201,3 +1223,106 @@ async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the
         gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
     assert any(TIME_LIMIT.format(seconds=0) in g for g in gaps), gaps
     assert model.repair is None  # no repair task ever started
+
+
+STUDENT_WORDS = "Developers who work remotely are more satisfied with their jobs than office staff."
+
+
+def entry_inputs(h: EngineHarness, **case: Any) -> dict[str, Any]:
+    inputs = create_inputs(h)
+    inputs["params"]["case"] = {**CASE, **case}
+    return inputs
+
+
+def by_code_calls(h: EngineHarness) -> list[str]:
+    """The names of the calls code made, in the order the run made them."""
+    spans = h.platform.of_type("hypothesis.span")
+    return [e.payload["name"] for e in spans if e.payload["kind"] == "by_code"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "drafted"),
+    [("test", True), ("explain", False)],  # explain: the positive control, nothing is drafted
+)
+async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief_follows(
+    tmp_path, kind, drafted
+):
+    # the fixture is a systematic review unless the intent says test, and a brief of one round
+    h, _ = await start(tmp_path, {"brief_search_rounds": 1})
+    async with h:
+        case = {
+            "intent": {"kind": kind, "text": "Check what I believe about remote work"},
+            "problem": {"text": STUDENT_WORDS},
+        }
+        run = await h.create("light", inputs=entry_inputs(h, **case), permission_policy=POLICY)
+        await gap_gate(h, run)
+        calls = by_code_calls(h)
+        limits = workspace_object(h, "limits")
+        assert ("record_case_claim" in calls) is drafted
+        assert (limits["review_depth"], limits["max_search_rounds"]) == (
+            ("brief", 1) if drafted else ("systematic", 2)
+        )
+        if drafted:
+            # code drafted it before the first search round and before the first agent task
+            types = h.platform.types()
+            assert calls[0] == "record_case_claim"
+            first = next(
+                i
+                for i, e in enumerate(h.platform.events)
+                if e.type == "hypothesis.span" and e.payload["name"] == "record_case_claim"
+            )
+            assert first < types.index("hypothesis.search_progress")
+            assert first < types.index("hypothesis.agent.turn")
+            h1 = workspace_object(h, "hypotheses")[0]
+            assert (h1["id"], h1["origin"], h1["basis"]) == ("H1", "student", "question")
+            assert h1["statement"] == STUDENT_WORDS
+            assert h1["student_words"]["claim"] == STUDENT_WORDS
+        else:
+            assert not list(h.runs_root.rglob("hypotheses.v*.json"))
+
+
+class LookupLiterature(FixtureLiterature):
+    """The fixture literature, with a lookup that knows one DOI."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[list[str]] = []
+
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        self.asked.append(list(dois))
+        return SearchReport(papers=[paper(TITLES[1])] if paper(TITLES[1]).doi in dois else [])
+
+
+async def test_a_reference_with_a_doi_is_the_first_record_of_the_search_from_the_researcher(
+    tmp_path,
+):
+    literature = LookupLiterature()
+    model = ScriptedReview()
+    h = EngineHarness(
+        build_spec(Kit(literature=lambda _ctx, _settings: literature)),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
+    )
+    await h.start()
+    seed, gone = paper(TITLES[1]).doi, "10.1000/not.there"
+    async with h:
+        refs = [
+            {"citation": f"Doe 2020, doi:{seed}."},
+            {"citation": gone},
+            {"citation": "A title"},
+            # the record of the run's own dataset: Writing cites it, the literature search skips it
+            {"citation": "10.1000/the.dataset", "role": "data"},
+        ]
+        run = await h.create(
+            "light", inputs=entry_inputs(h, references=refs), permission_policy=POLICY
+        )
+        await gap_gate(h, run)
+        log = workspace_object(h, "search_log")
+        records = workspace_object(h, "records")
+        lookup = workspace_object(h, "reference_lookup")
+    assert literature.asked[0] == [seed, gone]  # screening looks up its own records later
+    assert lookup == {"asked": [seed, gone], "missing": [gone]}
+    assert (log[0]["source"], log[0]["query"], log[0]["round"]) == ("researcher", f"doi:{seed}", 1)
+    assert log[0]["record_ids"] == [records[0]["record_id"]]
+    assert records[0]["doi"] == seed

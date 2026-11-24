@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from logos_contract.words import CONTRIBUTION_WORDS
 from logos_engine.harness import CheckResult, Workspace
 
 from logos_hypothesis import snapshot_view
@@ -37,22 +38,11 @@ _CITED_CARDS = 5
 #: The gap kinds a model may tag on the gap it explains; each needs a stored card of the cell.
 TAG_KINDS = (GapType.measurement, GapType.heterogeneity, GapType.theory)
 
-#: What each contribution type means for a gap, in plain words.
-KIND_WORDS = {
-    "true_gap": "no study was found among the records the search read: at least two sources "
-    "answered, no page was full and every record they returned was screened",
-    "search_limited": "no study was placed here, but the search cannot show that none exists",
-    "conflict_resolution": "studies disagree about the direction of the effect",
-    "extension": "studies exist but are weak or are about other populations",
-    "replication": "studies exist and a new study would repeat them",
-    "user_defined": "the claim you stated",
-}
-
 
 def kind_words(gap: dict[str, Any]) -> str:
     """The meaning of a gap's contribution type, with why the search did not read an empty cell
     when it did not."""
-    words = KIND_WORDS[gap["kind"]]
+    words = CONTRIBUTION_WORDS[gap["kind"]]
     return f"{words} ({gap['not_read']})" if gap.get("not_read") else words
 
 

@@ -18,6 +18,7 @@ vars:
   DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
+  DIR_logos-connectors: packages/connectors
   DIR_logos-recompute: packages/recompute
 
 includes:
@@ -108,11 +109,6 @@ tasks:
     desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
-
-  bench:dataset:
-    desc: "Dataset stage bench on generated tables with a known answer, code arm, no model; fails when a limit of the gate is not met; report in .cache/bench/dataset"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.dataset_bench --out .cache/bench/dataset {{.CLI_ARGS}}
 
   bench:outcome:
     desc: "Outcome bench: real runs with a model through the Platform on fresh generated tables with a known answer, scored on the science of the locked plan and of the result; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --count N, --structures 0,3,7, --execution K (the first K go through Execution), --orders none|causes|after|all, --margin-sd X, --origin-known, --code CODE; report in .cache/bench/outcome/report.md"

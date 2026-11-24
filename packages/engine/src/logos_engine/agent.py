@@ -45,6 +45,8 @@ from .context import AskLimitReached, AskOption, RunInterrupted
 from .framing import RULE as OUTSIDE_RULE
 from .framing import frame, nonce_for
 from .host import AgentLogStore, MemoryLogStore
+from .language import language_rule
+from .narrate import cause_of, narrate, turn_note
 from .provider import ProviderError, ProviderUnavailable, ServiceUnavailable
 from .redact import scrub
 from .spec import SpecError
@@ -77,6 +79,16 @@ _UNKNOWN_OUTCOME = (
     "outcome unknown: the run stopped during this call; check the state before you call it again"
 )
 Stopped = Literal["finished", "turns", "tokens", "error", "rejected", "no_progress", "time"]
+#: The sentence kind of an agent's end, by how it stopped (``narrate``).
+_DONE_KINDS = {
+    "finished": "agent.done.finished",
+    "turns": "agent.done.turns",
+    "tokens": "agent.done.tokens",
+    "time": "agent.done.time",
+    "error": "agent.done.error",
+    "rejected": "agent.done.rejected",
+    "no_progress": "agent.done.rejected",
+}
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
 _REQUEST_OPTIONS = ("response_format", "temperature", "max_tokens")  # they change the request
@@ -185,6 +197,8 @@ class Trace:
     #: Set by the harness while a check runs: no turn or rejection is left after this answer.
     #: A check that is more lenient on the last try reads it, so it keeps no state of its own.
     final: bool = False
+    #: What a lenient check left out of an answer it accepted, and why: the log of the call says it.
+    dropped: list[str] = field(default_factory=list)
     #: The text of the agent's latest reply that had any, for a task that goes on from this one.
     last_words: str = ""
 
@@ -612,7 +626,12 @@ def charge(
         host,
         f"{host.engine_key}.agent.usage_assumed",
         {"agent": agent, "tokens": cap},
-        f"The provider reported no usage; {cap} tokens were charged.",
+        narrate(
+            host,
+            "usage.assumed",
+            f"The provider reported no usage; {cap} tokens were charged.",
+            tokens=cap,
+        ),
     )
     return cap
 
@@ -895,6 +914,9 @@ class _Agent[T: BaseModel]:
         self.result_nonce = nonce_for(host, f"{name}.tool-result") if frame_results else None
         if frame_results and OUTSIDE_RULE not in system:
             system = f"{system}\n\n{OUTSIDE_RULE}"
+        # the agent writes to the researcher in the language they read (``language``)
+        if (rule := language_rule(host.language)) and rule not in system:
+            system = f"{system}\n\n{rule}"
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user
         self.resume_mode = resume
@@ -1292,7 +1314,12 @@ class _Agent[T: BaseModel]:
                     else {}
                 ),
             },
-            f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
+            narrate(
+                self.host,
+                "agent.tool" if ok else "agent.tool.failed",
+                f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
+                cause=cause_of(self.host, cause or "undetermined"),
+            ),
         )
         self.watch.after_tool(turn.number, call, args, result, ok)
 
@@ -1382,7 +1409,9 @@ class _Agent[T: BaseModel]:
                 "model_ms": getattr(self, "_model_ms", 0),
                 "tools_ms": round((time.monotonic() - calls_started) * 1000),
             },
-            f"{self.name}: turn {turn.number}",
+            turn_note(
+                self.host, turn.number, turn.reply.content, f"{self.name}: turn {turn.number}"
+            ),
         )
         return self.state.accepted is not None
 
@@ -1545,7 +1574,12 @@ class _Agent[T: BaseModel]:
                 "reason": self.reason,
                 **metrics,
             },
-            f"{self.name}: {self.stopped} after {s.turn} turns",
+            narrate(
+                self.host,
+                _DONE_KINDS.get(self.stopped, "agent.done.other"),
+                f"{self.name}: {self.stopped} after {s.turn} turns",
+                turns=s.turn,
+            ),
         )
 
     def _result(self, output: T | None) -> AgentResult[T]:

@@ -17,7 +17,7 @@ def _prior(key, *run_ids):
 
 def _diagnosed(tmp_path, **world_args):
     ctx, ws = world.world(tmp_path, **world_args)
-    world.fill(ctx, ws, until="forecasts")
+    world.fill(ctx, ws, until="timing")
     entry = ws.get("diagnosis")["H1"]
     return ctx, ws, entry
 
@@ -55,4 +55,5 @@ def test_runs_of_other_owners_leave_a_claim_they_did_not_test_confirmatory(tmp_p
     theirs = PriorUnseal(claim_key=KEY, claim_scope="a1b2c3d4e5f6", count=2, other_owner_count=2)
     _, ws, entry = _diagnosed(tmp_path, prior_unseals=[theirs])
     assert label_for(ws, "H1", entry) == "exploratory"
-    assert label_for(ws, "H2", ws.get("diagnosis")["H2"]) == "confirmatory"
+    # H3 has power and a clean twin (the twin of the pay of H2 cuts its tails, a limit of its own)
+    assert label_for(ws, "H3", ws.get("diagnosis")["H3"]) == "confirmatory"

@@ -13,17 +13,19 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from logos_contract.actions import CATALOGUE, ActionType, Level, Presence
+from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
-from ..context import AskOption, RunContext, RunInterrupted
+from ..context import Answer, AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
+from ..narrate import narrate
 from ..redact import scrub
 from ..spec import SpecError
+from . import requests
 from .actions import (
     APPROVE,
     FRAMED_OPTIONS,
@@ -32,6 +34,7 @@ from .actions import (
     InboxKind,
     Outcome,
     ToolRefused,
+    _answer_text,
     entry_owner,
 )
 from .arguments import NORMALIZED, check_arguments
@@ -113,6 +116,11 @@ class HarnessTool:
     #: context, the arguments and their words, so code records what the words name; what it
     #: returns joins the refusal the agent reads.
     on_words: Callable[[Any, Any, str], dict[str, Any] | None] | None = None
+    #: Makes an option of ``options`` other than approve a call of its own: with the arguments and
+    #: the option's id it gives the arguments of the call that option stands for, or ``None``
+    #: when it stands for none. The researcher's pick is then their approval of that call, so
+    #: it is not asked a second time; code checks the new call like any other (guards, rules).
+    take: Callable[[Any, str], Any | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -120,7 +128,14 @@ class Repaired(BaseModel):
 
 
 #: Tools every repair task has, besides the engine's own. Engine tools may not use these names.
-BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair", *PROJECT_TOOL_NAMES)
+BUILTIN_TOOLS = (
+    "read_object",
+    "contract_status",
+    "cannot_repair",
+    "answer_request",
+    "bind_request",
+    *PROJECT_TOOL_NAMES,
+)
 _LOOKS = ("read_object", "contract_status")  # the builtins that change nothing and need no item
 _SHOWN = 2_000  # characters of an object shown in a repair task
 _READ = 8_000  # characters of an object one read returns
@@ -143,6 +158,15 @@ _OUTCOME_RULES = (
     "except an item that still waits for an unmet item, or when code has a call ready for a red "
     "item: finish then, and code makes that call, not you. If your tools cannot repair an item, "
     "call cannot_repair with that item and the reason, then finish.\n"
+)
+_GOAL_RULES = (
+    "The rows below are feedback on the work, not a list of tasks: choose the order, the method "
+    "and what is worth doing. The reasons, the values and the contract status are current when "
+    "this task starts: do not read them again. Read an object only when its value is cut or the "
+    "work needs another one, and call contract_status after a change to see what the checks say. "
+    "Finish when you judge the work done. A row without a boundary that is still red then stays "
+    "a stated limit of the study, with the check's reason: say in your finish note why you left "
+    "it. A row with a boundary must be met, or given up with cannot_repair and the reason.\n"
 )
 _STANDING = (
     "The researcher wrote these words when they refused an action of this stage. They stand "
@@ -196,6 +220,26 @@ def current_tools() -> list[Tool[Any]]:
     return list(found)
 
 
+#: The groups of tools that only look, compute, spend or accept; a revision of what the
+#: researcher asked for changes records and text, so it has none of them.
+_NOT_EDITS = (
+    ActionGroup.read_compute,
+    ActionGroup.spending,
+    ActionGroup.acceptance,
+    ActionGroup.unseal,
+)
+_edits: ContextVar[frozenset[str]] = ContextVar("harness_edit_tools", default=frozenset())
+
+
+def revision_tools() -> list[Tool[Any]]:
+    """The tools of ``current_tools`` a revision needs, and no more: the tools that record or
+    edit (every group but reading, computing, spending, accepting and unsealing), the closing of a
+    request, and the look at an object. Each tool the agent is offered costs its schema in every
+    turn, so a revision that answers requests is not offered the rest."""
+    keep = _edits.get() | {"answer_request", "read_object"}
+    return [t for t in current_tools() if t.name in keep]
+
+
 @contextmanager
 def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]:
     """Make the engine's tools, wrapped through ``pipeline``, what ``current_tools`` returns. An
@@ -218,13 +262,109 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
                 for ht in spec.tools
             ),
             *looks,
+            request_tool(pipeline.entries),
+            bind_tool(),
             *project_tools(),
         ]
+    )
+    edits = _edits.set(
+        frozenset(
+            ht.tool.name for ht in spec.tools if action_of(spec, ht.action).group not in _NOT_EDITS
+        )
     )
     try:
         yield
     finally:
+        _edits.reset(edits)
         _tools.reset(token)
+
+
+class _OneAnswer(BaseModel):
+    id: str = Field(description="The id of the researcher's request, from the request list.")
+    outcome: Literal["done", "declined", "recorded"]
+    done_by: str = Field(
+        default="",
+        description="For done: the tool you called after the request that changed the work.",
+    )
+    reason: str = Field(
+        default="",
+        description="For declined or recorded: why, in words the researcher reads.",
+    )
+    record: str = Field(
+        default="",
+        description="For recorded: the id of the ledger record that already holds the request.",
+    )
+
+
+class _AnswerRequestArgs(_OneAnswer):
+    """One answer in the fields of this object, or several in ``answers``."""
+
+    id: str = Field(default="", description="The request id, when you answer one request here.")
+    outcome: Literal["done", "declined", "recorded"] = "done"
+    answers: list[_OneAnswer] = Field(
+        default_factory=list, description="Several requests closed in one call."
+    )
+
+
+def request_tool(entries: Callable[[], Sequence[Any]]) -> Tool[Any]:
+    """The tool that closes the researcher's requests (``requests.answer``), one or several in a
+    call."""
+
+    def one(a: _OneAnswer) -> dict[str, Any]:
+        return requests.answer(
+            current_workspace(), entries(), a.id, a.outcome, a.done_by, a.reason, a.record
+        )
+
+    def run(ctx: Any, args: _AnswerRequestArgs) -> dict[str, Any]:
+        if not args.answers:
+            return one(args)
+        results = [{"request": a.id, **one(a)} for a in args.answers]
+        return {
+            "results": results,
+            "open": [r["id"] for r in requests.open_of(current_workspace())],
+        }
+
+    return Tool(
+        "answer_request",
+        "Close requests the researcher made, one in the fields of the call or several in "
+        "`answers`: done, naming the tool you called after it that changed the work; declined, "
+        "with the reason the researcher will read; or recorded, citing the id of the ledger "
+        "record that already holds what the request asks for. Every open request must be closed "
+        "before the stage is accepted.",
+        _AnswerRequestArgs,
+        run,
+        mutates=True,
+    )
+
+
+class _BoundItem(BaseModel):
+    kind: str = Field(description="The kind of the record, as the ledger of decisions names it.")
+    subject: str = Field(description="What the record is about, as the ledger names it.")
+
+
+class _BindRequestArgs(BaseModel):
+    id: str = Field(description="The id of the researcher's request, from the request list.")
+    items: list[_BoundItem] = Field(
+        description="Every record the request asks for; one note may ask for several."
+    )
+
+
+def bind_tool() -> Tool[Any]:
+    """The tool that says which records a request of the researcher asks for (``requests.bind``)."""
+
+    def run(ctx: Any, args: _BindRequestArgs) -> dict[str, Any]:
+        return requests.bind(current_workspace(), args.id, [i.model_dump() for i in args.items])
+
+    return Tool(
+        "bind_request",
+        "Say which records of the ledger a request of the researcher asks for, each as a kind and "
+        "a subject. The researcher reads your reading and can correct it. Code closes the request "
+        "only when the researcher has made every one of those records themselves after it; a "
+        "request you cannot bind stays open.",
+        _BindRequestArgs,
+        run,
+        mutates=True,
+    )
 
 
 SETTLE_NOTE_MS = 20  # a settle or a part of one shorter than this leaves no note
@@ -286,12 +426,6 @@ async def _call(tool: Tool[Any], ctx: Any, args: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
-def outside_enum(schema: Mapping[str, Any], args: Any) -> str:
-    """The refusal for an argument whose value is not in the enum the schema gives it (a property,
-    or the items of a list property); an empty string when every value is allowed."""
-    return check_arguments(schema, args).refusal
-
-
 def _setting(ctx: Any, name: str, default: Any) -> Any:
     """A harness setting of the run, or ``default`` for a host whose settings lack it."""
     return getattr(getattr(ctx, "settings", None), name, default)
@@ -303,6 +437,17 @@ def _changes(
     """The contract items whose state or reason a call changed, as they stand after it."""
     earlier = {row["key"]: (row["state"], row["reason"]) for row in before}
     return [row for row in after if earlier.get(row["key"]) != (row["state"], row["reason"])]
+
+
+def _picked(
+    pipeline: ActionPipeline, owner: object, since: int, offered: Sequence[AskOption]
+) -> str:
+    """The id of the option other than approve that the researcher picked in the question of this
+    call, or an empty string."""
+    mine = pipeline.entries_of(owner, since)
+    if not mine or mine[-1].answered_by != "researcher":
+        return ""
+    return mine[-1].chosen if mine[-1].chosen in {o.id for o in offered} - {APPROVE} else ""
 
 
 def _wrapped(
@@ -351,12 +496,13 @@ def _wrapped(
         push = bool(contract) and bool(_setting(ctx, "push_progress", True))
         before = peek(contract, current_workspace()) if push else []
         box: list[Any] = []
+        now = [args]  # the call's arguments; an option the researcher picks may change them
 
         async def do() -> None:
             # the objects the tool declares are not written by an answer while it runs
             held = current_questions()
             async with held.writing(ht.writes) if held is not None else nullcontext():
-                result = await _call(ht.tool, ctx, args)
+                result = await _call(ht.tool, ctx, now[0])
             box.append(result)
             if isinstance(result, dict) and "error" in result:
                 raise ToolRefused(str(result["error"]))
@@ -390,6 +536,29 @@ def _wrapped(
                 options=offered or None,
                 data=data or None,
             )
+            picked = _picked(pipeline, owner, before_entries, offered)
+            if ht.take is not None and picked and not box:
+                # the pick stands for a call of its own: it is the researcher's approval of it
+                swapped = ht.take(args, picked)
+                if swapped is not None:
+                    now[0] = swapped
+                    before_entries = len(pipeline.entries())
+                    outcome = await pipeline.submit(
+                        action,
+                        swapped.model_dump(mode="json")
+                        if isinstance(swapped, BaseModel)
+                        else dict(swapped),
+                        _caller.get(),
+                        do,
+                        ht.hint(swapped) if ht.hint is not None else None,
+                        text=ht.describe(swapped) if ht.describe is not None else None,
+                        answer=Answer(
+                            option_id=APPROVE,
+                            label=next((o.label for o in offered if o.id == picked), ""),
+                            text="",
+                            by="researcher",
+                        ),
+                    )
         finally:
             entry_owner.reset(owning)
         if box:  # the tool ran: its own answer reaches the agent, a refusal included
@@ -424,13 +593,21 @@ def _wrapped(
         chosen = mine[-1].chosen if mine else ""
         told: dict[str, Any] = {}
         if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
-            # the researcher's pick settles something only code records
-            told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+            # the researcher's pick settles something only code records; the words typed with
+            # the pick are what ``answer_text`` gives it
+            spoke = mine[-1].typed.strip() if mine[-1].answered_by == "researcher" else ""
+            said = _answer_text.set(spoke)
+            try:
+                told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
+            finally:
+                _answer_text.reset(said)
         elif mine and mine[-1].answered_by == "researcher" and (typed := mine[-1].typed.strip()):
             if ht.on_words is not None:
                 # the researcher's own words may name a record by its id
                 told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
-            if statements is not None:
+                # what the stage already applied from the words is not read again
+                typed = str(told.pop(WORDS_LEFT, typed)).strip()
+            if statements is not None and typed:
                 # what the words state of the study becomes the researcher's on their yes
                 told = {**told, **await asyncio.to_thread(_take_words, ctx, statements, typed)}
         return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
@@ -451,6 +628,10 @@ def _take_words(ctx: Any, statements: Callable[[Workspace], Any], typed: str) ->
     key = "said:" + hashlib.sha256(" ".join(typed.split()).encode()).hexdigest()[:12]
     return take(ctx, ws, typed, found, key)
 
+
+#: The key under which ``on_words`` gives back the words it did not apply, for the reader of the
+#: words; the loop takes it out before the agent sees the result.
+WORDS_LEFT = "words_left"
 
 #: The topic label of the question about a call answered later whose checkpoint has none.
 LATER_HEADER = "Approval"
@@ -591,7 +772,9 @@ def _agent_value(spec: "HarnessSpec", ws: Workspace, name: str) -> Any:
     """What an agent is shown of object ``name``: the one way a stored value reaches an agent.
     None when the object is not written or the agent may not read it."""
     value = ws.get(name) if _may_read(spec, name) else None
-    view = spec.agent_views.get(name)
+    view = spec.agent_views.get(name) or (
+        (lambda _ws, held: requests.agent_view(held)) if name == requests.REQUESTS else None
+    )
     return value if value is None or view is None else view(ws, value)
 
 
@@ -667,10 +850,15 @@ def _builtins(
         refusal = target.give_up_refusal(ws) if target and target.give_up_refusal else ""
         if refusal:
             return {"error": refusal}
+        if target is not None and target.check(ws).ok:
+            return {"error": f"{target.key} is met, so there is nothing to give up; call finish"}
         gave_up.append((target.key if target else "", args.reason))
         if target is not None:
             add_signal(ws, gap_signal(ctx.engine_key, target, ws))
-        return {"recorded": "the researcher will be asked", "next": "call finish"}
+        return {
+            "recorded": "the item goes to the researcher, or stays a gap when its limit is reached",
+            "next": "call finish",
+        }
 
     return [
         Tool(
@@ -694,7 +882,8 @@ def _builtins(
         Tool(
             "cannot_repair",
             "Say that your tools cannot repair an item, and why. In a task for an outcome, name "
-            "the item. The researcher is asked instead; call finish after it.",
+            "the item. The item goes to the researcher instead, or stays a gap when its limit "
+            "is reached; call finish after it.",
             _GiveUpArgs,
             cannot_repair,
             mutates=True,
@@ -748,9 +937,14 @@ def _earlier_attempts(notes: Sequence[AttemptNote], noun: str = "item") -> str:
 def _guidance(ctx: RunContext) -> list[str]:
     """The research lead's lines of this run (hand-off, directives, known risks to control)."""
     lines = ctx.params.get("guidance")
-    if not isinstance(lines, list):
-        return []
-    return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+    kept = lines if isinstance(lines, list) else []
+    seen = [x.strip() for x in kept if isinstance(x, str) and x.strip()]
+    # the pointer lines name a request; its full text comes whole, after them
+    inputs = getattr(getattr(ctx, "request", None), "inputs", None)
+    return seen + [
+        f"Open request {r.request_id} (from {r.source_stage_key}), in full: {r.text}"
+        for r in getattr(inputs, "open_requests", ())
+    ]
 
 
 def _sent_back(ctx: RunContext) -> str:
@@ -782,7 +976,14 @@ def _task(
     opening = (
         f"{own}\nTask of contract item {item.key}.\n"
         if own
-        else f"Repair contract item {item.key}.\n{_RULES}"
+        else (
+            f"Task of contract item {item.key}.\n"
+            f"Take the part of the study about {item.plain_label} to a state the researcher can "
+            "use. Say what is missing where something cannot be done. If it cannot be done with "
+            "this data, call cannot_repair with the reason: "
+            "that part becomes a stated limit and the study goes on.\n"
+            f"{_RULES}"
+        )
     )
     # The text that is the same in every task comes first, so a provider that caches the start of
     # a prompt serves it from the cache; what differs per item follows.
@@ -834,11 +1035,18 @@ def _outcome_task(
     objects = list(dict.fromkeys(m.covers.partition(".")[0] for m in red))
     values = "".join(f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n" for obj in objects)
     drafts = "".join(_draft(m, ws) for m in red)
+    own = outcome.task(ws).strip() if outcome.task is not None else ""
+    # a stage that states its own task gives one goal; the items are then feedback rows
+    opening = (
+        f"{own}\nTask of outcome {outcome.key}: {outcome.goal}.\n{_GOAL_RULES}"
+        if own
+        else f"Reach outcome {outcome.key}: {outcome.goal}.\n{_OUTCOME_RULES}"
+    )
+    heading = "Feedback rows of the outcome" if own else "Items of the outcome"
     return (
-        f"Reach outcome {outcome.key}: {outcome.goal}.\n"
-        f"{_OUTCOME_RULES}"
+        f"{opening}"
         f"{_shared(spec, ws, guidance, standing)}"
-        f"Items of the outcome:\n" + "\n".join(lines) + "\n"
+        f"{heading}:\n" + "\n".join(lines) + "\n"
         f"{values}"
         f"{drafts}"
         f"Contract status:\n{_rows(spec, ws)}\n"
@@ -901,19 +1109,27 @@ def _members(spec: "HarnessSpec", key: str) -> list[ContractItem]:
 
 
 def _waits_outside(
-    item: ContractItem, members: set[str], status: dict[str, ItemStatus]
+    item: ContractItem,
+    members: set[str],
+    status: dict[str, ItemStatus],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> list[str]:
-    """The unmet items ``item`` requires that are not of its own outcome."""
-    met = (ItemState.green, ItemState.not_applicable)
+    """The items ``item`` requires that are not of its own outcome and not done (``_settled``)."""
+    states = {k: s.state for k, s in status.items()}
     return [
         key
         for key in item.requires
-        if key not in members and key in status and status[key].state not in met
+        if key not in members and not _settled(key, states, items, limited)
     ]
 
 
 def _scope(
-    members: Sequence[ContractItem], status: dict[str, ItemStatus], held: Collection[str]
+    members: Sequence[ContractItem],
+    status: dict[str, ItemStatus],
+    held: Collection[str],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> list[ContractItem]:
     """The items a task for an outcome owns: those of the outcome that the researcher does not
     hold (needs you, or waits for an answer), that a stage limit did not end (``held`` names the
@@ -925,7 +1141,7 @@ def _scope(
         for m in members
         if status[m.key].state is not ItemState.needs_you
         and m.key not in held
-        and not _waits_outside(m, keys, status)
+        and not _waits_outside(m, keys, status, items, limited)
     ]
 
 
@@ -940,7 +1156,9 @@ def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) 
             "reason": after.reason,
             "spent_tokens": after.spent_tokens,
         },
-        summary=f"{after.key}: {after.state.value}",
+        summary=narrate(
+            ctx, f"item.{after.state.value}", f"{after.key}: {after.state.value}", key=after.key
+        ),
     )
 
 
@@ -1261,6 +1479,111 @@ async def _repairs(
     questions: Questions,
     stable: _Stable,
 ) -> dict[str, ItemStatus]:
+    """The repairs, then the question of each item that names one (``ContractItem.at_task_end``)
+    put again until it is met. A question the researcher answers with a change gives the agent a
+    task to make it, and then the question is put again; a question they decline is put again
+    at once. Each is a gate for the researcher, so there is no cap. An away researcher's
+    unanswered question leaves the item waiting."""
+    state = journal.state
+    while True:
+        status = await _repairs_once(
+            ctx,
+            spec,
+            ws,
+            pipeline,
+            journal,
+            concurrency,
+            budgets,
+            clock,
+            derivations,
+            questions,
+            stable,
+        )
+        asked = await _ask_until_met(ctx, spec, ws, pipeline, journal, status)
+        if asked is None:
+            return status
+        with journal.changing():
+            state.status = asked[0]
+        if not asked[1]:
+            continue
+        # the researcher typed a change: it gets its task before the question comes again
+        with journal.changing():
+            state.limited.pop(asked[1], None)
+            state.attempts[asked[1]] = 0
+
+
+async def _ask_until_met(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    pipeline: ActionPipeline,
+    journal: Journal,
+    status: dict[str, ItemStatus],
+) -> tuple[dict[str, ItemStatus], str] | None:
+    """Put the question of one red item that names one (``at_task_end``) and return the status
+    judged again with the key of the item when the researcher typed a change (empty when they
+    declined it without words). ``None`` when no item is asked: none is red with a question
+    ready, or the item waits for an away researcher."""
+    state = journal.state
+    item = next(
+        (
+            i
+            for i in spec.contract
+            if i.at_task_end is not None
+            and i.key in status
+            and status[i.key].state is ItemState.red
+            and i.key not in state.waiting
+            and i.at_task_end(ws) is not None
+        ),
+        None,
+    )
+    if item is None or not _setting(ctx, "repair_enabled", True):
+        return None
+    tools = [
+        _wrapped(
+            ht,
+            action_of(spec, ht.action),
+            pipeline,
+            spec.settle,
+            ws,
+            spec.contract,
+            statements=spec.statements,
+        )
+        for ht in spec.tools
+    ]
+    before = len(pipeline.entries())
+    with bound_workspace(ws):
+        queued = await _call_by_code(
+            ctx, item, status[item.key], ws, tools, pipeline, {}, at_end=True
+        )
+        status = await settled_refresh(ctx, spec, ws, dict(status), state.limited)
+    if queued:
+        with journal.changing():
+            state.waiting[item.key] = queued
+        return None
+    if status[item.key].state is not ItemState.red:
+        with journal.changing():
+            state.limited.pop(item.key, None)
+        return status, ""
+    made = pipeline.entries()[before:]
+    if not made:
+        return None  # the call made no gate (it failed): the item goes on as stuck
+    return status, item.key if any(e.typed for e in made) else ""
+
+
+async def _repairs_once(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    pipeline: ActionPipeline,
+    journal: Journal,
+    concurrency: int,
+    budgets: Any,
+    clock: StageClock,
+    derivations: Derivations,
+    questions: Questions,
+    stable: _Stable,
+) -> dict[str, ItemStatus]:
     state = journal.state
     with bound_workspace(ws):
         if not state.prelude_done:
@@ -1306,7 +1629,7 @@ async def _repairs(
                 with journal.changing():
                     state.status = status
             _release_answered(state, pipeline, status)
-            _release_limited(state, status)
+            _release_limited(state, status, ws)
             stable.maybe_start(status)
             held_by = questions.held() if questions.background else set()
             if budgets is not None and state.pending is None and clock.over(budgets.stage_s):
@@ -1336,7 +1659,7 @@ async def _repairs(
                     if s.state is ItemState.red
                     and s.key not in state.waiting
                     and s.key not in state.limited
-                    and _ready(items[s.key], status)
+                    and _ready(items[s.key], status, items, state.limited)
                     and not set(items[s.key].needs) & computing
                     and not _waits_for_answer(items[s.key], held_by)
                 ]
@@ -1389,6 +1712,7 @@ async def _repairs(
                     )
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
+            goal = outcome is not None and outcome.task is not None
             members = _members(spec, key)
             held = (
                 state.waiting.keys()
@@ -1396,7 +1720,7 @@ async def _repairs(
                 | {m.key for m in members if set(m.needs) & computing}
                 | {m.key for m in members if _waits_for_answer(m, held_by)}
             )
-            scope = _scope(members, status, held) if outcome else members
+            scope = _scope(members, status, held, items, state.limited) if outcome else members
             if pending is None:
                 if spec.before_item is not None:
                     # off the event loop, as a tool runs: it may call a model
@@ -1404,7 +1728,7 @@ async def _repairs(
                         spec.before_item, ctx, ws, [m.key for m in scope if m.key in status]
                     )
                 queued_by_code = await _by_code_first(
-                    ctx, scope, status, ws, wrapped, pipeline, coded
+                    ctx, scope, status, ws, wrapped, pipeline, coded, items, state.limited
                 )
                 if queued_by_code is not None:
                     done_key, queued_actions = queued_by_code
@@ -1442,10 +1766,21 @@ async def _repairs(
                     ),
                     task=pending["task"],
                     frame_results=True,
-                    tools=[*wrapped_now(), *builtins],
+                    tools=[*wrapped_now(), *builtins, request_tool(pipeline.entries), bind_tool()],
                     finish=Finish(
                         Repaired,
-                        _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),
+                        _accepted(
+                            spec,
+                            scope,
+                            ws,
+                            gave_up,
+                            pipeline,
+                            entries_before,
+                            coded,
+                            items,
+                            state.limited,
+                            goal=goal,
+                        ),
                     ),
                     limits=AgentLimits(
                         max_turns=pending.get("max_turns", spec.repair_turns),
@@ -1468,7 +1803,7 @@ async def _repairs(
                     limit = _item_allowance(ctx, allowance, items[key])
                 else:
                     spent_so_far = state.spent.get(key, 0) + spent
-                    limit = _outcome_allowance(ctx, allowance, len(members))
+                    limit = _outcome_allowance(ctx, allowance, len(members), outcome)
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
             finally:
                 current_unit.reset(unit_token)
@@ -1509,7 +1844,8 @@ async def _repairs(
                 red_after = []
             # a red item that code repairs next keeps its outcome from the researcher
             handover = outcome is not None and any(
-                _ready(m, status) and _code_ready(m, ws, status[m.key].reason, coded)
+                _ready(m, status, items, state.limited)
+                and _code_ready(m, ws, status[m.key].reason, coded)
                 for m in red_after
             )
             for m in red_after:
@@ -1518,6 +1854,9 @@ async def _repairs(
                 cause = _stuck_cause(
                     bool(reasons), now, spent_so_far, limit, pending["attempt"], max_attempts
                 )
+                if not cause and goal and not m.boundary and result.output is not None:
+                    # the agent finished the goal task with this row open: its stated limit
+                    cause = "The agent finished its task with it still open."
                 if not cause or (handover and not reasons):
                     continue
                 if m.last_resort is not None and m.last_resort(ws):
@@ -1530,8 +1869,28 @@ async def _repairs(
                     _emit_change(ctx, now, left)
                     status[m.key] = left
                     pipeline.leave_gap(m.key, ended)
+                    _record_limit(ws, m, ended)
+                    continue
+                if m.at_task_end is not None and m.at_task_end(ws) is not None:
+                    # the question only the researcher can answer is put by code, again until it
+                    # is met, once the repair has ended (``_ask_until_met``): no agent task
+                    # starts for this item meanwhile, and the stage is not left as stuck
+                    state.limited[m.key] = reasons[-1] if reasons else now.reason
                     continue
                 why = reasons[-1] if reasons else ""
+                if not m.boundary:
+                    # evidence only: no boundary rests on it, so it is a stated limit and the
+                    # research goes on; the researcher is not asked
+                    ended = (
+                        (m.plain_gap(ws) if m.plain_gap is not None else "")
+                        or why
+                        or now.reason
+                        or cause
+                    )
+                    state.limited[m.key] = ended
+                    pipeline.leave_gap(m.key, ended)
+                    _record_limit(ws, m, ended)
+                    continue
                 stuck = now.model_copy(
                     update={"state": ItemState.needs_you, "reason": why or now.reason}
                 )
@@ -1627,12 +1986,14 @@ async def _by_code_first(
     tools: Sequence[Tool[Any]],
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
 ) -> tuple[str, list[str]] | None:
     """The call by code of the first red ready item of the task that makes one, before the agent
     task starts: that item's key and the actions the call queued. ``None`` when no item made one."""
     for item in scope:
         red = status[item.key]
-        if red.state is not ItemState.red or not _ready(item, status):
+        if red.state is not ItemState.red or not _ready(item, status, items, limited):
             continue
         queued = await _call_by_code(ctx, item, red, ws, tools, pipeline, coded)
         if queued is not None:
@@ -1664,9 +2025,11 @@ def _start(
             spec, outcome, scope, status, ws, notes, _guidance(ctx), words, nonce, state.limited
         )
         members = len(_members(spec, key))
-        budget = _outcome_allowance(ctx, allowance, members) - state.spent.get(key, 0)
+        budget = _outcome_allowance(ctx, allowance, members, outcome) - state.spent.get(key, 0)
         red = sum(1 for m in scope if status[m.key].state is ItemState.red)
-        turns = min(spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns)
+        turns = outcome.turns or min(
+            spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns
+        )
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(spec, ws, notes, nonce, "item" if outcome is None else "outcome")
     task += _sent_back(ctx)
@@ -1690,11 +2053,17 @@ def _item_allowance(ctx: RunContext, allowance: int, item: ContractItem) -> int:
     return max(1, int(allowance * item.budget_share / ctx.settings.item_budget_share))
 
 
-def _outcome_allowance(ctx: RunContext, allowance: int, items: int) -> int:
+def _outcome_allowance(
+    ctx: RunContext, allowance: int, items: int, outcome: ContractOutcome | None = None
+) -> int:
     """The tokens one outcome may spend: an item's allowance for each of its items, at most
-    ``outcome_budget_share`` of the stage budget the step started with."""
+    ``outcome_budget_share`` (or the outcome's own ``budget_share``) of the stage budget the step
+    started with."""
     share = ctx.settings.item_budget_share
-    return max(1, int(allowance * min(items, ctx.settings.outcome_budget_share / share)))
+    cap = ctx.settings.outcome_budget_share
+    if outcome is not None and outcome.budget_share is not None:
+        cap = outcome.budget_share
+    return max(1, int(allowance * min(items, cap / share)))
 
 
 def _note(
@@ -1793,18 +2162,21 @@ async def _call_by_code(
     pipeline: ActionPipeline,
     coded: dict[str, list[str]],
     at_limit: bool = False,
+    at_end: bool = False,
 ) -> list[str] | None:
     """Make the call the item names for itself (``ContractItem.by_code``, or with ``at_limit`` its
     ``at_time_limit``) instead of starting an agent task. ``None`` when no call was made; else the
     actions this call queued for the away researcher: only those of entries this call made, so a
     call that runs beside another of the same action never takes that one's question for its own.
     A call that fails leaves the item red, and the item gets its agent task."""
-    build = item.at_time_limit if at_limit else item.by_code
+    build = item.at_task_end if at_end else item.at_time_limit if at_limit else item.by_code
     if build is None:
         return None
     # the call at the limit keeps its own count: a refused call by code earlier never stops it
-    earlier = coded.setdefault(f"{item.key}@limit" if at_limit else item.key, [])
-    if len(earlier) >= _CODE_CALLS or red.reason in earlier:
+    tag = "@end" if at_end else "@limit" if at_limit else ""
+    earlier = coded.setdefault(f"{item.key}{tag}", [])
+    # a call at the end of a task is made for each ending, so the reason does not stop it
+    if len(earlier) >= _CODE_CALLS or (red.reason in earlier and not at_end):
         return None
     call = build(ws)
     if call is None:
@@ -1847,12 +2219,37 @@ def _release_answered(
             del state.waiting[key]
 
 
-def _release_limited(state: HarnessState, status: dict[str, ItemStatus]) -> None:
+def _release_limited(
+    state: HarnessState, status: dict[str, ItemStatus], ws: Workspace | None = None
+) -> None:
     """Forget the limit of an item that is no longer red: should it turn red again, it gets a
-    task again."""
+    task again. An item that is met again leaves the ledger of limits too."""
     for key in list(state.limited):
         if key not in status or status[key].state is not ItemState.red:
             del state.limited[key]
+    if ws is not None and ws.get(LIMITS) is not None:
+        met = (ItemState.green, ItemState.not_applicable)
+        back = {k for k, s in status.items() if s.state in met}
+        if any(row.get("item") in back for row in ws.get(LIMITS)):
+            ws.update(
+                LIMITS,
+                lambda rows: [r for r in rows or [] if r.get("item") not in back],
+                Actor.code,
+            )
+
+
+#: The workspace object that lists the items left as stated limits, one row per item.
+LIMITS = "stated_limits"
+
+
+def _record_limit(ws: Workspace, item: ContractItem, reason: str) -> None:
+    """Write the one row of ``item`` in the ledger of limits, in place of an older row."""
+    row = {"item": item.key, "label": item.plain_label, "reason": reason, "boundary": ""}
+    ws.update(
+        LIMITS,
+        lambda rows: [*(r for r in rows or [] if r.get("item") != item.key), row],
+        Actor.code,
+    )
 
 
 #: The end of the reason of a red item a stage limit ended.
@@ -1878,10 +2275,34 @@ def _limit(item: ContractItem, ws: Workspace) -> str:
         return ""
 
 
-def _ready(item: ContractItem, status: dict[str, ItemStatus]) -> bool:
-    """Every item ``item`` requires is met; a red item that waits for another gets no task."""
-    met = (ItemState.green, ItemState.not_applicable)
-    return all(status[key].state in met for key in item.requires if key in status)
+def _settled(
+    key: str,
+    states: Mapping[str, ItemState],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
+) -> bool:
+    """Whether the item ``key`` is done for the items that need it: met, or left as a stated limit
+    (a gap, or with the researcher) when it protects no boundary. An item with a boundary must be
+    met."""
+    state = states.get(key)
+    if state is None or state in (ItemState.green, ItemState.not_applicable):
+        return True
+    item = items.get(key)
+    if item is None or item.boundary:
+        return False
+    return key in limited or state is ItemState.needs_you
+
+
+def _ready(
+    item: ContractItem,
+    status: dict[str, ItemStatus],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
+) -> bool:
+    """Every item ``item`` requires is done (``_settled``); a red item that waits for another
+    gets no task."""
+    states = {k: s.state for k, s in status.items()}
+    return all(_settled(key, states, items, limited) for key in item.requires)
 
 
 def _stuck_cause(
@@ -1908,12 +2329,16 @@ def _accepted(
     pipeline: ActionPipeline,
     entries_before: int,
     coded: dict[str, list[str]],
+    items: Mapping[str, ContractItem],
+    limited: Collection[str],
+    goal: bool = False,
 ):
     """The finish check: accepted when this task queued an action for the away researcher (its
     items wait for the answer), or when every item of the task is met or given up with
     ``cannot_repair``. An item of an outcome that still waits for an unmet item is not asked.
     A task of an outcome is also accepted when a red item of it has a call by code ready: the
-    loop makes that call next, so the agent does not do code's work."""
+    loop makes that call next, so the agent does not do code's work. In a task with a goal
+    (``goal``) an item without a boundary may stay red: it becomes a stated limit."""
 
     def check(_: Repaired, __: Any) -> list[str]:
         if any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
@@ -1926,13 +2351,14 @@ def _accepted(
             (row,) = peek([item], ws)
             return [] if row["state"] != "red" else [row["reason"] or f"{item.key} is red"]
         rows = {row["key"]: row for row in peek(spec.contract, ws)}
-        met = ("green", "not_applicable")
+        states = {k: ItemState(row["state"]) for k, row in rows.items()}
         left = [
             item
             for item in scope
             if rows[item.key]["state"] == "red"
             and item.key not in given
-            and all(rows[r]["state"] in met for r in item.requires if r in rows)
+            and not (goal and not item.boundary)
+            and all(_settled(r, states, items, limited) for r in item.requires)
         ]
         if any(_code_ready(item, ws, rows[item.key]["reason"], coded) for item in left):
             return []

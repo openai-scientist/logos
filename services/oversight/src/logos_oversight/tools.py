@@ -15,7 +15,15 @@ from logos_engine.harness.project import NO_VIEWS
 
 from logos_oversight.agent import PiTool, ToolError, pi_tool
 from logos_oversight.facts import PiFacts
-from logos_oversight.guards import MAX_HANDOFF, Draft, GuardError, check
+from logos_oversight.guards import (
+    DROPPED_NOTE,
+    MAX_HANDOFF,
+    MAX_SOURCE_REPAIRS,
+    Draft,
+    GuardError,
+    SourceError,
+    check,
+)
 from logos_oversight.harness import PiHarness
 from logos_oversight.llm import Meter
 from logos_oversight.notes import NOTE_KINDS
@@ -46,6 +54,8 @@ class Session:
     folder: Path | None = None
     harness: PiHarness | None = None
     facts: PiFacts = field(default_factory=PiFacts)
+    #: How many times the close note failed the source check.
+    source_refusals: int = 0
 
     @property
     def notes(self) -> list[NoteDraft]:
@@ -392,6 +402,12 @@ def pi_tools(s: Session) -> list[PiTool]:
             raise ToolError(refusal)
         return "proposed " + step.value + "".join(f"\nreviewer: {r}" for r in remarks)
 
+    async def read_explorations(args: dict) -> str:
+        return json.dumps(
+            [e.model_dump(mode="json", exclude_none=True) for e in s.req.explorations],
+            ensure_ascii=False,
+        )
+
     async def rank_next_research(args: dict) -> str:
         if refusal := await s.need_harness().rank(_object(args.get("ranking"))):
             raise ToolError(refusal)
@@ -440,6 +456,18 @@ def pi_tools(s: Session) -> list[PiTool]:
                 mutates=True,
             )
         )
+    if s.req.kind == "stage_outcome" and s.req.explorations:
+        tools.append(
+            pi_tool(
+                "read_explorations",
+                "The exploration notes of this run: each question asked over the exploration rows "
+                "and its answer (columns, the first rows, the row count). They are exploratory "
+                "evidence; no confirmation row is in them.",
+                _schema({}),
+                read_explorations,
+                lambda a, o: "read the exploration notes",
+            )
+        )
     if s.req.kind == "close" and s.req.next_research:
         tools.append(
             pi_tool(
@@ -483,7 +511,18 @@ def pi_finish(s: Session) -> Finish[Draft]:
             if key in decision and key not in args:
                 args[key] = _object(decision.pop(key))
         try:
-            draft = await check(args, s.req, s.ws, noted=len(s.notes), facts=s.facts)
+            try:
+                draft = await check(args, s.req, s.ws, noted=len(s.notes), facts=s.facts)
+            except SourceError as exc:
+                s.source_refusals += 1
+                if s.source_refusals <= MAX_SOURCE_REPAIRS:
+                    return None, [f"decision rejected: {exc}"]
+                # The repair budget is spent: the close completes without the note.
+                draft = await check(
+                    args, s.req, s.ws, noted=len(s.notes), facts=s.facts, sources=False
+                )
+                draft.decision = draft.decision.model_copy(update={"note": DROPPED_NOTE})
+                draft.note_dropped = True
         except GuardError as exc:
             return None, [f"decision rejected: {exc}"]
         except ArtifactError as exc:

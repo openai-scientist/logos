@@ -63,9 +63,9 @@ def test_a_confirmation_without_the_researchers_answer_stays_a_proposal(state):
     ctx, ws = state
     args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
     call(ctx, ws, "set_source_attributes", **args)
-    result = call(ctx, ws, "confirm_source_attributes")
+    result = call(ctx, ws, "set_provenance")
     stored = ws.get("source_attributes")
-    assert result["confirmed"] is False and stored["confirmed"] is False
+    assert result["recorded"] is False and stored["confirmed"] is False
     assert set(stored["source_marks"].values()) == {"model"}
 
 

@@ -24,6 +24,50 @@ def test_request_rejects_incompatible_contract(request_data):
         RunCreateRequest(**(request_data | {"contract_version": "2.0"}))
 
 
+def test_a_chosen_finding_carries_its_method_to_the_next_round(request_data):
+    # the design stage's request after an explore round: the findings with the method each ran
+    code = "import numpy as np\n\ndef analyze(frame):\n    return {}\n"
+    sent = [
+        {
+            "node_id": "n01",
+            "hypothesis_id": "H1",
+            "line": "the planned analysis",
+            "method": {
+                "approach": "registry",
+                "family": "linear_regression",
+                "family_version": 5,
+                "covariates": ["age", "sex"],
+                "program": {"family": "linear_regression", "covariates": ["age", "sex"]},
+            },
+        },
+        {
+            "node_id": "n03",
+            "hypothesis_id": "H1",
+            "line": "own code",
+            "method": {
+                "approach": "code",
+                "code": code,
+                "code_sha256": "a" * 64,
+                "columns": ["G1"],
+                "imports": ["numpy"],
+            },
+        },
+        {"node_id": "n04", "hypothesis_id": "H1", "line": "sent without a method"},
+    ]
+    wire = RunCreateRequest(
+        **(request_data | {"stage_key": "experiment_design", "inputs": {"chosen_findings": sent}})
+    ).to_wire()
+    got = RunCreateRequest(**wire).inputs.chosen_findings
+    registry, own, bare = (json.loads(f.model_dump_json()) for f in got)
+    assert registry["method"]["covariates"] == ["age", "sex"]
+    assert registry["method"]["program"]["family"] == "linear_regression"
+    assert registry["method"]["family_version"] == 5
+    assert own["method"]["code"] == code and own["method"]["code_sha256"] == "a" * 64
+    assert own["method"]["columns"] == ["G1"] and own["method"]["imports"] == ["numpy"]
+    # the control: a finding sent without a method keeps the shape it had
+    assert bare == {"node_id": "n04", "hypothesis_id": "H1", "line": "sent without a method"}
+
+
 def test_artifact_ref_schema_alias_roundtrip():
     data = dict(
         artifact_id="a",

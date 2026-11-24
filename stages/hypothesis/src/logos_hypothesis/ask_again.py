@@ -69,7 +69,7 @@ async def _ask_again(ctx: RunContext, args: AskAgainArgs) -> dict[str, Any]:
         await ask_claim_again(ctx, ws, before)
         return {"claim": (ws.get(KEY) or {}).get("status"), "changed": _replace_student(ws)}
     ws.put(gaps.SELECTED, None, Actor.code)
-    chosen = await gap_choice._choose(ctx, gap_choice._NoArgs())
+    chosen = await gap_choice._choose(ctx, gap_choice.ProposeArgs())
     return {**chosen, "next": "revise the hypotheses whose gap is no longer chosen"}
 
 

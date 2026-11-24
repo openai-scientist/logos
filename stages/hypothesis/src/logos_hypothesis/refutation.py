@@ -43,11 +43,12 @@ def _base(ws: Workspace, settings: Any) -> dict[str, Any] | None:
 
 
 def _store(ws: Workspace, found: list[Any], kind: str) -> None:
-    held = dict(ws.get(OBJECT) or {})
-    entries = dict(held.get(kind) or {})
-    for f in found:
-        entries[f.id] = f.model_dump(mode="json")
-    ws.put(OBJECT, {**held, kind: entries}, Actor.code)
+    with ws.exclusive():
+        held = dict(ws.get(OBJECT) or {})
+        entries = dict(held.get(kind) or {})
+        for f in found:
+            entries[f.id] = f.model_dump(mode="json")
+        ws.put(OBJECT, {**held, kind: entries}, Actor.code)
 
 
 def check(ctx: RunContext, ws: Workspace) -> None:
@@ -82,9 +83,12 @@ def check(ctx: RunContext, ws: Workspace) -> None:
             float(ctx.settings.implication_power),
         )
         if isinstance(found, str):
-            held = dict(ws.get(OBJECT) or {})
             failed = {role_subject(exposure, outcome, c): found for c in todo}
-            ws.put(OBJECT, {**held, "failed": {**(held.get("failed") or {}), **failed}}, Actor.code)
+            with ws.exclusive():
+                held = dict(ws.get(OBJECT) or {})
+                ws.put(
+                    OBJECT, {**held, "failed": {**(held.get("failed") or {}), **failed}}, Actor.code
+                )
             continue
         settled = refute.settle(records, found, exposure, outcome, ledger.STAGE)
         if settled != records:
@@ -141,8 +145,9 @@ def _test(ctx: RunContext, args: TestArgs) -> dict[str, Any]:
     role = ledger.in_force(ledger.held(ws), COVARIATE_ROLE, subject)
     if found.fits is False and role is not None:
         # shown beside the role it is about, whose status it does not change
-        held = decisions.attach_refutation(ledger.held(ws), role.id, found)
-        ws.put(decisions.OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
+        with ws.exclusive():
+            held = decisions.attach_refutation(ledger.held(ws), role.id, found)
+            ws.put(decisions.OBJECT, [r.model_dump(mode="json") for r in held], Actor.code)
     return {"result": found.model_dump(mode="json")}
 
 

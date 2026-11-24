@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from logos_analysis.limits import limits_in_force
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import (
     ASSOCIATION,
@@ -245,7 +246,7 @@ def _pair_limits(pair: PairFitness) -> list[str]:
     return [side.reason for side in sides if side.status != "ok" and side.reason]
 
 
-def data_limits(snapshot: DatasetSnapshot) -> list[str]:
+def data_limits(snapshot: DatasetSnapshot, plan: AnalysisPlan | None = None) -> list[str]:
     """The limits of the data as notes for a grade: the dataset stage's limits of the whole table
     and its reasons for each pair, each shown once in the results. A snapshot whose pairs hold on
     every side and whose table has no limit has none; one that states neither limits nor pairs
@@ -253,7 +254,20 @@ def data_limits(snapshot: DatasetSnapshot) -> list[str]:
     if not snapshot.table_limits and not snapshot.pair_fitness:
         return [DATA_LIMITS_NOT_ASSESSED]
     of_pairs = (r for pair in snapshot.pair_fitness for r in _pair_limits(pair))
-    return list(dict.fromkeys([*snapshot.table_limits, *of_pairs]))
+    found = [*snapshot.table_limits, *of_pairs]
+    if plan is not None:
+        # a limit that a later record settles (the plan's covariates, a confirmed measurement)
+        # is dropped or reworded from data
+        found = [
+            text
+            for text, _ in limits_in_force(
+                snapshot.model_dump(mode="json"),
+                plan.model_dump(mode="json"),
+                [h["id"] for h in plan.hypotheses],
+                found,
+            )
+        ]
+    return list(dict.fromkeys(found))
 
 
 def _not_testable(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[str]:

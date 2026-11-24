@@ -24,7 +24,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel
 
 from logos_experiment_design.plan import current_diagnosis
-from logos_experiment_design.tools.common import ask_researcher, refuse
+from logos_experiment_design.tools.common import decide_or_ask, refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
 from logos_experiment_design.tools.diagnosis import settle_label
 from logos_experiment_design.workspace import mapping, put
@@ -49,16 +49,6 @@ WHY = "Only you know what you have looked at."
 
 class PriorArgs(BaseModel):
     pass
-
-
-def prior_pending(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet, or None once the researcher's question is settled."""
-    if ws.get(KEY) is not None:
-        return None
-    return (
-        "the researcher has not said what they have already seen of this data: call "
-        "record_prior_knowledge, then lock_plan"
-    )
 
 
 def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
@@ -98,7 +88,14 @@ def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
     if ws.get(KEY) is not None:
         return refuse("the prior knowledge is recorded already")
     try:
-        answer = ask_researcher(ctx, KEY, lambda ws: _ask(), (KEY,))
+        answer = decide_or_ask(
+            ctx,
+            KEY,
+            lambda ws: _ask(),
+            (KEY,),
+            why="Prior sight of the data is not recorded: the plan says so as a limit, and does "
+            "not say that nothing was seen. Type what you looked at at the lock note to record it.",
+        )
     except QuestionRefused as exc:
         return refuse(str(exc))
     if answer.by != "researcher":

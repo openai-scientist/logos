@@ -3,6 +3,7 @@
 from logos_contract import (
     CONTRACT_VERSION,
     EVIDENCE_RECORDS,
+    EXPLORATION_DIGEST_ROWS,
     HANDOFF_SCHEMAS,
     REVIEW_FINDINGS,
     AllowedAction,
@@ -10,6 +11,7 @@ from logos_contract import (
     Charter,
     ConsultArtifact,
     ConsultationRequest,
+    ExplorationDigest,
     FailureInfo,
     NotebookEntry,
     Obligation,
@@ -20,19 +22,30 @@ from logos_contract import (
     paths,
 )
 from logos_contract.artifacts import PROJECT_VIEWS
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from management.research import explorations
+from management.research.admission import run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
-from management.research.models import PiNote, RunArtifact, StageRun
+from management.research.models import (
+    ExplorationNote,
+    PiNote,
+    RunArtifact,
+    RunEvent,
+    StageRun,
+)
 from management.research.next_research import to_wire
 from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load
 from management.research.platform_settings import load_platform_settings
 from management.research.project_record import run_proposals
 from management.research.service import case_version_of
+from management.research.stage_runs import has_evidence_records
 
 NOTEBOOK_LIMIT = 40
+#: The run event that counts the PI's questions to the explorer at a stage.
+EXPLORED_EVENT = "pi.explored"
 
 
 def callback_base(app_state) -> str:
@@ -56,9 +69,44 @@ def artifact_url(app_state, artifact_id) -> str:
     )
 
 
-def allowed_actions(run, kind, stage_run) -> list[AllowedAction]:
-    """What the PI may decide. At a stage outcome it accepts: only the researcher sends a stage
-    back, so a serious finding becomes a known risk and an obligation, never a send-back."""
+async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], bool]:
+    """What a stage outcome offers besides accept: the declared stages the stage may be sent
+    back to, and whether the PI may still ask the explorer. Targets follow the rules of
+    `orchestrator.send_back`: the iteration and evidence round limits."""
+    stages = app_state.settings.pipelines[run.pipeline_key]
+    config = next(c for c in stages if c.stage_key == stage_run.stage_key)
+    admitted, _ = await run_settings(db, run.id, run.project_id)
+    targets = [key for key in config.loop_back_to if key != stage_run.stage_key]
+    if run.iteration >= admitted.max_iterations:
+        targets = []
+    elif run.round >= admitted.max_rounds and await has_evidence_records(db, stage_run):
+        targets = []
+    settings = app_state.settings
+    asked = await db.scalar(
+        select(func.count())
+        .select_from(RunEvent)
+        .where(
+            RunEvent.run_id == run.id,
+            RunEvent.stage_run_id == stage_run.id,
+            RunEvent.type == EXPLORED_EVENT,
+        )
+    )
+    can_explore = (
+        bool(settings.explorer_url)
+        and settings.model_gateway_enabled
+        and run.dataset_version_id is not None
+        and (asked or 0) < settings.pi_explore_per_stage
+        and await explorations.explorable(db, app_state, run)
+    )
+    return targets, can_explore
+
+
+def allowed_actions(
+    run, kind, stage_run, *, send_back_to=(), can_explore=False
+) -> list[AllowedAction]:
+    """What the PI may decide. At a stage outcome it accepts, sends the stage back to a declared
+    earlier stage, or asks the explorer a question first. In light mode this is a proposal the
+    researcher endorses; in auto the PI decides. Locking the plan stays the researcher's."""
     if kind == "charter":
         return [AllowedAction(action="charter")]
     if kind == "failure":
@@ -69,7 +117,12 @@ def allowed_actions(run, kind, stage_run) -> list[AllowedAction]:
     if kind == "close":
         return [AllowedAction(action="report")]
     offered = stage_run.config_snapshot.get("selection")
-    return [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
+    actions = [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
+    if send_back_to:
+        actions.append(AllowedAction(action="send_back", targets=list(send_back_to)))
+    if can_explore:
+        actions.append(AllowedAction(action="explore"))
+    return actions
 
 
 async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
@@ -176,6 +229,26 @@ async def notebook_entries(db, run) -> list[NotebookEntry]:
     ]
 
 
+async def exploration_digests(db, run) -> list[ExplorationDigest]:
+    """The run's exploration notes, oldest first, with the first rows of each answer."""
+    notes = await db.scalars(
+        select(ExplorationNote)
+        .where(ExplorationNote.research_run_id == run.id)
+        .order_by(ExplorationNote.created_at)
+    )
+    return [
+        ExplorationDigest(
+            question=note.question,
+            status=note.status,
+            columns=list(note.columns or []),
+            row_count=note.row_count,
+            rows=list(note.rows or [])[:EXPLORATION_DIGEST_ROWS],
+            message=note.message,
+        )
+        for note in notes
+    ]
+
+
 def run_obligations(run, kind, stage_run) -> list[Obligation]:
     """The outcome and the close see all obligations."""
     return load(run) if kind in {"stage_outcome", "close"} else []
@@ -194,7 +267,7 @@ def charter_for(run) -> Charter | None:
     why = (
         "No charter exists yet: the PI writes it once the dataset stage has chosen the question."
         if run.charter_status == "pending"
-        else "No charter exists: the PI could not write one. Only the case is known."
+        else "No charter was written for this run. Only the case is known."
     )
     return Charter(
         objectives=[case.problem.text if case.problem else case.intent.text],
@@ -227,6 +300,11 @@ async def build_request(
     case = load_case(run)
     if kind != "charter":
         case = case.model_copy(update={"charter": charter_for(run)})
+    targets, can_explore = (
+        await outcome_options(db, app_state, run, stage_run)
+        if kind == "stage_outcome" and stage_run is not None
+        else ([], False)
+    )
     return ConsultationRequest(
         contract_version=CONTRACT_VERSION,
         consultation_id=str(consultation_id),
@@ -237,9 +315,12 @@ async def build_request(
         case=case,
         profile=ResearchProfile(domain=profile_domain(case)),
         situation=situation,
-        allowed=allowed_actions(run, kind, stage_run),
+        allowed=allowed_actions(
+            run, kind, stage_run, send_back_to=targets, can_explore=can_explore
+        ),
         artifacts=await artifact_catalogue(db, app_state, run, stage_run, kind),
         notebook=await notebook_entries(db, run),
+        explorations=await exploration_digests(db, run),
         obligations=run_obligations(run, kind, stage_run),
         next_research=to_wire(await run_proposals(db, app_state, run)) if kind == "close" else [],
         models=models,

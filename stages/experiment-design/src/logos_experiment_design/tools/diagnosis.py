@@ -13,12 +13,14 @@ import time
 from typing import Any
 
 from logos_analysis import twin
-from logos_analysis.program import compile_program, prepare
+from logos_analysis.program import compile_program, outcome_sources, prepare
 from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import names, programs, releases
@@ -29,12 +31,14 @@ from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
 from logos_experiment_design.science import noncentrality
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
-from logos_experiment_design.tools.decision import label_for
+from logos_experiment_design.tools.decision import label_for, power_label
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
     hypotheses_of,
+    intent_ceiling,
     limits_of,
     mapping,
+    no_split,
     put,
     split_kind,
     split_of,
@@ -52,6 +56,32 @@ _PART_WORDS = {
     science.REPLICATES: "running the design on fresh simulated tables, with no effect and with it",
     science.GOLDEN: "fixing the reference output",
 }
+#: What the researcher reads for each part of a diagnosis, and for the start of the whole.
+add_sentences(
+    {
+        "en": {
+            PROGRESS: "Trying the design of {hid} on simulated tables to see what effect it can "
+            "detect; this takes up to {minutes} minutes.",
+            f"{PROGRESS}.{science.TWIN}": "{hid}: drawing a simulated table and timing one fit.",
+            f"{PROGRESS}.{science.STRENGTH}": "{hid}: finding the effect size the design is "
+            "planned to detect.",
+            f"{PROGRESS}.{science.REPLICATES}": "{hid}: running the design on fresh simulated "
+            "tables, {done} of {total}.",
+            f"{PROGRESS}.{science.GOLDEN}": "{hid}: fixing the reference output.",
+        },
+        "vi": {
+            PROGRESS: "Đang thử thiết kế của {hid} trên các bảng mô phỏng để xem nó phát hiện "
+            "được hiệu ứng cỡ nào; việc này mất tối đa khoảng {minutes} phút.",
+            f"{PROGRESS}.{science.TWIN}": "{hid}: đang dựng một bảng mô phỏng và đo thời gian một "
+            "lần khớp mô hình.",
+            f"{PROGRESS}.{science.STRENGTH}": "{hid}: đang tìm cỡ hiệu ứng mà thiết kế được lập "
+            "kế hoạch để phát hiện.",
+            f"{PROGRESS}.{science.REPLICATES}": "{hid}: đang chạy thiết kế trên các bảng mô phỏng "
+            "mới, xong {done}/{total}.",
+            f"{PROGRESS}.{science.GOLDEN}": "{hid}: đang chốt kết quả đối chiếu.",
+        },
+    }
+)
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
 #: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
@@ -71,7 +101,8 @@ EXPOSURE_FILTER_TEXT = (
     "filter applies to the stand-in rows"
 )
 HINT = (
-    "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
+    "Change the design (change_family, set_comparison, set_adjustment or set_population), then "
+    "run the diagnosis again. 'levels' means one of: "
     "the program has no reference_level (a categorical exposure) or no event_level (logistic "
     "regression, Fisher exact); a population filter drops the reference or event level; a "
     "transform renames it; a scale_mean transform scores a column whose labels are words."
@@ -98,19 +129,25 @@ def twin_size(ws: Workspace, complete: int) -> int:
     return max(1, round(complete * scale))
 
 
-def split_entry(ws: Workspace, n: int, power: float) -> dict[str, Any]:
+def split_entry(
+    ws: Workspace, n: int, power: float, entry: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Whether the confirmation rows the split keeps give the power the plan needs (recorded,
     never a reason to stop): the twin has as many rows as the confirmation part, counted from the
-    released rows of the other parts."""
+    released rows of the other parts. ``required_n`` is the rows of both groups the SESOI of the
+    diagnosis ``entry`` needs for the minimum power when the entry holds a closed form; otherwise
+    it is the dataset's default (``required_n_source`` says which)."""
     split = split_of(ws)
-    kind = split.get("kind") or "none"
+    kind = split_kind(ws)
     min_power = limits_of(ws).min_power
     agrees = power >= min_power
-    part = "every row" if kind == "none" else "the size of the confirmation part"
+    part = "every row" if no_split(ws) else "the size of the confirmation part"
+    at_sesoi = None if entry is None else science.required_n_at_sesoi(entry, min_power)
     return {
         "kind": kind,
         "n_confirmation": n,
-        "required_n": split.get("required_n"),
+        "required_n": split.get("required_n") if at_sesoi is None else at_sesoi,
+        "required_n_source": "dataset_default" if at_sesoi is None else "sesoi",
         "agrees": agrees,
         "reason": (
             f"power {power:.3f} at the SESOI with {n} rows ({part}); the plan needs {min_power}"
@@ -178,8 +215,8 @@ def repeated_units(
 def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None = None) -> str:
     named = (
         f" The covariates {', '.join(constant)} hold one value in the rows of the program, so "
-        "they adjust for nothing: remove them from the program (for a causal claim, from the "
-        "adjustment set with set_dag) or widen the population."
+        "they adjust for nothing: remove them from the program (for a causal claim, the "
+        "diagram follows) or widen the population."
         if constant
         else ""
     )
@@ -251,7 +288,14 @@ def _say_progress(ctx: RunContext, hid: str) -> science.Progress:
         ctx.emit(
             PROGRESS,
             {"phase": "power", "hypothesis_id": hid, "part": part, "done": done, "total": total},
-            f"{hid}: {_PART_WORDS[part]}{where}",
+            narrate(
+                ctx,
+                f"{PROGRESS}.{part}",
+                f"{hid}: {_PART_WORDS[part]}{where}",
+                hid=hid,
+                done=done,
+                total=total,
+            ),
             check=False,
         )
 
@@ -275,7 +319,10 @@ def _diagnose_one(
 
     def twin_of(args: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, Any], int]:
         release = _release_for(ws, args)
-        answer = releases.answer_of(ws, release["id"])
+        try:
+            answer = releases.twin_answer(ws, release["id"], outcome_sources(program))
+        except ValueError as error:  # an outcome with no range and no labels cannot be drawn
+            raise science.DiagnosisError(f"the twin could not be built: {error}") from error
         card = twin.twin_card(answer, variables, limits.min_cell)
         return release, card, answer, twin_size(ws, int(answer["complete"]))
 
@@ -368,7 +415,7 @@ def _diagnose_one(
     entry["twin"] = {
         "releases": [release["id"]],
         # the rows the golden twin has: repeated units shrink it to the rows that carry as much
-        # information as the clustered ones, and the rehearsal draws the twin again at this size
+        # information as the clustered ones
         "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
         "fidelity": {
@@ -376,7 +423,7 @@ def _diagnose_one(
             **science_label.spread_gap(big, answer, measured),
         },
         "relations": RELATIONS_TEXT
-        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else "")
+        + (ALL_ROWS_TEXT if no_split(ws) and program.population else "")
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
@@ -389,7 +436,7 @@ def _diagnose_one(
         sd_max=settings.twin_sd_max,
         alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
-    entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
+    entry["split"] = split_entry(ws, analysed, entry["power"]["value"], entry)
     return entry
 
 
@@ -400,6 +447,12 @@ def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     rules = mapping(ws, "decision_rules")
     rule = rules.get(hid)
     must = label_for(ws, hid, entry)
+    if rule is not None and (intent := intent_ceiling(ws, hid)) is not None:
+        ws.note_decided(
+            f"{hid}: label {must}: you said this is {'an' if intent == 'exploratory' else 'a'} "
+            f"{intent} analysis; power alone gave {power_label(ws, hid, entry)}. A confirmatory "
+            "intent would never raise a label that power made exploratory."
+        )
     if rule is None or rule.get("label") == must:
         return False
     settled = {**rule, "label": must}
@@ -435,10 +488,18 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             return refuse(reason)
         if hid not in mapping(ws, "programs"):
             return refuse(f"{hid}: set the program first")
-        if hid not in mapping(ws, "decision_rules"):
-            return refuse(f"{hid}: set the decision rule first; the diagnosis needs the SESOI")
+        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is None:
+            return refuse(
+                f"{hid}: no smallest effect that matters is stated yet, and the diagnosis needs "
+                "it; ask_margin asks the researcher"
+            )
     done: dict[str, Any] = {}
-    stored = [hid for hid in ids if current_diagnosis(ws, hid) is not None]
+    # a light diagnosis (the twin and the golden output, no power) is diagnosed in full
+    stored = [
+        hid
+        for hid in ids
+        if (current_diagnosis(ws, hid) or {"light": True}).get("light") is not True
+    ]
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None

@@ -37,7 +37,12 @@
             "missing_by",
             "reliability",
             "estimate",
-            "partial_association"
+            "partial_association",
+            "leverage",
+            "residuals",
+            "influence",
+            "spread",
+            "form"
           ],
           "title": "Op",
           "type": "string"

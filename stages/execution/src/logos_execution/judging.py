@@ -14,14 +14,19 @@ from logos_analysis.finding import computation_state
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
-from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from logos_analysis.verdict import direction_of
+from logos_contract.artifacts import AnalysisFamily, program_claim_key
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, investigation, names, programs, rivals
+from logos_execution import branches, handoff, names, programs, rivals, search
 from logos_execution.data.controls import control_problem
-from logos_execution.data.missingness import incomplete_rows_notes, limitation_of
+from logos_execution.data.missingness import (
+    incomplete_rows_notes,
+    limitation_of,
+    unseen_level_reasons,
+)
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
@@ -66,7 +71,6 @@ from logos_execution.report.judge import (
     verdict_moves,
 )
 from logos_execution.report.package import replicator_report
-from logos_execution.screening import screen_exposures
 from logos_execution.shape import LINE_POOR, describe_shape, line_is_poor, note_of
 from logos_execution.table_one import describe_exposure_groups
 from logos_execution.validation import prepared, renames, validation_card
@@ -95,7 +99,17 @@ def store_results(ws: Workspace, released: UnsealResult) -> None:
     computed."""
     receipts = programs.receipts(ws)
     results: dict[str, Any] = {}
+    # a commit and the confirm result of a committed approach belong to the search, not to a
+    # program: it keeps the confirm estimate, and no program is judged by either
+    try:
+        search.keep_released(ws, released.entries)
+    except Exception as error:  # noqa: BLE001  # the search never holds the judging back
+        search.drop(
+            ws.ctx, ws, f"the released search results could not be read ({type(error).__name__})"
+        )
     for entry in released.entries:
+        if search.is_search_entry(entry.entry_id):
+            continue
         if (
             entry.entry_id in receipts
             and receipts[entry.entry_id]["result_sha256"] == entry.result_sha256
@@ -298,7 +312,8 @@ def _weaknesses(
     hid = verdict["hypothesis_id"]
     found: list[str | None] = []
     if margin is not None and sesoi is not None:
-        found.append(imprecision_reason(margin, sesoi))
+        rule = (hypothesis_of(plan, hid) or {}).get("decision_rule") or {}
+        found.append(imprecision_reason(margin, sesoi, direction_of(rule)))
     if _label_unconfirmed(plan, hid) and _timing_fork_disagrees(plan, verdict, forks):
         found.append(UNCONFIRMED_LABEL_REASON)
     found.append(
@@ -339,7 +354,7 @@ def judge_results(
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
-    limits = data_limits(snapshot)
+    limits = data_limits(snapshot, plan)
     unmet = {
         v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
         for v in verdicts
@@ -436,7 +451,10 @@ def judge_results(
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
         weaknesses = (
-            _weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks)
+            [
+                *_weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks),
+                *unseen_level_reasons(result),
+            ]
             if verdict["experiment_id"] in mains
             else []
         )
@@ -535,8 +553,7 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
     again = [s for s in programs.slots(plan, sensitivity=True) if s.entry_id in receipts]
-    amendments = investigation.amendments(ws)
-    total = len(again) + len(amendments)
+    total = len(again)
     for place, slot in enumerate(again, start=1):
         programs.say_progress(
             ctx, programs.RERUN, place, total, slot.entry_id, slot.hypothesis_id, slot.kind
@@ -548,22 +565,6 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
             # other program that fails now has no result now and is not equal.
             if posted.get(slot.entry_id, {}).get("estimate", 0) is None:
                 reruns[slot.entry_id] = programs.failed_twice(slot, programs.failure_reason(error))
-    for place, record in enumerate(amendments, start=len(again) + 1):
-        amendment = record["amendment"]
-        program = IndexedExperiment.model_validate(amendment["program"])
-        programs.say_progress(
-            ctx,
-            programs.RERUN,
-            place,
-            total,
-            amendment["entry_id"],
-            program.hypothesis_ids[0],
-            "amendment",
-        )
-        try:
-            reruns[amendment["entry_id"]] = programs.compute_amended(ctx, ws, program, amendment)
-        except Exception:  # noqa: BLE001 - an amended program that cannot be computed again
-            continue
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 
@@ -577,18 +578,27 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     plan = plan_of(ws)
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     unreadable = prior.earlier_runs("")
+    # the rows are the same whatever the claim: every earlier unsealing run on this file saw them
+    seen_ids = sorted({r for p in prior.prior_unseals for r in p.run_ids})
+    seen_count = len(seen_ids) + max((p.other_owner_count for p in prior.prior_unseals), default=0)
     verdicts = listing(ws, "verdicts")
     for verdict in verdicts:
         if verdict["experiment_id"] not in mains:
             continue
-        key = (hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_key", "")
+        hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
+        key = hypothesis.get("claim_key", "")
+        direction = (hypothesis.get("decision_rule") or {}).get("direction") or ""
+        columns_key = program_claim_key(hypothesis.get("program") or {}, direction)
         label: dict[str, Any] = {}
-        if earlier := prior.earlier_runs(key) if key else None:
+        earlier = next((e for k in (key, columns_key) if k and (e := prior.earlier_runs(k))), None)
+        if earlier:
             label |= {
                 "claim_key": key,
                 "earlier_runs": earlier.count,
                 "run_ids": earlier.run_ids,
             }
+        if seen_count:
+            label |= {"seen_runs": seen_count, "seen_run_ids": seen_ids}
         if unreadable is not None:
             label["unreadable_run_ids"] = unreadable.run_ids
         if label:
@@ -612,7 +622,6 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
         rerun(ctx, ws)
     if ws.get(rivals.KEY) is None:
         rivals.run_rival_tests(ctx, ws)
-    screen_exposures(ctx, ws)
     describe_exposure_groups(ctx, ws)
 
 

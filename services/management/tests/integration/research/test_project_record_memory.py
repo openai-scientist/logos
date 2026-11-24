@@ -179,6 +179,61 @@ async def test_a_premise_settled_on_another_file_is_never_carried(world):
     assert any(r.status == "open" for r in views.rivals)
 
 
+def answer(kind: str, subject: str, value, by: str = "researcher") -> Decision:
+    return Decision(
+        id=f"{kind}:{subject}#1",
+        kind=kind,
+        subject=subject,
+        value=value,
+        by=by,
+        status="confirmed" if by == "researcher" else "standing",
+        stage=DESIGN,
+        at="2026-11-19",
+        reason="the researcher's words" if by == "researcher" else "an argued reason",
+    )
+
+
+async def test_what_a_stopped_design_stage_published_as_it_went_reaches_the_redo_of_its_run(world):
+    """A design stage run that stops before it ends publishes no plan. The researcher's records it
+    published while it ran (the decisions object, newest first) still reach the stage run that
+    starts again in the same run: the margin, the comparison and an order for the exposure it was
+    read against. An agent's record never does (the control)."""
+    from logos_contract import EXPERIMENT_DESIGN_DECISIONS
+
+    harness, db, _first, second, fakes = world
+    second.research_case = second.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
+    stopped = StageRun(
+        research_run_id=second.id,
+        stage_key=DESIGN,
+        engine_key=DESIGN,
+        status="STOPPED",
+        finished_at=datetime.now(UTC),
+    )
+    db.add(stopped)
+    await db.flush()
+    form = {"variable": "sex", "contrast": ["female", "male"], "unread": []}
+    held = [
+        answer("margin", "H1", 1.0),
+        answer("exposure_form", "H1", form),
+        order("age", "researcher"),
+        answer("margin", "H2", 2.0, by="agent"),
+    ]
+    body = {
+        "decisions": [d.model_dump(mode="json") for d in held],
+        "orders": {"age": [["education_num"]]},
+    }
+    await publish_json(harness, db, second, stopped, EXPERIMENT_DESIGN_DECISIONS, body)
+
+    row = await start_design(harness, db, second)
+    views = await views_sent(harness, db, row, fakes)
+
+    found = {(p.record.kind, p.record.subject): p for p in views.premises}
+    assert set(found) == {("margin", "H1"), ("exposure_form", "H1"), ("column_time", "age")}
+    assert found[("column_time", "age")].exposure == ["education_num"]
+    assert {(p.record.by, p.record.status) for p in found.values()} == {("researcher", "confirmed")}
+    assert {p.run_id for p in found.values()} == {str(second.id)}
+
+
 async def kept_event(db, run, stage, actor: str, seq: int) -> None:
     """The researcher (``user``) or the PI (``pi``) answers a gate; the stage then says what the
     answer settled."""

@@ -52,10 +52,13 @@ _FOUND_BY_SCREENING = "structured_missingness"
 
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
     """Write a new version of ``name``; the value goes through ``to_jsonable``. The decisions the
-    write makes are recorded with it (``ledger``)."""
-    old = ws.get(name)
-    ws.put(name, to_jsonable(value), actor)
-    ledger.after_put(ws, name, old, ws.get(name), actor)
+    write makes are recorded with it (``ledger``). The write and its records are one step: two
+    writers on separate threads (the description of the columns, the researcher's answer) would
+    otherwise interleave their records, and the published order would follow the timing."""
+    with ws.exclusive():
+        old = ws.get(name)
+        ws.put(name, to_jsonable(value), actor)
+        ledger.after_put(ws, name, old, ws.get(name), actor)
 
 
 def limits_of(ws: Workspace) -> DatasetSettings:
@@ -133,12 +136,15 @@ def put_anomalies(
 ) -> None:
     """Replace the anomalies whose id starts with ``drop_prefix`` by ``found``; others stay. Each
     becomes a finding of the same id, in the same replacement."""
-    kept = [a for a in anomalies_of(ws) if not (drop_prefix and a["id"].startswith(drop_prefix))]
-    by_id = {a["id"]: a for a in kept}
-    by_id.update({a["id"]: a for a in found})
-    put(ws, "anomalies", list(by_id.values()), actor)
-    findings = [_anomaly_finding(a) for a in found if a["kind"] != _FOUND_BY_SCREENING]
-    put_findings(ws, findings, drop_prefix)
+    with ws.exclusive():
+        kept = [
+            a for a in anomalies_of(ws) if not (drop_prefix and a["id"].startswith(drop_prefix))
+        ]
+        by_id = {a["id"]: a for a in kept}
+        by_id.update({a["id"]: a for a in found})
+        put(ws, "anomalies", list(by_id.values()), actor)
+        findings = [_anomaly_finding(a) for a in found if a["kind"] != _FOUND_BY_SCREENING]
+        put_findings(ws, findings, drop_prefix)
 
 
 def findings_of(ws: Workspace) -> list[dict[str, Any]]:
@@ -151,14 +157,19 @@ def put_findings(ws: Workspace, found: Sequence[Finding], drop_prefix: str = "")
     is a count that gives one back by subtraction; a count of levels or patterns says nothing
     about how few rows there are and stays."""
     min_cell = limits_of(ws).min_cell
-    by_id = {
-        f["id"]: f for f in findings_of(ws) if not (drop_prefix and f["id"].startswith(drop_prefix))
-    }
-    for finding in found:
-        rows = {k: v for k, v in finding.counts.items() if k not in NOT_ROWS}
-        counts = {**finding.counts, **suppress_together(rows, min_cell)}
-        by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(mode="json")
-    put(ws, "findings", list(by_id.values()), Actor.code)
+    with ws.exclusive():
+        by_id = {
+            f["id"]: f
+            for f in findings_of(ws)
+            if not (drop_prefix and f["id"].startswith(drop_prefix))
+        }
+        for finding in found:
+            rows = {k: v for k, v in finding.counts.items() if k not in NOT_ROWS}
+            counts = {**finding.counts, **suppress_together(rows, min_cell)}
+            by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(
+                mode="json"
+            )
+        put(ws, "findings", list(by_id.values()), Actor.code)
 
 
 def row_counts_shown(
@@ -341,6 +352,7 @@ _AS_STORED = (
     "sensitive",
     "survey_design",
     "provenance",
+    "data_source",
     "outcome",
     "leakage",
     "harmonisation",

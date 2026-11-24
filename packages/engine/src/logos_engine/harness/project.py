@@ -7,6 +7,7 @@ no estimate, interval or p value, and a verdict word only when the record is fro
 snapshot than this run's (the Platform decided that when it wrote the file)."""
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from logos_contract.artifacts import (
@@ -16,10 +17,12 @@ from logos_contract.artifacts import (
     KeptAnswer,
     ProjectViews,
 )
+from logos_contract.handoff_decisions import COLUMN_TIME, TIME_TIERS, Decision
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import Tool
 from ..context import RunContext
+from ..narrate import narrate
 
 PROJECT_TOOL_NAMES = ("project_brief", "project_records")
 _SHORT = 8
@@ -64,6 +67,27 @@ def earlier_answers_of(ctx: RunContext, topic: str) -> dict[str, EarlierAnswer]:
     return {a.column: a for a in views.earlier_answers if a.topic == topic}
 
 
+def earlier_orders(ctx: RunContext, exposures: Sequence[Sequence[str]]) -> list[Decision]:
+    """The researcher's earlier orders (``column_time``) that hold for a run whose hypotheses have
+    these ``exposures``, each as the record a run takes: the order of a column settled against
+    every one of the exposures with one word. An order settled against another exposure holds
+    only as the researcher's earlier word, so it is not here; empty without views or exposures."""
+    views = load_views(ctx)
+    wanted = {tuple(sorted(set(e))) for e in exposures if e}
+    if views is None or not wanted:
+        return []
+    held: dict[str, dict[tuple[str, ...], Any]] = {}
+    for p in sorted(views.premises, key=lambda p: p.settled_at):
+        if p.record.kind == COLUMN_TIME and p.record.value in TIME_TIERS and p.exposure:
+            held.setdefault(p.record.subject, {})[tuple(sorted(set(p.exposure)))] = p
+    found = []
+    for by_exposure in held.values():
+        chosen = [by_exposure.get(e) for e in sorted(wanted)]
+        if all(c is not None for c in chosen) and len({c.record.value for c in chosen}) == 1:
+            found.append(max(chosen, key=lambda c: c.settled_at).record)
+    return found
+
+
 def where_answered(ctx: RunContext, answer: EarlierAnswer) -> str:
     """Where an earlier answer was given, in words: earlier in this run, or in an earlier run."""
     views = load_views(ctx)
@@ -92,7 +116,14 @@ def keep_answer(
     ctx.emit(
         f"{ctx.engine_key}.{ANSWER_KEPT}",
         kept.model_dump(mode="json", exclude_none=True),
-        f"Kept the researcher's answer: {topic} of {column} is {word}",
+        narrate(
+            ctx,
+            "answer_kept",
+            f"Kept the researcher's answer: {topic} of {column} is {word}",
+            topic=topic,
+            column=column,
+            word=word,
+        ),
         check=False,
     )
 

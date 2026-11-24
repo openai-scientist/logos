@@ -13,13 +13,9 @@ from typing import Any
 from logos_contract.artifacts import DataCard
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import PairDimension, PairFitness
+from logos_contract.words import AXIS_LABELS, PLAIN_WORDS, VERDICT_WORDS
 from logos_tables.quality import names_small
 
-VERDICT_WORDS = {
-    Fitness.fit: "fit for the question",
-    Fitness.fit_with_limits: "usable, with limits",
-    Fitness.not_fit: "not fit for the question",
-}
 CEILING_WORDS = {
     "descriptive": "describe what the data shows; no association can be claimed",
     "association": "report an association; no cause can be claimed",
@@ -27,16 +23,6 @@ CEILING_WORDS = {
 }
 #: The strongest claim first.
 _CEILING_ORDER = ("causal", "association", "descriptive")
-#: The axes of a pair, in the order the table reads them, with the words for a reader.
-AXIS_LABELS = {
-    "timing": "Time order",
-    "measurement": "Measurement",
-    "sample_strength": "Enough rows",
-    "missing": "Missing answers",
-    "positivity": "Contrast between groups",
-    "cluster": "Repeated units",
-    "generalisation": "Who it speaks for",
-}
 STATUS_WORDS = {"ok": "ok", "limited": "limited", "unknown": "not known"}
 PART_WORDS = {
     "exploration": "exploration part",
@@ -55,31 +41,15 @@ _CODE_ATTRIBUTES = {
     "repeated_cross_section": "different units at several points in time",
     "probability": "a random draw from the larger group",
     "self_selected": "people chose to take part",
+    "convenience": "the people who were within reach",
     "census": "every unit of the group",
     "unknown": "not known",
 }
 
 
-#: Names the code gives a state in a reason text, and the words a reader gets. Only these are
-#: replaced: any other word with an underscore may be the name of a column.
-_PLAIN_WORDS = {
-    "self_selected": "self-selected",
-    "cross_section": "cross-section",
-    "no_covariates": "no covariates to adjust for",
-    "not_read": "not read",
-    "fit_with_limits": "usable, with limits",
-    "not_fit": "not fit",
-    # why a screening check could not judge a pair
-    "many_levels": "a column has too many levels to compare",
-    "too_few_rows": "too few rows",
-    "check_failed": "the check could not run",
-    "not_finite": "a number could not be computed",
-}
-
-
 def plain(text: str) -> str:
     """``text`` with the code's names for a state in plain words."""
-    for name, words in _PLAIN_WORDS.items():
+    for name, words in PLAIN_WORDS.items():
         text = re.sub(rf"(?<![\w]){name}(?![\w])", words, text)
     return text
 
@@ -89,6 +59,7 @@ class FlowStep:
     name: str
     label: str
     rows: int | None  # None: withheld because it is a small count
+    planned: int | None = None  # the rows the plan gave this part, when the draw gave another count
 
 
 def strongest_ceiling(pairs: Sequence[PairFitness]) -> str | None:
@@ -180,9 +151,19 @@ def row_flow(card: DataCard, snapshot: DatasetSnapshot) -> list[FlowStep]:
             FlowStep("complete", "Rows with an answer on every column of the question", complete)
         )
         # the split divides every row of the file, so a part can hold more rows than the step above
+        planned = split.get("sizes") or {}
+        comparable = split.get("n_rows") == split.get("n_complete")
         for name, rows in (split.get("parts") or {}).items():
             if name in PART_WORDS and rows != 0:
-                steps.append(FlowStep(name, f"{PART_WORDS[name].capitalize()}, of all rows", rows))
+                differs = comparable and rows is not None and planned.get(name) not in (None, rows)
+                steps.append(
+                    FlowStep(
+                        name,
+                        f"{PART_WORDS[name].capitalize()}, of all rows",
+                        rows,
+                        planned[name] if differs else None,
+                    )
+                )
     return steps
 
 
@@ -213,7 +194,16 @@ def missing_lines(missing: Sequence[tuple[str, int | None]]) -> list[str]:
 
 
 def flow_lines(steps: Sequence[FlowStep]) -> list[str]:
-    return [f"- {s.label}: {'withheld' if s.rows is None else s.rows}" for s in steps]
+    return [
+        f"- {s.label}: {'withheld' if s.rows is None else s.rows}"
+        + (
+            ""
+            if s.planned is None
+            else f" (the plan gave {s.planned}: each row is drawn on its own, so a part holds "
+            "about its share, not exactly)"
+        )
+        for s in steps
+    ]
 
 
 _STEP_WORDS = {
@@ -242,14 +232,14 @@ def recipe_lines(recipe: Mapping[str, Any]) -> list[str]:
 
 def open_items(card: DataCard) -> list[str]:
     """What the run could not settle. The columns with no place on the timeline are one sentence:
-    the time order of a pair is asked once there are hypotheses."""
+    the time order of a pair stays a limit until the researcher confirms it."""
     unplaced = [g for g in card.gaps if g.endswith(_UNPLACED)]
     others = [g for g in card.gaps if not g.endswith(_UNPLACED)]
     lines = []
     if unplaced:
         lines.append(
             f"- {len(unplaced)} columns have no place on the timeline yet; the time order of a "
-            "pair is asked once there are hypotheses"
+            "pair stays a limit until you confirm it"
         )
     lines += [f"- {plain(gap)}" for gap in others[:_OPEN_ITEMS_SHOWN]]
     if len(others) > _OPEN_ITEMS_SHOWN:
@@ -283,14 +273,50 @@ _ORIGIN_LABELS = {
     "collected_when": "When it was collected",
     "collected_where": "Where it was collected",
     "collected_how": "How the rows were collected",
+    "sampling": "How the people were sampled",
+    "unit": "What one row is",
     "consent": "Consent of the people",
     "licence": "Licence",
     "citation": "How to cite it",
-    "measured_how": "How the exposure and outcome columns were measured",
+    "source_url": "Where it can be found",
+    "doi": "Persistent identifier (DOI)",
+    "release": "Release of the data that was used",
+    "data_kind": "Kind of data",
+    "availability": "Where the data can be obtained",
+    "ethics": "Ethics approval or consent basis",
+    "measured_how": "How each group of columns was measured",
     "measured_period": "Over what period they were measured",
 }
 FIELDS = tuple(_ORIGIN_LABELS)
 NOT_STATED = "not stated by the researcher"
+#: The kinds of data the researcher names; ``unknown`` when they cannot say.
+DATA_KINDS = ("published", "own_unpublished", "third_party_unpublished", "unknown")
+#: The key that holds who stands behind a part: ``state:<part>`` in the stored answer.
+STATE_PREFIX = "state:"
+#: A part with no value of its own for this kind of data says so in these words, in this state.
+NONE_BY_NATURE = {
+    "own_unpublished": "none: own unpublished data",
+    "third_party_unpublished": "none: unpublished data held by a third party",
+}
+#: Parts that cannot exist for unpublished data; ``licence`` and ``release`` only for the
+#: researcher's own data, which has no licence or release of anyone else's.
+NO_VALUE_UNPUBLISHED = ("citation", "doi", "source_url")
+NO_VALUE_OWN = ("licence", "release")
+#: Text that says nothing was said, typed as if it were an answer.
+_PLACEHOLDER = re.compile(
+    r"^\W*(not\s+(stated|specified|provided|given|available|known|mentioned|applicable)\b"
+    r"|unknown\b|unspecified\b|n/?a\b|no\s+(information|answer|data)\b|tbd\b)",
+    re.IGNORECASE,
+)
+
+
+def label(part: str) -> str:
+    return _ORIGIN_LABELS[part]
+
+
+def is_placeholder(text: str) -> bool:
+    """True for text such as "Not stated in the supplied response": it is no answer."""
+    return bool(_PLACEHOLDER.match(text.strip())) and text.strip() != NOT_STATED
 
 
 def _stated(provenance: Mapping[str, Any] | None) -> dict[str, str]:
@@ -298,10 +324,43 @@ def _stated(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     return {k: str(said.get(k) or NOT_STATED) for k in FIELDS}
 
 
-def provenance_lines(provenance: Mapping[str, Any] | None) -> list[str]:
+def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
+    """Who stands behind each part: its stored state, else ``confirmed`` for a part the researcher
+    said and ``unknown`` for one nobody said. An absence is never confirmed."""
+    said = provenance or {}
+    return {
+        k: str(
+            said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed")
+        )
+        for k, text in _stated(provenance).items()
+    }
+
+
+def provenance_lines(
+    provenance: Mapping[str, Any] | None, origin: Mapping[str, Any] | None = None
+) -> list[str]:
     """Where the data came from: the researcher's words, or "not stated by the researcher" for
-    what they did not say."""
-    return [f"- {_ORIGIN_LABELS[k]}: {text}" for k, text in _stated(provenance).items()]
+    what they did not say. With the ``origin`` of the snapshot a part nobody confirmed names who
+    says it and the passage it rests on, so a licence or a kind of data is never read as the
+    researcher's word."""
+    states = (origin or {}).get("states") or {}
+    quotes = (origin or {}).get("quotes") or {}
+    lines = []
+    for k, text in _stated(provenance).items():
+        note = ""
+        if states.get(k) == "proposed":
+            quote = " ".join(str(quotes.get(k) or "").split())
+            if k == "data_kind":
+                source = "code reads an upload as your own data; say so, or correct it"
+            elif not quote:
+                source = "from the record of the source"
+            elif k == "citation":  # the quote is the citation itself
+                source = "the documentation states it"
+            else:
+                source = f"the documentation says: “{quote[:160]}”"
+            note = f" (a proposal, not confirmed by you; {source})"
+        lines.append(f"- {_ORIGIN_LABELS[k]}: {text}{note}")
+    return lines
 
 
 def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -309,17 +368,26 @@ def origin_of(provenance: Mapping[str, Any] | None) -> dict[str, Any]:
     stated by the researcher", and one limit for the parts they left out. The limit is a statement
     of what a methods section cannot report; it blocks nothing."""
     parts = _stated(provenance)
-    left = [_ORIGIN_LABELS[k].lower() for k, text in parts.items() if text == NOT_STATED]
-    return {
-        "answered": bool(provenance),
-        "parts": parts,
-        "limits": [
+    states = states_of(provenance)
+    # a part that fits one kind of data only is a gap for that kind: the availability and the
+    # ethics basis of unpublished data; the DOI and the release are never one
+    skipped = {"doi", "release", "data_kind"}
+    if parts["data_kind"] not in NONE_BY_NATURE:
+        skipped |= {"availability", "ethics"}
+    left = [
+        _ORIGIN_LABELS[k].lower()
+        for k, text in parts.items()
+        if text == NOT_STATED and k not in skipped
+    ]
+    limits = []
+    if left:
+        limits.append(
             "origin of the data: the researcher did not state " + "; ".join(left) + ", so a report "
             "cannot say them"
-        ]
-        if left
-        else [],
-    }
+        )
+    if parts["data_kind"] == "unknown":
+        limits.append("origin of the data: the researcher could not say where it came from")
+    return {"answered": bool(provenance), "parts": parts, "states": states, "limits": limits}
 
 
 def attribute_words(value: str | None) -> str:

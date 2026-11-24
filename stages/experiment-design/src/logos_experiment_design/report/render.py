@@ -15,10 +15,6 @@ LABEL_SCOPE = (
     "The label speaks of power only: the twin it was measured on holds no confounding and no "
     "relation of the outcome to any variable, so it says nothing about whether the claim is true."
 )
-PREREGISTRATION_TEMPLATE = (
-    "Van den Akker et al., Preregistration of secondary data analysis: "
-    "A template and tutorial, Meta-Psychology 2021"
-)
 #: The missing-data handling beyond the complete cases. The limit is the execution stage's own
 #: setting, named in words so this stage reads no value from it.
 MISSING_DATA_SENSITIVITY = (
@@ -123,6 +119,8 @@ def _condition_words(condition: dict[str, Any]) -> str:
         )
     if condition.get("interval_outside_sesoi"):
         parts.append("interval entirely outside the SESOI margin")
+    if condition.get("predicted_size_ruled_out"):
+        parts.append("predicted size of the SESOI margin ruled out (one-sided test, adjusted)")
     if "tost_p_below_adjusted_alpha" in condition:
         parts.append(
             "equivalence shown inside the SESOI margin (two one-sided tests, adjusted)"
@@ -194,6 +192,11 @@ def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
     outcome = estimand.get("outcome") or {}
     intercurrent = estimand.get("intercurrent") or {}
     return [
+        *(
+            [f"- Your question, as you wrote it: {fmt(estimand['question_quote'])}"]
+            if estimand.get("question_quote")
+            else []
+        ),
         f"- Population: {fmt(estimand.get('population'))}",
         f"- Exposure: {fmt(exposure.get('variable'))}, contrast {_contrast(exposure)}",
         f"- Outcome: {fmt(outcome.get('variable'))}, transform {fmt(outcome.get('transform'))}",
@@ -542,23 +545,6 @@ def _family_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
-def _release_lines(plan: AnalysisPlan) -> list[str]:
-    releases = plan.design_diagnosis.get("releases") or []
-    if not releases:
-        return ["No aggregate was released before the lock."]
-    lines: list[str] = []
-    for release in releases:
-        population = [_filter_words(item) for item in release.get("population") or []]
-        parts = ((release.get("args") or {}).get("rows") or {}).get("parts")
-        lines.append(
-            f"- {release.get('id')}: operation {fmt(release.get('op'))}, "
-            f"columns {fmt(release.get('columns'))}, "
-            f"population {'; '.join(population) if population else 'all rows'}"
-            + (f", read from the {' and '.join(parts)} part only" if parts else "")
-        )
-    return lines
-
-
 def _prior_lines(plan: AnalysisPlan) -> list[str]:
     """What the researcher said they have already seen of the data; every hypothesis item holds
     the same reply."""
@@ -697,6 +683,10 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for r in item.get("floor_ceiling_limitations") or []
             ],
             *[
+                f"- Limitation: the dataset stage found in the outcome {r['column']}: {r['text']}"
+                for r in item.get("outcome_data_issues") or []
+            ],
+            *[
                 f"- Sensitivity request {r['id']} ({r['kind']}) on {r['column']}: {r['reason']}. "
                 "Execution runs the analysis both ways and reports both."
                 for r in item.get("sensitivity_requests") or []
@@ -765,95 +755,4 @@ def render_sap(plan: AnalysisPlan) -> str:
         "A change after the lock is a deviation recorded by the execution stage. "
         "Declared fallbacks switch automatically and are logged.",
     ]
-    return _finish(out)
-
-
-def render_preregistration(plan: AnalysisPlan) -> str:
-    out: list[str] = [
-        "# Preregistration of a secondary data analysis",
-        "",
-        f"Plan {plan.id}, version {plan.version}. Sections adapt {PREREGISTRATION_TEMPLATE}; "
-        "the method cards of the experiment design stage record where they differ from it.",
-        "",
-        "## Pinned inputs",
-        "",
-        *_pins(plan),
-        "",
-        "## Hypotheses",
-        "",
-        *_aside_lines(plan),
-    ]
-    for item in _hypotheses(plan):
-        out.append(
-            f"- {item['id']} ({fmt(item.get('role'))}, {fmt(item.get('label'))}, "
-            f"{fmt(item.get('claim_type'))}): {item.get('statement', '')}"
-        )
-    out += ["", "## Data", ""]
-    for item in _hypotheses(plan):
-        program = item.get("program") or {}
-        diagnosis = _diagnosis(plan, item["id"]) or {}
-        split = diagnosis.get("split") or {}
-        out.append(
-            f"- {item['id']}: datasets {fmt(program.get('datasets'))}, "
-            f"rows used {fmt(program.get('rows'))}, "
-            f"confirmation rows {fmt(split.get('n_confirmation', NOT_DIAGNOSED))}"
-        )
-    out += [
-        "",
-        "## Prior knowledge of the data",
-        "",
-        *_prior_lines(plan),
-        "",
-        "No aggregate relating a variable to an outcome was released before the lock. "
-        "These releases were made:",
-        "",
-        *_release_lines(plan),
-        "",
-        "## Variables",
-        "",
-    ]
-    for item in _hypotheses(plan):
-        program = item.get("program") or {}
-        filters = [_filter_words(f) for f in program.get("population") or []]
-        transforms = [_transform_words(t) for t in program.get("transforms") or []]
-        out += [
-            f"### {item['id']}",
-            "",
-            f"- Outcome: {fmt(program.get('outcome'))}",
-            f"- Exposure: {fmt(program.get('exposure'))}",
-            f"- Covariates: {fmt(program.get('covariates'))}",
-            f"- Population filters: {'; '.join(filters) if filters else 'none'}",
-            f"- Transforms: {'; '.join(transforms) if transforms else 'none'}",
-            "",
-        ]
-    out += ["## Analyses", ""]
-    for item in _hypotheses(plan):
-        out += [f"### {item['id']}", "", *_program_lines(item.get("program") or {}), ""]
-    out += ["## Inference criteria", "", *_family_lines(plan), ""]
-    for item in _hypotheses(plan):
-        out += [
-            f"### {item['id']}",
-            "",
-            *_decision_lines(item),
-            "",
-            *_interpretation_lines(item),
-            "",
-        ]
-    out += ["## Robustness", ""]
-    for item in _hypotheses(plan):
-        out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
-    out += ["## Design diagnosis summary", ""]
-    for item in _hypotheses(plan):
-        diagnosis = _diagnosis(plan, item["id"])
-        if not diagnosis:
-            out.append(f"- {item['id']}: {NOT_DIAGNOSED}")
-            continue
-        power = diagnosis.get("power") or {}
-        null = diagnosis.get("null") or {}
-        out.append(
-            f"- {item['id']}: power at the SESOI {fmt(power.get('value'))}, "
-            f"false-positive rate {fmt(null.get('false_positive_rate'))} "
-            f"(Monte Carlo error {fmt(null.get('mcse'))}), "
-            f"golden output hash {fmt((diagnosis.get('golden') or {}).get('sha256'))}"
-        )
     return _finish(out)

@@ -1,7 +1,7 @@
 import hashlib
 import json
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -9,14 +9,16 @@ from .base import ContractModel
 from .envelope import as_sent
 from .handoff_dataset import (
     Confirmation,
+    DataLimit,
     Finding,
     Lead,
     PairFitness,
     SensitivityRequest,
     Timeline,
 )
-from .handoff_decisions import Decision
+from .handoff_decisions import Decision, LedgerEntry
 from .handoff_finding import ResearchFinding
+from .tree import ResearchTree
 
 
 class Coverage(StrEnum):
@@ -36,6 +38,9 @@ class SplitKind(StrEnum):
     none = "none"
     two_way = "two_way"
     three_way = "three_way"
+    #: The researcher chose to use every row with no confirmation part. Every result is
+    #: exploratory, and a claim never reads confirmed or supported.
+    exploratory_all = "exploratory_all"
 
 
 class ContributionType(StrEnum):
@@ -108,6 +113,10 @@ def content_hash(obj: ContractModel) -> str:
     if isinstance(obj, AnalysisPlan) and not obj.set_aside:
         # a plan that set nothing aside keeps the hash it had before the field existed
         data.pop("set_aside")
+    if isinstance(obj, AnalysisPlan):
+        # the ledger is context the plan carries, not a decision it pins; a journal entry written
+        # after the lock must not make the lock stale
+        data.pop("ledger", None)
     if isinstance(obj, DatasetSnapshot) and not obj.sensitive_columns:
         # a snapshot with no sensitive column keeps the hash it had before the field existed
         data.pop("sensitive_columns")
@@ -162,6 +171,9 @@ class DatasetSnapshot(HandoffObject):
     # hash its lock pinned.
     #: What limits every claim on this table (self-report, one cross-section), one line each.
     table_limits: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The limits among ``table_limits`` and the pair reasons that a later record can settle, each
+    #: with its kind, subject and settling record; left out when empty, for the same reason.
+    limit_records: list[DataLimit] = Field(default_factory=list, exclude_if=lambda value: not value)
     timeline: Timeline | None = Field(default=None, exclude_if=lambda value: value is None)
     findings: list[Finding] = Field(default_factory=list, exclude_if=lambda value: not value)
     pair_fitness: list[PairFitness] = Field(
@@ -185,6 +197,10 @@ class DatasetSnapshot(HandoffObject):
     #: A descriptive profile of each column, computed on the rows the profile names (never a
     #: confirmation row). Left out when empty, for the same reason.
     table_profile: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: Which data checks ran and found something, ran and found nothing, or did not apply; the rows
+    #: the profile rests on and the counts of the cleaning. Counts only, never a cell value. Left
+    #: out when empty, for the same reason.
+    ida_summary: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The verdict of the table for the question, its reasons and who accepted it. Left out when
     #: empty, for the same reason.
     fitness_verdict: dict[str, Any] = Field(
@@ -199,6 +215,9 @@ class DatasetSnapshot(HandoffObject):
     #: The decisions of the stage, each with who made it, why and how far it stands. Left out when
     #: empty, for the same reason.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger the next stage starts from (``LedgerEntry``). Left out when empty, for
+    #: the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -268,6 +287,9 @@ class RivalKind(StrEnum):
     selection = "selection"
     measurement_error = "measurement_error"
     mediator = "mediator"
+    #: A group picked for an extreme value of the outcome's earlier measure moves back toward the
+    #: average by chance alone; only code or a person proposes it, never the rivals model.
+    regression_to_mean = "regression_to_mean"
 
 
 class Rival(ContractModel):
@@ -287,6 +309,11 @@ class Rival(ContractModel):
     distinguishing_note: str = ""
     #: The exploration scan that ran the telling-apart check, if one ran.
     scan_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Who put the rival forward when it is not the hypothesis stage's own list: ``agent``,
+    #: ``code`` or ``researcher``. Left out when the hypothesis stage named it.
+    by: Literal["agent", "code", "researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StakesScenario(ContractModel):
@@ -379,6 +406,11 @@ class HypothesisEntry(ContractModel):
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The mechanism a theory hypothesis states, in one sentence.
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the researcher said the analysis is for, read from their words by code. Left out when
+    #: they said nothing, so a hypothesis saved before the field existed keeps its hash.
+    intent: Literal["confirmatory", "exploratory", "descriptive"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: Left out when unset, so a hypothesis that no exploration informed keeps its hash.
     exploration: ExplorationTrace | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -423,6 +455,8 @@ class HypothesisSet(HandoffObject):
     #: Every decision so far: those of the snapshot and the literature base, with their present
     #: status, then this stage's own. Left out when empty, so a set saved without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:
@@ -491,6 +525,14 @@ class AnalysisPlan(HandoffObject):
     #: design's own (the adjustment set, the exposure form, the rows kept, the family, the margin,
     #: each premise about column order). Left out when empty, so a plan without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: ``confirm``: the plan is for a confirmatory test on the confirmation rows, and the seal is
+    #: written when it is accepted. ``explore``: the plan is for a search on the exploration rows
+    #: only; no seal is written. Left out when ``confirm``, so a plan without it keeps its hash.
+    row_mode: Literal["confirm", "explore"] = Field(
+        default="confirm", exclude_if=lambda value: value == "confirm"
+    )
 
 
 class Forecast(ContractModel):
@@ -503,7 +545,9 @@ class Forecast(ContractModel):
     probability: float = Field(ge=0.01, le=0.99)
     reason: str = Field(min_length=1)
     #: The student's own probability for the same event, given at the lock. Left out when the
-    #: student gave none, so a lock saved without it keeps the hash it had.
+    #: student gave none, so a lock saved without it keeps the hash it had. A lock made now keeps
+    #: the student's number in ``Lock.student_forecasts``; this field is read only from older
+    #: locks.
     student_probability: float | None = Field(
         default=None, ge=0.01, le=0.99, exclude_if=lambda value: value is None
     )
@@ -520,6 +564,12 @@ class Lock(HandoffObject):
     #: The model forecasts of the plan, one per hypothesis. Left out when empty, so a lock saved
     #: without them keeps the hash it had before the field existed.
     forecasts: list[Forecast] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The student's own probability that the verdict of a hypothesis will be ``supported``, by
+    #: hypothesis id, whether or not the model wrote a forecast for it. Left out when empty, so a
+    #: lock saved without it keeps the hash it had.
+    student_forecasts: dict[str, Annotated[float, Field(ge=0.01, le=0.99)]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     #: The sentence in which the researcher said what the locked design can and cannot tell, and
     #: who gave it. Left out when empty, so a lock saved without it keeps the hash it had.
     teach_back: str = Field(default="", exclude_if=lambda value: not value)
@@ -581,10 +631,21 @@ class EvidenceBundle(HandoffObject):
     #: claim, the next step, the researcher's acceptance). Left out when empty, so a bundle saved
     #: without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The research ledger so far (``LedgerEntry``), without any sealed confirmatory value. Left
+    #: out when empty, for the same reason.
+    ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: One finding per main hypothesis, built by code (``logos_contract.handoff_finding``). Left
     #: out when empty, for the same reason.
     findings: list[ResearchFinding] = Field(
         default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The search that chose the confirmed program: the node ledger (each node's spec, code hash,
+    #: status, diagnostics and score) and the commit. Left out when empty, for the same reason.
+    search: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Every try of the search as a tree (``logos_contract.tree``). Left out when absent, for the
+    #: same reason.
+    research_tree: ResearchTree | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 

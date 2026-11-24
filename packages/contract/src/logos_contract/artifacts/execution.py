@@ -62,7 +62,13 @@ class ExecutionStatus(ContractModel):
 
 #: ``conditional`` (``assessment/4``): the answer turns on a premise nobody gave a reason for,
 #: and ``ClaimAssessment.conditional`` holds the answer under each reading of it.
-AssessmentValue = Literal["supported", "unsupported", "inconclusive", "invalid", "conditional"]
+#: ``exploratory`` (``assessment/9``): a supported verdict read on every row, with no confirmation
+#: part, so the claim is consistent with the hypothesis and not confirmed. Under ``assessment/10``
+#: also a supported verdict whose confirmation is weak (a prior look, or low confirmation power),
+#: with the first code ``weak_confirmation``.
+AssessmentValue = Literal[
+    "supported", "unsupported", "inconclusive", "invalid", "conditional", "exploratory"
+]
 #: The sub-codes of an assessment. The first code of ``ClaimAssessment.codes`` says why the value
 #: is what it is (``blind_end``, ``control_failed`` or a broken validity condition such as
 #: ``timing`` for ``invalid``; ``not_computed``, ``trivial`` or ``inconclusive`` for
@@ -82,6 +88,10 @@ AssessmentCode = Literal[
     "not_fresh",
     "rivals_open",
     "deviated",
+    "no_margin",
+    "no_diagram",
+    "exploratory_all",
+    "weak_confirmation",
 ]
 
 
@@ -120,6 +130,10 @@ class ClaimAssessment(ContractModel):
         "assessment/4",
         "assessment/5",
         "assessment/6",
+        "assessment/7",
+        "assessment/8",
+        "assessment/9",
+        "assessment/10",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.

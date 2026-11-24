@@ -16,6 +16,7 @@ from logos_discovery.sources.base import (
     get_json,
     named_with_format,
     plain_query,
+    published_digests,
 )
 
 __all__ = ["Dataverse", "installations"]
@@ -99,12 +100,15 @@ class Dataverse:
                 restricted += 1
                 continue
             if len(open_files) < _MAX_FILES:
+                sha256, md5 = published_digests(info.get("checksum") or info.get("md5"), "md5")
                 open_files.append(
                     CandidateFile(
                         url=f"https://{self.host}/api/access/datafile/{info['id']}",
                         filename=named_with_format(info["filename"], fmt, f"file-{info['id']}"),
                         format=fmt,
                         size_bytes=info.get("filesize"),
+                        published_sha256=sha256,
+                        published_md5=md5,
                     )
                 )
         if open_files:

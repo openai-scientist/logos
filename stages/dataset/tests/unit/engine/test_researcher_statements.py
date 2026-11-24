@@ -17,6 +17,7 @@ from tests.support import call, prepared
 
 class _Ctx:
     engine_key = "dataset"
+    language = "en"
 
     def __init__(self, reply: str):
         self.reply = reply
@@ -43,7 +44,7 @@ def _action(name: str) -> ActionType:
     ("tool", "args", "name"),
     [
         ("confirm_key_meaning", {"column": "ResponseId"}, "dataset.confirm_key_meaning"),
-        ("confirm_source_attributes", {}, "dataset.confirm_source_attributes"),
+        ("set_provenance", {}, "dataset.set_provenance"),
         ("set_survey_design", {"column": "Pay", "role": "weight"}, "dataset.set_survey_design"),
     ],
 )

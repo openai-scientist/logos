@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from logos_contract import InteractionMode
 from logos_engine import Answer, AskLimitReached, StepError
@@ -10,14 +12,15 @@ from logos_writing.feedback import Feedback
 class Ctx:
     """What a checkpoint needs of a run: its id, its mode, questions and events."""
 
-    def __init__(self, mode=InteractionMode.light, answers=()):
+    def __init__(self, mode=InteractionMode.light, answers=(), policy=False):
         self.run_id = "run-1"
         self.mode = mode
+        self.settings = SimpleNamespace(light_policy_approval=policy)
         self.answers = list(answers)
         self.asked: list[tuple[str, list[str], str]] = []
         self.events: list[str] = []
 
-    def ask(self, question, options, recommended, why):
+    def ask(self, question, options, recommended, why, action="", counted=True):
         self.asked.append((question, [o.id for o in options], recommended))
         if not self.answers:
             raise AskLimitReached("no more")
@@ -93,6 +96,21 @@ def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_
     state = checkpoints.load_state(ctx, feedback)
     assert state["P4"]["waiting_for"] == ["P3"]
     assert checkpoints.open_checkpoints(state)[0].startswith("P3 (the sections)")
+
+
+def test_a_plan_the_researcher_keeps_is_approved_with_its_failing_rules_recorded(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", "")] * 3)
+    for key in ("P2", "P3", "P4"):
+        hard = 1 if key == "P4" else 0
+        _, decision = _show(ctx, feedback, key, [_option("built", key=key, hard=hard)])
+        assert decision.approved and decision.by == "researcher"
+    entry = checkpoints.load_state(ctx, feedback)["P4"]
+    assert entry["status"] == "approved" and entry["h_failed"] == 1 and entry["accepted_hard"] == 1
+    assert feedback.load(ctx, "approvals")[-1]["accepted_hard"] == 1
+    # A written section is not a plan: its hard rule still keeps it unapproved.
+    _, section = _show(ctx, feedback, "S:results", [_option("built", key="S:results", hard=1)])
+    assert not section.approved
 
 
 def test_a_checkpoint_records_the_scorecard_of_the_way_taken_not_of_the_one_built(tmp_path):
@@ -211,3 +229,42 @@ def test_an_edit_sent_with_its_approval_is_approved_when_no_hard_rule_fails(tmp_
         edit=lambda held, params: (_option("edited", key="P4"), "edited", {}),
     )
     assert taken == "edited" and decision.approved and len(ctx.asked) == 4
+
+
+@pytest.mark.parametrize(
+    ("case", "key", "options", "policy", "asked"),
+    [
+        ("clean built way", "P2", [_option("built")], True, False),
+        ("the lock is the researcher's", "P1", [_option("built", key="P1")], True, True),
+        ("a hard rule fails", "P2", [_option("built", hard=1)], True, True),
+        (
+            "another way is recommended",
+            "P2",
+            [_option("built", soft_failed=1), _option("A")],
+            True,
+            True,
+        ),
+        ("the policy is off", "P2", [_option("built")], False, True),
+        ("built again after the policy approved it", "P2", [_option("built")], True, True),
+    ],
+)
+def test_the_light_policy_approves_only_a_clean_built_checkpoint_and_says_so(
+    tmp_path, case, key, options, policy, asked
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("built", "")], policy=policy)
+    if case.startswith("built again"):
+        _show(ctx, feedback, key, options)
+        ctx.answers = [("built", "")]
+        ctx.asked.clear()
+    _, decision = _show(ctx, feedback, key, options)
+    assert bool(ctx.asked) is asked
+    if asked:
+        assert decision.by == "researcher"
+        return
+    assert decision.by == "policy" and decision.approved
+    entry = checkpoints.load_state(ctx, feedback)[key]
+    assert entry["by"] == "policy" and entry["reverse"]
+    last = feedback.load(ctx, "approvals")[-1]
+    assert last["by"] == "policy" and last["actor"] == "system" and last["action"] == "approve"
+    assert "writing.policy_approved" in ctx.events

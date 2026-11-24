@@ -56,9 +56,11 @@ class EnvelopeRefused(PlatformError):
     """The Platform refused an envelope post or an unseal; ``code`` says why (LOCK_UNKNOWN,
     ENVELOPE_CLOSED, ENTRIES_MISSING, UNSEAL_TOO_EARLY) and ``message`` tells what to do."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, detail: dict | None = None) -> None:
         super().__init__(message, code=code)
         self.message = message
+        #: The structured facts of the refusal (``missing_entry_ids`` of ENTRIES_LEFT_OUT), if any.
+        self.detail = detail or {}
 
 
 def media_type(name: str) -> str:
@@ -211,10 +213,16 @@ class PlatformClient:
         code = _code(response)
         if response.status_code == 409 and code and code != STAGE_CLOSED:
             try:
-                message = response.json().get("message")
+                body = response.json()
+                message = body.get("message")
+                detail = body.get("detail")
             except ValueError:
-                message = None
-            return EnvelopeRefused(code, message if isinstance(message, str) else code)
+                message, detail = None, None
+            return EnvelopeRefused(
+                code,
+                message if isinstance(message, str) else code,
+                detail if isinstance(detail, dict) else None,
+            )
         return self._reject(path, response)
 
     async def post_envelope(self, entry: EnvelopeEntry) -> EnvelopeReceipt:

@@ -40,7 +40,8 @@ class LLMConfig(BaseModel):
     timeout_sec: float = Field(default=120, gt=0)
     max_retries: int = Field(default=4, ge=0)
     retry_base_delay: float = Field(default=2.0, ge=0)
-    retry_budget_sec: float = Field(default=60.0, ge=0)
+    #: Waits of 2, 5, 15 and 30 s with a jitter of up to 20% reach about 62 s: room for every retry.
+    retry_budget_sec: float = Field(default=75.0, ge=0)
     #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
     temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)

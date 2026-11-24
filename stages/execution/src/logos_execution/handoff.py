@@ -23,11 +23,13 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
+from logos_contract.tree import ResearchTree
+from logos_engine import research_ledger
 from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, screening, shape, table_one
+from logos_execution import names, programs, search, shape, table_one, tree
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -36,6 +38,7 @@ from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.grade import grade
+from logos_execution.report.headline import column_meanings
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.references import reference_entries
@@ -86,9 +89,16 @@ def package_of(ws: Workspace) -> dict[str, Any]:
         {"entry_id": entry_id, "result_sha256": receipt["result_sha256"]}
         for entry_id, receipt in programs.receipts(ws).items()
     ]
-    return replication_package(
+    package = replication_package(
         plan_of(ws), lock, snapshot_of(ws), files, lock.split_digest, entries, seeds_of(ws)
     )
+    tried = search.multiverse(ws)
+    if tried:
+        # the approaches the search ran, each from a run result, with the code of each so a third
+        # party can run it; the committed one's confirm run is computed once
+        code = {n["node_id"]: n["code"] for n in search.nodes_of(ws)}
+        package["search"] = [{**row, "code": code[row["node_id"]]} for row in tried]
+    return package
 
 
 def all_results(ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -249,6 +259,8 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     workspace holds them now (see ``report.assessment.with_layers``)."""
     plan, verdicts = plan_of(ws), listing(ws, "verdicts")
     deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
+    snapshot = ws.get("snapshot")
+    meanings = column_meanings(snapshot.get("dictionary") or []) if snapshot else None
     layered = with_layers(
         plan,
         verdicts,
@@ -257,6 +269,7 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
         blind_end,
         mapping(ws, "evalues"),
         mapping(ws, "dry_runs"),
+        meanings,
     )
     return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
 
@@ -285,8 +298,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     found, _ = candidates_of(ws)
     package = package_of(ws)
     post_hoc = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
-    verdicts, screened = layered_verdicts(ws), screening.summary(ws)
-    checks = [c["check"] for c in mapping(ws, "investigation").get("checks") or []]
+    verdicts = layered_verdicts(ws)
     bundle = assemble_bundle(
         bundle_id=BUNDLE_ID,
         version=ws.ctx.request.round,
@@ -303,7 +315,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             *table_one.figure_entries(ws),
             *shape.figure_entries(ws),
             *specification_entries(plan, results, post_hoc),
-            *reference_entries(plan, results, verdicts, screened, checks),
+            *reference_entries(plan, results, verdicts),
         ],
         package=package,
         replicator=ws.get("replicator") or {**replicator_report(package, {}), "ran": False},
@@ -312,16 +324,23 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         tried_ledger=listing(ws, "ledger"),
         candidates=found,
         post_hoc=post_hoc,
-        screen=screened,
         claim_acceptances=listing(ws, "claim_acceptances"),
     )
     if (written := ws.get("interpretation")) is not None:
         # the reading the result package carries, checked against the same shape
         reading = Interpretation.model_validate(written).model_dump(mode="json")
         bundle = bundle.model_copy(update={"interpretation": reading})
+    if (explored := tree.explored_tree(ws)) is not None:
+        # the search of the explore round that chose what this round confirms: the result package
+        # and the pages state it beside the confirmation
+        bundle = bundle.model_copy(update={"research_tree": ResearchTree.model_validate(explored)})
     if ws.get("blind_end"):
         return bundle.model_copy(
-            update={"ended_blind": True, "next_step": NextStepKind.revise_plan}
+            update={
+                "ended_blind": True,
+                "next_step": NextStepKind.revise_plan,
+                "ledger": research_ledger.carry(ws),
+            }
         )
     # the plan's records, with the challenges of this stage's review and their answers once the
     # review attached them (``decisions.attach_review``)
@@ -344,6 +363,10 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             "findings": findings,
             "verdicts": verdicts,
             "next_step": step,
+            "ledger": research_ledger.carry(
+                ws,
+                case=research_ledger.finding_entries(findings, mapping(ws, "envelope")),
+            ),
         }
     )
 
@@ -521,13 +544,32 @@ def build_records(ws: Workspace) -> dict[str, Any]:
             "records": [r.model_copy(update={"round": ws.ctx.request.round}) for r in built.records]
         }
     )
-    return rounded.model_dump(mode="json", by_alias=True)
+    return with_choice(rounded.model_dump(mode="json", by_alias=True), ws)
+
+
+def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
+    """``records.json`` with the findings the researcher chose to confirm (``chosen_findings``, at
+    the top level: the Platform's send-back reads them there) and the stage's request to go back
+    to the design stage with them. With none chosen the wire stays as it is."""
+    chosen = list(mapping(ws, "finding_choice").get("chosen") or [])
+    if chosen:
+        wire["next_step"] = {
+            "suggestion": "refine",
+            "action": "send_back",
+            "target_stage_key": "experiment_design",
+            "rule": "researcher_chose_findings",
+            "record_ids": [],
+        }
+        wire["chosen_findings"] = chosen
+    return wire
 
 
 def build_results_md(ws: Workspace) -> str:
-    return results_md(build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws))
+    return results_md(
+        build_bundle(ws), plan_of(ws), snapshot_of(ws).split, lock_of(ws), ws.ctx.language
+    )
 
 
 def build_finding_md(ws: Workspace) -> str | None:
     """The finding of each hypothesis as one page a researcher reads (``report.finding_md``)."""
-    return finding_markdown(build_bundle(ws).model_dump(mode="json"))
+    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language)

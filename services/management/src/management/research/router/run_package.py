@@ -44,12 +44,15 @@ from management.research.package_build import (
     ensure_labelled,
     newest_accepted,
     package_now,
+    seal_is_open,
+    stated_limits,
 )
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.project_record import record_premise
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
+from management.research.translation import translate
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/research-package", tags=["runs"])
 
@@ -67,6 +70,10 @@ class ResearchPackage(BaseModel):
     summary: list[dict[str, Any]]
     decisions: list[dict[str, Any]]
     open_questions: list[dict[str, Any]]
+    stated_limits: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="The limits each accepted stage stated for itself: stage, item, label, reason.",
+    )
     run_mode: Literal["exploratory", "confirmatory"] | None = Field(
         default=None,
         description="exploratory unless the case is a test or a compare, or the PI's charter "
@@ -113,14 +120,17 @@ async def get_package(
     "/report",
     summary="The report of a run's research package, as Markdown or as one HTML page",
     description="Markdown by default; `format=html` returns one self-contained page with the "
-    "figures inline.",
+    "figures inline. The Markdown of a run whose project is read in Vietnamese comes in "
+    "Vietnamese where every number is kept; `original=true` returns it as built.",
     response_class=Response,
     responses={200: {"content": {"text/markdown": {}, "text/html": {}}}, **NOT_FOUND},
 )
 async def get_report(
     project_id: UUID,
     run_id: UUID,
+    request: Request,
     report_format: Literal["markdown", "html"] = Query("markdown", alias="format"),
+    original: bool = Query(False, description="The report as built, never translated."),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -128,7 +138,10 @@ async def get_report(
     objects, built, _, said = await _built(db, store, project_id, run_id, principal)
     if report_format == "html":
         return Response(report_html(objects, built, **said), media_type="text/html; charset=utf-8")
-    return Response(report_md(objects, built, **said), media_type="text/markdown; charset=utf-8")
+    text = report_md(objects, built, **said)
+    if not original:
+        text = await translate(db, request.app.state, await get_run(db, project_id, run_id), text)
+    return Response(text, media_type="text/markdown; charset=utf-8")
 
 
 @router.get(
@@ -234,7 +247,14 @@ async def start_manuscript(
         )
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    package_hash = manifest(objects, files, run_mode=run_posture(run), **said)["package_hash"]
+    package_hash = manifest(
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
+    )["package_hash"]
     if package_hash != body.package_hash:
         raise APIError(
             409,
@@ -366,7 +386,14 @@ async def select_answer(
         raise APIError(409, "RUN_NOT_COMPLETED", "A locked answer is selected on a completed run")
     said = await answered(db, run)
     objects, files, _ = await build_package(db, store, run, release=False)
-    built = manifest(objects, files, run_mode=run_posture(run), **said)
+    built = manifest(
+        objects,
+        files,
+        run_mode=run_posture(run),
+        limits=await stated_limits(db, run),
+        open_seal=await seal_is_open(db, run),
+        **said,
+    )
     if built["package_hash"] != body.package_hash:
         raise APIError(
             409,

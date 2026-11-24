@@ -25,6 +25,10 @@ from management.projects.schemas.settings import (
 # but changes nothing yet, and says so in `capabilities`.
 SUPPORTED_FIELDS = frozenset(
     {
+        "general.language",
+        "general.timezone",  # the month of the spending report
+        "runs.token_budget",  # a new run's budget when it names none
+        "runs.stage_limit",  # a stage that works longer is asked to finish
         "access.inviters",
         "access.default_role",
         "access.expiry_days",
@@ -157,8 +161,10 @@ async def patch_section(
         ) from exc
 
     changed = sorted(field for field in after if after[field] != before[field])
-    if not changed:
-        # Saving the same form again keeps the version, so other open tabs stay current.
+    if not changed and section in stored:
+        # Saving the same form again keeps the version, so other open tabs stay current. A first
+        # save of a section is kept even at its defaults: the project then chose them, and a run
+        # does not fall back to guessing (the language of its problem).
         return _snapshot(row)
     row = await store.publish(
         db,

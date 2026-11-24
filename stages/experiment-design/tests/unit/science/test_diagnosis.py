@@ -148,6 +148,41 @@ def test_sensitivity_power_matches_the_noncentral_t_reference(factor):
     assert point["standardized_sesoi"] == pytest.approx(factor * SESOI / sd, rel=0.05)
 
 
+def test_the_rows_the_sesoi_needs_are_the_smallest_equal_groups_the_noncentral_t_reaches():
+    entry = result()
+    d = SESOI / entry["sesoi_sensitivity"]["sd"]
+
+    def power(per_arm: int) -> float:
+        ncp, df = d * math.sqrt(per_arm / 2), 2 * per_arm - 2
+        critical = stats.t.ppf(0.975, df)
+        return float(stats.nct.sf(critical, df, ncp) + stats.nct.cdf(-critical, df, ncp))
+
+    per_arm = next(n for n in range(2, 10_000) if power(n) >= 0.8)
+    equal = {**entry, "sesoi_sensitivity": {**entry["sesoi_sensitivity"], "sizes": [500, 500]}}
+    assert diagnosis.required_n_at_sesoi(equal, 0.8) == 2 * per_arm
+    assert diagnosis.required_n_at_sesoi({**entry, "sesoi_sensitivity": None}, 0.8) is None
+
+
+def test_the_rows_the_sesoi_needs_follow_the_observed_group_sizes():
+    entry = result()
+    sd = entry["sesoi_sensitivity"]["sd"]
+    unequal = {**entry, "sesoi_sensitivity": {**entry["sesoi_sensitivity"], "sizes": [610, 39]}}
+    share = 610 / (610 + 39)
+
+    def power(total: int) -> float:
+        n1 = min(max(2, round(total * share)), total - 2)
+        n2 = total - n1
+        ncp, df = abs(entry["sesoi"]) / (sd * math.sqrt(1 / n1 + 1 / n2)), total - 2
+        critical = stats.t.ppf(1 - entry["alpha"] / 2, df)
+        return float(stats.nct.sf(critical, df, ncp) + stats.nct.cdf(-critical, df, ncp))
+
+    expected = next(n for n in range(4, 100_000) if power(n) >= 0.8)
+    assert diagnosis.required_n_at_sesoi(unequal, 0.8) == expected
+    assert expected > diagnosis.required_n_at_sesoi(
+        {**unequal, "sesoi_sensitivity": {**unequal["sesoi_sensitivity"], "sizes": [1, 1]}}, 0.8
+    )
+
+
 def test_the_false_positive_rate_is_the_significant_share_of_the_null_replicates():
     entry = result()
     null = entry["null"]

@@ -25,6 +25,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
 from logos_engine.testing import EngineHarness, RepairScript
 
+from logos_dataset.confirmations import TIME_ACCEPT
 from logos_dataset.engine import build_spec
 from logos_dataset.screen import finding_id
 from tests.fakes import case_params
@@ -57,6 +58,8 @@ MAP = {
 }
 MODEL = "model"
 WORKEXP_REASON = "Years of work accumulate before the present work setting is chosen."
+#: The researcher's typed exception on the timing card: every other time shown is accepted.
+CARD_EXCEPTION = "WorkExp: unknown"
 
 
 def row(column: str, **fields: Any) -> dict[str, Any]:
@@ -77,12 +80,12 @@ def write_checks(*checks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
-    # code describes the columns before this task, so its first task already turns the item green:
-    # the agent corrects the rows, asks the researcher and proposes the join in one turn
-    "dictionary": [
+    # code describes the columns and the researcher confirms the key on the card, so the dictionary
+    # item is green before any task: the agent corrects the rows and proposes the join in the
+    # first task that runs
+    "gap_readings": [
         [
             [
-                ("confirm_key_meaning", {"column": "ResponseId"}),
                 ("propose_join", {"left": "primary", "right": "validation", "key": "ResponseId"}),
                 write_rows(
                     row("RemoteWork", time_axis="before"),
@@ -94,12 +97,6 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                     row("Education", time_axis="before"),
                     row("Pay", time_axis="unknown", min=1000, max=1_000_000, rule_source=MODEL),
                 ),
-            ],
-        ],
-    ],
-    "gap_readings": [
-        [
-            [
                 (
                     "explain_finding",
                     {
@@ -114,16 +111,6 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ]
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
-    # three searches spend the budget of the investigation; code keeps the leads
-    "investigation": [
-        [
-            [
-                ("investigate", {"target": "YearsCode"}),
-                ("investigate", {"target": "Pay"}),
-                ("investigate", {"target": "JobSat"}),
-            ]
-        ]
-    ],
     "data_checks": [
         [
             [
@@ -156,6 +143,9 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
             ]
         ]
     ],
+    # the agent puts the two questions that only the researcher can answer: when each column was
+    # recorded, and where the data came from
+    "confirmations": [[[("confirm_timing", {})], [("confirm_provenance", {})]]],
     "fitness": [
         [
             [
@@ -316,7 +306,9 @@ async def drive(
     h: EngineHarness, inputs: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], int]:
     """Answer every question the run asks with approve, or with the recommended option when code
-    made the options, until the run ends; its last state and the number of questions."""
+    made the options, until the run ends; its last state and the number of questions. On the card
+    of when each column was recorded the researcher accepts every time but WorkExp's, which they
+    say they cannot tell (``CARD_EXCEPTION``)."""
     run = await h.create("light", inputs=inputs or create_inputs(h), permission_policy=POLICY)
     asked = 0
     for _ in range(600):
@@ -327,7 +319,10 @@ async def drive(
             gate = state["open_gate"]
             ids = [o["option_id"] for o in gate["options"]]
             chosen = "approve" if "approve" in ids else gate["default_option_id"]
-            answered = await h.answer(run, gate["gate_id"], action="answer", option_id=chosen)
+            typed = {"option_id": "other", "text": CARD_EXCEPTION} if TIME_ACCEPT in ids else {}
+            answered = await h.answer(
+                run, gate["gate_id"], action="answer", **({"option_id": chosen} | typed)
+            )
             assert answered.status_code == 200, answered.text
             asked += 1
         await _tick()
@@ -400,18 +395,30 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
     assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
-    assert states.pop("investigation") == "green"
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert states.pop("confirmations") == "green"  # no question left unasked
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
     assert files["dataset_snapshot.json"][0].schema_id == "dataset.snapshot/v1"
+    checks = {c["check_id"]: c for c in snapshot.ida_summary["checks"]}
+    # a check that ran and hit nothing is none_found, apart from one that hit something (positive
+    # control) and one that did not apply, which carries its reason
+    assert checks["missing_pattern"]["result"] == "none_found"
+    hit = checks["missing_model"]
+    assert (hit["result"], hit["n_findings"]) == ("found", 1)
+    assert (checks["little_mcar"]["result"], checks["little_mcar"]["reason"]) == (
+        "not_applicable",
+        "no_missing_pattern; not_read",
+    )
     card_lines = files["data_card.md"][1].decode("utf-8").splitlines()
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons
+    assert snapshot.table_limits == reasons and len(reasons) == 5
+    # the scripted researcher approves the outcome gate, which confirms the outcome and the exposure
+    # together, so no "the assistant read this; you have not confirmed it" limit is left
     assert reasons == [
         # the limits of this question come first
         # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
@@ -422,17 +429,13 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "JobSat holds whole numbers, read as an ordered scale: the file alone cannot show that "
         "they are ordered and not codes of a nominal scale, so confirm the measure before you use "
         "it",
-        # the scripted model maps the question and no researcher confirms the columns it names
-        "the model reads that RemoteWork measures the exposure, and JobSat measures the outcome; "
-        "the researcher has not confirmed it",
         # code asks who the question is about and the researcher answers, so that is no limit
         # then what every question on this source carries
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
-        # the scripted run states the source and no researcher confirms it
-        "how the source was collected and sampled is stated but not confirmed by the researcher, "
-        "so a statement that would lift a limit does not",
+        # the scripted researcher confirms the provenance question code asks in the first pass,
+        # which confirms the stated source: no "not confirmed" limit
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
@@ -443,8 +446,10 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert [a["column"] for a in validation["harmonisation"]["absent"]] == ["Employment"]
     assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
-    # the key meaning, the outcome and who the question is about; the refused join asked nothing
-    assert asked == 3
+    # the key meaning, the outcome, who the question is about and the card of when each column
+    # was recorded, and where the data came from (code asks it in the first pass); the refused
+    # join asked nothing
+    assert asked == 5
 
 
 async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them(tmp_path):
@@ -466,17 +471,20 @@ async def test_the_snapshot_carries_each_decision_and_fills_its_fields_from_them
     assert all(r.overruled_by == answered.id for r in earlier if r.status == "overruled")
     meaning = next(r for r in snapshot.dictionary if r["column"] == "ResponseId")
     assert meaning["meaning"] == answered.value and meaning["origin"]["meaning"] == "researcher"
-    # a tier the agent argues with no passage or researcher answer behind it stays a proposal,
-    # with its reason kept
-    stated = chain("column_time", "WorkExp")[-1]
+    # a tier the agent argues with no passage behind it, which the researcher could not date on
+    # the card, stays a proposal in force, with its reason kept
+    stated = in_force(records, "column_time", "WorkExp")
     assert (stated.value, stated.by, stated.status, stated.reason) == (
         "before",
         "agent",
         "proposed",
         WORKEXP_REASON,
     )
-    guessed = chain("column_time", "JobSat")[-1]
-    assert (guessed.value, guessed.by, guessed.status) == ("after", "agent", "proposed")
+    # control: a tier the researcher accepted on the card is theirs, the agent's guess kept
+    accepted = in_force(records, "column_time", "JobSat")
+    assert (accepted.value, accepted.by, accepted.status) == ("after", "researcher", "confirmed")
+    guessed = {(r.value, r.by, r.status) for r in chain("column_time", "JobSat")}
+    assert ("after", "agent", "proposed") in guessed
     # the timeline is the record in force of each tier
     assert snapshot.timeline is not None
     for column, claim in snapshot.timeline.columns.items():
@@ -511,7 +519,7 @@ async def test_no_free_text_value_reaches_a_prompt_an_upload_or_the_run_folder(t
     ]
     uploads = [c for _, c in h.platform.artifacts.values()]
     everything = b" ".join(uploads + stored + [m.encode() for m in model.seen])
-    assert model.seen and b"remark" not in everything and b"zq" not in everything
+    assert model.seen and b"about topic" not in everything
 
 
 # -- public data ----------------------------------------------------------------------------------
@@ -588,9 +596,16 @@ async def public_run(
     return h, state, asked
 
 
-@pytest.mark.parametrize("licence", ["CC-BY-4.0", "CC-BY-NC-4.0"])
+@pytest.mark.parametrize(
+    ("licence", "confirmed"),
+    [
+        ("CC-BY-4.0", False),
+        # Terms the Platform does not recognise: the researcher's approval confirms them.
+        ("Licence of the Institute of Things", True),
+    ],
+)
 async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_the_licence(
-    tmp_path, monkeypatch, licence
+    tmp_path, monkeypatch, licence, confirmed
 ):
     search = Search(candidate("C1", license=licence))
     h, state, asked = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
@@ -602,7 +617,7 @@ async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_
     ]
     assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
     assert asked >= 1  # the researcher approved it
-    assert len(h.platform.imports) == 1
+    assert [body["licence_confirmed"] for body in h.platform.imports] == [confirmed]
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------

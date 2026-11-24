@@ -1,4 +1,4 @@
-"""The prelude step of a workbench run: nothing in any other mode.
+"""The prelude step that builds the design.
 
 It lists the menu of families, has the model pick one for each hypothesis in a single call, builds
 the design and the first answer of every hypothesis, and records, as named gaps, the parts of the
@@ -12,63 +12,28 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import ledger
+from logos_experiment_design.timing import ranked_columns
 from logos_experiment_design.workbench import build, families, state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
 
-#: The parts the contract of the repair mode makes before the lock and code does not make in a
-#: workbench run: each gap names the tool that makes it, and the agent judges whether it is worth
-#: it. A part the agent can make leaves the list while it holds (``choices.DONE_WHEN``).
+#: The parts code does not make before the lock: each gap names the tool that makes it, and the
+#: agent judges whether it is worth it. A part the agent can make leaves the list while it holds
+#: (``choices.DONE_WHEN``).
 NOT_DONE = (
-    (
-        "robustness_not_done",
-        "robustness",
-        "code added its comparison designs to each plan (the same design with no adjustment, "
-        "with every column that may adjust, and with a column of unconfirmed timing moved); no "
-        "negative control and no comparison of the agent's own was made before the lock "
-        "(set_negative_control and set_fork make them)",
-    ),
-    (
-        "diagnosis_not_done",
-        "design_diagnosis",
-        "the diagnosis is light: the twin and the golden output exist, and power, false positives, "
-        "coverage and bias were not measured",
-    ),
-    (
-        "premortem_not_done",
-        "premortem",
-        "the researcher was not asked what could explain a result opposite to the prediction "
-        "(record_premortem asks them)",
-    ),
-    (
-        "tiers_not_done",
-        "tiers",
-        "the covariate set of the current designs is not locked in a tier, or a design has no "
-        "rehearsal on a shuffled exposure since it last changed (lock_covariates, then "
-        "rehearse)",
-    ),
-    (
-        "forecasts_not_done",
-        "forecasts",
-        "no forecast of the verdicts was recorded before the lock (record_student_forecasts "
-        "asks the researcher)",
-    ),
+    ("robustness_not_done", "robustness", "robustness_not_done"),
+    ("diagnosis_not_done", "design_diagnosis", "diagnosis_default"),
+    ("forecasts_not_done", "forecasts", "forecasts_not_done"),
 )
 
 
 def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
-    if getattr(ctx.settings, "mode", "repair") != "workbench" or ws.get(state.KEY) is not None:
+    if ws.get(state.KEY) is not None:
         return
     chosen = families.choose(ctx, ws, WORKBENCH_PROMPT)
     build.build_all(ctx, ws, chosen)
-    for kind, field, text in NOT_DONE:
-        state.add_gap(ws, kind, field, f"{field}: {text}")
-    state.add_gap(
-        ws,
-        state.TIMING_NOT_ASKED,
-        "timing",
-        "timing: the researcher was not asked which columns came before the exposure, so the "
-        "design adjusts only for the columns the timeline already places before it",
-    )
+    for kind, field, key in NOT_DONE:
+        state.add_gap(ws, kind, field, say(key))
     # who chose each family: the agent's pick, or code where nobody chose or the pick did not adjust
     by_code = {
         g["field"]: g["text"]
@@ -76,13 +41,29 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
         if g["kind"] in (state.FAMILY_NOT_CHOSEN, state.FAMILY_REPLACED)
     }
     chosen_by = {hid: {"by": "code", "words": by_code[hid]} for hid in chosen if hid in by_code}
-    ws.put(state.KEY, {"on": True, "families": chosen, "chosen_by": chosen_by}, Actor.code)
+    ws.put(state.KEY, {"families": chosen, "chosen_by": chosen_by}, Actor.code)
     # the family of each design is the pick once it is stored
     ledger.sync_all(ws)
-    # the researcher's earlier answers to the same questions on this file, in this run or an
-    # earlier one: used, and named in the lock question, instead of lost or asked again
-    from logos_experiment_design.tools.margin import carry_margins  # noqa: PLC0415
+    # the researcher's earlier orders on this file, in this run or an earlier one: used, and named
+    # in the lock question, instead of lost or asked again; their margin and comparison are
+    # records of the ledger from the start
     from logos_experiment_design.tools.timing import carry_timing  # noqa: PLC0415
 
-    carry_timing(ctx, ws)
-    carry_margins(ctx, ws)
+    if not carry_timing(ctx, ws):
+        _note_open_timing(ws)
+
+
+#: How many open columns the timing gap names before it counts the rest.
+_NAMED = 8
+
+
+def _note_open_timing(ws: Workspace) -> None:
+    """The timing gap names only what the records of the run leave unplaced: a column the
+    researcher already placed (in the hypothesis stage or an earlier run) is not "not asked", and
+    with none left there is no gap."""
+    open_ = [item.column for item in ranked_columns(ws)]
+    if not open_:
+        return
+    more = f" and {len(open_) - _NAMED} more" if len(open_) > _NAMED else ""
+    columns = ", ".join(open_[:_NAMED]) + more
+    state.add_gap(ws, state.TIMING_NOT_ASKED, "timing", say("timing_not_asked", columns=columns))

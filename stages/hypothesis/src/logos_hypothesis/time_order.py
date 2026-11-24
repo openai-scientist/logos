@@ -4,10 +4,10 @@ Two columns are ordered only through ``Timeline.precedes``: a claim that is not 
 nothing, whatever a model proposed. The ceiling of each exposure and outcome pair comes from the
 dataset stage; code never raises it here.
 
-The dataset stage writes a tier as proposed or unknown, so on its snapshots today no two columns
-are ordered and the refusals that read a confirmed order stay silent. They stay because the
-contract lets a codebook or the researcher confirm a tier, and such a tier does refuse. A late tier
-nobody confirmed changes no decision: the researcher reads it as a risk."""
+The dataset stage proposes a tier for each column and the researcher confirms the tiers on one
+grouped card; a confirmed tier orders its column, and the refusals that read a confirmed order
+refuse on it. A late tier nobody confirmed changes no decision: the researcher reads it as a
+risk."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from logos_contract.handoff_dataset import (
     UNIT_BREAK,
     Timeline,
 )
+from logos_contract.words import AXIS_LABELS
 
 #: The kind of a column risk that comes from the ceiling of the pair.
 CEILING = "claim_ceiling"
@@ -149,9 +150,8 @@ def ceiling_risks(
                 )
             )
         elif limited := [side for side in _NOT_TIMING if pair[side]["status"] == "limited"]:
-            found.append(
-                (PAIR_LIMIT, f"the dataset stage limits the pair {name} on: {', '.join(limited)}")
-            )
+            named = ", ".join(AXIS_LABELS.get(side, side).lower() for side in limited)
+            found.append((PAIR_LIMIT, f"the dataset stage limits the pair {name} on: {named}"))
     return found
 
 

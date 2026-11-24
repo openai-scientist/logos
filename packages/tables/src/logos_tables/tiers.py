@@ -177,6 +177,14 @@ def _estimate(args: dict[str, Any]) -> list[list[str]]:
     return [list(dict.fromkeys(map(str, columns)))]
 
 
+def _design(args: dict[str, Any]) -> list[list[str]]:
+    """The design of the program of ``args``: its exposure and covariates. The outcome is read
+    only through its empty cells, so it is no part of the group."""
+    program = args.get("program") or {}
+    columns = [*program.get("exposure", []), *program.get("covariates", [])]
+    return [list(dict.fromkeys(map(str, columns)))]
+
+
 def _partial(args: dict[str, Any]) -> list[list[str]]:
     return [
         [
@@ -219,6 +227,11 @@ OP_READS: dict[str, Reads] = {
     "exposure_scan": _exposure_scan,
     "estimate": _estimate,
     "partial_association": _partial,
+    "leverage": _design,
+    "residuals": _estimate,
+    "influence": _estimate,
+    "spread": _estimate,
+    "form": _estimate,
     "lead_scan": _lead_scan,
     "marginals": _each,
     "balance": _arms,
@@ -262,6 +275,9 @@ EXPLORATION_READS = frozenset({EXPOSURE_SCAN, "checks", "lead_scan"})
 #: may hold the outcome and the exposure. Like the scan it is read at I4 on the exploration rows
 #: alone and at I5 on any other rows, whatever outcome the run names.
 PARTIAL = "partial_association"
+#: The operations that read the outcome with the design of a program, as the partial association
+#: does: I4 on the exploration rows alone, I5 on any other.
+DIAGNOSES = frozenset({"residuals", "influence", "spread", "form"})
 
 
 def _scans_exploration(call: TableCall) -> bool:
@@ -270,7 +286,7 @@ def _scans_exploration(call: TableCall) -> bool:
     parts = (call.args.get("rows") or {}).get("parts")
     # the estimate reads the exploration rows whatever the call names; it refuses another part
     return call.op == ESTIMATE or (
-        call.op in (*EXPLORATION_READS, PARTIAL) and parts == ["exploration"]
+        call.op in (*EXPLORATION_READS, PARTIAL, *DIAGNOSES) and parts == ["exploration"]
     )
 
 
@@ -278,7 +294,7 @@ def tier_of(call: TableCall, outcome: str | None = None, exposure: str | None = 
     """The tier of ``call``. The outcome and exposure the call names itself win over the given
     ones, which are the roles of the run."""
     args = call.args
-    if call.op in (EXPOSURE_SCAN, ESTIMATE, PARTIAL):
+    if call.op in (EXPOSURE_SCAN, ESTIMATE, PARTIAL, *DIAGNOSES):
         return InfoTier.I4 if _scans_exploration(call) else InfoTier.I5
     own_outcome = args.get("outcome")
     outcome = _name(own_outcome) if own_outcome is not None else outcome

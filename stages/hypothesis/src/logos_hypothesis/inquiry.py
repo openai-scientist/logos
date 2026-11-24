@@ -1,18 +1,16 @@
-"""The inquiry of each hypothesis: the explanations that compete with it and what a confirmation
-test of it can show.
+"""The inquiry of each hypothesis: the explanations that compete with it.
 
-Before the selection is made (and again before the hand-off, for any hypothesis still without
-them), code finds what is surprising in each (a pair from the
-exploration rows that no stored study reports, a prediction against most studies of its cell, a
-cell whose studies disagree) and one model call names, for each hypothesis, the rivals it can
-ground from the closed list of ``evidence.rivals``, as many as it finds and no fixed count. Code
-checks the answer, decides whether the table can tell each rival from its hypothesis and, for a
-rival whose columns code can adjust for, runs that check on the exploration rows; the check is
-logged as a scan, so the project record counts it. An answer that still fails its checks after
-one retry gives way, for that hypothesis, to the two rivals code writes itself, and the failure is
-kept as a gap. The call names third columns and gives them no role: the role of each column of a
-confounder rival is read in its parts (``roles``). The stakes are computed by code at the
-selection question and at the hand-off (``evidence.stakes``). No step says which rival is
+The agent writes the rivals of each hypothesis with ``write_rivals``, from the closed list of
+``evidence.rivals``, as many as it finds and no fixed count; with no entries the tool has one model
+call name them. A hypothesis without rivals is feedback to the agent and a gap of the stage, never
+a block. Code finds what is surprising in each hypothesis (a pair from the exploration rows that
+no stored study reports, a prediction against most studies of its cell, a cell whose studies
+disagree), checks the entries, decides whether the table can tell each rival from its hypothesis
+and, for a rival whose columns code can adjust for, runs that check on the exploration rows; the
+check is logged as a scan, so the project record counts it. A model answer that still fails its
+checks after one retry gives way, for that hypothesis, to the two rivals code writes itself, and
+the failure is kept as a gap. The rivals name third columns and give them no role: the role of
+each column of a confounder rival is read in its parts (``roles``). No step says which rival is
 right."""
 
 from __future__ import annotations
@@ -21,19 +19,34 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff import Inquiry, Rival, RivalKind
 from logos_contract.handoff_dataset import Timeline
-from logos_engine import Finish
+from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
+from logos_contract.words import RIVAL_WORDS
+from logos_engine import Finish, Tool
 from logos_engine.agent import Trace, run_call_blocking
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness.tool_rules import describe
+from pydantic import BaseModel, Field
 
-from logos_hypothesis import exploration, ledger, refutation, roles, snapshot_view, time_order
-from logos_hypothesis.evidence import rivals
+from logos_hypothesis import (
+    exploration,
+    ledger,
+    refutation,
+    roles,
+    snapshot_view,
+    study_intent,
+    time_order,
+)
+from logos_hypothesis.evidence import brief, findings, rivals
 from logos_hypothesis.evidence.evidence_map import cell_for_columns, prediction_is_shared
-from logos_hypothesis.evidence.models import GapType
+from logos_hypothesis.evidence.models import Card, GapType, Protocol, Record
 from logos_hypothesis.framing import frame, nonce_for
-from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps, stakes_of
+from logos_hypothesis.hypotheses import DATA, _cell, _hypotheses, known_gaps
+
+WRITE_RIVALS = ActionType(name="hypothesis.write_rivals", group=ActionGroup.object_drafting)
 
 #: The most dictionary columns and cards the model reads.
 _COLUMNS, _CARDS = 200, 40
@@ -64,11 +77,49 @@ def _offered(row: dict[str, Any], timeline: Timeline) -> dict[str, Any]:
     return fields
 
 
+def _found_by_card(ws: Workspace) -> dict[str, list[str]]:
+    """What each stored paper found, as the claims whose quote is in its abstract: a rival that
+    a paper names is read from these, so it cites a card whose line code has checked."""
+    raw = ws.get("protocol")
+    protocol = Protocol.model_validate(raw) if raw else None
+    records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
+    checked, _ = findings.of_cards(
+        [Card.model_validate(c) for c in ws.get("cards") or []],
+        records,
+        [*protocol.exposures, *protocol.outcomes] if protocol else [],
+        ws.get("fulltext"),
+    )
+    by_card: dict[str, list[str]] = {}
+    for f in checked:
+        by_card.setdefault(f.card_id, []).append(f.claim)
+    return by_card
+
+
+def _third_cards(ws: Workspace, h: dict[str, Any]) -> dict[str, list[str]]:
+    """The cards the brief of the cell of ``h`` names for each third variable that a column
+    measures, by column."""
+    entry = next(
+        (
+            e
+            for e in ws.get(brief.OBJECT) or []
+            if (e["exposure"], e["outcome"]) == (h["exposure"], h["outcome"])
+        ),
+        None,
+    )
+    return {
+        v["column"]: list(v["card_ids"])
+        for v in (entry or {}).get("third_variables") or []
+        if v.get("column")
+    }
+
+
 def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, Any]:
     snapshot = ws.get("snapshot") or {}
     timeline = Timeline.of_snapshot(snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
+    held = ledger.held(ws)
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+    found = _found_by_card(ws)
     return {
         "hypotheses": [
             {
@@ -81,6 +132,11 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
                 "cards": list(h.get("card_ids") or []),
                 "surprise": surprises(ws, h),
                 "third_columns": rivals.third_columns(h, dictionary),
+                "fixed_after_exposure": [
+                    c
+                    for c in rivals.third_columns(h, dictionary)
+                    if rivals.after_exposure(held, h["variables"]["exposure"], c)
+                ],
             }
             for h in todo
         ],
@@ -89,6 +145,7 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
             {
                 "card_id": c["card_id"],
                 "title": frame(titles.get(c["record_id"], ""), nonce),
+                "found": [frame(claim, nonce) for claim in found.get(c["card_id"], [])],
                 "effects": [
                     {k: e.get(k) for k in ("exposure", "outcome", "direction", "measure")}
                     for e in c.get("effects") or []
@@ -145,26 +202,116 @@ def _told(
     return found
 
 
-def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
-    """Name, check and tell apart the rivals of every hypothesis that has none, with one model
-    call; returns the ids written. It runs off the event loop and changes nothing when every
-    hypothesis has its rivals."""
+def researcher_records(
+    ws: Workspace, h: dict[str, Any], rivals_of: list[dict[str, Any]]
+) -> list[str]:
+    """The ids of the records in force that the researcher wrote on the columns ``h`` and its
+    rivals rest on: the order of a column (``column_time``) and what a third column is to the pair
+    (``covariate_role``). An entry written when these were other records is stale."""
+    dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    held = ledger.held(ws)
+    columns = dict.fromkeys(
+        [
+            *h["variables"]["exposure"],
+            *h["variables"]["outcome"],
+            *rivals.third_columns(h, dictionary),
+            *(c for r in rivals_of for c in r.get("columns") or []),
+        ]
+    )
+    found = []
+    for column in columns:
+        subjects = [(COLUMN_TIME, column)] + [
+            (COVARIATE_ROLE, role_subject(e, o, column)) for e, o in ledger.pairs(h)
+        ]
+        for kind, subject in subjects:
+            record = in_force(held, kind, subject)
+            if record is not None and record.by == "researcher":
+                found.append(record.id)
+    return sorted(set(found))
+
+
+def pending(ws: Workspace) -> list[dict[str, Any]]:
+    """The hypotheses that have no rivals, or whose entry stands on researcher records that have
+    changed since."""
+    records = ws.get(rivals.RIVALS) or {}
+    return [
+        h
+        for h in _hypotheses(ws)
+        if h["id"] not in records
+        or researcher_records(ws, h, records[h["id"]]["rivals"])
+        != (records[h["id"]].get("records") or [])
+    ]
+
+
+def _checked(ws: Workspace) -> tuple[set[str], set[str]]:
+    """The dictionary columns and the stored cards a rival may name."""
+    columns = set(snapshot_view.dictionary(ws.get("snapshot") or {}))
+    return columns, {c["card_id"] for c in ws.get("cards") or []}
+
+
+def _store(
+    ctx: RunContext,
+    ws: Workspace,
+    todo: list[dict[str, Any]],
+    given: dict[str, rivals.EntryAnswer],
+    missing: str,
+) -> list[str]:
+    """Check, tell apart and store the rivals ``given`` for each hypothesis of ``todo``; a
+    hypothesis with no entry, or whose entry fails the checks, gets the rivals code writes and the
+    failure (``missing`` for no entry) is kept as a gap. Returns the ids written."""
     records = dict(ws.get(rivals.RIVALS) or {})
-    todo = [h for h in _hypotheses(ws) if h["id"] not in records]
+    columns, cards = _checked(ws)
+    ids = [h["id"] for h in todo]
+    rewritten = [i for i in ids if i in records]
+    timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
+    held = ledger.held(ws)
+    for h in todo:
+        entry = given.get(h["id"])
+        failed = (
+            rivals.entry_problems(entry, columns, cards, held, h["variables"]["exposure"])
+            if entry is not None
+            else [missing]
+        )
+        kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
+        kept = rivals.with_brief_cards(kept, _third_cards(ws, h))
+        written = rivals.with_line(kept) if kept else rivals.by_code(h)
+        told = [_told(ctx, ws, h, r, timeline) for r in written]
+        records[h["id"]] = {
+            "rivals": told,
+            "surprise": surprises(ws, h),
+            "by": "model" if kept else "code",
+            "findings": failed,
+            "records": researcher_records(ws, h, told),
+        }
+        ws.put(rivals.RIVALS, records, Actor.agent)
+    confounders_from_rivals(ws, records, ids, rewritten)
+    return ids
+
+
+def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
+    """Name, check and tell apart the rivals of every hypothesis that has none, or whose entry
+    stands on researcher records that have changed since, with one model call; returns the ids
+    written. It changes nothing when every hypothesis has its rivals as the records stand. The
+    agent asks for it through ``write_rivals`` with no entries."""
+    todo = pending(ws)
     if not todo:
         return []
-    snapshot = ws.get("snapshot") or {}
-    dictionary = snapshot_view.dictionary(snapshot)
-    columns = set(dictionary)
-    cards = {c["card_id"] for c in ws.get("cards") or []}
+    columns, cards = _checked(ws)
     ids = [h["id"] for h in todo]
-    timeline = Timeline.of_snapshot(snapshot)
+    exposure_of = {h["id"]: h["variables"]["exposure"] for h in todo}
 
     def problems(answer: rivals.RivalsAnswer) -> list[str]:
         mine = [e for e in answer.entries if e.hypothesis_id in ids]
+        held = ledger.held(ws)
         return [
             *rivals.answer_problems(answer, ids),
-            *(p for e in mine for p in rivals.entry_problems(e, columns, cards)),
+            *(
+                p
+                for e in mine
+                for p in rivals.entry_problems(
+                    e, columns, cards, held, exposure_of[e.hypothesis_id]
+                )
+            ),
         ]
 
     def check(answer: rivals.RivalsAnswer, trace: Trace) -> list[str]:
@@ -181,46 +328,129 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
         repairs=1,
     )
     given = {e.hypothesis_id: e for e in result.output.entries} if result.output else {}
-    for h in todo:
-        entry = given.get(h["id"])
-        failed = (
-            rivals.entry_problems(entry, columns, cards)
-            if entry is not None
-            else [f"the model gave no rivals for it: {result.reason or 'no entry'}"]
+    missing = f"the model gave no rivals for it: {result.reason or 'no entry'}"
+    return _store(ctx, ws, todo, given, missing)
+
+
+class WriteRivalsArgs(BaseModel):
+    entries: list[rivals.EntryAnswer] = Field(
+        default_factory=list,
+        description="The rivals of each hypothesis you write them for, one entry per hypothesis "
+        "id. Leave empty to have one model call name them for every hypothesis that has none.",
+    )
+
+
+def _write_rivals(ctx: RunContext, args: WriteRivalsArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if not args.entries:
+        written = write_rivals(ctx, ws)
+    else:
+        ids = [e.hypothesis_id for e in args.entries]
+        known = {h["id"]: h for h in _hypotheses(ws)}
+        columns, cards = _checked(ws)
+        held = ledger.held(ws)
+        problems = [
+            *rivals.answer_problems(rivals.RivalsAnswer(entries=args.entries), ids),
+            *(
+                f"{i} is not a hypothesis; the hypotheses are {sorted(known)}"
+                for i in ids
+                if i not in known
+            ),
+        ]
+        if not problems:
+            problems = [
+                p
+                for e in args.entries
+                for p in rivals.entry_problems(
+                    e, columns, cards, held, known[e.hypothesis_id]["variables"]["exposure"]
+                )
+            ]
+        if problems:
+            return {"error": "; ".join(problems)}
+        written = _store(
+            ctx, ws, [known[i] for i in ids], {e.hypothesis_id: e for e in args.entries}, ""
         )
-        kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
-        written = rivals.with_line(kept) if kept else rivals.by_code(h)
-        records[h["id"]] = {
-            "rivals": [_told(ctx, ws, h, r, timeline) for r in written],
-            "surprise": surprises(ws, h),
-            "by": "model" if kept else "code",
-            "findings": failed,
-        }
-        ws.put(rivals.RIVALS, records, Actor.agent)
-    confounders_from_rivals(ws, records, ids)
-    return ids
+    return {
+        "written": written,
+        "without_rivals": [h["id"] for h in pending(ws)],
+    }
 
 
-def confounders_from_rivals(ws: Workspace, records: dict[str, Any], ids: list[str]) -> None:
-    """A hypothesis from the scan that names no confounder of its own: it takes the columns
-    of its confounder rivals that the rule of a named confounder admits (a dictionary column
-    outside the claim whose role is covariate or other), so the hypothesis and its rivals agree."""
+def tools() -> list[HarnessTool]:
+    rules = describe(
+        "The rivals of a hypothesis: what else would produce the same pattern in the table. Code "
+        "checks every rival, decides whether the table can tell it from the hypothesis and never "
+        "says which one is right; you do not judge that either. A rival is a kind, one plain "
+        "sentence, the dictionary columns it names and the cards it rests on. The kinds: "
+        + "; ".join(f"{k}: {w}" for k, w in RIVAL_WORDS.items())
+        + ". Name a third column only when you can say from what it means how it would produce "
+        "the pattern (dictionary_columns gives its meaning and its order); you need not name "
+        "any. A column the exposure could set is a mediator, and a column that decides who is in "
+        "the table, or that the exposure and the outcome both set, is a selection; neither is a "
+        "cause of both. Cite a card when a study names the explanation.",
+        (*rivals.ANSWER_RULES, *rivals.ENTRY_RULES),
+    )
+    return [
+        HarnessTool(
+            Tool(
+                "write_rivals",
+                f"{rules}\n\nCall it once the hypotheses stand, before confirm_covariate_roles: "
+                "the roles question lists the third columns the rivals name. A researcher's "
+                "typed order of a column rewrites the rivals that rest on it: call it again.",
+                WriteRivalsArgs,
+                _write_rivals,
+                mutates=True,
+            ),
+            WRITE_RIVALS.name,
+        )
+    ]
+
+
+def feedback(ws: Workspace) -> list[str]:
+    """What the agent still owes on the rivals, as advice and never a block: the hypotheses with
+    none (or whose rivals rest on a researcher's record that has changed)."""
+    ids = [h["id"] for h in pending(ws)]
+    return [f"{', '.join(ids)}: rivals missing or out of date; call write_rivals"] if ids else []
+
+
+def confounders_from_rivals(
+    ws: Workspace, records: dict[str, Any], ids: list[str], rewritten: Sequence[str] = ()
+) -> None:
+    """A hypothesis from the scan that names no confounder of its own, or whose rivals were
+    written again: it takes the columns of its confounder rivals that the rule of a named
+    confounder admits (a dictionary column outside the claim whose role is covariate or other)
+    and that no record places after its exposure, so the hypothesis and its rivals agree."""
     dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
+    held = ledger.held(ws)
     found = _hypotheses(ws)
     updated = []
     for h in found:
-        if h["id"] in ids and h.get("origin") == DATA and not h.get("confounders"):
+        if (
+            h["id"] in ids
+            and h.get("origin") == DATA
+            and (not h.get("confounders") or h["id"] in rewritten)
+        ):
+            exposure = h["variables"]["exposure"]
+            own = [
+                e
+                for e in h.get("confounders") or []
+                if e.get("source") != "dictionary"
+                and not (e.get("column") and rivals.after_exposure(held, exposure, e["column"]))
+            ]
+            taken = {e.get("column") for e in own}
             columns = dict.fromkeys(
                 c
                 for r in records[h["id"]]["rivals"]
                 if r.get("kind") == RivalKind.confounder
                 for c in r.get("columns") or []
-                if rivals.adjustable(c, h, dictionary)
+                if c not in taken
+                and rivals.adjustable(c, h, dictionary)
+                and not rivals.after_exposure(held, exposure, c)
             )
             named = [
                 {"name": c, "card_ids": [], "column": c, "source": "dictionary"} for c in columns
             ]
-            h = {**h, "confounders": named} if named else h
+            h = {**h, "confounders": [*own, *named]} if named or h["id"] in rewritten else h
         updated.append(h)
     if updated != found:
         ws.put("hypotheses", updated, Actor.code)
@@ -228,36 +458,47 @@ def confounders_from_rivals(ws: Workspace, records: dict[str, Any], ids: list[st
 
 
 def before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
-    """Write the rivals when the selection is about to be made, by code or by the agent: the
-    question that puts the set to the researcher then shows them."""
+    """Read the roles of the third columns independently and test what each implies, when the
+    selection is about to be made: the question that puts the set to the researcher then shows
+    the rivals the agent wrote."""
     if "selected_set" in keys:
-        write_rivals(ctx, ws)
+        # the intent the student stated is code's reading of their own words: it is said in the
+        # question that offers the set, where they can reverse it
+        study_intent.note(ws)
         roles.challenge(ctx, ws)
         refutation.check(ctx, ws)
 
 
 def before_handoff(ctx: RunContext, ws: Workspace) -> None:
-    """Write the rivals of a hypothesis still without them, read the roles of the third columns
-    independently and test what each implies on the exploration rows, before the Skeptic reads
-    the set and the hand-off carries it."""
-    write_rivals(ctx, ws)
+    """Read the roles of the third columns independently and test what each implies on the
+    exploration rows, before the Skeptic reads the set and the hand-off carries it."""
     roles.challenge(ctx, ws)
     refutation.check(ctx, ws)
+    study_intent.note(ws)
+    ledger.record_after_roles(ws)
 
 
 def rival_findings(ws: Workspace) -> list[str]:
-    """The failed checks of the rivals, as gaps of the stage."""
+    """The failed checks of the rivals, and the hypotheses nobody wrote rivals for, as gaps of the
+    stage."""
     return [
-        f"rivals of {hid} were written by code: {finding}"
-        if record.get("by") == "code"
-        else f"rivals of {hid}: {finding}"
-        for hid, record in (ws.get(rivals.RIVALS) or {}).items()
-        for finding in record.get("findings") or []
+        *(
+            f"rivals of {hid} were written by code: {finding}"
+            if record.get("by") == "code"
+            else f"rivals of {hid}: {finding}"
+            for hid, record in (ws.get(rivals.RIVALS) or {}).items()
+            for finding in record.get("findings") or []
+        ),
+        *(
+            f"rivals of {h['id']} were not written, so the hand-off carries the two code writes"
+            for h in _hypotheses(ws)
+            if h["id"] not in (ws.get(rivals.RIVALS) or {})
+        ),
     ]
 
 
-def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
-    """The inquiry the hand-off carries for ``h`` in a set of ``family`` hypotheses. A hypothesis
+def inquiry_of(ws: Workspace, h: dict[str, Any]) -> Inquiry:
+    """The inquiry the hand-off carries for ``h``. A hypothesis
     whose rivals were never written gets the rivals code writes, told apart without a check on
     the rows."""
     record = (ws.get(rivals.RIVALS) or {}).get(h["id"])
@@ -271,7 +512,4 @@ def inquiry_of(ws: Workspace, h: dict[str, Any], family: int) -> Inquiry:
         record = {"rivals": found}
     # told apart as the records stand at the hand-off, not as they stood when written
     record = rivals.as_records_stand(record, h, ledger.held(ws)) or record
-    return Inquiry(
-        rivals=[Rival.model_validate(r) for r in record["rivals"]],
-        stakes=stakes_of(ws, h, family),
-    )
+    return Inquiry(rivals=[Rival.model_validate(r) for r in record["rivals"]])

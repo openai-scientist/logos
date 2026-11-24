@@ -16,6 +16,7 @@ import math
 from statistics import NormalDist
 from typing import Any
 
+from logos_analysis.rivals import assigned_at_random
 from logos_analysis.verdict import (
     CONFIRMED,
     OPEN,
@@ -31,6 +32,7 @@ from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
+    hypothesis_of,
     limits_of,
     mapping,
     population_choice,
@@ -157,6 +159,7 @@ def claim_of(
     program: dict[str, Any],
     *,
     once: bool = False,
+    diagram: bool = True,
 ) -> dict[str, Any]:
     """The claim the plan of ``hid`` would be allowed, by ``judge_claim``, when its design reads
     ``verdict`` and each timing comparison its own verdict: the foreseen claim, read before the
@@ -172,6 +175,23 @@ def claim_of(
         premise="the plan as built",
         experiment_id=program.get("experiment_id"),
         exposure=list(program.get("exposure") or []),
+        margin=rule.get("sesoi") is not None,
+        diagram=diagram,
+    )
+
+
+def diagram_holds(ws: Workspace, hid: str) -> bool:
+    """Whether the claim of ``hid`` may rest on its causal diagram: True for a claim that is not
+    causal, or one whose exposure the records hold as assigned at random; for another causal one,
+    a diagram is stored and no gap says it was not drawn or does not hold."""
+    from logos_analysis.finding import DIAGRAM_GAPS  # noqa: PLC0415
+
+    if (hypothesis_of(ws, hid) or {}).get("claim_type") != "causal":
+        return True
+    if assigned_at_random(ledger.records(ws), hid) is not None:
+        return True
+    return hid in mapping(ws, "dags") and not any(
+        g["kind"] in DIAGRAM_GAPS and g["field"] == hid for g in state.gaps_of(ws)
     )
 
 
@@ -207,7 +227,16 @@ def foresee(ws: Workspace, hid: str) -> dict[str, Any] | None:
         comparisons.append({**entry, "verdict": word or "not_computed"})
         if word is not None:
             read.append({**entry, "verdict": word})
-    found = claim_of(hid, verdict, read, premises_of(ws, hid), rule, program, once=once)
+    found = claim_of(
+        hid,
+        verdict,
+        read,
+        premises_of(ws, hid),
+        rule,
+        program,
+        once=once,
+        diagram=diagram_holds(ws, hid),
+    )
     return {
         "covariates": columns,
         "estimate": answer.get("estimate"),

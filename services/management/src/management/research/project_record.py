@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from logos_contract import (
     EVIDENCE_RECORDS,
+    EXPERIMENT_DESIGN_DECISIONS,
     EXPERIMENT_DESIGN_EXP_PLAN,
     HYPOTHESIS_HYPOTHESES,
     EvidenceRecords,
@@ -28,7 +29,13 @@ from logos_contract.handoff import (
     EvidenceBundle,
     HypothesisSet,
 )
-from logos_contract.handoff_decisions import COLUMN_TIME, Decision
+from logos_contract.handoff_decisions import (
+    ADJUSTMENT_SET,
+    CODE_ADDED_SUFFIX,
+    COLUMN_TIME,
+    QUESTION_COLUMN,
+    Decision,
+)
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -50,6 +57,8 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    is_code_added_set,
+    is_standing_covariate,
     settled_premises,
 )
 
@@ -691,10 +700,15 @@ def note_refusal(
     return contract_note_refusal(text, known_ids, known_claims)
 
 
-#: The hand-off objects whose decision records a premise is read from.
-_RECORD_SCHEMAS = tuple(
-    HANDOFF_SCHEMAS[model]
-    for model in (DatasetSnapshot, HypothesisSet, AnalysisPlan, EvidenceBundle)
+#: The objects whose decision records a premise is read from: the hand-off objects, and the
+#: records the design stage publishes as the researcher answers, so a stage run that stops before
+#: it ends keeps them. It comes last: a plan that was published says more of its orders.
+_RECORD_SCHEMAS = (
+    *(
+        HANDOFF_SCHEMAS[model]
+        for model in (DatasetSnapshot, HypothesisSet, AnalysisPlan, EvidenceBundle)
+    ),
+    EXPERIMENT_DESIGN_DECISIONS,
 )
 
 
@@ -708,14 +722,37 @@ async def file_of_run(db, run: ResearchRun) -> str | None:
     )
 
 
-def settles(decision: Decision) -> bool:
+def settles(decision: Decision, raw: dict[str, Any] | None = None) -> bool:
     """Whether ``decision`` is a fact of the file the researcher stated in this run: confirmed by
-    them, of a kind in ``SETTLED_KINDS``, and not a record an earlier run carried in."""
+    them, of a kind in ``SETTLED_KINDS``, and not a record an earlier run carried in. With the
+    published object ``raw`` that holds it, also a covariate that stood in a question map whose
+    exposure or outcome the researcher confirmed: the agent's choice, kept as the agent's."""
+    if carried_from(decision) is not None:
+        return False
+    if is_standing_covariate(decision):
+        return any(
+            isinstance(r, dict)
+            and r.get("kind") == QUESTION_COLUMN
+            and r.get("by") == "researcher"
+            and r.get("status") == "confirmed"
+            and str(r.get("subject", "")).startswith(("exposure:", "outcome:"))
+            for r in (raw or {}).get("decisions") or []
+        )
+    if is_code_added_set(decision):
+        # code's columns travel only with the set the researcher approved in the same object
+        base = decision.subject.removesuffix(CODE_ADDED_SUFFIX)
+        return any(
+            isinstance(r, dict)
+            and r.get("kind") == ADJUSTMENT_SET
+            and r.get("subject") == base
+            and r.get("by") == "researcher"
+            and r.get("status") == "confirmed"
+            for r in (raw or {}).get("decisions") or []
+        )
     return (
         decision.by == "researcher"
         and decision.status == "confirmed"
         and decision.kind in SETTLED_KINDS
-        and carried_from(decision) is None
     )
 
 
@@ -728,6 +765,7 @@ async def record_premise(
     question: str | None,
     observed_at: datetime | None,
     exposure: Sequence[str] = (),
+    raw: dict[str, Any] | None = None,
 ) -> bool:
     """One premise the researcher settled on the run's dataset file: the decision record itself,
     the question it answered when known, the run and the owner of the run. An order
@@ -736,13 +774,16 @@ async def record_premise(
     exposure of the same file supersedes the newest one before it, which stays. Returns True when
     a record was added; writing the same decision again adds nothing."""
     against = sorted(set(exposure)) if decision.kind == COLUMN_TIME else []
-    if not settles(decision) or (decision.kind == COLUMN_TIME and not against):
+    if not settles(decision, raw) or (decision.kind == COLUMN_TIME and not against):
         return False
     file = await file_of_run(db, run)
     if file is None:
         return False
     on = "+".join(against)
-    key = f"premise:{run.id}:{decision.id}:{on}"[:200]
+    # the records of a stage run are numbered from one, so a stage run that starts again in the
+    # run names its own answer as an earlier one did: the content tells them apart
+    said = hashlib.sha256(decision.model_dump_json().encode()).hexdigest()[:12]
+    key = f"premise:{run.id}:{decision.id}:{said}:{on}"[:200]
     if await _exists(db, key):
         return False
     subject = f"{decision.kind}:{decision.subject}" + (f"|{on}" if on else "")
@@ -806,7 +847,9 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
     """The premises the researcher settled that the hand-off object a stage run published holds
     (``settles``): one project record each, for the later runs on the same file. Only the
     researcher's records are read; an agent's or code's never become one."""
-    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED"):
+    # a stage run that failed or was stopped published no plan, but what it published as the
+    # researcher answered still counts
+    if stage.status not in ("COMPLETED", "ACCEPTED", "SUPERSEDED", "FAILED", "STOPPED"):
         return
     for schema in _RECORD_SCHEMAS:
         try:
@@ -820,7 +863,7 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                 decision = Decision.model_validate(item)
             except ValidationError:
                 continue
-            if not settles(decision):
+            if not settles(decision, raw):
                 continue
             # an order is written once for each exposure it was settled against; a fact of the
             # file once
@@ -833,16 +876,23 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                     question=await _question_of(db, run, decision.subject),
                     observed_at=stage.finished_at,
                     exposure=exposure,
+                    raw=raw,
                 )
 
 
 def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     """The exposures a researcher's order of a column in a published object was settled
     against: in a plan, the exposure of each hypothesis whose timing answers hold the column; in
-    a dataset snapshot, the exposure columns of its question map. Empty when the object does not
-    say, and then the order is not carried."""
+    a dataset snapshot, the exposure columns of its question map; in the records a design stage
+    published as it went, the exposures it read the order against (``orders``, by column); in a
+    hypothesis set, the exposure of each of its hypotheses. Empty
+    when the object does not say, and then the order is not carried."""
     column = decision.subject
     found: list[list[str]] = []
+    orders = raw.get("orders") if isinstance(raw.get("orders"), dict) else {}
+    for exposure in orders.get(column) or []:
+        if isinstance(exposure, list) and exposure and all(isinstance(e, str) for e in exposure):
+            found.append(exposure)
     robustness = raw.get("robustness") if isinstance(raw.get("robustness"), dict) else {}
     for hypothesis in raw.get("hypotheses") or []:
         if not isinstance(hypothesis, dict):
@@ -852,6 +902,11 @@ def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
         exposure = [e for e in program.get("exposure") or [] if isinstance(e, str)]
         if exposure and column in (entry.get("timing_answers") or {}):
             found.append(exposure)
+        # a hypothesis set holds no timing answers: the order the researcher typed there was read
+        # against the exposure of each hypothesis of the set
+        top = [e for e in hypothesis.get("exposure") or [] if isinstance(e, str)]
+        if decision.stage == "hypothesis" and top:
+            found.append(top)
     if decision.stage == "dataset":
         exposure = [
             str(row["column"])

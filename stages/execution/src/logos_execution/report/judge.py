@@ -24,6 +24,7 @@ from logos_analysis.verdict import (
     margin_place,
     outside_p_value,
     row_index,
+    ruled_out_p_value,
     same_margin_claim,
     sign_fact,
     tost_p_value,
@@ -180,10 +181,11 @@ def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return {h["id"]: h for h in plan.hypotheses}
 
 
-def unjudgeable(plan: AnalysisPlan) -> list[str]:
-    """Why the judge cannot read the plan, one sentence per hypothesis; empty when it can. A
-    hypothesis is judged by its test level and its interpretation table, so it needs both."""
-    found = []
+def unjudged(plan: AnalysisPlan) -> dict[str, str]:
+    """The hypotheses the judge cannot read, each with the reason. A hypothesis is judged by its
+    test level and its interpretation table, so it needs both. The lock is valid, so the results
+    still open; such a hypothesis keeps its numbers and gets no verdict."""
+    found = {}
     for h in plan.hypotheses:
         missing = [
             name
@@ -194,8 +196,37 @@ def unjudgeable(plan: AnalysisPlan) -> list[str]:
             if not held
         ]
         if missing:
-            found.append(f"{h['id']} has no {' and no '.join(missing)}")
+            found[h["id"]] = f"the plan has no {' and no '.join(missing)}"
     return found
+
+
+def _not_judged(
+    hypothesis: Mapping[str, Any],
+    experiment_id: str,
+    result: Mapping[str, Any] | None,
+    why: str,
+    p_adjusted: float | None,
+) -> dict[str, Any]:
+    """The verdict of a hypothesis the judge cannot read: no verdict word beyond ``inconclusive``,
+    the reason stated and the number kept. The alpha is never made up."""
+    estimate = (result or {}).get("estimate")
+    return {
+        "hypothesis_id": hypothesis["id"],
+        "experiment_id": experiment_id,
+        "claim_key": hypothesis["claim_key"],
+        "claim_id": _claim_id(hypothesis),
+        "verdict": "inconclusive",
+        "statement": f"Not judged: {why}.",
+        "unresolved": [],
+        "next_step": None,
+        "row": None,
+        "p": estimate["p_value"] if estimate is not None else None,
+        "p_adjusted": p_adjusted if estimate is not None else None,
+        "alpha": (hypothesis.get("decision_rule") or {}).get("alpha"),
+        "gate": "none",
+        "reason": f"not judged: {why}",
+        "not_judged": True,
+    }
 
 
 #: The metrics that never take a negative value, so a predicted sign cannot be read on them.
@@ -268,6 +299,7 @@ def _verdict(
     reason: str,
     tost_below: bool | None = None,
     outside_below: bool | None = None,
+    ruled_out_below: bool | None = None,
     unreadable: str | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
@@ -283,7 +315,9 @@ def _verdict(
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = row_index(table, facts(estimate, rule, p_below, tost_below, outside_below))
+        index = row_index(
+            table, facts(estimate, rule, p_below, tost_below, outside_below, ruled_out_below)
+        )
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
@@ -317,11 +351,24 @@ def _family_size(plan: AnalysisPlan) -> int:
 
 
 #: The tests of one hypothesis, by the claim each lets the verdict make: the effect differs from
-#: zero (with its sign), it lies inside the margin, it lies outside the margin.
-DIFFERS, INSIDE, OUTSIDE = "differs", "inside", "outside"
+#: zero (with its sign), it lies inside the margin, it lies outside the margin, it falls short of
+#: the margin on the predicted side.
+DIFFERS, INSIDE, OUTSIDE, SHORT = "differs", "inside", "outside", "short"
 #: The fact of a table row each margin test decides; a hypothesis whose table names no such fact
 #: makes no claim with that test, so the test is not in the family.
-_FACT_OF = {INSIDE: "tost_p_below_adjusted_alpha", OUTSIDE: "equivalence_interval_outside_sesoi"}
+_FACT_OF = {
+    INSIDE: "tost_p_below_adjusted_alpha",
+    OUTSIDE: "equivalence_interval_outside_sesoi",
+    SHORT: "predicted_size_ruled_out",
+}
+
+
+def _group_of(hid: str, claim: str) -> str:
+    """The group of exclusive nulls a test belongs to. The null of the short test (an effect of
+    the margin or more on the predicted side) holds together with the null of the inside test (an
+    effect beyond the margin on either side), so it is a group of its own and the step-down counts
+    it as one more claim that can be false."""
+    return f"{hid}/{claim}" if claim == SHORT else hid
 
 
 def _read_facts(hypothesis: Mapping[str, Any]) -> set[str]:
@@ -350,7 +397,11 @@ def family_tests(
         if estimate is None:
             continue
         read = _read_facts(hypothesis)
-        margin_p = {INSIDE: tost_p_value(estimate, rule), OUTSIDE: outside_p_value(estimate, rule)}
+        margin_p = {
+            INSIDE: tost_p_value(estimate, rule),
+            OUTSIDE: outside_p_value(estimate, rule),
+            SHORT: ruled_out_p_value(estimate, rule),
+        }
         for claim, p in margin_p.items():
             if p is not None and _FACT_OF[claim] in read:
                 tests[(hid, claim)] = p
@@ -366,16 +417,19 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     whose rejection a table turns into a claim exclude each other within a hypothesis: no effect
     or an effect at or beyond the margin for a directional table, inside or at or beyond the
     margin for a table of no effect (a partition of the parameter: Finner and Strassburger 2002;
-    Goeman, Solari and Stijnen 2010). Holm's step-down then divides the level by the number of
-    hypotheses that still hold a test not yet rejected (``holm_by_group``, Shaffer 1986): when the
-    first true claim-null is rejected, every hypothesis holding one is still open, so the chance
-    of any false claim across the family stays at alpha. The test against no effect of a table of
-    no effect makes no claim, so it may be true with its inside null without breaking this. A
-    wrong sign after a true rejection of no effect is the directional error of Holm's procedure,
-    held at alpha for independent tests (Shaffer 1980) and not proven under every dependence. The
-    first step divides by the number of hypotheses, as Holm does. No verdict depends on the order of
-    the family; the primary only carries the gate label ``primary`` and is reported first, every
-    other hypothesis ``open``. A hypothesis without a p keeps its place with p = 1.
+    Goeman, Solari and Stijnen 2010). The test that the effect reaches the margin on the predicted
+    side, whose rejection says the predicted size is ruled out, shares its null with the inside
+    test, so it stands as a group of its own (``_group_of``). Holm's step-down then divides the
+    level by the number of hypotheses that still hold a test not yet rejected (``holm_by_group``,
+    Shaffer 1986): when the first true claim-null is rejected, every hypothesis holding one is
+    still open, so the chance of any false claim across the family stays at alpha. The test
+    against no effect of a table of no effect makes no claim, so it may be true with its inside
+    null without breaking this. A wrong sign after a true rejection of no effect is the
+    directional error of Holm's procedure, held at alpha for independent tests (Shaffer 1980) and
+    not proven under every dependence. The first step divides by the number of hypotheses, as Holm
+    does. No verdict depends on the order of the family; the primary only carries the gate label
+    ``primary`` and is reported first, every other hypothesis ``open``. A hypothesis without a p
+    keeps its place with p = 1.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -387,7 +441,11 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
 
     tests = family_tests(plan, results)
     adjusted = dict(
-        zip(tests, holm_by_group(list(tests.values()), [hid for hid, _ in tests]), strict=True)
+        zip(
+            tests,
+            holm_by_group(list(tests.values()), [_group_of(hid, claim) for hid, claim in tests]),
+            strict=True,
+        )
     )
     reason = HOLM.format(n=len(order))
 
@@ -396,9 +454,20 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
         return None if found is None else found < hypotheses[hid]["decision_rule"]["alpha"]
 
     verdicts: dict[str, dict[str, Any]] = {}
+    unread = unjudged(plan)
     for hid in order:
         has_p = (result_of(hid) or {}).get("estimate") is not None
         p_adj = adjusted[(hid, DIFFERS)] if has_p else None
+        if hid in unread:
+            verdicts[hid] = _not_judged(
+                hypotheses[hid],
+                hypotheses[hid]["program"]["experiment_id"],
+                result_of(hid),
+                unread[hid],
+                p_adj,
+            )
+            verdicts[hid]["gate"] = "primary" if hid == primary else "open"
+            continue
         verdicts[hid] = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
@@ -409,6 +478,7 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             reason=reason,
             tost_below=below(hid, INSIDE),
             outside_below=below(hid, OUTSIDE),
+            ruled_out_below=below(hid, SHORT),
             unreadable=(
                 metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
                 if (estimate := (result_of(hid) or {}).get("estimate")) is not None
@@ -451,6 +521,8 @@ def realised_power(
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
+        if verdict.get("not_judged"):
+            continue
         planned = ((diagnosed.get(hid) or {}).get("power") or {}).get("value")
         se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
         if rule.get("direction") == "≈ 0" or rule.get("sesoi") is None or not se:
@@ -474,7 +546,11 @@ def sesoi_sensitivity(
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
-        if rule.get("sesoi") is None or verdict["verdict"] == "not_computed":
+        if (
+            rule.get("sesoi") is None
+            or verdict["verdict"] == "not_computed"
+            or verdict.get("not_judged")
+        ):
             continue
         moved = {}
         for name, factor in (("half", 0.5), ("double", 2.0)):
@@ -523,6 +599,8 @@ def fork_verdict(
     reason; a replication result (``none``) is judged by its own p."""
     hypothesis = _hypotheses(plan)[result["hypothesis_id"]]
     estimate = result.get("estimate")
+    if why := unjudged(plan).get(hypothesis["id"]):
+        return _not_judged(hypothesis, result["experiment_id"], result, why, None)
     alpha = hypothesis["decision_rule"]["alpha"]
     p = None if estimate is None else estimate["p_value"]
     adjusted = None if p is None else min(1.0, p * adjustment)
@@ -540,6 +618,9 @@ def fork_verdict(
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
         tost_below=_margin_below(tost_p_value, estimate, hypothesis, own_scale, adjustment),
         outside_below=_margin_below(outside_p_value, estimate, hypothesis, own_scale, adjustment),
+        ruled_out_below=_margin_below(
+            ruled_out_p_value, estimate, hypothesis, own_scale, adjustment
+        ),
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
@@ -602,10 +683,12 @@ def _flip_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
     """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
-    fork with a result except ``no_adjustment``."""
-    return [
-        (n, r) for n, r in adjustment_comparisons(plan, hid, results) if n != NO_ADJUSTMENT_FORK
-    ]
+    fork with a result except ``no_adjustment``, whichever name the plan kept for it."""
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    left_out = {
+        f["name"] for f in forks if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
+    }
+    return [(n, r) for n, r in adjustment_comparisons(plan, hid, results) if n not in left_out]
 
 
 def depends_on_adjustment(
@@ -996,7 +1079,7 @@ def flags(
     main_result: Mapping[str, Any] | None,
     forks: Sequence[Mapping[str, Any]],
     negative_control: Mapping[str, Any] | None,
-    alpha: float,
+    alpha: float | None,
 ) -> list[str]:
     """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
     ``negative_control`` is the control program's result; entries of another hypothesis are
@@ -1025,10 +1108,11 @@ def flags(
         negative_control is not None
         and negative_control.get("hypothesis_id") == hypothesis_id
         and control is not None
+        and alpha is not None
         and control["p_value"] < alpha
     ):
         raised.append("negative_control_associated")
-    if _permutation_disagrees(main_result, alpha):
+    if alpha is not None and _permutation_disagrees(main_result, alpha):
         raised.append("permutation_disagrees")
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")

@@ -1,10 +1,12 @@
 """The review protocol: the question, the criteria and the search strings.
 
-The agent names the concepts (a label and up to two other terms each); code composes the search
-strings from them: every exposure term with every outcome term of each cell, in a fixed order. A
-brief adds, for each cell, the shortest term of each concept with each of ``AIMS`` (the confounding,
-the mechanism and the size of the effect), so its one round finds what the design needs of the
-pair.
+The agent names the concepts (a label and up to three English terms the field uses for it); code
+composes the search strings from them: every exposure term with every outcome term of each cell,
+in a fixed order. The label is searched only when it is English: a label in the researcher's
+language is for the researcher, and the literature is searched in English. The sources are the
+ones the settings enable, never the agent's pick. A brief adds, for each cell, the shortest term of
+each concept with each of ``AIMS`` (the confounding, the mechanism and the size of the effect), so
+its rounds find what the design needs of the pair.
 
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
 only a locked version. An edit after screening is an amendment, and every version stays in the
@@ -13,6 +15,7 @@ new sources or search strings keep the screening done so far."""
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -30,7 +33,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.evidence.models import Concept, Peco, Protocol
+from logos_hypothesis.evidence.models import Concept, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +43,19 @@ ACCEPT_PROTOCOL = "hypothesis.accept_protocol"
 PROTOCOL_DRAFT = "protocol_draft"
 
 
-def names_cell(query: str, exposure: Concept, outcome: Concept) -> bool:
-    """Whether a search string names the cell: it holds the label of the exposure and the label
-    of the outcome, in any case."""
-    text = " ".join(query.lower().split())
-    return " ".join(exposure.label.lower().split()) in text and (
-        " ".join(outcome.label.lower().split()) in text
+def _named(text: str, concept: Concept) -> bool:
+    return any(
+        " ".join(word.lower().split()) in text
+        for word in (concept.label, *concept.terms)
+        if word.strip()
     )
+
+
+def names_cell(query: str, exposure: Concept, outcome: Concept) -> bool:
+    """Whether a search string names the cell: it holds the label or a term of the exposure and
+    the label or a term of the outcome, in any case."""
+    text = " ".join(query.lower().split())
+    return _named(text, exposure) and _named(text, outcome)
 
 
 def cells_to_search(
@@ -60,12 +69,13 @@ def cells_to_search(
 
 
 def _terms(concept: Concept) -> list[str]:
-    """The label and the other terms of a concept, without repeats (case and spacing ignored)."""
+    """The words the literature is searched with for a concept: its label when the label is
+    English, and its terms, without repeats (case and spacing ignored)."""
     seen: set[str] = set()
     terms: list[str] = []
     for raw in [concept.label, *concept.terms]:
         term = " ".join(raw.split())
-        if term and term.lower() not in seen:
+        if term and term.isascii() and term.lower() not in seen:
             seen.add(term.lower())
             terms.append(term)
     return terms
@@ -130,25 +140,6 @@ def brief_queries(
     return queries
 
 
-def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
-    """The cells each search string was composed for, over every protocol version: the string
-    in lower case -> the (exposure key, outcome key) pairs, in the order of the versions and their
-    concepts. A string that two cells compose belongs to both."""
-    cells: dict[str, list[tuple[str, str]]] = {}
-    for protocol in protocols:
-        exposures = [Concept.model_validate(c) for c in protocol.get("exposures") or []]
-        outcomes = [Concept.model_validate(c) for c in protocol.get("outcomes") or []]
-        for exposure in exposures:
-            for outcome in outcomes:
-                cell = (exposure.key, outcome.key)
-                strings = [f"{e} {o}" for e in _terms(exposure) for o in _terms(outcome)]
-                for query in [*strings, *aimed(exposure, outcome)]:
-                    found = cells.setdefault(query.lower(), [])
-                    if cell not in found:
-                        found.append(cell)
-    return cells
-
-
 #: The fields of the eligibility criteria that an amendment may leave out to keep them as they are.
 _KEPT_WHEN_LEFT_OUT = ("question", "peco", "inclusion", "exclusion", "year_min")
 
@@ -163,7 +154,6 @@ class WriteProtocolArgs(BaseModel):
     outcomes: list[Concept] = Field(min_length=1)
     inclusion: list[str] | None = Field(None, min_length=1)
     exclusion: list[str] | None = Field(None, min_length=1)
-    sources: list[str] = Field(min_length=1)
     year_min: int | None = None
     amendment_reason: str = Field(
         "",
@@ -204,7 +194,7 @@ def _criteria_changed(previous: dict[str, Any], args: WriteProtocolArgs) -> list
     return [name for name in _KEPT_WHEN_LEFT_OUT if now.get(name) != previous.get(name)]
 
 
-def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
+def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
     missing = [
         name for name in ("question", "peco", "inclusion", "exclusion") if not getattr(args, name)
     ]
@@ -215,13 +205,18 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
             + " are missing; an amendment may leave them out to keep them"
         )
     assert args.peco is not None
-    empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
+    empty = [
+        name
+        for name, text in args.peco.model_dump().items()
+        if name not in ("stratum", "population") and not text.strip()
+    ]
     if empty:
         return (
             "these PECO elements are empty: "
             + ", ".join(empty)
-            + "; write a phrase for each (who is studied, what exposes them, what they are "
-            "compared with, what is measured)"
+            + "; write a phrase for each (kind_of_person is the kind of person studied, with no "
+            "place or course; exposure is what exposes them; comparator is what they are "
+            "compared with; outcome is what is measured)"
         )
     if ws.get("screening") and not args.amendment_reason.strip():
         return (
@@ -263,33 +258,44 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
-    allowed = set(ctx.settings.literature_sources)
-    bad = sorted({s for s in args.sources if s not in allowed})
-    if bad:
-        return f"these sources are not enabled: {', '.join(bad)}; use: {', '.join(sorted(allowed))}"
+    for concept in concepts:
+        if not _terms(concept):
+            return (
+                f"the concept {concept.key} has no English search term: its label is not English, "
+                "so list one to three English terms the field uses for it in terms"
+            )
+        if foreign := [t for t in concept.terms if not t.isascii()]:
+            return (
+                f"the terms of {concept.key} must be English, because the literature is searched "
+                f"in English whatever language the run speaks; not English: {', '.join(foreign)}"
+            )
     return None
 
 
 def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
-    """One model call for the first version of the protocol, stored as a draft for
-    ``protocol_call`` to write. It changes nothing once a draft or a protocol exists, so a resumed
-    run makes no second call. A call that fails or is refused leaves no draft, and the protocol
-    item gets its agent task."""
+    """One model call for the first version of the protocol, stored as a draft that the protocol
+    item's task shows (``protocol_draft``); the agent edits it, writes it and locks it. It changes
+    nothing once a draft or a protocol exists, so a resumed run makes no second call. A call that
+    fails or is refused leaves no draft, and the agent writes the protocol itself."""
     if ws.get(PROTOCOL_DRAFT) is not None or ws.get("protocol") is not None:
         return
 
     def check(answer: WriteProtocolArgs, trace: Trace) -> list[str]:
-        reason = _refusal(ws, ctx, answer)
+        reason = _refusal(ws, answer)
         return [reason] if reason else []
 
     snapshot = ws.get("snapshot")
     task = {
         "instruction": "Write the first version of the review protocol. Call finish with the "
-        "arguments of write_protocol, and leave amendment_reason empty.",
+        "arguments of write_protocol, and leave amendment_reason empty. The terms of each concept "
+        "are English words with synonyms that papers use, whatever language the run speaks. The "
+        "kind_of_person of the PECO is the field's (the kind of people the question is about, "
+        "with no country, school or course); the table's own stratum goes in stratum, which is "
+        "a comment and never excludes a paper. Word the inclusion and exclusion criteria with "
+        "the kind of person alone.",
         "question": ws.get("question"),
         "student_claim": ws.get("student_claim"),
         "snapshot": snapshot_view.agent_view(ws, snapshot) if snapshot is not None else None,
-        "sources": list(ctx.settings.literature_sources),
     }
     try:
         result = run_call_blocking(
@@ -310,31 +316,41 @@ def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
         ws.put(PROTOCOL_DRAFT, result.output.model_dump(mode="json"), Actor.agent)
 
 
-def protocol_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The next call of the first protocol, once the one model call has answered: write what it
-    answered, then lock that version. A later version is an amendment, which an agent locks."""
+def protocol_draft(ws: Workspace) -> str:
+    """The first protocol the one model call drafted, as the arguments of ``write_protocol``, for
+    the agent to edit and write; empty once a protocol exists or when the call gave no draft."""
     draft = ws.get(PROTOCOL_DRAFT)
-    protocol = ws.get("protocol")
-    if draft is None:
-        return None
-    if protocol is None:
-        return "write_protocol", WriteProtocolArgs.model_validate(draft)
-    if protocol["version"] == 1 and not protocol.get("locked"):
-        return "lock_protocol", NoArgs()
-    return None
+    if draft is None or ws.get("protocol") is not None:
+        return ""
+    return "write_protocol arguments:\n" + json.dumps(draft, ensure_ascii=False, indent=1)
 
 
 def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     ws = current_workspace()
     previous = ws.get("protocol")
     args = completed(args, previous)
-    reason = _refusal(ws, ctx, args)
+    reason = _refusal(ws, args)
     if reason:
         return {"error": reason}
     version = (previous["version"] if previous else 0) + 1
-    compose = brief_queries if ctx.settings.review_depth == "brief" else compose_queries
+    depth = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth)
+    compose = brief_queries if depth == "brief" else compose_queries
     queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
-    protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
+    protocol = Protocol(
+        **dict(args),
+        sources=list(ctx.settings.literature_sources),
+        search_strings=queries,
+        version=version,
+        locked=False,
+        stop_rule=(
+            StopRule(
+                min_studies_per_cell=ctx.settings.min_studies_per_cell,
+                max_rounds=ctx.settings.search_rounds(),
+            )
+            if depth == "brief"
+            else None
+        ),
+    )
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
     result: dict[str, Any] = {
         "ok": True,
@@ -350,8 +366,8 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
             "cards wait for that screening; leave these fields out to keep the criteria and the "
             "screening"
             if changed
-            else "an amendment that keeps the eligibility criteria: lock it, then screen the new "
-            "records; the records screened so far stay screened"
+            else "an amendment that keeps the eligibility criteria: lock it, then call "
+            "review_round; the records screened so far stay screened"
         )
     return result
 
@@ -378,13 +394,23 @@ def protocol_tools() -> list[HarnessTool]:
     write = Tool(
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
-        "concepts (a label, up to two other terms, and dataset columns when a dataset is given), "
-        "inclusion and exclusion criteria and sources. The screeners apply the criteria as "
+        "concepts (a label for the researcher, up to three English terms the field uses for "
+        "it, and dataset columns when a dataset is given) and the inclusion and exclusion "
+        "criteria. The literature is searched in English whatever language the run speaks, so "
+        "give the terms a paper would use, with synonyms (tutoring, private lessons, extra "
+        "classes). The PECO names the people twice: kind_of_person is the kind of person the "
+        "field studies (for example secondary school students), with no country, school or "
+        "course, and it is the only part of the population that excludes a paper; stratum "
+        "(optional) is where the table at hand sits (for example learning Portuguese in "
+        "Portugal) and is only a comment, never a reason to exclude. Word the inclusion and "
+        "exclusion criteria with the kind of person alone, never the stratum. The screeners "
+        "apply the criteria as "
         "written: a study design the inclusion criteria do not name is excluded, so name every "
         "design whose result bears on the relation (a trial of the exposure is evidence about "
         "it even when the table at hand is observational). "
-        "Code composes the search strings from the "
-        "labels and terms of the concepts and returns them. After screening it is an amendment: "
+        "Code composes the search strings from the English "
+        "labels and terms of the concepts, asks every enabled source, and returns the strings. "
+        "After screening it is an amendment: "
         "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "
         "the eligibility criteria (even a reworded phrase) screens every record again.",
@@ -394,7 +420,7 @@ def protocol_tools() -> list[HarnessTool]:
     )
     lock = Tool(
         "lock_protocol",
-        "Lock the latest protocol version. Search and screening start only on a locked protocol.",
+        "Lock the latest protocol version. A review round starts only on a locked protocol.",
         NoArgs,
         _lock_protocol,
         mutates=True,

@@ -34,7 +34,7 @@ from logos_contract import (
     RunUsage,
     TokenUsage,
 )
-from logos_contract.artifacts import SIGNALS_FILE
+from logos_contract.artifacts import SIGNALS_FILE, STATED_LIMITS_FILE
 
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -51,7 +51,10 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .disclosure import disclosure_problem
 from .harness.timing import emit_span
+from .i18n import presenter_for
+from .narrate import narrate
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
@@ -186,6 +189,7 @@ class Runner:
             history=history,
             max_loops=dict(spec.max_loops),
         )
+        self.ctx.bind_presenter(presenter_for(request.language))
 
     # -- entry --------------------------------------------------------------------------
 
@@ -265,9 +269,16 @@ class Runner:
             phase=store.record.phase,
             step_key=step_key,
             actor=self.spec.engine_key,
-            summary=f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
-            f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run resumes "
-            f"({pauses}/{MAX_PROVIDER_PAUSES})",
+            summary=narrate(
+                store.request.language,
+                "provider_unavailable",
+                f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
+                f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run "
+                f"resumes ({pauses}/{MAX_PROVIDER_PAUSES})",
+                wait=f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f}",
+                pauses=pauses,
+                limit=MAX_PROVIDER_PAUSES,
+            ),
         )
         if not await self._wait(PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]):
             return
@@ -335,9 +346,13 @@ class Runner:
                     self.budget.ensure_open()  # no gate opens once the stage is asked to end
                 where = "in a gate after"
                 override = await self._gates(step, manifest)
-            except StageCapReached:
-                self._flush_usage()
+            except (StageCapReached, ServiceUnavailable) as exc:
                 finish_gap = store.record.finish_gap
+                if isinstance(exc, ServiceUnavailable) and finish_gap is None:
+                    raise  # an outage the run waits out: a pause, resumed by the Platform
+                # A stage asked to end has no time to wait for a service: a call that fails after
+                # the request is the end of its time, so the run ends on what it has and says so.
+                self._flush_usage()
                 self._limit(
                     finish_gap
                     if finish_gap is not None
@@ -430,7 +445,11 @@ class Runner:
         if previous != step.key:
             store.update(step_key=step.key)
             store.append_event(
-                "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
+                "run.step_changed",
+                payload={"from": previous},
+                phase=step.phase,
+                step_key=step.key,
+                summary=narrate(ctx, f"step.{step.key}", "") or None,
             )
         ctx.begin(step.key)
         if self._began is not None:
@@ -460,7 +479,9 @@ class Runner:
                     ctx.emit(
                         f"{self.spec.engine_key}.step_retry",
                         {"error": type(exc).__name__},
-                        summary=f"Step {step.key} failed, retrying once",
+                        summary=narrate(
+                            ctx, "step_retry", f"Step {step.key} failed, retrying once"
+                        ),
                     )
                     ctx.begin(step.key)
                     continue
@@ -598,6 +619,7 @@ class Runner:
                 default_option_id=options[0].option_id if options else None,
                 selection=selection,
                 opened_at=now(),
+                action=gate.action or None,
             )
         else:
             ids = [await self._draft(str(name)) for name in items]
@@ -605,10 +627,11 @@ class Runner:
                 gate_id=f"{gate.key}-{seq}",
                 kind=gate.kind,
                 step_key=step.key,
-                prompt=prompt,
+                prompt=self.ctx.present_gate(prompt),
                 artifact_ids=ids,
                 selection=selection,
                 opened_at=now(),
+                action=gate.action or None,
             )
         store.update(open_gate=model, open_gate_key=gate.key, gate_seq=seq, gate_phase=step.phase)
         set_phase(store, Phase.awaiting_researcher)
@@ -637,6 +660,7 @@ class Runner:
         default: str,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
     ) -> GateAnswer:
         """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
         open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
@@ -647,8 +671,10 @@ class Runner:
             if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
                 set_phase(store, Phase.awaiting_researcher)
             else:
-                self._open_ask_gate(prompt, options, default, header, data)
-        return await self._await_answer(ASK_GATE_KEY)
+                self._open_ask_gate(prompt, options, default, header, data, action)
+        answer = await self._await_answer(ASK_GATE_KEY)
+        self.ctx.last_gate_id = f"{ASK_GATE_KEY}-{store.record.gate_seq}"
+        return answer
 
     def _open_ask_gate(
         self,
@@ -657,6 +683,7 @@ class Runner:
         default: str,
         header: str = "",
         data: dict[str, Any] | None = None,
+        action: str = "",
     ) -> None:
         store = self.store
         step = self.spec.step(self.ctx.step_key)
@@ -668,12 +695,13 @@ class Runner:
             header=header,
             prompt=prompt,
             options=[
-                GateOption(option_id=o.id, label=o.label, description=o.description)
+                GateOption.model_validate({**o.model_dump(exclude={"id"}), "option_id": o.id})
                 for o in options
             ],
             default_option_id=default,
             opened_at=now(),
             data=data or None,
+            action=action or None,
         )
         store.update(
             open_gate=model, open_gate_key=ASK_GATE_KEY, gate_seq=seq, gate_phase=step.phase
@@ -779,6 +807,12 @@ class Runner:
         cache_key = f"{name}@{digest}@{int(primary)}"
         if cache_key in record.uploaded and not fresh:
             return record.uploaded[cache_key]
+        # A stage that reads the research table has a min_cell setting; counts in the others
+        # (a study's sample size in a literature record) are not rows of the table.
+        floor = getattr(self.ctx.settings, "min_cell", None)
+        if floor and (blocked := disclosure_problem(data, media_type(name), floor)):
+            # S3: no artifact of a table-reading stage carries a count that picks out a few rows
+            raise StepError("DISCLOSURE_BLOCKED", f"{name} is not published: {blocked}")
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(
             schema_id=schema_id,
@@ -830,6 +864,7 @@ class Runner:
                 await self._upload(name, found[1], primary=False)
         primary = store.find_output(primary_name, manifests)
         signals = store.find_output(SIGNALS_FILE, manifests)
+        limits = store.find_output(STATED_LIMITS_FILE, manifests)
         if primary is None:
             if record.finish_gap is not None:
                 raise StepError(
@@ -850,6 +885,7 @@ class Runner:
                 "gaps": list(store.record.gaps),
                 "assumptions": [a.model_dump(mode="json") for a in store.assumptions()],
                 "signals": json.loads(signals[1]) if signals else [],
+                "stated_limits": json.loads(limits[1]) if limits else [],
             },
         )
         final = spec.final_selection(self.ctx) if spec.final_selection else None

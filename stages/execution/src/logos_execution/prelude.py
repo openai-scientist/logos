@@ -20,11 +20,11 @@ from logos_contract.artifacts import (
     SignalSeverity,
 )
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
-from logos_engine import RunContext, StepError
+from logos_engine import RunContext, StepError, research_ledger
 from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
-from logos_execution import branches, names, programs, run_record
+from logos_execution import branches, names, programs, run_record, search
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import FLAG
@@ -76,7 +76,8 @@ def _read[M: (DatasetSnapshot, AnalysisPlan, Lock)](
 def _fallback_reason(ctx: RunContext) -> str | None:
     """Why a problem found before the unseal does not end this run, or None when it does: the
     returns to the design stage that the settings allow are spent (each send-back starts a new
-    iteration), or the researcher recorded a reason to run the locked plan as it is."""
+    iteration; with none allowed, the default, this always holds), or the researcher recorded a
+    reason to run the locked plan as it is."""
     accepted = (ctx.params or {}).get(ACCEPTED_REASON_PARAM)
     if isinstance(accepted, str) and accepted.strip():
         return f"the researcher accepted the problem: {accepted.strip()}"
@@ -90,12 +91,21 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot, the plan and the lock; match the Platform's files to the sources."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", DATASET_ADVICE)
     plan = _read(ctx, names.PLAN, AnalysisPlan, "the analysis plan", DESIGN_ADVICE)
-    lock = _read(ctx, names.LOCK, Lock, "the lock", NO_LOCK_ADVICE)
+    row_mode = str(getattr(plan, "row_mode", "confirm") or "confirm")
+    # an explore round has no lock yet: the researcher locks after the tree, in the next round
+    lock = (
+        None
+        if row_mode == "explore" and ctx.input(names.LOCK) is None
+        else _read(ctx, names.LOCK, Lock, "the lock", NO_LOCK_ADVICE)
+    )
     if not plan.hypotheses:
         raise StepError(INVALID_PARAMS, "The analysis plan names no hypothesis.")
     put(ws, "snapshot", snapshot.model_dump(mode="json"))
     put(ws, "plan", plan.model_dump(mode="json"))
-    put(ws, "lock", lock.model_dump(mode="json"))
+    put(ws, "row_mode", row_mode)
+    if lock is not None:
+        put(ws, "lock", lock.model_dump(mode="json"))
+    research_ledger.seed(ws, plan.ledger)
     sent = {i.ref.sha256 for i in ctx.inputs if i.ref.schema_id == names.DATASET_FILE}
     put(
         ws,
@@ -293,9 +303,10 @@ def _signal(ctx: RunContext, ws: Workspace, object_: str, hypotheses: list[str],
 
 def prelude_blind_end(ctx: RunContext, ws: Workspace) -> None:
     """Decide, from what the plan and the dry runs show and before anything is posted, whether the
-    run ends before the unseal. It does unless the fallback is set (the allowed returns to the
-    design stage are spent, or the researcher accepted the problem); then the problem is a gap and
-    the locked plan runs as it is. A plan that is not the locked plan ends the run in every case.
+    run ends before the unseal. It does only while the settings allow a return to the design stage
+    (``blind_end_returns``, none by default); once the allowed returns are spent, or the researcher
+    accepted the problem, the problem is a gap and the locked plan runs as it is. A plan that is
+    not the locked plan ends the run in every case.
     An end before the unseal still describes the analysed rows by exposure group, so the writing
     stage has results to start from."""
     problems = _problems(ws)
@@ -334,6 +345,16 @@ def prelude_envelope(ctx: RunContext, ws: Workspace) -> None:
     programs.post_kind(ctx, ws, programs.ROBUSTNESS)
 
 
+def prelude_chosen_code(ctx: RunContext, ws: Workspace) -> None:
+    """Run once on the confirmation rows, through the runner and the sandbox, the stored code of
+    each own-code finding the researcher chose and the plan locked (``search.confirm_chosen``).
+    Its result waits in the envelope with the programs' and is computed once."""
+    if reason := _clean(ws):
+        _skip(ws, "chosen_code", reason)
+        return
+    search.confirm_chosen(ctx, ws)
+
+
 PRELUDE = [
     prelude_inputs,
     prelude_lock,
@@ -341,4 +362,5 @@ PRELUDE = [
     prelude_dry_runs,
     prelude_blind_end,
     prelude_envelope,
+    prelude_chosen_code,
 ]

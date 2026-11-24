@@ -14,12 +14,19 @@ from typing import Any, NamedTuple
 from logos_analysis.finding import agent_expectation
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff_dataset import ASSOCIATION, CAUSAL, DESCRIPTIVE, INTERNAL_DIMENSIONS
-from logos_contract.handoff_decisions import settled_order
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    TIME_TIERS,
+    Decision,
+    grounded_time,
+    in_force,
+    settled_order,
+)
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, covariates, ledger, premises, programs
-from logos_experiment_design.earlier import TIMING as TIMING_TOPIC
-from logos_experiment_design.earlier import carried_of
+from logos_experiment_design.earlier import carried as carried_answer
 from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
@@ -50,7 +57,11 @@ CONFIRMED_NOTES = {
 }
 #: The word of a recorded reply that places a column, or an exposure, first.
 BEFORE = "before"
-#: The word of a recorded reply that says the exposure could have changed the column.
+#: The word of a recorded reply that places a column after the exposure: the exposure could have
+#: changed it.
+AFTER = "after"
+#: Another word for ``AFTER`` that a reply may still carry; it is read as ``AFTER``, never stored
+#: or shown.
 CHANGED = "changed"
 #: Ranks the order of an exposure and outcome above every column: a p value is never below it.
 ORDER_RANK = -1.0
@@ -126,7 +137,13 @@ REOPEN = (
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
     """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking. A researcher's answer is no part of this: it is what asking produced."""
+    so it needs no asking; or the researcher confirmed its tier in an earlier stage of this run
+    (``_owner_confirmed``); or the researcher's role for the column implies its order
+    (a common cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's
+    answer to the timing question is no part of this: it is what asking produced."""
+    held = ledger.records(ws)
+    if ledger.implied_time(held, name) is not None or _owner_confirmed(held, name):
+        return True
     timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     return bool(exposure) and all(
@@ -134,10 +151,121 @@ def _given(ws: Workspace, hid: str, name: str) -> bool:
     )
 
 
+#: The stages before this one in a run: the dataset stage owns when a column was recorded, and
+#: the hypothesis stage records the orders the researcher states in their own words.
+_EARLIER_STAGES = ("dataset", "hypothesis")
+
+
+def _owner_confirmed(held: list[Decision], name: str) -> bool:
+    """Whether the order in force of ``name`` is a tier the researcher confirmed in an earlier
+    stage of this run. Only the researcher's word counts: an agent's order, standing on a passage
+    or not, is still asked. This stage's own answers are the timing question's (it is asked once),
+    and an answer of the researcher in an earlier stage is theirs whether the Platform handed it
+    on as carried from this run or from an earlier one: asking the same column again is what the
+    researcher already answered upstream. A "cannot tell" places nothing, so it gives no column
+    (``answered_cannot_tell`` keeps it out of the question instead)."""
+    found = in_force(held, COLUMN_TIME, name)
+    return (
+        found is not None
+        and (found.by, found.status) == ("researcher", "confirmed")
+        and found.stage in _EARLIER_STAGES
+        and found.value in TIME_TIERS
+    )
+
+
+def answered_cannot_tell(held: list[Decision], name: str) -> bool:
+    """Whether the researcher answered that they cannot tell when ``name`` was recorded, in any
+    stage or an earlier run. The column is not asked again; its order stays whatever is in force,
+    an agent's proposal at most, so the claim stays held at its ceiling (``cannot_tell``)."""
+    found = researcher_answer(held, COLUMN_TIME, name)
+    return found is not None and found.value not in TIME_TIERS
+
+
+def cannot_tell(ws: Workspace, hid: str) -> list[str]:
+    """The columns of ``hid`` whose order is a premise of the claim (``impact_of``) and that the
+    researcher said they cannot place: a stated limit of the plan."""
+    held = ledger.records(ws)
+    return [n for n in impact_of(ws, hid) if answered_cannot_tell(held, n)]
+
+
 def p_values(ws: Workspace, hid: str) -> dict[str, float]:
     """The p value of the relation of each screened column with the exposure of ``hid``."""
     record = covariates.record_of(ws, hid)
     return {**(record.get("not_before_tested") or {}), **(record.get("tested") or {})}
+
+
+def _listed(ws: Workspace, h: dict[str, Any]) -> set[str]:
+    """The columns a hypothesis lists besides its ends: its covariates, the columns of the rivals
+    the hypothesis stage named and the columns the screen of its exposure tested."""
+    rivals = (h.get("inquiry") or {}).get("rivals") or []
+    return {
+        *(h.get("covariates") or []),
+        *(c for r in rivals for c in r.get("columns") or []),
+        *p_values(ws, h["id"]),
+    }
+
+
+def exposure_groups(ws: Workspace, column: str) -> list[list[str]]:
+    """The exposures an order of ``column`` is read against, one group for each hypothesis that
+    lists it (or has it as its outcome). A record of an order names no exposure. When no
+    hypothesis lists the column, the one exposure of the plan if it has only one; else none, and
+    the order stays open (``orders_unread`` says why)."""
+    hypotheses = [h for h in hypotheses_of(ws) if h.get("exposure")]
+    found = {
+        tuple(sorted(h["exposure"]))
+        for h in hypotheses
+        if column not in h["exposure"]
+        and (column in _listed(ws, h) or column in (h.get("outcome") or []))
+    }
+    if not found:
+        every = {tuple(sorted(h["exposure"])) for h in hypotheses}
+        found = {e for e in every if column not in e} if len(every) == 1 else set()
+    return [list(e) for e in sorted(found)]
+
+
+def exposures_for(ws: Workspace, column: str) -> list[str]:
+    """The exposures an order of ``column`` is read against (``exposure_groups``), flat."""
+    return list(dict.fromkeys(e for group in exposure_groups(ws, column) for e in group))
+
+
+def column_orders(ws: Workspace) -> tuple[list[list[str]], list[list[str]]]:
+    """The orders the records settle for the columns on a ground a reader can see, as pairs
+    ``[column, exposure]`` (the column came before the exposure) and ``[exposure, column]`` (the
+    exposure could have changed it), each against the exposures it is read against."""
+    held = ledger.records(ws)
+    before: list[list[str]] = []
+    after: list[list[str]] = []
+    for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME):
+        found = grounded_time(held, column) or ledger.implied_time(held, column)
+        if found is None:
+            continue
+        for exposure in exposures_for(ws, column):
+            if found.value == "before":
+                before.append([column, exposure])
+            elif found.value == "after":
+                after.append([exposure, column])
+    return before, after
+
+
+def orders_unread(ws: Workspace) -> dict[str, str]:
+    """The columns with an order the records settle that no exposure reads it against, each with
+    why. The order is kept and stays open until it is said against which exposure it holds."""
+    held = ledger.records(ws)
+    ends = {
+        c
+        for h in hypotheses_of(ws)
+        for c in (*(h.get("exposure") or []), *(h.get("outcome") or []))
+    }
+    return {
+        column: (
+            f"your answer on when {column} was recorded names no exposure, and no hypothesis "
+            f"lists {column}, so it is read against none of the exposures of this plan"
+        )
+        for column in dict.fromkeys(r.subject for r in held if r.kind == COLUMN_TIME)
+        if column not in ends
+        and (grounded_time(held, column) or ledger.implied_time(held, column)) is not None
+        and not exposures_for(ws, column)
+    }
 
 
 def candidates_of(ws: Workspace, hid: str) -> list[str]:
@@ -245,9 +373,18 @@ def unscreened_columns(ws: Workspace, hid: str) -> dict[str, str]:
 
 
 def words_of(ws: Workspace, hid: str) -> dict[str, str]:
-    """The word the researcher gave for each column listed for ``hid``, ``before`` or ``changed``.
-    It is written once; whether the plan matches it is read from the plan (``settled``)."""
-    return dict(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {})
+    """The word the researcher gave for each column other than an end of ``hid``, ``before`` or
+    ``after``, from the order in force of the column when it is the researcher's: wherever they
+    said it, at this question, at the lock or in their own words. Whether the plan matches it is
+    read from the plan (``settled``)."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    columns = dict.fromkeys(r.subject for r in ledger.records(ws) if r.kind == COLUMN_TIME)
+    return {
+        c: word
+        for c in columns
+        if c not in ends and (word := ledger.researcher_tier(ws, c)) is not None
+    }
 
 
 def settled(ws: Workspace, hid: str) -> set[str]:
@@ -330,10 +467,14 @@ def open_orders(ws: Workspace) -> list[Ranked]:
 def ranked_columns(ws: Workspace) -> list[Ranked]:
     """The lines of the question: every open order of an exposure and outcome first, then one entry
     per column with impact on some adjusting hypothesis, lowest p value first. Code computes the
-    rank; a model plays no part in it."""
+    rank; a model plays no part in it. A column the researcher said they cannot place is not
+    asked again: it stays open, a stated limit (``cannot_tell``)."""
     found: dict[str, Ranked] = {}
+    held = ledger.records(ws)
     for hid in adjusting_ids(ws):
         for name, p in impact_of(ws, hid).items():
+            if answered_cannot_tell(held, name):
+                continue
             old = found.get(name)
             found[name] = Ranked(
                 name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
@@ -680,7 +821,8 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     """The fields the plan keeps in the robustness entry of ``hid``: the timing status and, when
     code kept a decision without asking, the list of them (left out otherwise, so a plan without
     one keeps its hash). ``timing_unconfirmed`` names the columns that the verdict rule of
-    execution adds to the planned set; it is left out when there are none."""
+    execution adds to the planned set, and ``timing_cannot_tell`` the columns the researcher said
+    they cannot place; each is left out when there are none."""
     confirmed, source = timing_of(ws, hid)
     kept = decided_by_code(ws, hid)
     columns = unconfirmed_columns(ws, hid)
@@ -688,17 +830,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     # the columns whose word is the researcher's earlier answer, used again without asking, with
     # where it was given: kept apart from an answer given in this run
     hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
-    mine = {
-        *(((ws.get(KEY) or {}).get("words") or {}).get(hid) or {}),
-        *(
-            order_key(e, o)
-            for e, o in product(hypothesis.get("exposure") or [], hypothesis.get("outcome") or [])
-        ),
-    }
+    mine = {*_researcher_words(ws, hid), *(hypothesis.get("outcome") or [])}
     carried = {
-        column: entry["where"]
-        for column, entry in carried_of(ws, TIMING_TOPIC).items()
-        if column in mine
+        column: used["where"] for column in sorted(mine) if (used := carried_answer(ws, column))
     }
     return {
         "timing_confirmed": confirmed,
@@ -708,6 +842,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # stage reads their answer and not only the dictionary; left out when they gave none
         **({"timing_answers": said} if (said := _researcher_words(ws, hid)) else {}),
         **({"timing_unconfirmed": columns} if columns else {}),
+        # a stated limit: the columns whose order the researcher said they cannot tell, so their
+        # order stays unconfirmed and they are not asked again
+        **({"timing_cannot_tell": unsure} if (unsure := cannot_tell(ws, hid)) else {}),
         # the columns the plan adjusts for on the agent's own reason for their order, with the
         # reason: the researcher did not confirm that order
         **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
@@ -736,15 +873,18 @@ def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     """Each column the researcher placed before the exposure of ``hid`` or said the exposure could
     have changed, with the word of the order in force, which is theirs; a column they could not
     place is left out."""
-    held = ws.get(KEY) or {}
     hypothesis = next((h for h in hypotheses_of(ws) if h["id"] == hid), {})
     exposure = set(hypothesis.get("exposure") or [])
     ends = exposure | set(hypothesis.get("outcome") or [])
-    # the columns they answered for this exposure, a rival's column too
-    asked = [c for c, e in held.get("placed") or [] if e in exposure and c not in ends]
-    asked += [c for e, c in held.get("after") or [] if e in exposure and c not in ends]
-    asked += list((held.get("words") or {}).get(hid) or {})
-    found = {c: word for c in asked if (word := ledger.researcher_tier(ws, c)) is not None}
+    # the columns they answered for this exposure, a rival's column too, read from the records
+    asked = {r.subject for r in ledger.records(ws) if r.kind == COLUMN_TIME}
+    found = {
+        c: word
+        for c in asked
+        if c not in ends
+        and exposure & set(exposures_for(ws, c))
+        and (word := ledger.researcher_tier(ws, c)) is not None
+    }
     return dict(sorted(found.items()))
 
 

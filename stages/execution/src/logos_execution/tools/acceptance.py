@@ -24,6 +24,7 @@ from logos_engine.harness.tool_rules import ToolRule, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff
+from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
@@ -117,32 +118,98 @@ def _main_verdict(ws: Workspace, hid: str) -> dict[str, Any] | None:
     )
 
 
-def _margin_words(hypothesis: dict[str, Any]) -> str:
-    rule = hypothesis.get("decision_rule") or {}
-    if rule.get("sesoi") is None:
-        return "The plan set no margin that matters, so only the direction is judged."
-    unit = f" {rule['sesoi_unit']}" if rule.get("sesoi_unit") else ""
-    return f"The margin that matters is {rule['sesoi']:.3g}{unit}."
+#: The longest statement of a hypothesis the question quotes; the whole one is in the report.
+_STATEMENT_MAX = 160
+
+_RUN_KEYS = {
+    "computed": "run_computed",
+    "not_computed": "run_not_computed",
+    "blind_end": "run_blind_end",
+    "deviated": "run_deviated",
+    "control_failed": "run_control_failed",
+}
+
+
+def _short(value: Any) -> str:
+    """A number as the question prints it: three significant digits, never the raw float."""
+    if value is None:
+        return "-"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return str(value)
+    return str(value) if isinstance(value, int) else f"{value:.3g}"
+
+
+def _cut(text: str, width: int) -> str:
+    line = " ".join(str(text).split())
+    return line if len(line) <= width else line[: width - 3].rsplit(" ", 1)[0] + "..."
+
+
+def _three_states(found: dict[str, Any], assessment: dict[str, Any], lang: str) -> str:
+    """The run state, the place of the estimate against the margin (the verdict) and the claim
+    assessment, each in the words a researcher reads and each kept apart."""
+    state = (found.get("execution_status") or {}).get("state")
+    value = assessment.get("value")
+    verdict = found["verdict"]
+    place = f"place_{verdict}"
+    assess = f"assess_{value}"
+    return say(
+        "claim_states",
+        lang,
+        ran=say(_RUN_KEYS[state], lang)
+        if state in _RUN_KEYS
+        else (state or say("not_given", lang)),
+        place=say(place, lang) if place in TEMPLATES else verdict,
+        assessment=say(assess, lang) if assess in TEMPLATES else (value or say("not_given", lang)),
+    )
+
+
+def second_path_line(result: dict[str, Any], lang: str) -> str:
+    """What the second, independent computation of the main result found, as the state it is in
+    (S5): the same result, another number, or no second computation."""
+    status = (result.get("second_path") or {}).get("status")
+    key = {"equal": "claim_s5_equal", "differs": "claim_s5_differs"}.get(status, "claim_s5_once")
+    return say(key, lang)
+
+
+def _estimate_line(result: dict[str, Any], lang: str) -> str:
+    """The main result: the estimate, its 95% interval and the rows it used (``n_used`` of the
+    estimate itself, not the rows the plan started from)."""
+    e = result.get("estimate")
+    if not e:
+        return say("claim_no_estimate", lang)
+    return say(
+        "claim_estimate",
+        lang,
+        value=_short(e.get("value")),
+        low=_short(e.get("ci_low")),
+        high=_short(e.get("ci_high")),
+        n=_short(e.get("n_used")),
+    )
 
 
 def _claim_words(ws: Workspace, hid: str) -> str:
-    """The claim in plain words for the question: the statement of the hypothesis, then the
-    headline (the estimate, its interval, the size against the margin and the single strongest
-    reason to distrust it), the margin, and the verdict and assessment last. Every word is from
-    the plan or from code."""
+    """The claim in a few lines for the question: the statement of the hypothesis, the main
+    result with its rows, the three states that stay apart (how the program ran, the verdict and
+    the assessment) and whether two independent computations agreed. The 90% interval, the checks
+    and the review points are in the stage report. Every word is from the plan or from code."""
+    lang = ws.ctx.language
     hypothesis = hypothesis_of(plan_of(ws), hid) or {}
     found = _main_verdict(ws, hid)
-    head = f"Accept the final claim of {hid}: {hypothesis.get('statement', hid)}"
+    statement = _cut(hypothesis.get("statement", hid), _STATEMENT_MAX)
+    head = say("claim_head", lang, hid=hid, statement=statement)
     if found is None:
         return head
     assessment = found.get("assessment") or {}
-    read = (found.get("headline") or {}).get("text")
-    return (
-        f"{head} "
-        + (f"What the data show: {read} " if read else "")
-        + f"{_margin_words(hypothesis)} (Verdict {found['verdict']}; assessment "
-        f"{assessment.get('value', 'not given')}: {assessment.get('reason', 'no reason given')}.) "
-        "Write in one sentence of your own what this result shows, and what limits it."
+    result = handoff.all_results(ws).get(found["experiment_id"]) or {}
+    return " ".join(
+        [
+            head,
+            _estimate_line(result, lang),
+            _three_states(found, assessment, lang),
+            second_path_line(result, lang),
+            say("claim_more", lang),
+            say("claim_ask", lang),
+        ]
     )
 
 

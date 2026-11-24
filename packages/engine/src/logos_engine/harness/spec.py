@@ -11,11 +11,13 @@ from typing import Any
 from logos_contract import Phase
 from logos_contract.actions import CATALOGUE, ActionGroup, ActionType
 from logos_contract.artifacts import (
+    STATED_LIMITS_FILE,
     InfoTier,
     Signal,
     SignalKind,
     SignalRefs,
     SignalSeverity,
+    StatedLimit,
     signal_id,
 )
 from logos_contract.base import ContractModel, Severity
@@ -24,6 +26,7 @@ from pydantic import BaseModel, Field, create_model
 from ..budget import StageCapReached
 from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
+from . import requests
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
 from .calls import Budgets, CallSpec
 from .checkpoint import Checkpoint
@@ -33,6 +36,7 @@ from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import (
     BUILTIN_TOOLS,
+    LIMITS,
     HarnessTool,
     action_of,
     agent_tools,
@@ -40,12 +44,14 @@ from .loop import (
     settled_refresh,
     work,
 )
-from .permissions import policy_for
+from .permissions import owed_request, policy_for
 from .questions import Question
+from .requests import CATEGORY as REQUEST_CATEGORY
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
     Reviewer,
+    Revision,
     outcome_of,
     return_blocking,
     review_before,
@@ -57,10 +63,65 @@ from .review import (
 )
 from .schedule import Unit, chain
 from .signals import SIGNALS, add_signal, drop_signal
-from .stage_review import ask_stage_review, asks_at_the_end
+from .stage_review import (
+    AGENT_CHANGES_SHOWN,
+    DECIDED_SHOWN,
+    NOTE_REPLY,
+    ask_stage_review,
+    asks_at_the_end,
+    collapse_earlier,
+)
 from .timing import span
 
 logger = logging.getLogger("logos_engine.harness")
+
+#: The workspace object an upstream hand-off's ledger lines are kept in (``research_ledger``).
+RESEARCH_LEDGER = "research_ledger"
+
+
+#: The most decided lines and the most review challenge lines an ask shows; the rest stay in the
+#: report of the stage, which the last line of the ask points to. A line counts as shown once.
+ASK_DECIDED_SHOWN, ASK_REVIEW_SHOWN = 3, 2
+_MORE_IN_REPORT = {
+    "en": "See {n} more items in the report of this stage",
+    "vi": "Xem thêm {n} mục trong báo cáo của bước này",
+}
+
+
+def _more_line(hidden: int, language: str) -> str:
+    return _MORE_IN_REPORT["vi" if language == "vi" else "en"].format(n=hidden)
+
+
+def capped_lines(lines: Sequence[str], shown: int, hidden_extra: int, language: str) -> list[str]:
+    """``lines`` cut to ``shown``, then one line that counts what the ask leaves to the report of
+    the stage (the cut lines and ``hidden_extra``); no line when nothing is left out."""
+    left_out = max(len(lines) - shown, 0) + hidden_extra
+    kept = list(lines[:shown])
+    return [*kept, f"- {_more_line(left_out, language)}"] if left_out else kept
+
+
+def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
+    """The lines an earlier stage carried (``NOTE_REPLY`` of the ledger) and the lines this stage
+    decided that no gate showed yet; they count as shown from now on. What an earlier stage left
+    of the requests is one line for that stage."""
+    shown_ids = list(ws.get(AGENT_CHANGES_SHOWN) or [])
+    carried = [
+        e
+        for e in ws.get(RESEARCH_LEDGER) or []
+        if e.get("subject") == NOTE_REPLY and e.get("id") not in shown_ids
+    ]
+    seen = set(ws.get(DECIDED_SHOWN) or [])
+    own = [x for x in journal.state.decided if x not in seen]
+    earlier = collapse_earlier(
+        [(e["value"], str(e.get("stage") or "")) for e in carried], engine_key
+    )
+    lines = [*earlier, *(x for x in own if x not in {e["value"] for e in carried})]
+    if carried:
+        ws.put(AGENT_CHANGES_SHOWN, [*shown_ids, *(e["id"] for e in carried)], Actor.code)
+    if own:
+        ws.put(DECIDED_SHOWN, sorted(seen | set(own)), Actor.code)
+    return lines
+
 
 WORK = "work"
 REVIEW = "review"
@@ -85,6 +146,11 @@ class HarnessSettings(BaseModel):
     #: The share of the stage token budget one contract item may spend before it goes to the
     #: researcher.
     item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: The share of the stage token budget one open request of the researcher adds to the budget
+    #: of the revision that answers it, on top of ``item_budget_share``.
+    revise_request_share: float = Field(0.04, ge=0, le=1)
+    #: The most share of the stage token budget a revision may spend, whatever the requests.
+    revise_budget_cap: float = Field(0.4, gt=0, le=1)
     #: The most repair tasks one contract item gets before it goes to the researcher.
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
@@ -107,6 +173,13 @@ class HarnessSettings(BaseModel):
     note_limit: int = Field(160, ge=40)
     #: The most characters of the call, in words, that a question shows the researcher.
     content_limit: int = Field(300, ge=100)
+    #: The seconds a question in the researcher's language may take to be rewritten, before the
+    #: question's length adds to it, and the most it may reach. A rewrite that runs out of time
+    #: falls back to a translation of the frame alone, which gets half of the base.
+    localize_timeout_s: float = Field(60, gt=0)
+    #: The seconds added for each 1000 characters of the question.
+    localize_timeout_per_kchar_s: float = Field(20, ge=0)
+    localize_timeout_max_s: float = Field(180, gt=0)
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
     #: task gets the spec's turns of one item for each red item of the group.
     outcome_max_turns: int = Field(36, ge=1)
@@ -228,6 +301,9 @@ class HarnessSpec:
     #: closes the stage, so what they and the researcher read already holds what it wrote. It must
     #: change nothing when nothing is due.
     before_handoff: Callable[[RunContext, Workspace], None] | None = None
+    #: The column names this stage holds in its workspace, for a stage that builds the data's
+    #: description itself: the rewrite of a question keeps them as written.
+    column_names: Callable[[Workspace], list[str]] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -238,6 +314,19 @@ class HarnessSpec:
     #: The topic label (at most 12 characters) of that question. Set, the question carries the
     #: full frame: a label, a description for each option and the recommended option marked.
     stage_review_header: str = ""
+    #: When only owed gates are asked, the stage has no review question of its own: its summary
+    #: lines and the lines of what the agent decided join the question of a ``reviewed_actions``
+    #: action instead.
+    review_in_ask: bool = False
+    #: Lines that open the review question only, never the ask of a reviewed action.
+    stage_review_gate_lines: Callable[[Workspace], list[str]] | None = None
+    #: Called with the workspace and the gate id when the researcher accepts the stage at that
+    #: question: it records what the stage handed over unapproved as the researcher's.
+    on_stage_approved: Callable[[Workspace, str], None] | None = None
+    #: Whether the stage still hands over a decision of the researcher that nobody approved. When
+    #: only owed gates are asked and a note was revised, the review question comes again once
+    #: while this holds, so the researcher approves or refuses it before the stage ends.
+    stage_review_owes: Callable[[Workspace], bool] | None = None
     #: The outputs (names of ``outputs``) the researcher can open while that question is open:
     #: each is built and delivered before it is asked, so what they accept can be read first.
     review_reads: tuple[str, ...] = ()
@@ -252,6 +341,14 @@ class HarnessSpec:
     reword_question: Callable[[RunContext, str, list[AskOption], str], Awaitable[Any]] | None = None
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
+    #: What code does with a researcher's note at the end of the stage, given the context, the
+    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
+    #: before the stage revises, off the event loop, so code acts on the words before the agent
+    #: reads them. It must change nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str], None] | None = None
+    #: True makes each numbered part or line of a researcher's note at the stage review its own
+    #: request, and a send-back with no second question replies once for each of them.
+    split_note: bool = False
     #: Gaps the stage states from its workspace even when every contract item is met, such as a
     #: floor it did not apply because the researcher's words said otherwise.
     gaps: Callable[[Workspace], list[str]] | None = None
@@ -512,7 +609,8 @@ def _gaps(
     ]
     gaps += _refused_gaps(state)
     for risk in (state.review or {}).get("known_risks", []):
-        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+        asked = f" {risk['evidence']}" if risk.get("category") == REQUEST_CATEGORY else ""
+        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}{asked}")
     gaps += state.stage_review.gaps if state.stage_review else []
     if name_limit and (stopped := (state.review or {}).get("stopped")):
         gaps.append(f"review not completed: {stopped}")
@@ -534,8 +632,14 @@ def _body(built: ContractModel | OutputValue) -> OutputValue:
     return built.model_dump(mode="json") if isinstance(built, ContractModel) else built
 
 
-def _write_records(ctx: RunContext, state: HarnessState) -> None:
-    """The run's own record next to the hand-off: what was decided, asked and checked."""
+def _write_records(ctx: RunContext, state: HarnessState, ws: Workspace, stage: str) -> None:
+    """The run's own record next to the hand-off: what was decided, asked and checked, and the
+    limits the run stated, which the stage artifact publishes."""
+    limits = [
+        StatedLimit(stage=stage, item=r["item"], label=r["label"], reason=r["reason"])
+        for r in ws.get(LIMITS) or []
+    ]
+    ctx.write(STATED_LIMITS_FILE, [x.model_dump(mode="json") for x in limits])
     ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
     ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
     ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
@@ -599,7 +703,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         name, _ = h.handoff
         absent: set[str] = set()
         with span(ctx, "handoff", name):
-            _write_records(ctx, state)
+            _write_records(ctx, state, ws, h.engine_key)
             handoff = _body(h.build_handoff(ws))
             ctx.write(name, handoff)
             for out_name, _, build in h.outputs:
@@ -673,14 +777,73 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         except StageCapReached:
             return False  # the challenges stay open and the question says so
 
-    def _challenge_words(ws: Workspace) -> str:
+    def _challenge_words(ws: Workspace, language: str) -> str:
         if h.review_records is None:
             return ""
         from ..challenges import challenge_lines
 
-        return "\n".join(challenge_lines(h.review_records(ws), h.engine_key))
+        found = challenge_lines(h.review_records(ws), h.engine_key)
+        # the opening line stays; at most ASK_REVIEW_SHOWN challenges follow it
+        return "\n".join([*found[:1], *capped_lines(found[1:], ASK_REVIEW_SHOWN, 0, language)])
 
     async def before_ask(
+        ctx: RunContext,
+        ws: Workspace,
+        pipeline: ActionPipeline,
+        action: ActionType,
+        journal: Journal,
+    ) -> str:
+        """The words of ``reviewed_words``; with ``review_in_ask`` and only owed gates asked, the
+        summary of the stage and the lines of what the agent decided come first."""
+        words = await reviewed_words(ctx, ws, pipeline, action)
+        if not (h.review_in_ask and owed_request(ctx.request)) or action.name not in (
+            h.reviewed_actions
+        ):
+            # the decided lines belong to the question that reviews them: a gate about something
+            # else shows none, and they stay in the journal until a reviewed action asks
+            if action.name not in h.reviewed_actions:
+                return words
+            fresh = _unshown_decided(ws, journal, h.engine_key)
+            if not fresh:
+                return words
+            from .questions import DECIDED_LABEL
+
+            lines = [f"- {x}" for x in fresh]
+            shown_lines = capped_lines(lines, ASK_DECIDED_SHOWN, 0, ctx.language)
+            block = "\n".join([DECIDED_LABEL, *shown_lines])
+            return "\n".join(x for x in (block, words) if x)
+        summary = h.stage_review_summary(ws) if h.stage_review_summary is not None else []
+        from .questions import DECIDED_LABEL
+
+        # what the agent changed from the student's note in an earlier stage comes first, once
+        shown = list(ws.get(AGENT_CHANGES_SHOWN) or [])
+        carried = [
+            e
+            for e in ws.get(RESEARCH_LEDGER) or []
+            if e.get("subject") == NOTE_REPLY and e.get("id") not in shown
+        ]
+        if carried:
+            ws.put(AGENT_CHANGES_SHOWN, [*shown, *(e["id"] for e in carried)], Actor.code)
+        seen = set(ws.get(DECIDED_SHOWN) or [])
+        kept = [
+            x
+            for x in journal.state.decided
+            if x not in {e["value"] for e in carried} and x not in seen
+        ]
+        # what an earlier stage left of the requests is one line for that stage
+        earlier = collapse_earlier(
+            [(e["value"], str(e.get("stage") or "")) for e in carried], h.engine_key
+        )
+        decided_lines = [*earlier, *kept]
+        ws.put(DECIDED_SHOWN, sorted({*(ws.get(DECIDED_SHOWN) or []), *kept}), Actor.code)
+        decided = [
+            DECIDED_LABEL,
+            *capped_lines([f"- {x}" for x in decided_lines], ASK_DECIDED_SHOWN, 0, ctx.language),
+        ]
+        lines = [*(decided if decided_lines else []), *summary]
+        return "\n".join(x for x in ("\n".join(lines), words) if x)
+
+    async def reviewed_words(
         ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType
     ) -> str:
         """The review of the object a pinned action commits, then the agent's answer to each
@@ -700,7 +863,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             found = (reviewed_record(ws, obj_name) or {}).get("found") or []
             if await _answer(ctx, ws, found):
                 ws.put(CHANGED_BY_ANSWER, action.name, Actor.code)
-        challenged = _challenge_words(ws)
+        challenged = _challenge_words(ws, ctx.language)
         if challenged and h.review_records is not None:
             # a finding attached to a record shows once: in the challenge line with its answer
             issues = {c.issue for r in h.review_records(ws) for c in r.challenges}
@@ -716,8 +879,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
         journal = Journal.open(ctx, resumed_state(ctx, h))
-        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        ctx.bind_answer_log(
+            answer_logger(
+                ctx,
+                journal,
+                policy_for(ctx.request),
+                ctx.step_key,
+                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
+            )
+        )
         ws = Workspace(ctx, journal)
+        if h.column_names is not None:
+            ctx.bind_own_columns(lambda: h.column_names(ws))
 
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
@@ -742,7 +915,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             lambda: None,
             journal,
             h.checkpoints,
-            lambda action: before_ask(ctx, ws, pipeline, action),
+            lambda action: before_ask(ctx, ws, pipeline, action, journal),
             send_back if h.repair_before_ask or h.review_records is not None else None,
             note_limit=ctx.settings.note_limit,
             content_limit=ctx.settings.content_limit,
@@ -786,9 +959,19 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # The work step's final state seeds this step; this step's own saved state wins on a rerun.
         seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
         journal = Journal.open(ctx, seed)
-        ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+        ctx.bind_answer_log(
+            answer_logger(
+                ctx,
+                journal,
+                policy_for(ctx.request),
+                ctx.step_key,
+                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
+            )
+        )
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.column_names is not None:
+            ctx.bind_own_columns(lambda: h.column_names(ws))
         if h.before_handoff is not None:
             await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
@@ -825,7 +1008,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # with repair off a blocking finding is not repaired: it stays a known risk
         fix = h.fix if ctx.settings.repair_enabled else no_fix
 
-        async def repair(findings: list[HarnessFinding]) -> set[str]:
+        async def repair(findings: list[HarnessFinding]) -> Revision:
             assert fix is not None  # only called when a fix exists
             return await fix(ctx, ws, findings)
 
@@ -865,12 +1048,22 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             async with agent_tools(h, pipeline, ctx, ws):
                 await _answer(ctx, ws, state.review.get("findings") or [])
             journal.save()
-        if h.stage_review and asks_at_the_end(policy, h.engine_key):
-            summary = h.stage_review_summary
+        # the gate that carries the review is the ask of a reviewed action; an item the agent
+        # handed to the researcher, or a request still open, means that ask never came, so the
+        # review question is the researcher's only gate for it
+        owes_researcher = bool(requests.open_of(ws)) or any(
+            s.state is ItemState.needs_you for s in state.status.values()
+        )
+        in_ask = h.review_in_ask and owed_request(ctx.request) and not owes_researcher
+        if h.stage_review and not in_ask and asks_at_the_end(policy, h.engine_key):
+
+            def summary(ws: Workspace) -> list[str]:
+                own = h.stage_review_gate_lines(ws) if h.stage_review_gate_lines else []
+                lines = h.stage_review_summary(ws) if h.stage_review_summary else []
+                return [*own, *lines]
 
             def with_challenges(ws: Workspace) -> list[str]:
-                lines = summary(ws) if summary is not None else []
-                return [*lines, *filter(None, _challenge_words(ws).split("\n"))]
+                return [*summary(ws), *filter(None, _challenge_words(ws, ctx.language).split("\n"))]
 
             await _deliver_reads(ctx, ws)
             async with agent_tools(h, pipeline, ctx, ws):
@@ -880,15 +1073,23 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     ws,
                     h.checkpoints,
                     review_object=h.review_object,
-                    revise=repair if fix is not None else None,
+                    revise=repair if fix not in (None, no_fix) else None,
                     after_revise=lambda: _recheck(ctx, journal, ws),
                     max_rounds=ctx.settings.stage_review_max_rounds,
                     policy_chosen=ctx.request.permission_policy is not None,
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
+                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
                     reads=h.review_reads,
+                    once=owed_request(ctx.request),
+                    split_note=h.split_note,
+                    on_approved=h.on_stage_approved,
+                    owes=h.stage_review_owes,
                 )
+            if h.on_stage_approved is not None:
+                # a set the researcher approved now holds: the items it met are met
+                await _recheck(ctx, journal, ws)
         return await close(ctx, journal, ws)
 
     key = h.engine_key

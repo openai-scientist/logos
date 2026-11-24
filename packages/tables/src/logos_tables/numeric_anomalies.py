@@ -220,6 +220,7 @@ def extreme_values(
     skew_max: float,
     min_cell: int,
     max_columns: int,
+    ordinal_max_levels: int = 11,
 ) -> list[dict[str, Any]]:
     """Numeric columns with values far from the rest or with a lopsided middle, by two robust
     measures that need no assumption of a normal shape. Both are in units of the column's own
@@ -230,7 +231,9 @@ def extreme_values(
     2013, J Exp Soc Psychol). ``skew`` is Bowley's quartile skewness, (Q3 + Q1 - 2 Q2) / (Q3 - Q1),
     between -1 and 1; a column is lopsided when its size reaches ``skew_max``. The skew leaves as
     its size with ``negative`` true for a long left tail, because an answer never holds a negative
-    number. A column with fewer than ``NEAR_COPY_ROWS`` filled rows is left alone. A declared
+    number. A column of whole numbers with at most ``ordinal_max_levels`` distinct values is a
+    coded scale, whose quartiles sit on a few steps, so it is never lopsided. A column with fewer
+    than ``NEAR_COPY_ROWS`` filled rows is left alone. A declared
     missing code and a suspect code (``suspect_codes``) are set aside first, so that a code is
     reported once. At most ``max_columns`` columns are read; ``n_beyond`` is None when it lies
     between 1 and ``min_cell - 1``."""
@@ -245,7 +248,8 @@ def extreme_values(
         beyond = int(_far(numbers, distance).sum())
         q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
         skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
-        lopsided = abs(skew) >= skew_max
+        coded = numbers.nunique() <= ordinal_max_levels and bool((numbers == numbers.round()).all())
+        lopsided = abs(skew) >= skew_max and not coded
         if beyond == 0 and not lopsided:
             continue
         found.append(

@@ -124,18 +124,17 @@ def _standing_before(tmp_path, column):
 @pytest.mark.parametrize(
     ("change", "enters"),
     [
-        ({}, True),  # positive control: a common cause in parts enters, as a proposal
+        # a common cause in parts is a proposal the researcher has not confirmed: it stays out
+        ({}, False),
         ({"fixed": {"answer": "cannot_tell", "sentence": REASON}}, False),
         ({"contested": True}, False),
-        # fixed before the exposure on a checked passage, its role cannot tell: the exploration
-        # rows relate it to both ends, so it enters as a stated premise, and the design without
-        # it stays a locked comparison
+        # positive control: fixed before the exposure on a checked passage, its role cannot tell:
+        # the exploration rows relate it to both ends, so it enters as a stated premise, and the
+        # design without it stays a locked comparison
         ({"standing": "WorkExp"}, True),
     ],
 )
-def test_an_agents_parts_place_a_column_in_the_main_program_only_uncontested(
-    tmp_path, change, enters
-):
+def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path, change, enters):
     from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
 
     from logos_experiment_design import ledger, timing
@@ -178,7 +177,7 @@ def test_an_agents_parts_place_a_column_in_the_main_program_only_uncontested(
 
 
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
-    ctx, ws, _ = _built(tmp_path)
+    ctx, ws, _ = _built(tmp_path, chosen=("H1", "H2"))
     result = world.call(ctx, ws, "lock_plan")
     assert result["error"] == TEACH_BACK_MISSING
     assert ws.get("lock") is None
@@ -201,7 +200,7 @@ def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
         assert locked_guard(LOCK_PLAN_ACTION, {}) == LOCKED
         assert lock_refusal(ws) == "the plan is locked already"
         # the plan moves under the lock: nothing is handed on, so the researcher is asked again
-        state.add_gap(ws, "tiers_not_done", "tiers", "tiers: another text")
+        state.add_gap(ws, "diagnosis_not_done", "design_diagnosis", "diagnosis: another text")
         assert not items.check_lock(ws).ok
         assert locked_guard(LOCK_PLAN_ACTION, {}) is None
         assert lock_refusal(ws) != "the plan is locked already"
@@ -209,14 +208,248 @@ def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
         assert locked_guard(CHANGE_FAMILY, {}) == LOCKED
 
 
-def test_the_lock_question_never_offers_more_replies_than_a_question_may_hold(tmp_path):
-    from logos_engine.harness import bound_workspace as bound
+def _said(tmp_path, role, placed):
+    """A workbench run in which the researcher said, in the hypothesis stage, the ``role`` of
+    Country for the pair of H1, and placed it before the exposure in the stage ``placed``, in the
+    shapes stored in run2a."""
+    from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, Decision, role_subject
+    from logos_engine.decisions import OBJECT
 
-    from logos_experiment_design.tools.lock import lock_options, order_columns
+    from logos_experiment_design.workspace import hypothesis_of
 
     ctx, ws, _ = _built(tmp_path)
-    world.open_timeline(ws, "Country", "Age")
-    world.judge_unplaced(ws, "Country", "Age")
-    with bound(ws):
-        assert len(order_columns(ws)[0]) == 2  # positive control: two columns are open
-        assert 2 <= len(lock_options(None)) <= 3
+    world.open_timeline(ws, "Country")
+    world.judge_unplaced(ws, "Country")
+    h1 = hypothesis_of(ws, "H1")
+    pair = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
+    said = {"by": "researcher", "evidence_refs": ["said:said:8806eccac99c"], "status": "confirmed"}
+    said |= {"stage": "hypothesis", "at": "2026-11-22", "reason": "các cột này có trước"}
+    held = []
+    if role:
+        rid = f"covariate_role:{pair}#9"
+        held.append(Decision(id=rid, kind=COVARIATE_ROLE, subject=pair, value=role, **said))
+    if placed:
+        oid, said["stage"] = "column_time:Country#9", placed
+        held.append(Decision(id=oid, kind=COLUMN_TIME, subject="Country", value="before", **said))
+    records = [*(ws.get(OBJECT) or []), *(d.model_dump(mode="json") for d in held)]
+    ws.put(OBJECT, records, state.Actor.code)
+    return ctx, ws
+
+
+WHY = "the student says Country is fixed by the sampling frame"
+
+
+@pytest.mark.parametrize(
+    ("role", "placed", "reply", "refused", "left"),
+    [
+        # run2a: a common cause the researcher placed before the exposure, left out of the set,
+        # and nobody answered the question: the set is refused
+        ("common_cause", "hypothesis", ("agent", "adjust", ""), True, None),
+        # leaving it out with no reason is no decision of theirs: picked alone, or other with
+        # nothing typed
+        ("common_cause", "hypothesis", ("researcher", "leave_out", ""), True, None),
+        ("common_cause", "hypothesis", ("researcher", "other", "  "), True, None),
+        # the researcher leaves it out with the reason they typed under other: the set stands,
+        # the lock shows the reason
+        ("common_cause", "hypothesis", ("researcher", "other", WHY), False, WHY),
+        # the researcher keeps it: the set holds it
+        ("common_cause", "hypothesis", ("researcher", "adjust", ""), False, None),
+        # controls: no role of theirs, or no order of theirs, owes nothing
+        (None, "hypothesis", ("agent", "adjust", ""), False, ""),
+        ("common_cause", None, ("agent", "adjust", ""), False, None),
+        # run2a's Fedu: placed before at this stage's timing question, no role of theirs, left out
+        # of the set: ruled at the lock, never open
+        (None, "experiment_design", ("agent", "adjust", ""), False, ""),
+    ],
+)
+def test_a_common_cause_the_researcher_placed_before_leaves_the_set_only_by_their_reason(
+    tmp_path, role, placed, reply, refused, left
+):
+    from logos_experiment_design.tools.lock import left_out, open_columns
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, role, placed)
+    ctx.reply = reply
+    before = len(ctx.questions)
+    others = [c for c in mapping(ws, "programs")["H1"]["covariates"] if c != "Country"]
+    send = {"hypothesis_id": "H1", "covariates": others, "reason": "The set the agent argues for."}
+
+    result = world.call(ctx, ws, "set_adjustment", **send)
+
+    assert ("error" in result) is refused
+    assert (len(ctx.questions) > before) is (role is not None and placed is not None)
+    with bound_workspace(ws):
+        assert left_out(ws, "H1").get("Country") == left
+        # an order of theirs is ruled at the lock, never open
+        assert ("Country" in open_columns(ws, "H1")) is (placed is None)
+
+
+@pytest.mark.parametrize(
+    ("role", "mediator", "reply", "refused", "value", "kept"),
+    [
+        # the agent's mediator rival names Country, which the set adjusts for: the student decides;
+        # keeping it takes their reason, which is recorded as theirs
+        ("common_cause", True, ("researcher", "other", WHY), False, "kept_adjusting", True),
+        ("common_cause", True, ("researcher", "remove", ""), False, "left_out", False),
+        # a keep with no reason, or an answer nobody gave, is no decision: nothing is recorded
+        ("common_cause", True, ("researcher", "keep", ""), True, None, True),
+        ("common_cause", True, ("agent", "keep", ""), True, None, True),
+        # control: no mediator rival, no question
+        ("common_cause", False, ("researcher", "other", WHY), False, None, True),
+        # a role the student confirmed (a collider) bars the column the same way, with no rival:
+        # only their own answer keeps it in the set
+        ("collider", False, ("agent", "keep", ""), True, None, True),
+        ("collider", False, ("researcher", "other", WHY), False, "kept_adjusting", True),
+        ("collider", False, ("researcher", "remove", ""), False, "left_out", False),
+    ],
+)
+def test_a_set_that_adjusts_for_a_column_a_mediator_rival_names_asks_the_student_once(
+    tmp_path, role, mediator, reply, refused, value, kept
+):
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, role, "hypothesis")
+    asks = mediator or role != "common_cause"
+    if mediator:
+        rival = {
+            "statement": "paid acts through Country",
+            "kind": "mediator",
+            "columns": ["Country"],
+        }
+        found = [dict(h) for h in ws.get("hypotheses")]
+        for h in found:
+            h["inquiry"] = {**(h.get("inquiry") or {}), "rivals": [rival]}
+        ws.put("hypotheses", found, state.Actor.code)
+    ctx.reply = reply
+    asked = len(ctx.questions)
+    covs = [*mapping(ws, "programs")["H1"]["covariates"], "Country"]
+    send = {
+        "hypothesis_id": "H1",
+        "covariates": list(dict.fromkeys(covs)),
+        "reason": "The set the agent argues for.",
+    }
+    result = world.call(ctx, ws, "set_adjustment", **send)
+    assert ("error" in result) is refused
+    assert (len(ctx.questions) > asked) is asks
+    held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1:Country")
+    assert (held.value if held is not None and held.by == "researcher" else None) == value
+    if asks and not refused:
+        assert held.reason  # the student's reason, or the choice they made
+        assert ("Country" in mapping(ws, "programs")["H1"]["covariates"]) is kept
+        # asked once: the same set again puts no question
+        asked = len(ctx.questions)
+        world.call(ctx, ws, "set_adjustment", **send)
+        assert len(ctx.questions) == asked
+
+
+def test_a_researchers_leaving_out_is_a_record_of_its_own_and_the_set_stays_the_agents(tmp_path):
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.tools.lock import left_out
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    ctx.reply = ("researcher", "other", WHY)
+    others = [c for c in mapping(ws, "programs")["H1"]["covariates"] if c != "Country"]
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for."}
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others, **send)
+
+    held = ledger.records(ws)
+    drop = in_force(held, ADJUSTMENT_SET, "H1:Country")
+    assert (drop.by, drop.status, drop.value, drop.reason) == (
+        "researcher",
+        "confirmed",
+        "left_out",
+        WHY,
+    )
+    assert in_force(held, ADJUSTMENT_SET, "H1").by == "agent"
+    # the agent revises its set afterwards: its record, no question, the drop still holds
+    asked = len(ctx.questions)
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=others[1:], **send)
+    revised = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
+    assert (revised.by, revised.value) == ("agent", sorted(others[1:]))
+    assert len(ctx.questions) == asked
+    with bound_workspace(ws):
+        assert left_out(ws, "H1")["Country"] == WHY
+
+
+@pytest.mark.parametrize(("unit", "repair"), [("repair-lock-1", "lock"), (None, None)])
+def test_a_set_a_repair_pass_chose_is_shown_as_the_repairs(tmp_path, unit, repair):
+    from logos_engine.harness.contract import current_unit
+
+    from logos_experiment_design.workbench.choices import repaired_by
+
+    ctx, ws = _said(tmp_path, "common_cause", "hypothesis")
+    send = {"hypothesis_id": "H1", "covariates": ["Country"], "reason": "The set the repair chose."}
+    token = current_unit.set(unit)
+    try:
+        assert "error" not in world.call(ctx, ws, "set_adjustment", **send)
+    finally:
+        current_unit.reset(token)
+    assert repaired_by(ws, "H1") == repair
+
+
+def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_rerun(tmp_path):
+    """The same recorded decision gives the same ``program.covariates``: the Platform's views carry
+    the set the researcher approved, this run takes it for the hypothesis with the same pair, and
+    the design is built on it with no call of the agent."""
+    from logos_contract.artifacts import PROJECT_VIEWS
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET
+    from logos_engine.harness import Actor
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping
+
+    ctx, ws, _ = _built(tmp_path)
+    default = list(mapping(ws, "programs")["H1"]["covariates"])
+    approved = default[1:]
+    record = {
+        "id": "adjustment_set:H9#sel@run-earlier-0001",
+        "kind": ADJUSTMENT_SET,
+        "subject": "H9",
+        "value": approved,
+        "by": "researcher",
+        "status": "confirmed",
+        "stage": "experiment_design",
+        "at": "2026-11-18T10:00:00",
+        "evidence_refs": [
+            "carried:run-earlier-0001:rec-adj",
+            *ledger.pair_ref(hypothesis_of(ws, "H1")),
+        ],
+    }
+    views = {
+        "schema": PROJECT_VIEWS,
+        "run_id": ctx.run_id,
+        "premises": [
+            {
+                "record": record,
+                "run_id": "run-earlier-0001",
+                "record_id": "rec-adj",
+                "question": "",
+                "settled_at": "2026-11-18T10:00:00",
+                "exposure": [],
+            }
+        ],
+    }
+    ctx.inputs = [*ctx.inputs, world.input_file(tmp_path, PROJECT_VIEWS, "views.json", views)]
+    with bound_workspace(ws):
+        taken = ledger.earlier_answers(ctx, hypotheses_of(ws))
+        assert [(r.subject, r.value) for r in taken] == [("H1", approved)]
+        held = [*ws.get(ledger.OBJECT), *(r.model_dump(mode="json") for r in taken)]
+        ws.put(ledger.OBJECT, held, Actor.code)
+        from logos_experiment_design.workbench import build
+
+        build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
+    assert mapping(ws, "programs")["H1"]["covariates"] == approved
+    assert ws.get(state.ADJUSTMENT) is None
+    # the agent's own call of another set does not replace it: main stays, a fork holds the set
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for in this run."}
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=default, **send)
+    assert mapping(ws, "programs")["H1"]["covariates"] == approved
+    assert ws.get(state.ADJUSTMENT) is None
+    forks = {f["name"]: f for f in mapping(ws, "robustness")["H1"]["forks"]}
+    assert forks["agent_adjustment"]["program"]["covariates"] == default

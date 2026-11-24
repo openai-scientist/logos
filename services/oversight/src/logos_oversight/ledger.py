@@ -142,12 +142,12 @@ def ledger_lines(
     could not be read, one line says the products are incomplete instead."""
     if unreadable:
         return [
-            f"e-value ledger incomplete: {unreadable} records artifact(s) could not be read, "
+            f"evidence ledger incomplete: {unreadable} records artifact(s) could not be read, "
             "so no product is stated and no claim is promoted"
         ]
     entries = ledger_groups(records, alpha)
     lines = [
-        f"e-value {_label(group)}: product {entry.product:.3g}, "
+        f"evidence {_label(group)}: product {entry.product:.3g}, "
         + ("promoted" if entry.promoted else "not promoted")
         + ", "
         + ("e-BH discovery" if entry.e_bh_discovery else "no e-BH discovery")

@@ -1,7 +1,5 @@
 """Run settings of the experiment design engine. The Platform sends them with each run."""
 
-from typing import Literal
-
 from pydantic import BaseModel, Field
 
 
@@ -34,7 +32,6 @@ class ExperimentDesignSettings(BaseModel):
         6.0, gt=0
     )  # 1st-to-99th percentile range over the interquartile range above which a plan records a
     # choice about the tails; a normal variable gives 3.45, a lognormal of sigma 1 about 7
-    min_main_figures: int = Field(3, ge=1)  # main figure slots the plan names before the lock
     max_levels: int = Field(30, ge=2)  # levels of a categorical column a release shows
     min_cell: int = Field(5, ge=1)  # a count below it is never released
     covariate_alpha: float = Field(
@@ -53,17 +50,10 @@ class ExperimentDesignSettings(BaseModel):
         5, ge=0
     )  # most columns the timing question lists besides those a verdict can flip on; the rest keep
     # the code default
-    rehearsal_permutations: int = Field(
-        20, ge=1
-    )  # runs of the planned analysis on a twin with the exposure scrambled, before the model
-    # form is chosen; a starting value until calibration
     table_job_timeout_seconds: int = Field(1800, ge=1)  # the data host may take this long to answer
     implication_level: float = Field(
         0.05, gt=0, lt=1
     )  # level of a test of what a stated role implies on the exploration rows, Holm over anchors
-    implication_power: float = Field(
-        0.8, gt=0, lt=1
-    )  # power a test needs against the relation a role implies before a miss counts against it
     branch_sparse_rows: int = Field(
         10, ge=1
     )  # a level of the exposure or of a categorical covariate with fewer rows than this is sparse
@@ -78,6 +68,6 @@ class ExperimentDesignSettings(BaseModel):
     # deferred; a starting value until calibration
     question_checks: bool = True  # check each question of a tool against the frame of a question
     # and put it through the question queue before the researcher sees it; off asks it directly
-    mode: Literal["repair", "workbench"] = "repair"  # repair: the agent writes the plan item by
-    # item and every red item blocks the lock; workbench: code builds a valid design and a first
-    # answer at once, and only a failed check of that design blocks the lock
+    # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
+    # the items still red are open gaps of the stage, never a silent stop
+    enforce_budgets: bool = True

@@ -40,15 +40,16 @@ from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
+from logos_experiment_design.problem_words import say
 from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    no_split,
     put,
     release_log,
     short_list,
     shown_levels,
-    split_kind,
     split_of,
     variables_of,
 )
@@ -111,7 +112,7 @@ def analysis_columns(program: dict[str, Any], known: Any) -> list[str]:
 def released_parts(ws: Workspace) -> list[str]:
     """The parts of the split a release reads: every part but the confirmation part; none when the
     run has no split."""
-    if split_kind(ws) == "none":
+    if no_split(ws):
         return []
     return sorted(p for p in split_of(ws).get("fractions") or {} if p != "confirmation")
 
@@ -129,7 +130,7 @@ def rows_arg(ws: Workspace) -> dict[str, Any] | None:
     A split by unit adds the ``unit_column`` it kept whole, and the ``outcomes`` the split left out
     when it told the copies come too, so the rows are the rows the dataset stage drew. ``None`` when
     the run has no split: such a release reads every row."""
-    if split_kind(ws) == "none":
+    if no_split(ws):
         return None
     split = split_of(ws)
     unit = split.get("unit_column") if split.get("method") == "by_unit" else None
@@ -168,13 +169,20 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     known = variables_of(ws)
     limits = limits_of(ws)
     columns = programs.read_columns(program, known)
+    # the columns a row rule reads (a value every design must have, an earlier measure): released
+    # so the estimate can leave out the rows they name, and read by nothing else
+    extra = [
+        *(program.get("complete_on") or []),
+        *(n for r in program.get("drop_rows") or [] for n in (r["variable"], *r["when_above"])),
+    ]
+    columns += [n for n in dict.fromkeys(extra) if n in known and n not in columns]
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
     filters = [
         {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
         for f in sent_filters(ws, program)
     ]
-    no_split = split_kind(ws) == "none"
+    unsplit = no_split(ws)
     related = [n for n in columns if n in analysed and n not in outcomes]
     args = {
         "columns": [
@@ -188,8 +196,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         ],
         "related": related,
         **exposure_fit(program, related, known),
-        "population": [] if no_split else filters,
-        **({"complete_within": filters} if no_split and filters else {}),
+        "population": [] if unsplit else filters,
+        **({"complete_within": filters} if unsplit and filters else {}),
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }
@@ -310,6 +318,20 @@ def find_release(ws: Workspace, args: dict[str, Any]) -> dict[str, Any] | None:
 
 def answer_of(ws: Workspace, release_id: str) -> dict[str, Any]:
     return mapping(ws, "release_answers")[release_id]
+
+
+def twin_answer(ws: Workspace, release_id: str, outcomes: list[str]) -> dict[str, Any]:
+    """The answer of a release as a twin reads it: an outcome the release does not give is drawn
+    from the range or the labels the data checks and the dictionary state, never from its values
+    (``twin.synthetic_outcomes``); the answer then lists it under ``synthetic``."""
+    from logos_analysis import twin  # noqa: PLC0415
+
+    return twin.synthetic_outcomes(
+        answer_of(ws, release_id),
+        outcomes,
+        ws.get("variables") or [],
+        (ws.get("snapshot") or {}).get("data_checks") or [],
+    )
 
 
 # -- the table job ------------------------------------------------------------------------------
@@ -533,10 +555,7 @@ def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) ->
         return []
     column = shown_levels(ws, exposure)
     if column is None:
-        return [
-            f"{hid}: family {family} needs a known number of exposure levels; call show_levels "
-            f"with [{exposure!r}] first"
-        ]
+        return [say("exposure_levels_unknown", hid=hid, family=family, quoted=repr(exposure))]
     shown = [str(level["label"]).strip() for level in column["levels"]]
     kept = [f for f in program.get("population") or [] if f["variable"] == exposure and f["levels"]]
     for f in kept:
@@ -550,21 +569,27 @@ def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) ->
     dropped = sorted({str(x).strip() for x in needed} - set(shown)) if kept else []
     if dropped:
         return [
-            f"{hid}: the population filter on {exposure} drops {short_list(dropped, 8)}, which the "
-            f"contrast compares; keep the reference and comparison levels ({short_list(shown, 8)} "
-            "are kept now)"
+            say(
+                "exposure_levels_dropped",
+                hid=hid,
+                exposure=exposure,
+                dropped=short_list(dropped, 8),
+                kept=short_list(shown, 8),
+            )
         ]
     if two and count != 2:
         return [
-            f"{hid}: family {family} compares two exposure levels, but {exposure} keeps {count} "
-            f"({short_list(shown, 8)}); keep the estimand's two contrast levels with a "
-            f"population filter on {exposure}"
+            say(
+                "exposure_levels_two",
+                hid=hid,
+                family=family,
+                exposure=exposure,
+                count=count,
+                kept=short_list(shown, 8),
+            )
         ]
     if many and count < 3:
-        return [
-            f"{hid}: family {family} compares three or more exposure levels, but {exposure} keeps "
-            f"{count}; use a two-group family or keep more levels"
-        ]
+        return [say("exposure_levels_many", hid=hid, family=family, exposure=exposure, count=count)]
     return []
 
 
@@ -575,16 +600,21 @@ def label_problems(
     column = shown_levels(ws, variable)
     if column is None:
         return [
-            f"{hid}: the levels of {variable} are not known yet; call show_levels with "
-            f"[{variable!r}] first, then name a level of it in {field}"
+            say("levels_unknown", hid=hid, variable=variable, quoted=repr(variable), field=field)
         ]
     shown = [str(level["label"]).strip() for level in column["levels"]]
     absent = [label for label in labels if str(label).strip() not in shown]
     if not absent:
         return []
     return [
-        f"{hid}: {field} {', '.join(repr(a) for a in absent)} is not a level of "
-        f"{variable}; its levels are {short_list(shown, 30)}"
+        say(
+            "label_absent",
+            hid=hid,
+            field=field,
+            absent=", ".join(repr(a) for a in absent),
+            variable=variable,
+            levels=short_list(shown, 30),
+        )
     ]
 
 
@@ -592,6 +622,13 @@ def log_release(
     ws: Workspace, job_id: str, args: dict[str, Any], answer: dict[str, Any]
 ) -> dict[str, Any]:
     """Add one answer to the release log and keep the answer for the twin."""
+    with ws.exclusive():
+        return _log_release(ws, job_id, args, answer)
+
+
+def _log_release(
+    ws: Workspace, job_id: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
     log = release_log(ws)
     entry = {
         "id": f"release-{len(log) + 1}",

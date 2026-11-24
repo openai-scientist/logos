@@ -1,6 +1,6 @@
 from logos_contract.handoff import Fitness, SplitKind
 
-from logos_dataset.data.fitness import fitness
+from logos_dataset.data.fitness import fitness, limit_records
 from logos_dataset.data.split import SplitDecision
 
 OK = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=786, reason="ok")
@@ -40,7 +40,6 @@ def test_a_population_nobody_confirmed_a_confirmed_one_and_a_gap_give_three_answ
     right = fitness(_with_population(by="researcher"), SETTLED, [], OK)
     missing = fitness(_with_population(by=None, coverage="gap"), SETTLED, [], OK)
     assert wrong[0] == Fitness.fit_with_limits and wrong[2] == ["population_unconfirmed"]
-    assert "who the question is about" in wrong[1][0] and "has not confirmed" in wrong[1][0]
     assert right == (Fitness.fit, [], [])  # control: the same population, confirmed
     assert missing[0] == Fitness.fit_with_limits and missing[2] == ["population_gap"]
     assert len({tuple(x[2]) for x in (wrong, right, missing)}) == 3
@@ -55,6 +54,33 @@ def test_not_fit_on_exposure_gap_or_nothing_to_show_and_a_small_table_is_a_limit
     none = FEW.model_copy(update={"code": "too_few_to_show", "reason": "nothing"})
     verdict, reasons, rules = fitness(qmap(), SETTLED, [], none)
     assert verdict == Fitness.not_fit and rules == ["too_few_to_show"] and reasons == ["nothing"]
+
+
+def _groups(**measured):
+    return [{"columns": [c], "measurement": m} for c, m in measured.items()]
+
+
+def test_self_report_limits_only_the_question_columns_whose_group_says_so():
+    table = {**SETTLED, "measurement": "self_report"}
+    rows = [
+        (table, ["self_report"], "table"),  # control: no groups, the table-level word stands
+        (
+            {**table, "measurement_groups": _groups(e="self_report", o="administrative")},
+            ["self_report"],
+            "e",
+        ),
+        (
+            {**table, "measurement_groups": _groups(e="administrative", o="administrative")},
+            [],
+            None,
+        ),
+    ]
+    for attributes, expected, subject in rows:
+        _, reasons, rules = fitness(qmap(), attributes, [], OK)
+        assert rules == expected
+        records = limit_records(rules, reasons, qmap(), attributes)
+        assert [r.subject for r in records] == ([subject] if subject else [])
+        assert all(r.kind == "measurement" and r.text in reasons for r in records)
 
 
 def test_an_unconfirmed_statement_keeps_a_limit_and_never_gives_fit():

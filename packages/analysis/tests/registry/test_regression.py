@@ -7,6 +7,7 @@ registry and match to 1e-6. ordinal_regression (``MASS::polr``) and multinomial_
 variance inflation factor is written out by hand in the R script; every other number comes from
 an R function."""
 
+import itertools
 import json
 from pathlib import Path
 
@@ -188,6 +189,17 @@ def test_variance_inflation_agrees_with_one_regression_per_predictor():
     expected = max(variance_inflation_factor(exog, j) for j in range(1, exog.shape[1]))
     (check,) = _vif(_Design(x, ["n"]))
     assert check.value == pytest.approx(expected, rel=1e-8)
+
+
+@pytest.mark.parametrize(("factors", "replicates"), [(2, 3), (3, 5), (4, 3)])
+def test_a_balanced_factorial_design_has_no_variance_inflation(factors, replicates):
+    """Closed form: the factors of a balanced factorial are uncorrelated, so each factor is one.
+    Rounding can put the inverse a hair below one; that is one, not a failure to compute."""
+    grid = np.array(list(itertools.product([0, 1], repeat=factors)), dtype=float)
+    x = pd.DataFrame(np.repeat(grid, replicates, axis=0), columns=[f"f{i}" for i in range(factors)])
+    (check,) = _vif(_Design(x, ["f0"]))
+    assert check.value == pytest.approx(1.0, abs=1e-9)
+    assert check.bad is False
 
 
 def test_the_indicator_columns_are_those_get_dummies_gives():

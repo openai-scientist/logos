@@ -10,7 +10,7 @@ from logos_writing import checkpoints
 from logos_writing.argument import Graph
 from logos_writing.argument_plan import ArgumentPlan, id_of
 from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoint
-from logos_writing.exhibits import repeated_figures, tables
+from logos_writing.exhibits import exhibit_of, figure_keys, repeated_figures, tables
 from logos_writing.feedback import Feedback
 from logos_writing.journal import home
 from logos_writing.paper import TABLES, Outline, outline_problems
@@ -59,9 +59,9 @@ def exhibits(frame) -> list[dict]:
     prints values and points at one prints one of these."""
     pkg = frame.evidence.pkg
     out = [
-        {"key": f"fig:{f.figure_id}", "title": f.title}
-        for f in pkg.figures
-        if f"fig:{f.figure_id}" in frame.labels
+        {"key": key, "title": exhibit_of(pkg, key).title}
+        for key in figure_keys(pkg)
+        if key in frame.labels
     ]
     out += [{"key": k, "title": TABLES[k]} for k in tables(frame.evidence)]
     return [{**e, "shows": sorted(frame.shown.get(e["key"], ()))} for e in out]

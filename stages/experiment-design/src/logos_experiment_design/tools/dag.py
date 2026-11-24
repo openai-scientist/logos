@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_decisions import ground_words, grounded_time
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
@@ -18,7 +19,7 @@ from logos_experiment_design.science.dag import (
     instrument_warnings,
     named_among,
 )
-from logos_experiment_design.timing import BEFORE, CHANGED, words_of
+from logos_experiment_design.timing import AFTER, BEFORE, words_of
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
     dated_before,
@@ -91,7 +92,7 @@ def _words_on_exposure(ws: Workspace, exposure: str) -> dict[str, str]:
 def ruled_out_confounders(ws: Workspace, hid: str, exposure: str) -> list[str]:
     """The confounders the hypothesis names that the researcher said the exposure could have
     changed: such a column is no cause of the exposure, so the diagram cannot draw it as one."""
-    changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == CHANGED]
+    changed = [name for name, word in _words_on_exposure(ws, exposure).items() if word == AFTER]
     return named_among(confounders_of(hypothesis_of(ws, hid) or {}), changed)
 
 
@@ -113,14 +114,16 @@ def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
 
 
 def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
-    """Whether ``name`` may stand before the exposure: the timeline says so, or, with ``agent``,
-    nobody ordered it either way and an agent's order of it stands on a checked ground or its
-    role stated in parts admits it (``ledger.role_problem``); such an order stays a premise."""
+    """Whether ``name`` may stand before the exposure: the timeline, with the researcher's
+    answers, says so, or, with ``agent``, nobody ordered it either way and an agent's order of it
+    stands on a checked ground (``ledger.standing_orders``), or the researcher's own role admits
+    it; such an order stays a premise. A role an agent stated in parts places nothing: it is a
+    proposal the timing question puts to the researcher."""
     if _placed_before(ws, hid, name):
         return True
     if not agent or not order_is_open(ws, hid, name):
         return False
-    return name in ledger.standing_orders(ws, hid) or ledger.role_problem(ws, hid, name) is None
+    return name in ledger.standing_orders(ws, hid) or ledger.researcher_admits(ws, hid, name)
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
@@ -148,6 +151,8 @@ def barred_reason(
     row = variables_of(ws).get(name)
     if row is None:
         return None
+    if (bad := ledger.barred_by_role(ws, hid, name)) is not None:
+        return bad  # their confirmed role comes first: only their answer keeps the column
     if row.get("role") == "key":
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):
@@ -156,6 +161,17 @@ def barred_reason(
     if name in adjustment.exposure_copies_of(ws, exposure):
         return "it is a copy of the exposure: " + adjustment.COPY_REASON
     if not _ordered(ws, hid, name, agent):
+        late = grounded_time(ledger.records(ws), name)
+        timeline = timeline_of(ws)
+        if (
+            late is not None
+            and late.value == "after"
+            and any(timeline.precedes(e, name) for e in exposure)
+        ):
+            return (
+                f"it came after {' or '.join(exposure)}: {ground_words(late)}; adjusting for it "
+                "would hide part of the effect"
+            )
         problem = ledger.role_problem(ws, hid, name) if agent else None
         if problem and order_is_open(ws, hid, name):
             return f"{NOT_PLACED}, and an agent's word cannot place it: {problem}"
@@ -238,23 +254,23 @@ def limitations(
 def _answer_problems(ws: Workspace, dag: dict[str, Any], exposure: str) -> list[str]:
     """A diagram may not contradict the researcher's recorded words: a column the exposure could
     have changed is no cause of the exposure, and a column placed before the exposure is not caused
-    by it, directly or through other nodes. Read at every set_dag and at the check before the
-    lock."""
+    by it, directly or through other nodes. Read at every set_dag (code's) and at the check before
+    the lock."""
     found = []
     for name, word in _words_on_exposure(ws, exposure).items():
-        if word == CHANGED and (path := directed_path(dag, name, exposure)):
+        if word == AFTER and (path := directed_path(dag, name, exposure)):
             found.append(
                 f"the researcher said {exposure} could have changed {name}, so the diagram may not "
                 f"draw {name} as a cause of {exposure}, directly or through other nodes, and it "
-                f"draws {' -> '.join(path)}: redraw it so that no such path is left and call "
-                "set_dag again"
+                f"draws {' -> '.join(path)}: code draws the diagram again from the answers on "
+                "record when the design is rebuilt"
             )
         elif word == BEFORE and (path := directed_path(dag, exposure, name)):
             found.append(
                 f"the researcher placed {name} before {exposure}, so the diagram may not draw "
                 f"{exposure} as a cause of {name}, directly or through other nodes, and it draws "
-                f"{' -> '.join(path)}: redraw it so that no such path is left and call set_dag "
-                "again"
+                f"{' -> '.join(path)}: code draws the diagram again from the answers on record "
+                "when the design is rebuilt"
             )
     return found
 
@@ -296,7 +312,10 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
         and "limitations" in dag
         and dag["limitations"] != limitations(ws, hid, dag, exposure, outcome)
     ):
-        found = ["the diagram was drawn for an earlier estimand; call set_dag again"]
+        found = [
+            "the diagram was drawn for an earlier estimand; code draws it again when the design "
+            "is rebuilt"
+        ]
     return [f"{hid}: {problem}" for problem in found]
 
 

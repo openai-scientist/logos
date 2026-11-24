@@ -2,7 +2,7 @@ from logos_contract.base import Severity
 
 from logos_engine import StageCapReached
 from logos_engine.harness import Actor, HarnessFinding, Reviewer, Verification, review_loop
-from logos_engine.harness.review import REVIEWERS_FAILED
+from logos_engine.harness.review import REVIEWERS_FAILED, Revision
 
 
 def _finding(**changes) -> HarnessFinding:
@@ -40,7 +40,7 @@ def _always_blocking() -> Reviewer:
 
 
 async def _fix_all(findings):
-    return {"steps"}
+    return Revision(frozenset({"steps"}))
 
 
 async def test_loop_stops_after_two_rounds_with_known_risks(ctx, ws):
@@ -56,7 +56,7 @@ async def test_only_confirmed_blocking_findings_reach_the_fixer(ctx, ws):
 
     async def fix(findings):
         sent.append(findings)
-        return set()
+        return Revision(frozenset())
 
     reviewer = _reviewer(lambda: [_finding(), _finding(severity=Severity.major)], plausible)
     out = await review_loop(ctx, "plan", ws, [reviewer], fix)

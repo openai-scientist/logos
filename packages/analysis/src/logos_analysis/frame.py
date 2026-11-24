@@ -16,7 +16,15 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import DataCard, IndexedExperiment, RowFilter, Transform, Variable
+from logos_contract.artifacts import (
+    AnalysisFamily,
+    DataCard,
+    DropRows,
+    IndexedExperiment,
+    RowFilter,
+    Transform,
+    Variable,
+)
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
@@ -122,6 +130,16 @@ def _texts(series: pd.Series) -> pd.Series:
     return series.map(cell).astype(object)
 
 
+def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
+    """The bounds a numeric ``reverse`` recodes between when the card shows them; None when it
+    does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
+    used: the transform then learns its bounds from the rows."""
+    summary = variable.summary
+    if summary.min is None or "top_coded" in variable.flags:
+        return None
+    return summary.min, summary.max
+
+
 def card_levels(variable: Variable) -> list[str]:
     """The levels in the card's order, without the missing codes and the merged entry."""
     return [v.value for v in variable.values if not v.missing and not _MERGED_LEVELS.match(v.value)]
@@ -223,10 +241,15 @@ def _rated_levels(variable: Variable, text: pd.Series) -> list[str]:
 
 
 def _categorical_column(
-    series: pd.Series, variable: Variable, *, place_unlisted: bool = True
+    series: pd.Series,
+    variable: Variable,
+    *,
+    place_unlisted: bool = True,
+    unplaced: list[pd.Series] | None = None,
 ) -> pd.Series:
     """The cells as text, with missing codes removed and number aliases of a level resolved.
-    ``place_unlisted`` then gives each level the card does not list its place in the analysis."""
+    ``place_unlisted`` then gives each level the card does not list its place in the analysis; a
+    list given as ``unplaced`` receives the mask of the rows whose level it could not place."""
     text = _texts(series)
     blank = text.isna() | (text == "")
     text = text.mask(blank)
@@ -264,6 +287,8 @@ def _categorical_column(
             scored = unlisted & scores.notna()
             text = text.mask(scored, scores.map(lambda n: str(int(n)), na_action="ignore"))
             unlisted &= ~scored
+        if unplaced is not None and merged_label(variable) is None and unlisted.any():
+            unplaced.append(unlisted)
         text = text.mask(unlisted, merged_label(variable))
     return text
 
@@ -301,27 +326,32 @@ class _Columns:
 # -- transforms ---------------------------------------------------------------------------------
 
 
-def _target(transform: Transform, name: str) -> str:
-    """The name a single-variable transform writes: ``into``, or the variable itself."""
-    return transform.into or name
+def writes(transform: Transform) -> list[tuple[str, list[str]]]:
+    """What ``transform`` writes, as ``_apply`` runs it: one (written name, columns read) pair per
+    column written, in the order of its variables. A transform of one column writes ``into`` or
+    changes the column in place; one of several columns changes each in place, except a scale,
+    which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
+    read the first variable only."""
+    names = transform.variables
+    if transform.kind in ("scale_sum", "scale_mean"):
+        return [(transform.into, list(names))] if transform.into else []
+    if transform.kind in ("collapse", "binarize"):
+        return [(transform.into or names[0], names[:1])]
+    single = len(names) == 1
+    return [((transform.into if single and transform.into else name), [name]) for name in names]
 
 
 def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variable]) -> str | None:
     """Run one transform on ``columns``; returns the name of a binarized output."""
     names = transform.variables
     kind = transform.kind
+    written = [target for target, _ in writes(transform)]
     if kind == "reverse":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             if _is_numeric(columns.series[name]):
-                variable = variables[name]
-                summary = variable.summary
                 observed = columns.numeric(name)
-                # a top-coded or hidden extreme is not the column's own: use the cells
-                shown = summary.min is not None and "top_coded" not in variable.flags
-                low = summary.min if shown else observed.min()
-                high = summary.max if shown else observed.max()
+                bounds = card_bounds(variables[name])
+                low, high = bounds if bounds is not None else (observed.min(), observed.max())
                 columns.series[target] = low + high - observed
                 columns.levels.pop(target, None)
             else:
@@ -340,35 +370,32 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
             label = merged if level in transform.levels else level
             if label not in collapsed:
                 collapsed.append(label)
-        target = _target(transform, name)
+        target = written[0]
         columns.series[target] = out
         columns.levels[target] = collapsed
     elif kind == "binarize":
         name = names[0]
         text = columns.text(name)
         out = text.where(text.isna(), np.where(text.isin(transform.levels), "1", "0"))
-        target = _target(transform, name)
+        target = written[0]
         columns.series[target] = out
         columns.levels[target] = list(BINARY_LEVELS)
         return target
     elif kind in ("scale_sum", "scale_mean"):
-        if transform.into is None:
+        if not written:
             raise NotComputedError("unsupported")
+        target = written[0]
         parts = pd.concat([columns.numeric(n) for n in names], axis=1)
         total = parts.sum(axis=1, skipna=False)
-        columns.series[transform.into] = total / len(names) if kind == "scale_mean" else total
-        columns.levels.pop(transform.into, None)
+        columns.series[target] = total / len(names) if kind == "scale_mean" else total
+        columns.levels.pop(target, None)
     elif kind == "log":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
             columns.series[target] = np.log(values.where(values > 0))
             columns.levels.pop(target, None)
     elif kind == "zscore":
-        single = len(names) == 1
-        for name in names:
-            target = _target(transform, name) if single else name
+        for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
             spread = values.std(ddof=1)
             columns.series[target] = (
@@ -403,6 +430,36 @@ def _counted_covariates(row: IndexedExperiment, variables: dict[str, Variable]) 
     }
 
 
+#: The families that fit a number as the outcome: an ordinal outcome of whole numbers is one.
+_NUMERIC_OUTCOME_FAMILIES = frozenset(
+    {
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.mean_difference,
+        AnalysisFamily.rank_difference,
+        AnalysisFamily.anova,
+        AnalysisFamily.kruskal,
+        AnalysisFamily.pearson,
+        AnalysisFamily.spearman,
+    }
+)
+
+
+def _scored_outcome(row: IndexedExperiment, variables: dict[str, Variable]) -> set[str]:
+    """The outcome that enters as one number: an ordinal column of numbers that a family fitting
+    a number takes, when neither the exposure nor a transform reads the same column."""
+    if row.family not in _NUMERIC_OUTCOME_FAMILIES:
+        return set()
+    read = {*row.exposure, *(n for t in row.transforms for n in t.variables)}
+    return {
+        name
+        for name in row.outcome
+        if name not in read
+        and name in variables
+        and variables[name].type == "numeric"
+        and variables[name].measure == "ordinal"
+    }
+
+
 def build_analysis(
     table: pd.DataFrame,
     card: DataCard,
@@ -427,8 +484,17 @@ def build_analysis(
     variables = {v.name: v for v in card.variables}
     row = _in_card_spelling(row, variables)
     produced = {t.into for t in row.transforms if t.into} - set(variables)
+    # the program's own variables, and the ones every design of its hypothesis must have a value
+    # in (``complete_on``), which only take rows out
+    # a column the card does not describe is no cell of this table (the twin of a design carries
+    # the columns of that design alone, and has no incomplete row)
+    shared = [
+        n
+        for n in row.complete_on
+        if n not in row_variables(row) and n in variables and n in table.columns
+    ]
     needed = {
-        *(n for n in row_variables(row) if n not in produced),
+        *(n for n in [*row_variables(row), *shared] if n not in produced),
         *(n for t in row.transforms for n in t.variables if n not in produced),
     }
     kept = table.loc[keep]
@@ -438,8 +504,17 @@ def build_analysis(
         kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
         if steps is not None:
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
+    for rule in row.drop_rows:
+        gone = _unmeasured(rule, kept, variables)
+        if gone is not None:
+            kept = kept.loc[~gone.to_numpy()]
+            if steps is not None:
+                steps.append({"step": f"drop {rule.variable} read as missing", "rows": len(kept)})
     columns = _Columns({}, {})
-    counted = _counted_covariates(row, variables)
+    unplaced: dict[str, pd.Series] = {}
+    counted = _counted_covariates(
+        row.model_copy(update={"covariates": [*row.covariates, *shared]}), variables
+    ) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
             raise NotComputedError("missing_variable")
@@ -449,7 +524,10 @@ def build_analysis(
         if variable.measure in NUMERIC_MEASURES or name in counted:
             columns.series[name] = _numeric_column(kept[name], variable)
         else:
-            columns.series[name] = _categorical_column(kept[name], variable)
+            lost: list[pd.Series] = []
+            columns.series[name] = _categorical_column(kept[name], variable, unplaced=lost)
+            if lost:
+                unplaced[name] = lost[0]
             columns.levels[name] = (
                 _rated_levels(variable, columns.series[name])
                 if _rated(variable)
@@ -469,7 +547,11 @@ def build_analysis(
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
         prepared.append(frame.copy())
+    dropped = _dropped_unseen(frame, row, unplaced)
     frame = frame.dropna(how="any")
+    if shared:
+        absent = pd.DataFrame({n: columns.series[n].isna() for n in shared}).any(axis=1)
+        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
     design = None
     if card.design is not None and any(
         (card.design.weight, card.design.cluster, card.design.strata)
@@ -495,7 +577,49 @@ def build_analysis(
         design=design,
         units=units,
         unit_column=None if units is None else unit_column,
+        dropped_unseen_level=dropped,
     )
+
+
+def _unmeasured(
+    rule: DropRows, kept: pd.DataFrame, variables: dict[str, Variable]
+) -> pd.Series | None:
+    """Which rows hold the value the researcher read as unmeasured: ``rule.variable`` equal to
+    ``rule.value`` where any of the ``when_above`` columns is above 0. None when the card or the
+    table lacks one of the columns (the twin of a design carries the columns of that design
+    alone and the rule has no row to find there)."""
+    names = [rule.variable, *rule.when_above]
+    if any(n not in variables or n not in kept.columns for n in names):
+        return None
+    if any(variables[n].type == "date" for n in names):
+        raise NotComputedError("unsupported")
+    value = _numeric_column(kept[rule.variable], variables[rule.variable])
+    earlier = pd.DataFrame(
+        {n: _numeric_column(kept[n], variables[n]) > 0 for n in rule.when_above}
+    ).any(axis=1)
+    return (value == rule.value) & earlier
+
+
+def _dropped_unseen(
+    frame: pd.DataFrame, row: IndexedExperiment, unplaced: dict[str, pd.Series]
+) -> int:
+    """The rows dropped only because a categorical level was unseen in the card's release (the
+    card lists no merged entry to place it in): rows with no other missing cell. A column a
+    transform writes carries the mask of the columns it reads."""
+    if not unplaced:
+        return 0
+    reads: dict[str, list[str]] = {n: [n] for n in frame.columns}
+    for transform in row.transforms:
+        for target, sources in writes(transform):
+            reads[target] = sources
+    lost = pd.DataFrame(False, index=frame.index, columns=list(frame.columns))
+    for name in frame.columns:
+        for source in reads.get(name, [name]):
+            if source in unplaced:
+                lost[name] |= unplaced[source].reindex(frame.index, fill_value=False)
+    gone = frame.isna()
+    only_unseen = gone.any(axis=1) & lost.any(axis=1) & ~(gone & ~lost).any(axis=1)
+    return int(only_unseen.sum())
 
 
 def repeated_unit_codes(values: pd.Series) -> np.ndarray | None:

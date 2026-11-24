@@ -18,6 +18,7 @@ import pandas as pd
 import pyreadstat
 from logos_contract.artifacts import DataSource
 from logos_contract.artifacts.dataset import Measure
+from logos_contract.delimited import delimiter_of
 
 from logos_tables.codebook import apply_codebook, find_codebook
 from logos_tables.masks import number_text
@@ -144,9 +145,10 @@ def _with_header(raw: pd.DataFrame) -> pd.DataFrame:
 def _read_text(
     path: Path, ext: str, nrows: int | None = None
 ) -> tuple[pd.DataFrame, dict, list[str]]:
-    """Comma for csv, tab for tsv: the delimiter the Platform checked the upload with."""
+    """Read with the delimiter the Platform checked the upload with (``delimiter_of``)."""
     encoding = _detect_encoding(path)
-    delimiter = "\t" if ext == ".tsv" else ","
+    with path.open(encoding=encoding, newline="") as handle:
+        delimiter = delimiter_of(handle.readline(), f"data{ext}")
     options = {
         "sep": delimiter,
         "encoding": encoding,

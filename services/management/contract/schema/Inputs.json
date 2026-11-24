@@ -66,6 +66,141 @@
       "title": "ArtifactRef",
       "type": "object"
     },
+    "ChosenFinding": {
+      "description": "A node the search chose, handed to the next round as the claim to lock and confirm.",
+      "properties": {
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChosenMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "node_id": {
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "hypothesis_id",
+        "line"
+      ],
+      "title": "ChosenFinding",
+      "type": "object"
+    },
+    "ChosenMethod": {
+      "description": "How a chosen node computed, as it ran on the exploration rows, so the next round tests the\nsame method. ``registry``: the family, its version, the covariates and the whole program (its\ntransforms, rows and options). ``code``: the analysis code the sandbox ran, its SHA-256, the\ncolumns it read beyond the program's and the modules it imports.",
+      "properties": {
+        "approach": {
+          "enum": [
+            "registry",
+            "code"
+          ],
+          "title": "Approach",
+          "type": "string"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "code_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code Sha256"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family"
+        },
+        "family_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family Version"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Imports",
+          "type": "array"
+        },
+        "program": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program"
+        }
+      },
+      "required": [
+        "approach"
+      ],
+      "title": "ChosenMethod",
+      "type": "object"
+    },
     "Decisions": {
       "properties": {
         "actor": {
@@ -339,6 +474,53 @@
       "title": "EarlierResult",
       "type": "object"
     },
+    "ExplorationNoteInput": {
+      "description": "One answered question a researcher asked of the exploration rows of the run, for the stage\nthat chooses what to study. Every number in it is exploratory: ``split_digest`` names the split\nwhose exploration rows the explorer read.",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 20,
+          "title": "Rows",
+          "type": "array"
+        },
+        "split_digest": {
+          "title": "Split Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "split_digest"
+      ],
+      "title": "ExplorationNoteInput",
+      "type": "object"
+    },
     "Finding": {
       "properties": {
         "anchor": {
@@ -440,6 +622,58 @@
       ],
       "title": "FindingKind",
       "type": "string"
+    },
+    "OpenRequestInput": {
+      "description": "One request or risk the researcher's earlier stage left open for the stage that starts: its\nfull text (never cut) and its identity. ``params.guidance`` carries only a pointer to it.",
+      "properties": {
+        "finding_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finding Id"
+        },
+        "request_id": {
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source_stage_key": {
+          "title": "Source Stage Key",
+          "type": "string"
+        },
+        "status": {
+          "default": "open",
+          "enum": [
+            "open",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target_stage_key": {
+          "title": "Target Stage Key",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "source_stage_key",
+        "target_stage_key",
+        "text"
+      ],
+      "title": "OpenRequestInput",
+      "type": "object"
     },
     "PipelineFeedback": {
       "description": "What a later stage (or the researcher, or the PI) asks the target stage to change. In a\nrevision (``Inputs.revision``) each finding is anchored to the target's accepted artifact.",
@@ -583,6 +817,13 @@
       "title": "Artifacts",
       "type": "array"
     },
+    "chosen_findings": {
+      "items": {
+        "$ref": "#/$defs/ChosenFinding"
+      },
+      "title": "Chosen Findings",
+      "type": "array"
+    },
     "decisions": {
       "anyOf": [
         {
@@ -601,6 +842,13 @@
       "title": "Earlier Results",
       "type": "array"
     },
+    "exploration_notes": {
+      "items": {
+        "$ref": "#/$defs/ExplorationNoteInput"
+      },
+      "title": "Exploration Notes",
+      "type": "array"
+    },
     "feedback": {
       "items": {
         "$ref": "#/$defs/PipelineFeedback"
@@ -613,6 +861,13 @@
         "$ref": "#/$defs/ArtifactRef"
       },
       "title": "History",
+      "type": "array"
+    },
+    "open_requests": {
+      "items": {
+        "$ref": "#/$defs/OpenRequestInput"
+      },
+      "title": "Open Requests",
       "type": "array"
     },
     "params": {

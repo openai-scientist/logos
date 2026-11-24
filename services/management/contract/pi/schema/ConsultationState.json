@@ -774,7 +774,8 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"
@@ -836,6 +837,18 @@
           "title": "Params",
           "type": "object"
         },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
+        },
         "selection": {
           "additionalProperties": {
             "items": {
@@ -894,11 +907,30 @@
           "title": "Job Attempts",
           "type": "integer"
         },
+        "literature_included": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Literature Included"
+        },
         "next_research": {
           "items": {
             "$ref": "#/$defs/ResearchProposal"
           },
           "title": "Next Research",
+          "type": "array"
+        },
+        "open_orders": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Open Orders",
           "type": "array"
         },
         "platform_run_id": {
@@ -917,6 +949,11 @@
           "default": "pi.report/v1",
           "title": "Schema",
           "type": "string"
+        },
+        "summary_available": {
+          "default": true,
+          "title": "Summary Available",
+          "type": "boolean"
         },
         "text": {
           "title": "Text",

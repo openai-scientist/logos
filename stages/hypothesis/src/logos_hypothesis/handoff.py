@@ -13,11 +13,13 @@ from logos_contract.artifacts.hypothesis import (
     Construct,
     EvidenceArtifact,
     EvidenceCard,
+    EvidenceGap,
     ExplorationScan,
     Falsify,
     HypothesesArtifact,
     Hypothesis,
     HypothesisVariables,
+    Quantity,
 )
 from logos_contract.handoff import (
     DatasetSnapshot,
@@ -30,14 +32,27 @@ from logos_contract.handoff import (
     content_hash,
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
+from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ledger
-from logos_hypothesis.evidence import brief
+from logos_hypothesis import exposure_listing, gaps, ledger, study_intent
+from logos_hypothesis.evidence import brief, findings
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
-from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record, ReviewMethod
-from logos_hypothesis.evidence.screening import agreement_restrictions
+from logos_hypothesis.evidence.models import (
+    Card,
+    EvidenceMap,
+    NotScreenedReason,
+    Prisma,
+    Protocol,
+    Record,
+    ReviewMethod,
+)
+from logos_hypothesis.evidence.screening import (
+    agreement_restrictions,
+    limit_line,
+    unscreened_lines,
+)
 from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
     build_prisma,
@@ -78,13 +93,23 @@ def _selected(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
-    """The stored cards; a card whose quotes were checked for support carries the result as
-    ``quote_support``, a known risk for the researcher and the reviewer."""
-    support = {s["card_id"]: s for s in ws.get("quote_support") or []}
+    """The stored cards; a card whose quotes were checked carries each result as data:
+    ``quote_support`` (a known risk for the researcher and the reviewer) and ``concept_match``.
+    The two verdicts decide which effects the evidence map places (``placed_effects``), so a
+    reader can see why a card left a cell."""
+    checks = {
+        "quote_support": {s["card_id"]: s for s in ws.get("quote_support") or []},
+        "concept_match": {s["card_id"]: s for s in ws.get(CONCEPT_MATCH) or []},
+    }
     return [
-        {**c, "quote_support": {k: v for k, v in support[c["card_id"]].items() if k != "card_id"}}
-        if c["card_id"] in support
-        else c
+        {
+            **c,
+            **{
+                name: {k: v for k, v in found[c["card_id"]].items() if k != "card_id"}
+                for name, found in checks.items()
+                if c["card_id"] in found
+            },
+        }
         for c in ws.get("cards") or []
     ]
 
@@ -135,6 +160,47 @@ def population_of(ws: Workspace) -> list[PopulationScope] | None:
 # -- hypotheses.json --------------------------------------------------------------------------
 
 
+def _margin(h: dict[str, Any]) -> list[Quantity]:
+    """The margin the cited cards suggest, with the card it comes from and the rule that sized it.
+    Nothing when the cards give no size: a margin is never made up."""
+    margin = h.get("sesoi_suggestion") or {}
+    if margin.get("value") is None:
+        return []
+    cards = margin.get("card_ids") or []
+    rule = str(margin.get("source") or "the size the cited studies report")
+    return [
+        Quantity(
+            name="margin the cited studies suggest",
+            value=f"{margin['value']:g}",
+            unit=margin.get("metric"),
+            provenance="source" if cards else "chosen",
+            ref=cards[0] if cards else None,
+            why=(
+                f"{rule}; it was suggested before the design, and the margin the study locked "
+                "is in the decision rule of the result package"
+            ),
+        )
+    ]
+
+
+def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
+    """The chosen gap that ``h`` sits on: the first whose concept keys equal the hypothesis's, or
+    whose exposure and outcome columns the hypothesis reads (a claim on raw columns has no key)."""
+    variables = h["variables"]
+    ranked = {g["id"]: g for g in (ws.get(gaps.CANDIDATES) or {}).get("ranked") or []}
+
+    def on(g: dict[str, Any]) -> bool:
+        if (g.get("exposure"), g.get("outcome")) == (h["exposure"], h["outcome"]):
+            return True
+        columns = ranked.get(g["id"], {})
+        return bool(
+            columns.get("exposure_column") in variables["exposure"]
+            and columns.get("outcome_column") in variables["outcome"]
+        )
+
+    return next((g["id"] for g in chosen_gaps_of(ws) if on(g)), None)
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
     variables = h["variables"]
     by_researcher = h["origin"] == "user"
@@ -152,6 +218,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         ),
         falsify=Falsify(**h["falsify"]),
         evidence_refs=list(h["card_ids"]),
+        quantities=_margin(h),
+        gap_id=_gap_of(ws, h),
         claim_type=h["claim_type"],
         confounders=[c["name"] for c in h["confounders"]],
         constructs=[Construct(**c) for c in h["constructs"]],
@@ -203,6 +271,25 @@ def _sentences(quotes: list[str]) -> str | None:
     return " ".join(q if q[-1] in ".!?" else f"{q}." for q in kept) or None
 
 
+#: An arXiv abstract address, new-style (2301.01234) or old-style (math/0601001), version optional.
+_ARXIV_ABS = re.compile(
+    r"^https?://(?:www\.)?arxiv\.org/abs/"
+    r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?/?$",
+    re.IGNORECASE,
+)
+
+
+def _card_doi(record: Record | None) -> str | None:
+    """The record's DOI; for a preprint without one, the DOI arXiv registers for every paper,
+    built only from an arXiv id the record's own address states."""
+    if record is None:
+        return None
+    if record.doi:
+        return record.doi
+    found = _ARXIV_ABS.match(record.url or "")
+    return f"10.48550/arXiv.{found.group(1)}" if found else None
+
+
 def build_evidence(ws: Workspace) -> EvidenceArtifact:
     """One card per stored card, as the writing stage reads it: ``findings`` and ``data`` are the
     card's quotes from the abstract, so a sentence that rests on a card can be traced to a sentence
@@ -229,15 +316,66 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 title=record.title if record else "",
                 paper_id=card.record_id,
                 year=(record.year or None) if record else None,
-                doi=(record.doi or None) if record else None,
-                abstract=record.abstract if record else None,
+                doi=_card_doi(record),
+                url=(record.url or None) if record else None,
+                # the contract's source every quote is checked against: for a card read from a
+                # full text it also holds the methods and results the quotes came from
+                abstract=findings.source_of(card, record, ws.get("fulltext")) if record else None,
                 findings=_sentences(quotes.get("effects", [])),
                 data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
                 quotes=quotes,
                 hypothesis_ids=citing.get(card.card_id, []),
             )
         )
-    return EvidenceArtifact(cards=cards)
+    protocol = _protocol(ws)
+    found, left_out = findings.of_cards(
+        [Card.model_validate(raw) for raw in ws.get("cards") or []],
+        records,
+        [*protocol.exposures, *protocol.outcomes] if protocol else [],
+        ws.get("fulltext"),
+    )
+    prisma = _prisma(ws)
+    return EvidenceArtifact(
+        cards=cards,
+        gaps=_evidence_gaps(ws, {c.card_id for c in cards}),
+        findings=found,
+        summary=findings.summary_of(
+            list(prisma.identified_by_source), prisma.identified, prisma.included, found, left_out
+        ),
+    )
+
+
+def _prisma(ws: Workspace) -> Prisma:
+    return build_prisma(
+        ws.get("search_log") or [],
+        ws.get("records") or [],
+        ws.get("screening") or [],
+        ws.get("not_screened") or [],
+    )
+
+
+def _evidence_gaps(ws: Workspace, known: set[str]) -> list[EvidenceGap]:
+    """The chosen gaps as the writing stage reads them: the sentences that explain a gap as its
+    text, the cards of the gap that the artifact holds, and the hypotheses on its cell."""
+    selected = _selected(ws)
+    out: list[EvidenceGap] = []
+    for gap in chosen_gaps_of(ws):
+        text = " ".join(gap.get("sentences") or [])
+        if not text:
+            continue
+        out.append(
+            EvidenceGap(
+                gap_id=gap["id"],
+                text=text,
+                card_ids=[c for c in gap.get("card_ids") or [] if c in known],
+                hypothesis_ids=[
+                    h["id"]
+                    for h in selected
+                    if (h["exposure"], h["outcome"]) == (gap.get("exposure"), gap.get("outcome"))
+                ],
+            )
+        )
+    return out
 
 
 # -- literature_base.json ---------------------------------------------------------------------
@@ -403,7 +541,13 @@ def review_restrictions(ws: Workspace) -> list[str]:
         "Rapid review: the methods of a systematic review were restricted to fit the time and "
         "cost of one run (model screeners, a quick appraisal, no pooled estimate).",
         f"Abstracts only: {scopes.count('abstract')} of {len(scopes)} evidence cards were read "
-        "from the title and abstract; no full text was read.",
+        "from the title and abstract; "
+        + (
+            f"{scopes.count('full_text')} were read from the abstract and the methods and "
+            "results of an open-access full text."
+            if "full_text" in scopes
+            else "no full text was read."
+        ),
         "Sources searched: " + ("; ".join(searched) if searched else "none") + ".",
     ]
     if unsearched:
@@ -447,7 +591,6 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
             records,
             screening,
             ws.get("not_screened") or [],
-            ws.versions("protocol"),
         )
         .model_copy(update={"method": review_method(ws)})
         .model_dump(mode="json"),
@@ -480,19 +623,21 @@ def review_method(ws: Workspace) -> ReviewMethod:
         for source, error in sorted(failed.items())
     ]
     if screeners == 1:
-        not_done.append(
-            "one screener decided each record: no second screener, so no agreement between "
-            "screeners was measured"
-        )
+        not_done.append(limit_line("one_screener"))
+    rounds_run = max((e["round"] for e in log), default=0)
     if depth == "brief":
         not_done.append(
-            f"{rounds} search round: the review did not search until a round found nothing new"
+            f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
+            "a round found nothing new"
         )
+    not_done.extend(
+        unscreened_lines([NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []])
+    )
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,
         rounds_allowed=rounds,
-        rounds_run=max((e["round"] for e in log), default=0),
+        rounds_run=rounds_run,
         sources_asked=sorted({e["source"] for e in log}),
         sources_failed=failed,
         not_done=not_done,
@@ -545,7 +690,6 @@ def _entry(
     cards: list[dict[str, Any]],
     appraisals: list[dict[str, Any]],
     records: list[Decision],
-    family: int = 1,
 ) -> HypothesisEntry:
     """One hypothesis of the set; its prediction, mechanism and confounders are the records in
     force."""
@@ -588,8 +732,9 @@ def _entry(
         basis=h.get("basis"),
         map_label=map_label(ws, h),
         mechanism=ledger.value_of(records, MECHANISM, h["id"]),
+        intent=(ws.get(study_intent.KEY) or {}).get("intent"),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,
-        inquiry=inquiry_of(ws, h, family),
+        inquiry=inquiry_of(ws, h),
         population=population_of(ws),
     )
 
@@ -616,10 +761,15 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
                 ws.get("cards") or [],
                 appraisals,
                 records,
-                len(selection["ids"]),
             )
             for i in selection["ids"]
         ],
         not_studied=list(selection.get("not_studied") or []),
         decisions=records,
+        ledger=research_ledger.carry(
+            ws,
+            case=research_ledger.hypothesis_entries(
+                [by_id[i] for i in selection["ids"]], "hypothesis"
+            ),
+        ),
     )

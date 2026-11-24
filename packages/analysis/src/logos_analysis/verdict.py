@@ -9,13 +9,17 @@ uses (a family of one, or a family adjusted by Holm).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from logos_analysis.equivalence import outside_p, tost_p
+from logos_analysis.equivalence import outside_p, ruled_out_p, tost_p
 
 #: Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 #: row of a result without an estimate.
 UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
+
+#: The parts of the line an interval can reach against a margin, and against zero without one.
+BELOW, INSIDE, ABOVE = "below", "inside", "above"
 
 
 def direction_of(rule: Mapping[str, Any]) -> str:
@@ -54,23 +58,86 @@ def outside_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> flo
     return outside_p(estimate["value"], se, sesoi, estimate.get("df"))
 
 
+#: The side of the line each direction predicts: the side of the margin whose size the data can
+#: rule out.
+_PREDICTED_SIDE = {">0": ABOVE, "<0": BELOW}
+#: The directions ``rules_out`` reads: a sign, either sign, or no effect.
+_DIRECTIONS = (">0", "<0", "!=0", "≈0")
+
+
+@dataclass(frozen=True)
+class RuledOut:
+    """What an interval rules out against the margin. Every effect above ``above`` and below
+    ``below`` is ruled out (the ends of the interval; at the level 1 - 2 alpha they are the
+    one-sided bounds at alpha). ``sides`` are the sides on which an effect of the margin or more
+    is ruled out, ``predicted`` the side the direction predicts (None for either sign or none)."""
+
+    above: float
+    below: float
+    margin: float | None
+    predicted: str | None
+
+    @property
+    def sides(self) -> tuple[str, ...]:
+        if self.margin is None:
+            return ()
+        short = ((ABOVE, self.above < self.margin), (BELOW, self.below > -self.margin))
+        return tuple(side for side, ruled in short if ruled)
+
+    @property
+    def predicted_size(self) -> bool:
+        """Whether an effect of the margin or more on the predicted side is ruled out."""
+        return self.predicted is not None and self.predicted in self.sides
+
+
+def rules_out(
+    direction: str, sesoi: float | None, ci90: tuple[float | None, float | None]
+) -> RuledOut | None:
+    """What the equivalence interval ``ci90`` (low, high) rules out against the margin ``sesoi``
+    under ``direction``, the only place that says it; None for a direction that predicts no side
+    this reads, or an interval that is missing or runs backwards. A rejection of the one-sided
+    test at alpha that the effect reaches the margin is this interval ending short of it
+    (Lakens 2017; Lakens, Scheel and Isager 2018)."""
+    low, high = ci90
+    spec = "".join(direction.split()).replace("≠", "!=")
+    if spec not in _DIRECTIONS or low is None or high is None or low > high:
+        return None
+    return RuledOut(above=high, below=low, margin=sesoi, predicted=_PREDICTED_SIDE.get(spec))
+
+
+def ruled_out_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the one-sided test that the effect reaches the margin on the predicted side,
+    from the standard error of the estimate; None when the rule has no margin or no predicted
+    side (a hypothesis of either sign or of no effect), or the result has no standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    side = _PREDICTED_SIDE.get(direction_of(rule))
+    if sesoi is None or se is None or side is None:
+        return None
+    return ruled_out_p(estimate["value"], se, sesoi, 1 if side == ABOVE else -1, estimate.get("df"))
+
+
 def facts(
     estimate: Mapping[str, Any],
     rule: Mapping[str, Any],
     p_below: bool,
     tost_below: bool | None = None,
     outside_below: bool | None = None,
+    ruled_out_below: bool | None = None,
 ) -> dict[str, Any]:
     """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
-    for the family, is below alpha, and ``outside_below`` whether the p value of the test that the
-    effect lies outside the margin is; with none (the result has no standard error) the interval
-    of level 1 - 2 alpha decides, which is the same test without the adjustment."""
+    for the family, is below alpha, ``outside_below`` whether the p value of the test that the
+    effect lies outside the margin is, and ``ruled_out_below`` whether the p value of the test
+    that the effect reaches the margin on the predicted side is; with none (the result has no
+    standard error) the interval of level 1 - 2 alpha decides, which is the same test without the
+    adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
     equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
     equivalence_outside = has_margin and (low90 > sesoi or high90 < -sesoi)
+    found = rules_out(direction_of(rule), sesoi, (low90, high90))
+    short_of_margin = found is not None and found.predicted_size
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": sign_fact(estimate["value"], direction_of(rule)),
@@ -81,6 +148,9 @@ def facts(
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
         "equivalence_interval_outside_sesoi": has_margin
         and (equivalence_outside if outside_below is None else outside_below),
+        "predicted_size_ruled_out": found is not None
+        and found.predicted is not None
+        and (short_of_margin if ruled_out_below is None else ruled_out_below),
     }
 
 
@@ -106,6 +176,7 @@ def verdict_at_alpha(
     (a family of one); ``inconclusive`` when no row holds, as the judge reads it."""
     alpha = rule["alpha"]
     tost, outside = tost_p_value(estimate, rule), outside_p_value(estimate, rule)
+    ruled_out = ruled_out_p_value(estimate, rule)
     index = row_index(
         table,
         facts(
@@ -114,6 +185,7 @@ def verdict_at_alpha(
             estimate["p_value"] < alpha,
             None if tost is None else tost < alpha,
             None if outside is None else outside < alpha,
+            None if ruled_out is None else ruled_out < alpha,
         ),
     )
     return table[index]["verdict"] if index is not None else "inconclusive"
@@ -127,6 +199,7 @@ MARGIN_PLACE = {
     "contradicted": "beyond, other side",
     "trivial": "inside",
     "equivalent": "inside",
+    "size_ruled_out": "short of the predicted size",
     "inconclusive": "crossing",
 }
 
@@ -135,10 +208,6 @@ def same_margin_claim(first: str, second: str) -> bool:
     """Whether two verdict words place the effect at the same place against the margin; a word
     outside the table only agrees with itself."""
     return MARGIN_PLACE.get(first, first) == MARGIN_PLACE.get(second, second)
-
-
-#: The parts of the line an interval can reach against a margin, and against zero without one.
-BELOW, INSIDE, ABOVE = "below", "inside", "above"
 
 
 def margin_place(estimate: Mapping[str, Any], sesoi: float | None) -> frozenset[str]:
@@ -198,7 +267,41 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/6"
+RULE_ID = "assessment/10"
+#: The value and the code of a supported verdict read on every row with no part held back to test
+#: it: the claim is consistent with the hypothesis and not confirmed.
+EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
+#: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
+#: carry it (``weak_confirmation``).
+WEAK_CONFIRMATION = "weak_confirmation"
+#: The confirmation power under which a confirmation part cannot carry a claim.
+POWER_FLOOR = 0.5
+
+
+def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
+    """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
+    or effect claim, or None: the researcher used every row with no confirmation part, looked at
+    the data before the lock (``prior_knowledge`` recorded), or the measured confirmation power
+    (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
+    assessment's value both read this one rule."""
+    prior = hypothesis.get("prior_knowledge")
+    choice = hypothesis.get("split_choice")
+    prior = prior if isinstance(prior, Mapping) else {}
+    choice = choice if isinstance(choice, Mapping) else {}
+    power = choice.get("power")
+    if choice.get("kind") == "exploratory_all":
+        return "The researcher used every row with no confirmation part"
+    if prior.get("status") == "recorded":
+        return "The researcher looked at this data before the lock"
+    if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
+        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
+    return None
+
+
+#: The codes of the two ceilings on a supported verdict: no margin was stated, and a causal claim
+#: has no diagram that holds (an exposure the records hold as assigned at random needs none:
+#: ``logos_analysis.finding.diagram_holds``).
+NO_MARGIN, NO_DIAGRAM = "no_margin", "no_diagram"
 #: The state of a second computation that agrees with the first.
 AGREED = "equal"  # the status of a second computation that gives the same number
 #: The side of the exposure each stated order puts a column on: one fixed before it belongs in
@@ -279,6 +382,10 @@ def judge_claim(
     orders: Mapping[str, str] | None = None,
     estimate: Mapping[str, Any] | None = None,
     sesoi: float | None = None,
+    margin: bool = True,
+    diagram: bool = True,
+    all_rows: bool = False,
+    weak: str | None = None,
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -305,7 +412,15 @@ def judge_claim(
     program, each comparison's ``covariates`` its own, and ``orders`` the order (``before``,
     ``concurrent``, ``after``) a confirmed or standing premise states for a column. ``estimate``
     (its ``ci_low`` and ``ci_high``) and ``sesoi`` place the leading answer's interval against
-    the margin in the reason's words; a comparison may carry its own ``estimate``.
+    the margin in the reason's words; a comparison may carry its own ``estimate``. ``margin`` is
+    False when the plan states no smallest effect that matters, and ``diagram`` False for a causal
+    claim whose diagram is missing or does not hold. ``all_rows`` is True when the researcher chose
+    every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
+    (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
+    verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
+    at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
+    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
+    statistical verdict is never changed.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -331,7 +446,10 @@ def judge_claim(
        (``open_premises``) and says that they bound the size and not the claim. The answers were
        all locked before the unseal, so requiring them to agree adds no test.
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
-       ``rivals_open``.
+       ``rivals_open``. Two ceilings lie on it and never block: with no margin the claim is
+       ``inconclusive:no_margin``, the estimate stated with its interval, since no size was set
+       for the effect to matter; a causal claim with no diagram that holds keeps ``supported``
+       with ``no_diagram`` and goes no further than an association.
     6. ``trivial``: ``unsupported:trivial``; the effect lies inside the margin that matters,
        whatever direction the claim predicts.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
@@ -457,9 +575,9 @@ def judge_claim(
             ["timing"],
             reason,
             CONFIRM_ORDER,
-            f"the table of the hypothesis gives {planned_step or 'its step'}; no data are "
-            f"missing, an order is: the researcher confirming when {_names(open_)} {verb} "
-            f"recorded selects the locked answer, so the step is {CONFIRM_ORDER}",
+            f"changed from the locked plan ({planned_step or 'its step'} to {CONFIRM_ORDER}): no "
+            f"data are missing, an order is: the researcher confirming when {_names(open_)} "
+            f"{verb} recorded selects the locked answer",
         )
     standing = [
         c
@@ -487,6 +605,35 @@ def judge_claim(
             parts.append(
                 "the design does not tell these rival explanations apart, so the claim does not "
                 f"go beyond an association; open: {'; '.join(open_rivals)}"
+            )
+        if not diagram:
+            codes.append(NO_DIAGRAM)
+            parts.append(
+                "the causal diagram is missing or does not hold, so the claim does not go beyond "
+                "an association"
+            )
+        if not margin:
+            value = "inconclusive"
+            codes.insert(0, NO_MARGIN)
+            parts[0] = (
+                "no smallest effect that matters was stated, so the estimate is reported with its "
+                "interval and no verdict of supported"
+                + (f": {words}" if (words := place_words(estimate, None)) else "")
+            )
+        elif all_rows:
+            value = EXPLORATORY
+            codes.insert(0, EXPLORATORY_ALL)
+            parts[0] = (
+                "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
+                "was held back to test it"
+                + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
+            )
+        elif weak:
+            value = EXPLORATORY
+            codes.insert(0, WEAK_CONFIRMATION)
+            parts[0] = (
+                f"exploratory: consistent with the hypothesis, not confirmed; {weak[:1].lower()}"
+                f"{weak[1:]}" + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
     elif verdict == "trivial":
         codes = ["trivial"]
@@ -520,17 +667,13 @@ def judge_claim(
             if m["verdict"] == "not_computed"
             and any(_premise(premises, c) == OPEN for c in m.get("columns") or [])
         ]
-        parts.append(
-            f"every locked answer under an order of {_names(held_open)} that no record rules out "
-            "places the effect where this one does, so the claim holds under each and those "
-            "orders bound the size of the effect, not the claim"
-            + (
-                f"; the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
+        # an agreement of the locked answers under the open orders is no news; a disagreement is
+        # the conditional claim above, and an answer never computed is a limit to say
+        if unknown:
+            parts.append(
+                f"the answer with {'; '.join(unknown)} moved was not computed, so the claim is "
                 "not shown to hold under it"
-                if unknown
-                else ""
             )
-        )
     if standing:
         found["assumes"] = standing
         beside = [
@@ -591,6 +734,7 @@ VERDICT_READING = {
     "contradicted": "the effect lies beyond the margin on the other side than predicted",
     "equivalent": "the effect lies inside the margin, so the predicted effect is not there",
     "trivial": "the effect differs from zero but stays inside the margin",
+    "size_ruled_out": "the data rule out an effect as large as the margin on the predicted side",
     "inconclusive": "the data do not settle where the effect lies against the margin",
 }
 
@@ -620,13 +764,12 @@ def _step_note(
     if flag_steps:
         flag, _, why = flag_steps[0]
         return (
-            f"the table of the hypothesis gives {planned}; the flag {flag} changes it to {step}: "
-            f"{why}"
+            f"changed from the locked plan ({planned} to {step}): the flag {flag} was raised, {why}"
         )
     kinds = ", ".join(kind for kind, _, _ in failed)
     return (
-        f"the table of the hypothesis gives {planned}; the failed requirement {kinds} changes it "
-        f"to {step}: the claim rests on a requirement of an earlier stage that was not met, and "
+        f"changed from the locked plan ({planned} to {step}): the failed requirement {kinds} "
+        "means the claim rests on a requirement of an earlier stage that was not met, and "
         f"{failed[0][2]}"
     )
 
@@ -634,12 +777,12 @@ def _step_note(
 def claim_value(verdict: str) -> str:
     """The value of the claim a computed verdict allows when every validity condition holds and
     two computations agree: ``supported`` for supported; ``unsupported`` for contradicted,
-    equivalent and trivial, each of which places the effect that matters outside the predicted
-    side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the same value
-    whatever direction the claim predicts."""
+    equivalent, trivial and size_ruled_out, each of which places the effect that matters outside
+    the predicted side of the margin; ``inconclusive`` for inconclusive. The same verdict gives the
+    same value whatever direction the claim predicts."""
     if verdict == "supported":
         return "supported"
-    if verdict in ("contradicted", "equivalent", "trivial"):
+    if verdict in ("contradicted", "equivalent", "trivial", "size_ruled_out"):
         return "unsupported"
     if verdict == "inconclusive":
         return "inconclusive"

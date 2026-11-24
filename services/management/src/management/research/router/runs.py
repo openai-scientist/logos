@@ -38,7 +38,7 @@ from management.projects.models import Project, ProjectFile
 from management.projects.settings_service import get_snapshot
 from management.research import gateway
 from management.research.admission import resolve
-from management.research.case import CONFIRMATORY_INTENTS, new_case
+from management.research.case import CONFIRMATORY_INTENTS, new_case, with_data_reference
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
@@ -284,6 +284,9 @@ async def _admit(
         if found is None:
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
         dataset_version, dataset = found
+        case = with_data_reference(
+            case, dataset_version.source_type, dataset_version.source_details
+        )
 
     validation_version = None
     if body.validation_dataset_version_id is not None:
@@ -338,12 +341,13 @@ async def _admit(
             )
             if found_file is None:
                 raise APIError(404, "NOT_FOUND", "Documentation file was not found")
-            if found_file.kind != "pdf":
+            if found_file.kind not in ("pdf", "text"):
                 raise APIError(
                     422,
                     "DOCUMENTATION_NOT_PDF",
-                    f"{found_file.original_filename} is not a PDF, and a table may hold data "
-                    "rows. Send a codebook table inside the .zip of the dataset instead.",
+                    f"{found_file.original_filename} is not a PDF, .txt or .md file, and a table "
+                    "may hold data rows. Send a codebook table inside the .zip of the dataset "
+                    "instead.",
                 )
             documentation_files.append(found_file)
     return _Admission(
@@ -415,9 +419,9 @@ async def preview_run(
         "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
         "validation_dataset_version_id names a second uploaded file of the project as the "
         "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
-        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF "
-        "files of the project that document the dataset; 422 DOCUMENTATION_NEEDS_DATASET or "
-        "DOCUMENTATION_NOT_PDF say what to change."
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF, "
+        ".txt or .md files of the project that document the dataset; 422 "
+        "DOCUMENTATION_NEEDS_DATASET or DOCUMENTATION_NOT_PDF say what to change."
     ),
     responses=RUN_ERRORS,
 )

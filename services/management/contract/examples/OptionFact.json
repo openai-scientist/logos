@@ -1,0 +1,6 @@
+{
+  "name": "rows",
+  "ref": "column:study_time",
+  "unit": "rows",
+  "value": 1200
+}

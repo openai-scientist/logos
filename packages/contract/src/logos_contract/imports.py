@@ -2,6 +2,8 @@
 
 from typing import Literal
 
+from pydantic import Field
+
 from logos_contract.base import ContractModel
 
 __all__ = ["EXTRA_SOURCES_PARAM", "IMPORT_HOSTS", "DatasetImport", "ExtraSource"]
@@ -34,6 +36,16 @@ class DatasetImport(ContractModel):
     license: str | None = None
     citation: str | None = None
     source_url: str
+    # The digests the repository publishes for ``file_url``, from the candidate file the engine
+    # chose. Most repositories publish md5 only (Zenodo, Dataverse, Figshare, CKAN), so without
+    # it nearly every download would go unchecked. None when the repository publishes none.
+    published_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    published_md5: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # The researcher's record that they read terms the Platform does not recognise and that the
+    # terms allow a copy. It answers an ``unknown`` licence only. Terms that already forbid
+    # redistribution are refused whatever this says: the researcher is not a party to them and
+    # cannot waive them.
+    licence_confirmed: bool = False
 
 
 class ExtraSource(ContractModel):

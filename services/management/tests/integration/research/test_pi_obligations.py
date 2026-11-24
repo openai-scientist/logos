@@ -1,7 +1,7 @@
 """A completed stage goes straight to the stage outcome; obligations, notes and run totals."""
 
-
 import pytest
+from logos_contract import Anchor, Finding, ReviewFindings
 
 from management.research.models import ResearchRun
 from tests.helpers.pi_env import blocked_outcome, blocking, decided, pi_env
@@ -54,11 +54,14 @@ async def test_an_accepted_blocking_finding_becomes_an_obligation_for_the_next_s
             "note": None,
             "checked_by": None,
         }
-        guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
-        assert (
-            "Known risk R1 (from hypothesis, H1, finding F1-1): No falsification criterion. "
-            "State in your output how it is controlled."
-        ) in guidance
+        sent = env.fakes["experiment_design"].requests[0].inputs
+        assert [(r.request_id, r.text, r.status) for r in sent.open_requests] == [
+            ("R1", "No falsification criterion", "open")
+        ]
+        assert any(
+            line.startswith("Known risk R1 (from hypothesis, H1, finding F1-1)")
+            for line in sent.params["guidance"]
+        )
         overview = (await env.client.get(env.url("/pi"))).json()["data"]
         assert [o["obligation_id"] for o in overview["obligations"]] == ["R1"]
 
@@ -79,6 +82,60 @@ async def test_a_blocking_finding_on_the_whole_artifact_is_a_known_risk_not_a_se
         assert item["target_stage_key"] == "experiment_design"
         quality = (await env.client.get(env.url())).json()["data"]["quality"]
         assert quality["blocking"] == 1 and quality["obligations_open"] == 1
+
+
+SHORT_QUOTE = "add a rival H2: weaker students select into tutoring"
+LONG_QUOTE = " ".join(f"word{i}" for i in range(180))[:1251]
+
+
+@pytest.mark.parametrize(
+    ("severity", "open_obligations", "quote"),
+    [
+        # a request of the researcher that the stage left open is published as a blocking finding
+        # (category other on the wire): accepting over it makes an obligation
+        ("blocking", 1, SHORT_QUOTE),
+        # a note of 1251 characters: the next stage starts and reads it whole
+        ("blocking", 1, LONG_QUOTE),
+        # control: no blocking finding, no obligation
+        ("minor", 0, SHORT_QUOTE),
+    ],
+)
+async def test_an_open_request_in_the_review_of_a_runs_stage_is_an_open_obligation(
+    tmp_path, severity, open_obligations, quote
+):
+    findings = ReviewFindings(
+        round=1,
+        reviewed_artifact_id="x",
+        reviewer_model="review",
+        findings=[
+            Finding(
+                finding_id="F1",
+                anchor=Anchor(locator="greeting"),
+                severity=severity,
+                category="other",
+                issue=f"The researcher asked for this and it is not done: {quote} "
+                f"(evidence: {quote})",
+                author="reviewer",
+            )
+        ],
+        passed=severity != "blocking",
+    )
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
+        outcome = await blocked_outcome(env, findings)
+        await env.pi.respond(
+            outcome,
+            decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}}),
+        )
+        assert (await env.consultation(outcome)).status == "applied"
+        assert len(await obligations(env)) == open_obligations
+        quality = (await env.client.get(env.url())).json()["data"]["quality"]
+        assert quality["obligations_open"] == open_obligations
+        sent = env.fakes["experiment_design"].requests[0].inputs
+        assert [r.text for r in sent.open_requests] == (
+            [findings.findings[0].issue] * open_obligations
+        )
+        assert all(quote in r.text for r in sent.open_requests)
+        assert all(len(line) <= 500 for line in sent.params.get("guidance", []))
 
 
 # --- inputs of the next stage and the run API ---------------------------------------------

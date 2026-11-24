@@ -12,8 +12,12 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[3] / "deploy" / ".env"
-#: Keys for the literature sources, read from the same file when present.
-INTEGRATION_VARS = {"openalex": "OPENALEX_API_KEY", "semantic_scholar": "SEMANTIC_SCHOLAR_API_KEY"}
+#: Keys for the literature sources, read from the same file when present. The first name that
+#: has a value wins: the ``LOGOS_``-prefixed name, then the bare name.
+INTEGRATION_VARS = {
+    "openalex": ("LOGOS_OPENALEX_API_KEY", "OPENALEX_API_KEY"),
+    "semantic_scholar": ("LOGOS_SEMANTIC_SCHOLAR_API_KEY", "SEMANTIC_SCHOLAR_API_KEY"),
+}
 _QUOTES = "\"'"
 
 
@@ -77,6 +81,15 @@ def _model(values: dict[str, str], role: str) -> ModelEnv:
     )
 
 
+def _integrations(values: dict[str, str]) -> dict[str, str]:
+    found = {}
+    for name, names in INTEGRATION_VARS.items():
+        value = next((values[v] for v in names if values.get(v)), "")
+        if value:
+            found[name] = value
+    return found
+
+
 def load_run_env(path: Path = DEFAULT_ENV_FILE) -> RunEnv:
     try:
         text = path.read_text(encoding="utf-8")
@@ -86,5 +99,5 @@ def load_run_env(path: Path = DEFAULT_ENV_FILE) -> RunEnv:
     return RunEnv(
         stage=_model(values, "STAGE"),
         review=_model(values, "REVIEW"),
-        integrations={n: values[v] for n, v in INTEGRATION_VARS.items() if values.get(v)},
+        integrations=_integrations(values),
     )

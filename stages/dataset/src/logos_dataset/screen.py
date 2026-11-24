@@ -127,10 +127,12 @@ def screening_call(
     no_value_names: Sequence[str] = (),
     question_columns: Sequence[str] = (),
     rows: Mapping[str, Any] | None = None,
+    earlier: Mapping[str, Sequence[str]] | None = None,
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
     columns whose values may not leave: no check names one of their levels. With ``rows`` the
-    checks that read an outcome beside other columns read those rows only."""
+    checks that read an outcome beside other columns read those rows only. ``earlier`` lists, for
+    an outcome, the columns that measure the same thing before it."""
     return tables.call(
         "screening",
         numeric=numeric,
@@ -139,6 +141,7 @@ def screening_call(
         not_groups=list(not_groups),
         missing_codes={column: list(codes) for column, codes in missing_codes.items()},
         outcomes=list(outcomes),
+        earlier={outcome: list(columns) for outcome, columns in (earlier or {}).items()},
         positivity=list(positivity),
         bounds=dict(bounds or {}),
         no_value_names=list(no_value_names),
@@ -151,6 +154,27 @@ def screening_call(
         threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def earlier_columns(ws: Workspace, outcomes: Sequence[str]) -> dict[str, list[str]]:
+    """For each outcome, the columns of its measurement group that come before it in the file: the
+    agent's statement of columns made the same way. None is guessed from a name."""
+    order = columns_of(ws)
+    groups = (ws.get("source_attributes") or {}).get("measurement_groups") or []
+    found: dict[str, list[str]] = {}
+    for outcome in outcomes:
+        if outcome not in order:
+            continue
+        before = [
+            c
+            for group in groups
+            if outcome in group["columns"]
+            for c in group["columns"]
+            if c in order and order.index(c) < order.index(outcome)
+        ]
+        if before:
+            found[outcome] = list(dict.fromkeys(before))
+    return found
 
 
 def exploration_rows(ws: Workspace) -> dict[str, Any] | None:
@@ -191,10 +215,12 @@ def finding_id(check_id: str, columns: list[str], statistic: str | None = None) 
     return named if statistic is None else f"{named}:{statistic}"
 
 
-def _finding(entry: dict[str, Any]) -> Finding:
+def _finding(
+    entry: dict[str, Any], outcomes: Sequence[str] = (), floor_ceiling_share: float | None = None
+) -> Finding:
     statistic = (entry.get("statistic") or {}).get("name")
     named = finding_id(entry["check_id"], entry["columns"], statistic)
-    return Finding(id=named, text=sentence(entry), **entry)
+    return Finding(id=named, text=sentence(entry, outcomes, floor_ceiling_share), **entry)
 
 
 def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
@@ -243,7 +269,13 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     reason = not_run_reason(answer)
     screened = answer["screening"] if reason is None else {}
     found = screened.get("findings", [])
-    put_findings(ws, [gaps.with_reading(ws, _finding(e)) for e in found], drop_prefix=PREFIX)
+    outcomes = declared_outcomes(ws)
+    share = ws.ctx.settings.floor_ceiling_share
+    put_findings(
+        ws,
+        [gaps.with_reading(ws, _finding(e, outcomes, share)) for e in found],
+        drop_prefix=PREFIX,
+    )
     put_anomalies(
         ws,
         [_missing_anomaly(e) for e in found if e["check_id"] == _MISSING_MODEL],
@@ -474,6 +506,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
             )
         ),
         exploration_rows(ws),
+        earlier_columns(ws, outcomes),
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings

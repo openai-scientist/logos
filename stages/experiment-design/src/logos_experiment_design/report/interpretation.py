@@ -5,17 +5,25 @@ from typing import Any
 
 from logos_contract.handoff import NextStepKind
 
-VERDICTS = ("supported", "trivial", "contradicted", "equivalent", "inconclusive", "not_computed")
+VERDICTS = (
+    "supported",
+    "trivial",
+    "contradicted",
+    "equivalent",
+    "size_ruled_out",
+    "inconclusive",
+    "not_computed",
+)
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _REF = re.compile(r"\{\{ref:[^}]*\}\}")
-_NEXT_STEPS = {step.value for step in NextStepKind}
 
 _NEXT_STEP = {
     "supported": NextStepKind.write_paper,
     "trivial": NextStepKind.write_paper,
     "contradicted": NextStepKind.write_paper,
     "equivalent": NextStepKind.write_paper,
+    "size_ruled_out": NextStepKind.write_paper,
     "inconclusive": NextStepKind.collect_more_data,
     "not_computed": NextStepKind.revise_plan,
 }
@@ -317,6 +325,24 @@ def interpretation(
             ),
             "next_step": _NEXT_STEP["equivalent"].value,
         },
+        *(
+            []
+            if opposite is None
+            else [
+                {
+                    "verdict": "size_ruled_out",
+                    "condition": {"predicted_size_ruled_out": True},
+                    "statement": (
+                        f"{lead}The data rule out the predicted {predicted} {thing} of {sesoi} "
+                        f"or more: the equivalence interval {interval90} "
+                        f"{'ends below' if predicted == 'positive' else 'starts above minus'} "
+                        f"{sesoi}. A smaller {thing}, or one in the other direction, is not "
+                        f"ruled out.{adjusted}"
+                    ),
+                    "next_step": _NEXT_STEP["size_ruled_out"].value,
+                }
+            ]
+        ),
         {
             "verdict": "inconclusive",
             "condition": {"otherwise": True},
@@ -330,29 +356,3 @@ def interpretation(
         _not_computed(lead),
     ]
     return rows
-
-
-def interpretation_problems(rows: list[dict[str, Any]], hid: str) -> list[str]:
-    problems: list[str] = []
-    seen = [row.get("verdict") for row in rows]
-    for verdict in VERDICTS:
-        count = seen.count(verdict)
-        if count != 1:
-            problems.append(f"{hid}: verdict {verdict} appears {count} times, it must appear once")
-    for row in rows:
-        verdict = row.get("verdict")
-        if verdict not in VERDICTS:
-            problems.append(f"{hid}: unknown verdict {verdict}")
-        statement = str(row.get("statement", ""))
-        if not statement.strip():
-            problems.append(f"{hid}: the statement of {verdict} is empty")
-        numbers = _NUMBER.findall(_REF.sub(" ", statement))
-        if numbers:
-            problems.append(
-                f"{hid}: the statement of {verdict} has number {numbers[0]} outside a placeholder"
-            )
-        if row.get("next_step") not in _NEXT_STEPS:
-            problems.append(f"{hid}: the next step of {verdict} is not a valid next step")
-        if not isinstance(row.get("condition"), dict) or not row.get("condition"):
-            problems.append(f"{hid}: the condition of {verdict} is missing")
-    return problems

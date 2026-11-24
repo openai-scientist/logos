@@ -24,6 +24,7 @@ from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource, T
 from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
+from logos_contract.handoff_decisions import QUESTION_COLUMN
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, load_views, policy_for
 from logos_engine.harness.schedule import Unit
@@ -83,6 +84,7 @@ class Planned:
     citation: str | None = None
     source_url: str | None = None
     title: str | None = None  # the dataset's name on the data card, when the run names none
+    doi: str | None = None
 
 
 @dataclass
@@ -108,6 +110,8 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         {
             "kind": case.intent.kind.value,
             "exploring": case.intent.kind == IntentKind.explore_dataset,
+            "language": ctx.language,
+            "intent_text": case.intent.text,
             "objective": objective,
             # the outcome the researcher approved for this same question on this file: the
             # default this run proposes, shown as theirs and still theirs to change
@@ -118,12 +122,29 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
-    # what the researcher settled on this same file in earlier runs: their records, before any
-    # record of this run. Only facts of the file: an order holds for the exposure it was settled
-    # against, which this stage does not know before its question map, so Design applies it.
+    carry_earlier(ctx, ws)
+
+
+def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
+    """What the researcher settled on this same file in earlier runs: their records, before any
+    record of this run. Facts of the file, and an order only when it was settled against the
+    exposure the researcher confirmed for this file (the exposure is not known to this stage
+    before its question map; another exposure's order is Design's to apply)."""
     views = load_views(ctx)
-    facts = [p.record for p in views.premises if not p.exposure] if views is not None else []
-    ledger.carry(ws, facts)
+    premises = views.premises if views is not None else []
+    exposures = {
+        p.record.value["column"]
+        for p in premises
+        if p.record.kind == QUESTION_COLUMN
+        and p.record.subject.startswith("exposure:")
+        and p.record.by == "researcher"
+        and isinstance(p.record.value, dict)
+        and p.record.value.get("column")
+    }
+    ledger.carry(ws, [p.record for p in premises if set(p.exposure) <= exposures])
+    from logos_dataset.tools.provenance import carry_provenance  # noqa: PLC0415 - tools import us
+
+    carry_provenance(ws)
 
 
 def _extra_sources(ctx: RunContext) -> list[ExtraSource]:
@@ -164,13 +185,21 @@ def _plan(ctx: RunContext) -> list[tuple[Planned, Path | None]]:
     own = [i for i in files if i.ref.artifact_id not in named]
     version = info.get("dataset_version_id")
     planned: list[tuple[Planned, Path | None]] = []
+    # what a public import states of itself; a local file has none and the Platform sends none
+    stated = {
+        "citation": info.get("citation"),
+        "source_url": info.get("source_url"),
+        "doi": info.get("doi"),
+    }
     if local.is_local(ctx):
         name = info.get("original_filename") or "dataset"
         primary = Planned(PRIMARY, "primary", name, info.get("license"), "local", version)
         planned.append((primary, None))
     elif own:
         name = info.get("original_filename") or own[0].path.name
-        primary = Planned(PRIMARY, "primary", name, info.get("license"), "platform", version)
+        primary = Planned(
+            PRIMARY, "primary", name, info.get("license"), "platform", version, **stated
+        )
         planned.append((primary, own[0].path))
     if extras and not planned:
         raise StepError("VALIDATION_ERROR", "The run has extra sources but no primary dataset")
@@ -231,6 +260,7 @@ def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
         tentative=public,
         citation=planned.citation,
         source_url=planned.source_url,
+        doi=planned.doi,
     )
     return _Read(info, report, variables, raw)
 
@@ -493,7 +523,9 @@ def _read_documents(
         members += found
         gaps += zip_gaps
     names = [v["name"] for v in (card or {}).get("variables", [])]
-    records, unread = documents.stored(members, ctx.settings.document_max_chars, names)
+    records, unread = documents.stored(
+        members, ctx.settings.document_max_chars, names, ctx.settings.document_max_pages
+    )
     if gaps or unread:
         put(ws, "data_card", {**card, "gaps": [*card["gaps"], *gaps, *unread]}, Actor.code)
     # the last write of the prelude to the card and the dictionary: the description of the columns
@@ -550,6 +582,7 @@ def _optional_calls(
             max_columns=s.numeric_compare_max,
             outlier_distance=s.outlier_distance,
             skew_max=s.skew_max,
+            ordinal_max_levels=s.ordinal_max_levels,
             threads=s.screening_threads,
             mixed_unit_ratio=s.mixed_unit_ratio,
         ),

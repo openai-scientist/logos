@@ -12,11 +12,14 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
+from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..narrate import narrate
+from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
-from .permissions import effective_level, floor_note
+from .permissions import effective_level, floor_note, owed_request
 
 if TYPE_CHECKING:
     from .journal import Journal
@@ -106,7 +109,11 @@ ASK_SUFFIX = "ask"
 
 
 def answer_logger(
-    ctx: HarnessHost, journal: "Journal", policy: PermissionPolicy, step_key: str
+    ctx: HarnessHost,
+    journal: "Journal",
+    policy: PermissionPolicy,
+    step_key: str,
+    on_typed: Callable[[str], None] | None = None,
 ) -> AnswerLog:
     """A call for ``RunContext.bind_answer_log``: each question a step puts through ``ctx.ask``
     leaves one line in the journal, ``<step>.ask``. A researcher's answer is a ``must_ask`` line
@@ -138,11 +145,13 @@ def answer_logger(
             answered_by=answer.by,
         )
         journal.state.entries.append(entry)
+        if on_typed is not None and by_researcher and entry.typed:
+            on_typed(entry.typed)
         journal.save()
         ctx.emit(
             f"{ctx.engine_key}.action",
             entry.model_dump(mode="json"),
-            summary=f"{entry.action}: {entry.outcome.value}",
+            summary=_said(ctx, entry),
         )
 
     return log
@@ -199,6 +208,16 @@ def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return f"{action.name} {text}"
+
+
+def _said(ctx: Any, entry: DecisionEntry) -> str:
+    """The sentence of a decision's activity event: whose it was, or that it waits or is refused."""
+    kind = (
+        f"action.{entry.outcome.value}"
+        if entry.outcome is not Outcome.done
+        else f"action.{'user' if entry.actor is Actor.user else 'agent'}"
+    )
+    return narrate(ctx, kind, f"{entry.action}: {entry.outcome.value}")
 
 
 def _digest(args: dict[str, Any]) -> str:
@@ -309,8 +328,10 @@ class ActionPipeline:
         as the researcher's words when they typed none. ``data`` is what that question carries
         as data beside its words: the gate holds it as ``Gate.data``, and an event
         ``<engine>.question_data`` sends it just before the question."""
-        level = effective_level(action, self._policy, self._stage_key, hint)
-        note = floor_note(action, self._policy)
+        request = getattr(self._ctx, "request", None)
+        owed = request is not None and owed_request(request)
+        level = effective_level(action, self._policy, self._stage_key, hint, owed)
+        note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)
@@ -319,19 +340,19 @@ class ActionPipeline:
                     action, level, args, actor, Outcome.refused, reason, proposal=proposal
                 )
         if level is Level.must_ask and actor is not Actor.user:
-            if self._refusals(action) > MAX_REFUSALS:
+            if self._refusals(action, args) > MAX_REFUSALS:
                 return self._finish(
                     action,
                     level,
                     args,
                     actor,
                     Outcome.refused,
-                    f"the researcher refused this {MAX_REFUSALS + 1} times, so it is not asked "
-                    "again; call finish",
+                    f"the researcher refused this same proposal {MAX_REFUSALS + 1} times, so it "
+                    "is not asked again; propose something else or call finish",
                     proposal=proposal,
                 )
             if answer is not None:  # answered later: not asked again
-                if answer.option_id != APPROVE:
+                if answer.option_id != APPROVE or answer.by != "researcher":
                     return self._not_approved(action, level, args, actor, proposal, answer)
                 return await self._run(
                     action, level, args, actor, run, blocks, text, proposal, note, answer
@@ -358,7 +379,7 @@ class ActionPipeline:
             asking = _pipeline_asking.set(True)
             try:
                 header = self._header(action)
-                shown = list(options or (FRAMED_OPTIONS if header else _OPTIONS))
+                shown = list(options or (self._framed_options(action) if header else _OPTIONS))
                 question = self._question(
                     action, args, text, asking=True, notes=notes, options=shown
                 )
@@ -371,7 +392,11 @@ class ActionPipeline:
                     self._ctx.emit(
                         f"{self._ctx.engine_key}.question_data",
                         {"action": action.name, "data": data},
-                        f"Data of the question about {action.name}",
+                        narrate(
+                            self._ctx,
+                            "question_data",
+                            f"Data of the question about {action.name}",
+                        ),
                         check=False,
                     )
                 answer = await self._ctx.ask_async(
@@ -382,10 +407,11 @@ class ActionPipeline:
                     counted=False,
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
+                    **({"yours": True} if self._yours(action) else {}),
                 )
             finally:
                 _pipeline_asking.reset(asking)
-            if answer.option_id != APPROVE:
+            if answer.option_id != APPROVE or answer.by != "researcher":
                 if options and not answer.text.strip():
                     # a pick of the call's own options speaks in its label
                     label = next((o.label for o in shown if o.id == answer.option_id), "")
@@ -479,6 +505,7 @@ class ActionPipeline:
             actor,
             Outcome.done,
             note,
+            typed,
             proposal=proposal,
             options=_OPTIONS if chosen else (),
             chosen=chosen,
@@ -492,12 +519,15 @@ class ActionPipeline:
         found = self._checkpoints.get(action.name)
         return found.header if found is not None else ""
 
-    def _refusals(self, action: ActionType) -> int:
-        """How many times the researcher has refused this action."""
+    def _refusals(self, action: ActionType, args: Any) -> int:
+        """How many times the researcher has refused this very proposal: the action with these
+        arguments. A changed proposal is asked again; the agent's own limits bound how often."""
+        digest = _digest(args)
         return sum(
             1
             for e in self._entries
             if e.action == action.name
+            and e.args_digest == digest
             and e.outcome is Outcome.refused
             and e.reason.startswith(NOT_APPROVED)
         )
@@ -536,6 +566,10 @@ class ActionPipeline:
             question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)
+        if typed and answered_by == "researcher":
+            from . import requests  # noqa: PLC0415 - requests imports this module
+
+            requests.open_objections(self._ws, typed, str(getattr(self._ws.ctx, "engine_key", "")))
         return outcome
 
     def leave_gap(self, item_key: str, limit: str) -> None:
@@ -565,7 +599,7 @@ class ActionPipeline:
         self._ctx.emit(
             f"{self._ctx.engine_key}.action",
             entry.model_dump(mode="json"),
-            summary=f"{entry.action}: {entry.outcome.value}",
+            summary=_said(self._ctx, entry),
         )
 
     def _add_item(
@@ -583,7 +617,8 @@ class ActionPipeline:
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=self._question(action, args, text, asking, notes),
+            # the inbox shows the short part only
+            question=split_background(self._question(action, args, text, asking, notes))[0],
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -595,6 +630,22 @@ class ActionPipeline:
         )
         self._publish(item)
         return item
+
+    def _framed_options(self, action: ActionType) -> list[AskOption]:
+        """Approve and reject, each saying what picking it does: approving says what the call
+        does, refusing what follows when the checkpoint says more than the default."""
+        checkpoint = self._checkpoints.get(action.name)
+        if checkpoint is None:
+            return list(FRAMED_OPTIONS)
+        approve, reject = FRAMED_OPTIONS
+        return [
+            approve.model_copy(update={"description": checkpoint.if_approved}),
+            reject.model_copy(update={"description": checkpoint.otherwise or reject.description}),
+        ]
+
+    def _yours(self, action: ActionType) -> bool:
+        checkpoint = self._checkpoints.get(action.name)
+        return checkpoint is not None and checkpoint.yours
 
     def _why_asked(self, action: ActionType) -> str:
         if not self._policy_chosen:
@@ -615,8 +666,15 @@ class ActionPipeline:
         notes: str = "",
         options: Sequence[AskOption] = _OPTIONS,
     ) -> str:
+        if asking and (asked := self._requests()):
+            # what the researcher asked in the words that refused it, and where each stands
+            notes = f"{notes}\n{asked}" if notes else asked
         if asking and (history := self._history(action)):
+            # after the requests, so a sentence they quote is not quoted a second time here
             notes = f"{notes}\n{history}" if notes else history
+        # the researcher's paragraph is quoted once in a question; a line that only points to
+        # words quoted above says nothing more
+        notes = quoted_once(notes).removesuffix(f"\nYou wrote earlier: {QUOTED_ABOVE}")
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args, self._content_limit)
@@ -627,6 +685,14 @@ class ActionPipeline:
         shown = text or describe(action, args)
         question = f"Allow {shown}?" if asking else f"Review {shown}"
         return f"{question}\n{notes}" if notes else question
+
+    def _requests(self) -> str:
+        """The researcher's requests with their state, or nothing when they made none."""
+        from . import requests  # noqa: PLC0415 - requests imports this module
+
+        requests.settle(self._ws)
+        found = requests.lines(self._ws, words=requests.checkpoint_words(self._checkpoints))
+        return "\n".join([requests.LABEL, *found]) if found else ""
 
     def _history(self, action: ActionType) -> str:
         """What the researcher wrote when they refused this action before, so they see that their

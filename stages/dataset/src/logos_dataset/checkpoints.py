@@ -3,6 +3,8 @@
 from dataclasses import replace
 
 from logos_engine.harness import Checkpoint
+from logos_engine.harness.requests import checkpoint_words
+from logos_engine.i18n import add_words
 
 _WORDS: dict[str, Checkpoint] = {
     "dataset.describe_columns": Checkpoint(
@@ -44,20 +46,6 @@ _WORDS: dict[str, Checkpoint] = {
         "reads it.",
         risk="A statement that is too favourable makes the data look fitter than it is.",
     ),
-    "dataset.confirm_source_attributes": Checkpoint(
-        idea=(
-            "External validity is how far a result reaches beyond the people measured. It "
-            "depends on how the data was collected and who the sample stands for (Shadish, "
-            "Cook and Campbell, 2002)."
-        ),
-        decides="Confirm how your data was collected: how it was measured, its design, how the "
-        "sample was drawn, which larger group it comes from and whether it represents that group.",
-        why="An assistant read these from the data and cannot know them. The sample decides how "
-        "far results reach beyond these people.",
-        if_approved="The statements are marked as confirmed by you and the data card shows them "
-        "as facts.",
-        risk="If you confirm a wrong statement, the data looks more representative than it is.",
-    ),
     "dataset.set_survey_design": Checkpoint(
         decides="Say whether a column is a weight, a cluster or a stratum of your survey.",
         why="Some columns look like a survey weight, a sampling cluster (such as a school) or a "
@@ -68,17 +56,20 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A wrong answer makes every later analysis weight or group the rows wrongly. "
         "Without an answer, analyses do not use this column as part of the design and the data "
         "card says so.",
+        yours=True,
     ),
     "dataset.set_provenance": Checkpoint(
-        decides="Tell us where your data came from: who collected it, when, where and how; the "
-        "licence and how to cite it, if any; and how the exposure and outcome columns were "
-        "measured and over what period. Answer only what you know.",
+        decides="Confirm or correct where your data came from: who collected it, when, where and "
+        "how; how the people were sampled; what one row is; the licence and how to cite it, if "
+        "any; and how each group of columns was measured. What the documents say is filled in "
+        "for you to check. Answer only what you know.",
         why="A methods section needs these, and only you know them, so the assistant must not "
         "guess. Every part is optional and nothing waits on it.",
         if_approved="Your answers are saved and printed on the data card and in the dataset "
-        "snapshot. A part you leave out is recorded as not stated by you and is listed as a "
-        "limit of the data.",
+        "snapshot, and the statements about the source shown with them are confirmed. A part you "
+        "leave out is recorded as not stated by you and is listed as a limit of the data.",
         risk="A wrong answer puts a false statement about the origin of the data on the card.",
+        yours=True,
     ),
     "dataset.state_blank_meaning": Checkpoint(
         decides="Say what an empty cell of a column means, from a sentence of your documents.",
@@ -97,6 +88,7 @@ _WORDS: dict[str, Checkpoint] = {
         "difference between groups, not a property of the group.",
         risk="A wrong answer leaves a sensitive column unmarked, or marks a harmless column. "
         "Without an answer, the code's mark stays and the card says it is not confirmed.",
+        yours=True,
     ),
     "dataset.propose_check": Checkpoint(
         decides="Add a check that the data must pass.",
@@ -169,6 +161,16 @@ _WORDS: dict[str, Checkpoint] = {
         if_approved="The links are saved and the columns take their roles from them.",
         risk="A stand-in column that measures something else can change what the question means.",
     ),
+    "dataset.confirm_roles": Checkpoint(
+        decides="Confirm which column is the exposure of your question.",
+        why="Every later number is about this column and the outcome. A column that only looks "
+        "like the right one makes the whole study answer another question. The outcome is "
+        "confirmed when you approve it in the next question.",
+        if_approved="The exposure is marked as confirmed by you, and the data card stops saying "
+        "that nobody confirmed it.",
+        risk="A wrong exposure is carried into the hypothesis and the design with your name on it.",
+        otherwise="Type which column is wrong; the agent maps the question again.",
+    ),
     "dataset.explain_finding": Checkpoint(
         decides="Put the reason a finding of the screening holds into words.",
         why="Empty cells that follow the structure of the questionnaire mean something other than "
@@ -184,6 +186,13 @@ _WORDS: dict[str, Checkpoint] = {
         if_approved="The sentence and its passage go on the data card as a reading of the "
         "documents. No limit is removed.",
         risk="A passage can be read too widely, so a limit of the data may seem to be lifted.",
+    ),
+    "dataset.add_card_line": Checkpoint(
+        decides="Put a limit or a note you asked for on the data card.",
+        why="A request of your note can ask the card to say something no check computes.",
+        if_approved="The line goes on the data card as your own words, with the request that "
+        "asked for it; a limit also joins the limits of the table.",
+        risk="A line states what you said, not what the data show.",
     ),
     "dataset.group_labels": Checkpoint(
         decides="Propose groups for the many labels of a column.",
@@ -217,14 +226,6 @@ _WORDS: dict[str, Checkpoint] = {
         risk="The number of an open label such as 'more than fifty years' is only a floor, so a "
         "mean can come out too low.",
     ),
-    "dataset.investigate": Checkpoint(
-        decides="Search the exploration rows for columns related to a column a finding is about.",
-        why="A relation the data already shows can suggest a hypothesis worth testing later.",
-        if_approved="Code relates the columns on the exploration rows only and keeps a lead only "
-        "above the noise of shuffled data. Leads go to the hypothesis stage as exploratory.",
-        risk="A lead is a pattern in part of the data, not a result: it must be tested on rows it "
-        "never saw.",
-    ),
     "dataset.undo_kind_fix": Checkpoint(
         decides="Undo a change code made to the values of a column.",
         why="Code set to missing the few values that lie outside the limits of the column's "
@@ -242,6 +243,36 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A column that only looks like the right one can narrow the question to the wrong "
         "people.",
         otherwise="Take the first option, and the run records that you did not confirm it.",
+        yours=True,
+    ),
+    "dataset.confirm_timing": Checkpoint(
+        decides="Say when each column was recorded, relative to your exposure.",
+        why="Whether a column came before, with or after the exposure decides whether it can be "
+        "adjusted for or is itself a result of the exposure, and only you may know it.",
+        if_approved="The times you accept become your confirmed record and later stages do not "
+        "ask them again.",
+        risk="A wrong time can make a later stage adjust for a column the exposure changed.",
+        otherwise="The times stay proposals from the documentation and a limit of the data card.",
+        yours=True,
+    ),
+    "dataset.confirm_floor": Checkpoint(
+        decides="Say whether the 0s of your outcome are real scores or missing values.",
+        why="A 0 may be the lowest score or a measure that was never taken, and only you know "
+        "which.",
+        if_approved="Your reading is kept with the file. The values never change.",
+        risk="Reading real scores as missing, or the reverse, shifts what the outcome means.",
+        otherwise="The 0s stay real 0s, with their limit, and a later stage also analyses "
+        "without them.",
+        yours=True,
+    ),
+    "dataset.confirm_provenance": Checkpoint(
+        decides="Confirm where your data came from, as read from your documents and notes.",
+        why="Only you know where the data came from, so the assistant must not guess it.",
+        if_approved="Your answers are saved on the data card and the statements about the source "
+        "shown with them are confirmed.",
+        risk="A wrong answer puts a false statement about the origin of the data on the card.",
+        otherwise="The data card says the origin is not stated by you.",
+        yours=True,
     ),
     "dataset.define_outcome": Checkpoint(
         idea=(
@@ -315,7 +346,6 @@ HEADERS: dict[str, str] = {
     "dataset.set_dictionary_row": "Column",
     "dataset.confirm_key_meaning": "Key column",
     "dataset.set_source_attributes": "Source",
-    "dataset.confirm_source_attributes": "Source",
     "dataset.set_survey_design": "Survey",
     "dataset.set_provenance": "Provenance",
     "dataset.state_blank_meaning": "Blank cells",
@@ -329,15 +359,19 @@ HEADERS: dict[str, str] = {
     "dataset.confirm_rule": "Rule",
     "dataset.propose_questions": "Questions",
     "dataset.map_question": "Question",
+    "dataset.confirm_roles": "Roles",
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
+    "dataset.add_card_line": "Card line",
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
     "dataset.read_sample": "Sample",
     "dataset.undo_kind_fix": "Undo",
     "dataset.encode_order": "Order",
-    "dataset.investigate": "Leads",
     "dataset.ask_population": "Audience",
+    "dataset.confirm_timing": "Timing",
+    "dataset.confirm_floor": "Zeros",
+    "dataset.confirm_provenance": "Provenance",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
     "dataset.harmonise_pair": "Pairing",
@@ -352,3 +386,46 @@ STAGE_REVIEW_HEADER = "Stage review"
 CHECKPOINTS: dict[str, Checkpoint] = {
     name: replace(words, header=HEADERS[name]) for name, words in _WORDS.items()
 }
+
+#: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
+_LABELS_VI = {
+    "dataset.describe_columns": "việc mô hình viết ý nghĩa của các cột",
+    "dataset.set_dictionary_row": "đổi ý nghĩa hoặc cách dùng của một cột",
+    "dataset.confirm_key_meaning": "xác nhận ý nghĩa mô hình nêu cho một cột khóa",
+    "dataset.set_source_attributes": "nêu cách thu thập dữ liệu và nhóm lớn hơn nó thuộc về",
+    "dataset.set_survey_design": "nói một cột là trọng số, cụm hay tầng của khảo sát",
+    "dataset.set_provenance": "xác nhận hoặc sửa nguồn gốc của dữ liệu",
+    "dataset.state_blank_meaning": "nói một ô trống của cột có nghĩa gì",
+    "dataset.confirm_sensitive": "nói một cột có chứa thuộc tính nhạy cảm của một người không",
+    "dataset.propose_check": "thêm một kiểm tra mà dữ liệu phải qua",
+    "dataset.replace_check": "thay một kiểm tra đề xuất bằng bản đã sửa",
+    "dataset.record_no_rule": "ghi rằng một cột số không có khoảng hợp lệ hoặc đơn vị",
+    "dataset.write_recipe_step": "đổi một bước của công thức làm sạch",
+    "dataset.record_requirement": "báo cho kế hoạch phân tích một quy tắc loại một số giá trị",
+    "dataset.answer_word": "nói một từ có nghĩa gì trong các cột chứa nó",
+    "dataset.confirm_rule": "nói một quy tắc về giá trị của cột có đúng với dữ liệu không",
+    "dataset.propose_questions": "việc mô hình gợi ý câu hỏi nghiên cứu",
+    "dataset.map_question": "nối câu hỏi của bạn với các cột trả lời nó",
+    "dataset.confirm_roles": "xác nhận cột nào là yếu tố nghiên cứu của câu hỏi",
+    "dataset.explain_finding": "diễn giải lý do một phát hiện của bước sàng lọc đúng",
+    "dataset.quote_method": "ghi lại tài liệu nói gì về cách dữ liệu hình thành",
+    "dataset.add_card_line": "đưa một giới hạn hoặc ghi chú bạn yêu cầu lên thẻ dữ liệu",
+    "dataset.group_labels": "đề xuất nhóm cho nhiều nhãn của một cột",
+    "dataset.propose_variant": "đưa ra các biến thể câu hỏi mà nhiều dòng hơn trả lời được",
+    "dataset.read_sample": "xem vài dòng dữ liệu công khai để biết các ô được viết ra sao",
+    "dataset.encode_order": "mã hóa các nhãn chữ có thứ tự của một cột thành số",
+    "dataset.undo_kind_fix": "hoàn tác một thay đổi mã đã làm trên giá trị của một cột",
+    "dataset.ask_population": "nói câu hỏi của bạn nói về ai",
+    "dataset.confirm_timing": "nói từng cột được ghi lại khi nào so với yếu tố nghiên cứu",
+    "dataset.confirm_floor": "nói các số 0 của kết quả là điểm thật hay giá trị thiếu",
+    "dataset.confirm_provenance": "xác nhận dữ liệu đến từ đâu",
+    "dataset.define_outcome": "chọn cột kết quả của nghiên cứu",
+    "dataset.join_public_data": "nối dữ liệu của bạn với nguồn thứ hai qua khóa chung",
+    "dataset.harmonise_pair": "ghép một cột của bạn với cột tương ứng của nguồn kiểm chứng",
+    "dataset.accept_fitness": "chấp nhận kết luận dữ liệu có hợp với câu hỏi không",
+    "dataset.read_document": "đọc tài liệu đi kèm bộ dữ liệu",
+    "dataset.search_public_data": "tìm bộ dữ liệu ở các kho dữ liệu công khai",
+    "dataset.import_public_data": "nhập một bộ dữ liệu công khai làm dữ liệu chính của lượt chạy",
+}
+_english = checkpoint_words(CHECKPOINTS)
+add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})

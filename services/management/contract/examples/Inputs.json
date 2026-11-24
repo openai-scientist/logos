@@ -9,10 +9,13 @@
       "version": 1
     }
   ],
+  "chosen_findings": [],
   "decisions": null,
   "earlier_results": [],
+  "exploration_notes": [],
   "feedback": [],
   "history": [],
+  "open_requests": [],
   "params": {},
   "prior_engine_run_id": null,
   "prior_unseals": [],

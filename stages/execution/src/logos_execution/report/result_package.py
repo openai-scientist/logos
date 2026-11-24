@@ -19,19 +19,33 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
+from logos_analysis.frame import card_bounds
+from logos_analysis.program import outcome_sources
+from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract import PLATFORM_EXPERIMENT_RESULT, StageModelUse
-from logos_contract.artifacts import ExperimentResultPackage, check_result_package
-from logos_contract.artifacts.experiment_result import Interpretation
+from logos_contract.artifacts import (
+    AnalysisFamily,
+    DataCard,
+    ExperimentResultPackage,
+    check_result_package,
+)
+from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff
+from logos_execution import handoff, search
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.programs import MAIN, slots
-from logos_execution.report.assessment import second_path_unproven
+from logos_execution.report.artifact_records import artifact_records
+from logos_execution.report.assessment import (
+    computed_once,
+    second_path_differs,
+    second_path_unproven,
+)
 from logos_execution.report.claims import (
     NOT_FILTERED,
     data_limits,
@@ -39,14 +53,31 @@ from logos_execution.report.claims import (
     held_claim_of,
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
-from logos_execution.report.flags import ROBUSTNESS_FLAGS, words_of
-from logos_execution.report.judge import ADJUSTMENT_FLIPS, SCALES_DISAGREE
+from logos_execution.report.figure_rows import (
+    estimate_figures,
+    outcome_figures,
+    sensitivity_figures,
+    tree_figures,
+)
+from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
+from logos_execution.report.references import METHODS, methods_used
+from logos_execution.report.replication_code import independence_words, replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
+from logos_execution.report_words import say
 from logos_execution.sensitive import FLAG as SENSITIVE_FLAG
 from logos_execution.sensitive import FRAMING
-from logos_execution.workspace import base_seed, lock_of, mapping, plan_of, snapshot_of
+from logos_execution.workspace import (
+    DataUnavailable,
+    base_seed,
+    cards_of,
+    lock_of,
+    mapping,
+    plan_of,
+    snapshot_of,
+)
 
 PACKAGE_FILE = "experiment_result.json"
 PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
@@ -54,6 +85,18 @@ PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
 _SPLIT_ID = "confirmation"
 _NOT_PROVIDED = "not provided"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+#: What a field of a source's provenance says when nobody has established it: a stated value, with
+#: the state ``unknown``, never an empty field.
+NOT_ESTABLISHED = "not established"
+#: The fields of a source's entry that carry a state, by the name the snapshot gives them.
+_PACKAGE_FIELDS = {
+    "release": "version",
+    "licence": "license",
+    "citation": "citation",
+    "doi": "doi",
+    "source_url": "uri",
+    "data_kind": "data_kind",
+}
 #: The verdict field holding the judge's note on one result, for the flags that have one.
 _NOTE_OF = {ADJUSTMENT_FLIPS: "adjustment_note", SCALES_DISAGREE: "scale_note"}
 #: The verdicts of the execution stage the package keeps by name; every other one (an interval
@@ -85,11 +128,52 @@ _EXIT_CATEGORY = {"timeout": "timeout", "out_of_memory": "resource"}
 class _Missing:
     """The values the package lacks, one entry each."""
 
-    def __init__(self) -> None:
+    def __init__(self, language: str = "en") -> None:
+        self.language = language
         self.items: list[dict[str, str]] = []
+        #: items a researcher can still confirm; a gate leaves them pending, never failed
+        self.pending: set[str] = set()
+        #: the items that name the personal-data review, which no gate fails on
+        self.personal: set[str] = set()
 
-    def add(self, item: str, required_by: str, action: str) -> None:
+    def add(self, item: str, required_by: str, action: str, pending: bool = False) -> None:
         self.items.append({"item": item, "required_by": required_by, "action": action})
+        if pending:
+            self.pending.add(item)
+
+    def note(
+        self,
+        item: str,
+        required_by: str,
+        action: str,
+        *,
+        pending: bool = False,
+        by: str | None = None,
+        **slots: object,
+    ) -> None:
+        """``add`` with the item and the action said from their keys in the run's language, the
+        slots filling both; ``by`` is the key of what requires it when that is words too."""
+        text = say(item, self.language, **slots)
+        required = say(by, self.language, **slots) if by else required_by
+        self.add(text, required, say(action, self.language, **slots), pending)
+        if item == "missing_personal":
+            self.personal.add(text)
+
+
+_FIELD_STATES = ("confirmed", "proposed", "none_by_nature", "unknown")
+
+
+def _field_state(source: Mapping[str, Any], key: str) -> str:
+    """The state of one provenance field of a source: ``confirmed``, ``proposed``,
+    ``none_by_nature`` or ``unknown``. The one place that reads it: a source with no recorded
+    state counts a value as confirmed and no value as unknown."""
+    recorded = source.get("states")
+    state = recorded.get(key) if isinstance(recorded, Mapping) else None
+    if state not in _FIELD_STATES:
+        state = source.get(f"{key}_state")
+    if state in _FIELD_STATES:
+        return str(state)
+    return "confirmed" if source.get(key) else "unknown"
 
 
 def _generated_by() -> str:
@@ -107,15 +191,71 @@ def _when(text: Any) -> datetime | None:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
+def _or_none(value: Any) -> str | None:
+    return str(value) if value else None
+
+
 def _text(value: Any) -> str:
     return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
 
 def _label(hypothesis: Mapping[str, Any]) -> str:
+    """The class of a hypothesis's analyses: confirmatory when the plan labels it so, and when it
+    tests a finding the researcher chose after the experiment tree (the plan was locked before
+    rows no try touched); the plan's own label reason stays a limit beside it."""
+    if hypothesis.get("chosen_analyses"):
+        return "confirmatory"
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
 
 
-def _levels(hypothesis: Mapping[str, Any]) -> tuple[str, str]:
+def _chosen_rows(
+    h: Mapping[str, Any], main: dict[str, Any], searched: Sequence[Mapping[str, Any]], lang: str
+) -> list[dict[str, Any]]:
+    """The analyses of the findings the researcher chose for ``h``: a registry node that is the
+    main program names itself on the main analysis (``node_ids``); an own-code node is its own
+    confirmatory analysis, run once in the sandbox, so its ``computation`` is computed once, it
+    has no decision and its ``result`` is the released estimate or why there is none."""
+    rows = []
+    released = {r["node_id"]: r for r in searched if r.get("chosen")}
+    for a in h.get("chosen_analyses") or []:
+        if a.get("approach") != "code":
+            if not a.get("differs"):
+                main.setdefault("node_ids", []).append(a["node_id"])
+            continue
+        method = a.get("method") or {}
+        confirm = (released.get(a["analysis_id"]) or {}).get("confirm") or {}
+        estimate = (confirm.get("released") or {}).get("estimate")
+        rows.append(
+            {
+                **main,
+                "analysis_id": a["analysis_id"],
+                "analysis_class": "confirmatory",
+                "method": say(
+                    "analysis_method_code",
+                    lang,
+                    sha=str(method.get("code_sha256") or "")[:12],
+                    modules=", ".join(method.get("imports") or []) or say("nothing", lang),
+                ),
+                "multiplicity": None,
+                "decision": None,
+                "node_ids": [a["node_id"]],
+                "computation": "computed once",
+                "result": (
+                    {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
+                    if estimate
+                    else {
+                        "reason": (confirm.get("released") or {}).get("reason")
+                        or confirm.get("failure")
+                        or confirm.get("status")
+                        or "not run"
+                    }
+                ),
+            }
+        )
+    return rows
+
+
+def _levels(hypothesis: Mapping[str, Any], lang: str = "en") -> tuple[str, str]:
     """The names of the target and the reference level of the exposure of a hypothesis."""
     name = _text(hypothesis["program"]["exposure"])
     contrast = ((hypothesis.get("estimand") or {}).get("exposure") or {}).get("contrast")
@@ -123,23 +263,101 @@ def _levels(hypothesis: Mapping[str, Any]) -> tuple[str, str]:
         reference = str(hypothesis["program"].get("reference_level") or contrast[0])
         target = next((str(c) for c in contrast if str(c) != reference), str(contrast[-1]))
         return f"{name} = {target}", f"{name} = {reference}"
-    return f"{name}, one unit higher", f"{name}, at the reference value"
+    return say("level_unit_higher", lang, name=name), say("level_reference_value", lang, name=name)
 
 
-def _population_rule(program: Mapping[str, Any]) -> str:
+def _row_conditions(program: Mapping[str, Any], lang: str = "en") -> list[str]:
+    """The conditions a row must meet to enter the analysis, as the program states them."""
     parts = []
     for rule in program.get("population") or []:
         if rule.get("levels"):
-            parts.append(f"{rule['variable']} in {_text(rule['levels'])}")
+            parts.append(
+                say("row_in_levels", lang, variable=rule["variable"], levels=_text(rule["levels"]))
+            )
         else:
-            bounds = [
+            parts.extend(
                 f"{rule['variable']} {op} {rule[key]}"
                 for op, key in ((">=", "min"), ("<=", "max"))
                 if rule.get(key) is not None
-            ]
-            parts.extend(bounds)
-    parts.append(str(program.get("missing_data") or "complete_case").replace("_", " "))
-    return ", ".join(parts)
+            )
+    return parts
+
+
+def _population_rule(program: Mapping[str, Any], lang: str = "en") -> str:
+    if parts := _row_conditions(program, lang):
+        return say("population_rows_where", lang, parts="; ".join(parts))
+    return say("population_all_rows", lang)
+
+
+def _exclusion_rule(hid: str, program: Mapping[str, Any], lang: str = "en") -> str:
+    """Which rows the analysis of ``hid`` leaves out, from the program's own fields."""
+    mode = str(program.get("missing_data") or "complete_case")
+    left_out = (
+        say("left_out_complete_case", lang)
+        if mode == "complete_case"
+        else say("left_out_handled", lang, mode=mode.replace("_", " "))
+    )
+    return say(
+        "exclusion_line",
+        lang,
+        hid=hid,
+        population=_population_rule(program, lang),
+        left_out=left_out,
+    )
+
+
+def _margin_source(records: Sequence[Decision], hid: str, lang: str = "en") -> str:
+    """Who set the margin of ``hid`` and why, from its margin record in force; empty when the
+    record holds no value."""
+    record = in_force(records, MARGIN, hid)
+    if record is None or record.value is None:
+        return ""
+    who = (
+        say("margin_who_researcher", lang)
+        if record.by == "researcher"
+        else say("margin_who_other", lang, by=record.by)
+    )
+    reason = f": {record.reason.rstrip('.')}" if record.reason else ""
+    return say(
+        "margin_source", lang, value=record.value, who=who, status=record.status, reason=reason
+    )
+
+
+def _decision_words(
+    hid: str, label: str, rule: Mapping[str, Any], alpha: Any, lang: str = "en"
+) -> str:
+    """How the verdict of ``hid`` is read from its interval, from the locked rule."""
+    direction = {"< 0": "direction_below", "> 0": "direction_above"}.get(
+        str(rule.get("direction") or "")
+    )
+    if direction is None:
+        return say("decision_no_direction", lang, hid=hid, label=label, alpha=alpha)
+    margin = (
+        say("decision_margin", lang, sesoi=rule["sesoi"]) if rule.get("sesoi") is not None else ""
+    )
+    return say(
+        "decision_words",
+        lang,
+        hid=hid,
+        label=label,
+        direction=say(direction, lang),
+        alpha=alpha,
+        level=f"{CI_LEVEL:.0%}",
+        margin=margin,
+    )
+
+
+_PRIOR_WORDS = {
+    "recorded": "prior_recorded",
+    "none_seen": "prior_none_seen",
+}
+
+
+def _prior_words(hid: str, prior: Mapping[str, Any], lang: str = "en") -> str:
+    """The prior-knowledge status of ``hid``; the researcher's own words are not carried, because
+    no wording of them is recorded for the package."""
+    said = say(_PRIOR_WORDS.get(str(prior.get("status")), "prior_not_recorded"), lang)
+    return say("prior_line", lang, hid=hid, said=said)
 
 
 def _spoken(said: Mapping[str, Any] | None) -> str | None:
@@ -156,19 +374,326 @@ def _outcome(hypothesis: Mapping[str, Any]) -> str:
     return _text(hypothesis["program"]["outcome"])
 
 
-def _measure(hypothesis: Mapping[str, Any]) -> str:
+def _measure(hypothesis: Mapping[str, Any], lang: str = "en") -> str:
     """What the estimate measures, in the plan's words; else composed from the program."""
     program = hypothesis["program"]
     return str(
         (hypothesis.get("estimand") or {}).get("summary_measure")
-        or f"{program['family']} estimate of {_outcome(hypothesis)} on {_text(program['exposure'])}"
+        or say(
+            "measure_composed",
+            lang,
+            family=program["family"],
+            outcome=_outcome(hypothesis),
+            exposure=_text(program["exposure"]),
+        )
     )
 
 
+#: Transforms of the analysis frame that learn a parameter from the rows they are applied to: a
+#: z-score always, a numeric reverse only when the card shows no bounds (``card_bounds``); each
+#: with the key of the words for the parameter it learns.
+_LEARNED = {"zscore": "learned_zscore", "reverse": "learned_reverse"}
+
+
+def _entry(snapshot: DatasetSnapshot, column: str) -> Mapping[str, Any]:
+    return next((d for d in snapshot.dictionary if d.get("column") == column), None) or {}
+
+
 def _outcome_unit(snapshot: DatasetSnapshot, hypothesis: Mapping[str, Any]) -> str | None:
-    outcome = _outcome(hypothesis)
-    entry = next((d for d in snapshot.dictionary if d.get("column") == outcome), None)
-    return (entry or {}).get("unit") or None
+    """The unit of the outcome; of the columns it is made from when a transform writes it."""
+    if unit := _entry(snapshot, _outcome(hypothesis)).get("unit"):
+        return unit
+    units = {_entry(snapshot, c).get("unit") for c in outcome_sources(hypothesis["program"])}
+    units.discard(None)
+    units.discard("")
+    return units.pop() if len(units) == 1 else None
+
+
+def _outcome_definition(
+    snapshot: DatasetSnapshot, hypothesis: Mapping[str, Any], lang: str = "en"
+) -> dict[str, Any] | None:
+    """What the outcome is, from the dictionary meaning and unit of the columns it is made from
+    and the transforms that make it; None when a source column has no meaning."""
+    program = hypothesis["program"]
+    sources = outcome_sources(program)
+    said = []
+    for column in sources:
+        entry = _entry(snapshot, column)
+        if not entry.get("meaning"):
+            return None
+        unit = say("outcome_unit", lang, unit=entry["unit"]) if entry.get("unit") else ""
+        said.append(f"{column}: {str(entry['meaning']).rstrip('.')}{unit}")
+    made = [
+        say(
+            "outcome_made_one",
+            lang,
+            into=t["into"],
+            kind=t["kind"].replace("_", " "),
+            variables=", ".join(t["variables"]),
+        )
+        for t in program.get("transforms") or []
+        if t.get("into")
+    ]
+    definition = "; ".join(said) + (say("outcome_made", lang, made="; ".join(made)) if made else "")
+    return {"definition": definition, "source_columns": sources}
+
+
+def _learns(kind: str, column: str, card: DataCard | None) -> bool:
+    """Whether a transform of ``kind`` learns a parameter from the rows of ``column``. A reverse of
+    a column the card does not describe is counted as learning: it may not be stated as fixed."""
+    if kind != "reverse":
+        return kind in _LEARNED
+    variable = card.variable(column) if card is not None else None
+    if variable is None:
+        return True
+    return variable.type == "numeric" and card_bounds(variable) is None
+
+
+def _preprocessing(
+    plan: AnalysisPlan, cards: Mapping[str, DataCard] | None, lang: str = "en"
+) -> list[dict[str, str]]:
+    """The locked transforms that learn a value from the rows; empty when none does."""
+    return [
+        {
+            "step": say(
+                "preprocessing_step",
+                lang,
+                hid=h["id"],
+                kind=t["kind"],
+                column=column,
+                learned=say(_LEARNED[t["kind"]], lang),
+            ),
+            "fitted_on": say("preprocessing_fitted_on", lang),
+        }
+        for h in plan.hypotheses
+        for t in h["program"].get("transforms") or []
+        for column in t.get("variables") or []
+        if _learns(str(t.get("kind")), column, (cards or {}).get(h["id"]))
+    ]
+
+
+def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str], lang: str = "en") -> str | None:
+    """When the columns became known, from the timeline's confirmed tiers: the tier when they
+    share one, else the tiers in order from the earliest to the latest. None when the timeline
+    leaves one column unconfirmed (a model's reading is not a record)."""
+    timeline = snapshot.timeline
+    if timeline is None or not columns:
+        return None
+    tiers: set[str] = set()
+    for column in columns:
+        claim = timeline.columns.get(column)
+        if claim is None or claim.status != "confirmed" or claim.value is None:
+            return None
+        tiers.add(str(claim.value))
+    ordered = [t for t in timeline.tiers if t in tiers]
+    if len(ordered) == 1:
+        return ordered[0]
+    return say("known_range", lang, first=ordered[0], last=ordered[-1])
+
+
+def _input_groups(
+    hid: str, program: Mapping[str, Any], snapshot: DatasetSnapshot, missing: _Missing
+) -> list[dict[str, Any]]:
+    """The columns the estimate of ``hid`` reads besides its outcome: the exposure and the
+    adjusters, each with the time it became known."""
+    exposure = (
+        [str(c) for c in program["exposure"]]
+        if isinstance(program["exposure"], list)
+        else [str(program["exposure"])]
+    )
+    adjusters = [str(c) for c in program.get("covariates") or []]
+    found = []
+    lang = missing.language
+    for suffix, name, names in (
+        ("exposure", "group_exposure", exposure),
+        ("adjusters", "group_adjusters", adjusters),
+    ):
+        if not names:
+            continue
+        known = _known_at(snapshot, names, lang)
+        if known is None:
+            missing.note(
+                "missing_input_known",
+                "",
+                "missing_input_known_action",
+                by="missing_input_group",
+                names=", ".join(names),
+                hid=hid,
+                suffix=suffix,
+            )
+        found.append(
+            {
+                "group_id": f"{hid}-{suffix}",
+                "name": say("group_name", lang, name=say(name, lang), names=", ".join(names)),
+                "columns": len(names),
+                "column_names": names,
+                "known_at": known,
+                "used": True,
+                "note": None,
+            }
+        )
+    return found
+
+
+def _metric_unit(
+    unit: str | None, family: str, rule: Mapping[str, Any], metric_id: str, missing: _Missing
+) -> str:
+    """The unit of the estimate in words. A family that estimates a difference in the outcome's
+    units takes the outcome's unit (named missing when the dictionary has none); another family
+    takes the words of its method contract."""
+    try:
+        contract = CONTRACTS[AnalysisFamily(family)]
+    except (KeyError, ValueError):
+        contract = None
+    if contract is not None and not differs_in_outcome_units(contract):
+        return contract.metric_words
+    if unit is None:
+        missing.note(
+            "missing_unit",
+            "",
+            "missing_unit_action",
+            by="missing_metric",
+            metric_id=metric_id,
+        )
+        return (
+            contract.metric_words
+            if contract is not None
+            else str(rule.get("metric") or family).replace("_", " ")
+        )
+    return unit
+
+
+def assurance_target(plan: AnalysisPlan) -> str:
+    """What the locked plan aimed for: E3 when it holds a confirmatory hypothesis (S5 plans two
+    independent computations of it), otherwise E1."""
+    return "E3" if any(_label(h) == "confirmatory" for h in plan.hypotheses) else "E1"
+
+
+def assurance_level(plan: AnalysisPlan, bundle: EvidenceBundle) -> str:
+    """The assurance reached, from E1 to E3 (``quality.assurance.achieved``); E4 is never given
+    here because it needs every quality gate cleared and the artifacts attached, which this
+    package does not decide. Only an analysis the package classes confirmatory counts: an
+    exploratory estimate, however many times computed, reaches E1.
+
+    - E1: no confirmatory estimate was computed.
+    - E2: a confirmatory estimate was computed, but at least one only once, or its second
+      computation gave another number or did not run (S5: computed once is never the highest).
+    - E3: every confirmatory estimate was computed on two independent paths that agree."""
+    confirmatory = {h["id"] for h in plan.hypotheses if _label(h) == "confirmatory"}
+    results = [
+        r
+        for r in bundle.confirmatory_results
+        if r.get("hypothesis_id") in confirmatory
+        and (r.get("estimate") or {}).get("value") is not None
+    ]
+    if not results:
+        return "E1"
+    if any(computed_once(r) or second_path_differs(r) for r in results):
+        return "E2"
+    return "E3"
+
+
+def _reference_of(plan: AnalysisPlan, result: Mapping[str, Any] | None) -> str | None:
+    """The published sources of the estimation method a main result shows it ran; None when the
+    result shows none that has a source."""
+    if result is None:
+        return None
+    keys = [
+        k
+        for k in methods_used(plan, {str(result.get("experiment_id")): result}, [])
+        if k in ("hc3", "cluster_cr1", "welch", "tost")
+    ]
+    cited = "; ".join(
+        f"{s['authors']} ({s['year']}). {s['title']}. {s['venue']}"
+        + (f". doi:{s['doi']}" if s.get("doi") else "")
+        for key in keys
+        for s in METHODS[key]["sources"]
+    )
+    return cited or None
+
+
+def _documented_end(snapshot: DatasetSnapshot, column: str, name: str) -> float | None:
+    """The floor or the ceiling of a column from the scale range the researcher confirmed in the
+    data checks, never from the rows (an observed extreme is an individual's value); None when no
+    confirmed range names it."""
+    for check in snapshot.data_checks:
+        if (
+            check.get("kind") == "range"
+            and check.get("columns") == [column]
+            and check.get("source_mark") == "researcher"
+        ):
+            end = (check.get("params") or {}).get("min" if name == "floor_share" else "max")
+            return None if end is None else float(end)
+    return None
+
+
+def _outcome_end_descriptives(
+    plan: AnalysisPlan, snapshot: DatasetSnapshot, run_of: Mapping[str, str], lang: str = "en"
+) -> list[dict[str, Any]]:
+    """The share of the rows at the zero, the floor and the ceiling of each outcome, from the
+    screening findings of the snapshot (read on the whole table, the outcome alone)."""
+    kinds = {
+        "zero_share": say("end_zero", lang),
+        "floor_share": say("end_floor", lang),
+        "ceiling_share": say("end_ceiling", lang),
+    }
+    ends = {
+        "zero_share": "",
+        "floor_share": say("scale_floor", lang),
+        "ceiling_share": say("scale_ceiling", lang),
+    }
+    found: list[dict[str, Any]] = []
+    for h in plan.hypotheses:
+        outcome = h["program"]["outcome"]
+        outcomes = outcome if isinstance(outcome, list) else [outcome]
+        # an outcome a transform makes of table columns is read on the columns it comes from
+        transforms = h["program"].get("transforms") or []
+        outcomes = [
+            *outcomes,
+            *(v for t in transforms if t.get("into") in outcomes for v in t.get("variables") or []),
+        ]
+        for f in snapshot.findings:
+            name = f.statistic.name if f.statistic else None
+            if f.check_id != "floor_ceiling" or name not in kinds or not f.columns:
+                continue
+            if f.columns[0] not in outcomes:
+                continue
+            at = f.counts.get("n_zero" if name == "zero_share" else "n_at_end")
+            rows = f.counts.get("n_rows")
+            shown = f.statistic.value
+            if at is not None and rows and shown is not None:
+                documented = _documented_end(snapshot, f.columns[0], name)
+                where = (
+                    say("end_scored", lang, kind=kinds[name])
+                    if name == "zero_share"
+                    else say("end_documented", lang, end=ends[name], value=documented)
+                    if documented is not None
+                    else say("end_observed", lang, kind=kinds[name])
+                )
+                said = say(
+                    "end_said",
+                    lang,
+                    at=at,
+                    rows=rows,
+                    shown=f"{shown:.1%}",
+                    column=f.columns[0],
+                    where=where,
+                )
+            else:
+                said = say("end_share_of_rows", lang, column=f.columns[0], kind=kinds[name])
+            found.append(
+                {
+                    "descriptive_id": f"{h['id']}-outcome-{name}",
+                    "analysis_id": f"{h['id']}-analysis",
+                    "metric_id": None,
+                    "label": said,
+                    "value": f.statistic.value,
+                    "n": f.counts.get("n_rows"),
+                    "unit": "share",
+                    "run_ids": [run_of[h["id"]]] if h["id"] in run_of else [],
+                }
+            )
+    return found
 
 
 def _specification(
@@ -178,7 +703,10 @@ def _specification(
     question: str | None,
     missing: _Missing,
     warnings: list[str],
+    cards: Mapping[str, DataCard] | None = None,
+    searched: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
+    lang = missing.language
     planned = plan.hypotheses
     lead = next((h for h in planned if h.get("role") == "primary"), planned[0])
     labels = {_label(h) for h in planned}
@@ -187,7 +715,7 @@ def _specification(
             (q.get("question") for q in snapshot.question_map if q.get("question")), None
         )
     if not question:
-        missing.add("title and question", "protocol.specification", "send the research case")
+        missing.note("missing_title", "protocol.specification", "missing_title_action")
         question = _NOT_PROVIDED
     claim = {"causal": "causal", "prediction": "predictive"}.get(
         held_claim_of(plan, lead), "descriptive"
@@ -199,35 +727,43 @@ def _specification(
     rules: list[str] = []
     exclusions: list[str] = []
     prior: list[str] = []
-    interval = f"{CI_LEVEL:.0%} confidence interval"
+    inputs: list[dict[str, Any]] = []
+    interval = say("interval_name", lang, level=f"{CI_LEVEL:.0%}")
     family = plan.family_structure
     for h in planned:
         hid, program, rule = h["id"], h["program"], h.get("decision_rule") or {}
         outcome = _outcome(h)
         direction = str(rule.get("direction") or "")
-        target, reference = _levels(h)
+        target, reference = _levels(h, lang)
         metric_id = f"{hid}-estimate"
         if direction not in ("< 0", "> 0"):
             warnings.append(
-                f"{hid} predicts no direction ({direction or 'none'}), so its metric is shown as "
-                "higher"
+                say(
+                    "warn_no_direction",
+                    lang,
+                    hid=hid,
+                    direction=direction or say("direction_none", lang),
+                )
             )
-        unit = _outcome_unit(snapshot, h)
-        if unit is None:
-            missing.add(
-                f"unit of {outcome}",
-                f"metric {metric_id}",
-                "add the unit to the data dictionary",
-            )
+        groups = _input_groups(hid, program, snapshot, missing)
+        inputs += groups
+        unit = _metric_unit(
+            _outcome_unit(snapshot, h), str(program["family"]), rule, metric_id, missing
+        )
         metrics.append(
             {
                 "metric_id": metric_id,
-                "name": f"{rule.get('metric') or program['family']} of {outcome}",
-                "definition": _measure(h),
-                "unit": unit or str(rule.get("metric") or ""),
+                "name": say(
+                    "metric_name",
+                    lang,
+                    metric=rule.get("metric") or program["family"],
+                    outcome=outcome,
+                ),
+                "definition": _measure(h, lang),
+                "unit": unit,
                 "direction": "lower" if direction == "< 0" else "higher",
-                "aggregation": f"one {program['family']} estimate on the confirmation rows",
-                "granularity": "the rows analysed",
+                "aggregation": say("metric_aggregation", lang, family=program["family"]),
+                "granularity": say("rows_analysed", lang),
                 "primary": h.get("role") == "primary",
                 "valid_min": None,
                 "valid_max": None,
@@ -243,7 +779,7 @@ def _specification(
                     "name": name,
                     "role": role,
                     "model": program["family"],
-                    "inputs": [],
+                    "inputs": [g["group_id"] for g in groups],
                     "grid": {},
                 }
             )
@@ -258,8 +794,8 @@ def _specification(
                 # the contract asks a primary hypothesis for a confirmatory analysis, so the lead
                 # of an exploratory plan is listed secondary and says why
                 "reason": (
-                    "the plan's primary hypothesis, listed secondary because it is labelled "
-                    "exploratory" + (f": {h['label_reason']}" if h.get("label_reason") else "")
+                    say("hypothesis_listed_secondary", lang)
+                    + (f": {h['label_reason']}" if h.get("label_reason") else "")
                     if h.get("role") == "primary" and _label(h) != "confirmatory"
                     else None
                 ),
@@ -273,58 +809,80 @@ def _specification(
                 "direction": "less" if direction == "< 0" else "greater",
                 "min_effect": rule.get("sesoi"),
             }
-        analyses.append(
-            {
-                "analysis_id": f"{hid}-analysis",
-                "analysis_class": _label(h),
-                "hypothesis_ids": [hid],
-                "metric_id": metric_id,
-                "estimand": _measure(h),
-                "comparison": f"{target} versus {reference}",
-                "method": f"{program['family']}, adjusted for "
-                f"{_text(program.get('covariates') or 'nothing')}",
-                "interval": interval,
-                "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
-                "multiplicity": (
-                    f"{family['secondary_correction']} across "
-                    f"{len(family.get('order') or [])} hypotheses"
-                    if family.get("secondary_correction")
-                    else None
-                ),
-                "failure_policy": "A failed program is reported with its reason, never dropped.",
-                "decision": decision,
-            }
-        )
+        main_analysis = {
+            "analysis_id": f"{hid}-analysis",
+            "analysis_class": _label(h),
+            "hypothesis_ids": [hid],
+            "metric_id": metric_id,
+            "estimand": _measure(h, lang),
+            "comparison": say("analysis_comparison", lang, target=target, reference=reference),
+            "method": say(
+                "analysis_method",
+                lang,
+                family=program["family"],
+                covariates=_text(program.get("covariates") or say("nothing", lang)),
+            ),
+            "interval": interval,
+            "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
+            "multiplicity": (
+                say(
+                    "multiplicity",
+                    lang,
+                    correction=family["secondary_correction"],
+                    count=len(family.get("order") or []),
+                )
+                if family.get("secondary_correction")
+                else None
+            ),
+            "failure_policy": say("failure_policy", lang),
+            "decision": decision,
+        }
+        analyses.append(main_analysis)
+        analyses += _chosen_rows(h, main_analysis, searched, lang)
         rules.append(
-            f"{hid} ({_label(h)}): predicted {direction or 'no direction'}; "
-            f"alpha {rule.get('alpha')}; "
-            + (
-                f"margin {rule['sesoi']}"
-                if rule.get("sesoi") is not None
-                else "no margin stated, so only the direction is judged"
-            )
+            _decision_words(hid, _label(h), rule, rule.get("alpha"), lang)
+            + _margin_source(plan.decisions, hid, lang)
         )
-        exclusions.append(f"{hid}: {_population_rule(program)}")
-        status = (h.get("prior_knowledge") or {}).get("status")
-        text = (h.get("prior_knowledge") or {}).get("text")
-        prior.append(f"{hid}: {status or 'no status'}" + (f" - {text}" if text else ""))
+        exclusions.append(_exclusion_rule(hid, program, lang))
+        prior_of = h.get("prior_knowledge") or {}
+        prior.append(_prior_words(hid, prior_of, lang))
+        if prior_of.get("text"):
+            missing.note(
+                "missing_prior_wording",
+                "protocol.specification.prior_knowledge",
+                "missing_prior_action",
+                hid=hid,
+            )
     for entry in plan.set_aside:
         hypotheses.append(
             {
                 "hypothesis_id": entry["id"],
-                "statement": f"{entry['id']} was set aside before the lock; the plan keeps no "
-                "statement of it",
+                "statement": say("set_aside_statement", lang, id=entry["id"]),
                 "priority": "secondary",
                 "status": "deferred",
-                "reason": entry.get("reason") or "set aside before the lock",
+                "reason": entry.get("reason") or say("set_aside_reason", lang),
                 "metric_ids": [],
             }
         )
-    rules.append(
-        "The verdict of each hypothesis is decided by code from the interpretation table that "
-        "the plan locked before the results were opened. " + str(family.get("rule") or "")
-    )
-    missing.add("the plan as written", "protocol.specification", "attach the plan as a document")
+    if family.get("secondary_correction"):
+        rules.append(
+            say(
+                "rule_secondary_adjusted",
+                lang,
+                correction=family["secondary_correction"],
+                count=len(family.get("order") or []),
+            )
+        )
+    rules.append(say("rule_verdict_by_code", lang))
+    missing.note("missing_plan_as_written", "protocol.specification", "missing_plan_action")
+    outcome = _outcome_definition(snapshot, lead, lang)
+    if outcome is None:
+        missing.note(
+            "missing_outcome_meaning",
+            "protocol.specification.outcome",
+            "missing_outcome_meaning_action",
+            outcome=_outcome(lead),
+        )
     return {
         "ees_id": plan.id,
         "version": plan.version,
@@ -334,11 +892,9 @@ def _specification(
         "question": question,
         "objective": lead["statement"],
         "population": str(
-            # what code stated the rows are, before any words a model wrote
-            _spoken(lead.get("speaks_for"))
-            or (lead.get("estimand") or {}).get("population")
-            or (lead.get("protocol") or {}).get("population")
-            or _population_rule(lead["program"])
+            # what code stated the rows are, in English; the plan's free-text population is the
+            # researcher's or a model's words in their language, so it is not carried
+            _spoken(lead.get("speaks_for")) or _population_rule(lead["program"], lang)
         ),
         "claim_kind": claim,
         "classification": {
@@ -348,10 +904,10 @@ def _specification(
             "result_kinds": ["empirical_finding"],
             "templates": [],
         },
-        "assurance_target": None,
+        "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
         "factors": [],
-        "inputs": [],
+        "inputs": inputs,
         "treatments": treatments,
         "metrics": metrics,
         "hypotheses": hypotheses,
@@ -359,11 +915,18 @@ def _specification(
         "decision_rule": " ".join(rules),
         "exclusion_rule": "; ".join(exclusions),
         "prior_knowledge": prior,
+        **({"outcome": outcome} if outcome is not None else {}),
+        # every family is fitted as locked: nothing is tuned on the data
+        "tuning": "none",
+        "preprocessing": _preprocessing(plan, cards, lang),
     }
 
 
 def _flow_descriptives(
-    figures: Sequence[Mapping[str, Any]], hypothesis_of: Mapping[str, str], run_ids: set[str]
+    figures: Sequence[Mapping[str, Any]],
+    hypothesis_of: Mapping[str, str],
+    run_ids: set[str],
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
     """The row counts of each step of a program that has a run in the package; a dry run of a
     program that never posted names no run."""
@@ -381,7 +944,7 @@ def _flow_descriptives(
                             "descriptive_id": f"{experiment_id}-step-{i}",
                             "analysis_id": f"{hypothesis_of[experiment_id]}-analysis",
                             "metric_id": None,
-                            "label": f"Rows after: {step['step']}",
+                            "label": say("flow_rows_after", lang, step=step["step"]),
                             "value": step["rows"],
                             "n": step["rows"],
                             "unit": "rows",
@@ -396,20 +959,11 @@ def _table_one_descriptives(
     snapshot: DatasetSnapshot,
     hypothesis_of: Mapping[str, str],
     run_ids: set[str],
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
     """Table 1 of each program that has a run in the package, one descriptive per group count and
     per statistic of a covariate in a group, from the answer of ``table_one``."""
     units = {str(d.get("column")): str(d.get("unit") or "") for d in snapshot.dictionary}
-    read_by_model = {
-        str(d.get("column"))
-        for d in snapshot.dictionary
-        if (d.get("origin") or {}).get("unit") == "model"
-    }
-
-    def _model_unit(column: str, stat_unit: str) -> bool:
-        """Whether the unit printed with a statistic is a model's reading of the column."""
-        return column in read_by_model and stat_unit not in ("", "share", "rows")
-
     found: list[dict[str, Any]] = []
     for figure in figures:
         if figure.get("chart_key") != "table_one":
@@ -427,7 +981,7 @@ def _table_one_descriptives(
                         "descriptive_id": f"{base}-n",
                         "analysis_id": analysis_id,
                         "metric_id": None,
-                        "label": f"Table 1, rows: {where}",
+                        "label": say("table_one_rows", lang, where=where),
                         "value": group["n"],
                         "n": group["n"],
                         "unit": "rows",
@@ -436,32 +990,53 @@ def _table_one_descriptives(
                 )
                 for column in group["columns"]:
                     name, unit = column["column"], units.get(column["column"], "")
-                    stats: list[tuple[str, float, str]] = []
+                    stats: list[tuple[str, float, str, str]] = []
                     if column["kind"] == "numeric":
                         mean = column["mean"]
                         if mean is not None:
                             signed = -mean["abs"] if mean["negative"] else mean["abs"]
-                            stats.append(("mean", signed, unit))
+                            stats.append(("mean", say("stat_mean", lang), signed, unit))
                         if column["sd"] is not None:
-                            stats.append(("sd", column["sd"], unit))
+                            stats.append(("sd", say("stat_sd", lang), column["sd"], unit))
+                        # a group under the firewall's statistics floor has no quantiles
+                        for word, cut in (column.get("quantiles") or {}).items():
+                            signed = -cut["abs"] if cut["negative"] else cut["abs"]
+                            stats.append((word, say(f"stat_{word}", lang), signed, unit))
+                        for i, count in enumerate((column.get("bins") or {}).get("counts") or []):
+                            if count is not None:
+                                stats.append(
+                                    (f"bin-{i}", say("stat_bin", lang, i=i + 1), count, "rows")
+                                )
                     else:
-                        stats += [
-                            (f"share of {level['label']}", level["share"], "share")
-                            for level in column["levels"]
-                        ]
+                        for level in column["levels"]:
+                            share_of = f"share of {level['label']}"
+                            said_of = say("stat_share_of", lang, level=level["label"])
+                            stats += [(share_of, said_of, level["share"], "share")]
+                            if "ci_low" in level:
+                                stats += [
+                                    (
+                                        f"{share_of} {side}",
+                                        f"{said_of} ({say(key, lang)})",
+                                        cut,
+                                        "share",
+                                    )
+                                    for side, key, cut in (
+                                        ("ci low", "stat_ci_low", level["ci_low"]),
+                                        ("ci high", "stat_ci_high", level["ci_high"]),
+                                    )
+                                ]
                     found += [
                         {
                             "descriptive_id": f"{base}-{name}-{what}",
                             "analysis_id": analysis_id,
                             "metric_id": None,
-                            "label": f"Table 1, {name} {what}: {where}"
-                            + (" (unit read by the model)" if _model_unit(name, stat_unit) else ""),
+                            "label": say("table_one_stat", lang, name=name, what=said, where=where),
                             "value": value,
                             "n": column["n"],
                             "unit": stat_unit,
                             "run_ids": [entry],
                         }
-                        for what, value, stat_unit in stats
+                        for what, said, value, stat_unit in stats
                     ]
     return found
 
@@ -472,20 +1047,27 @@ def _observations(
     comparisons: Sequence[Mapping[str, Any]],
     metric_ids: set[str],
     hypothesis_of: Mapping[str, str],
+    others: Mapping[str, tuple[str, float | None]],
 ) -> list[dict[str, Any]]:
-    """One observation per attempt of each completed run, of the estimate metric of its
-    hypothesis: the estimate the run computed on an attempt that succeeded, and no value on an
-    attempt that did not."""
-    estimates = {c["comparison_id"]: c["estimate"] for c in comparisons}
+    """One observation per attempt of each completed run: the estimate the run computed on an
+    attempt that succeeded, and no value on an attempt that did not. A run that computed a number
+    outside the comparisons (``others``: the Freedman-Lane p, the missing-data sensitivity
+    estimate) is recorded on the metric of that number; one of them that computed none, because
+    the analysis was not needed or left a gap, has nothing to record and gets no observation."""
+    estimates = {c["comparison_id"]: (c["metric_id"], c["estimate"]) for c in comparisons}
     completed = {r["run_id"] for r in runs if r["status"] == "completed"}
     found: list[dict[str, Any]] = []
     for attempt in attempts:
         run_id = attempt["run_id"]
-        metric_id = f"{hypothesis_of.get(run_id)}-estimate"
+        metric_id, value = estimates.get(
+            run_id, others.get(run_id, (f"{hypothesis_of.get(run_id)}-estimate", None))
+        )
         if run_id not in completed or metric_id not in metric_ids:
             continue
+        if run_id in others and value is None and run_id not in estimates:
+            continue
         succeeded = attempt["exit_reason"] == "succeeded"
-        value = estimates.get(run_id) if succeeded else None
+        value = value if succeeded else None
         found.append(
             {
                 "observation_id": f"OBS-{attempt['attempt_id']}",
@@ -503,6 +1085,167 @@ def _observations(
     return found
 
 
+def _permutation_metric(hid: str) -> str:
+    return f"{hid}-permutation-p"
+
+
+def _other_estimates(
+    bundle: EvidenceBundle, run_ids: set[str]
+) -> dict[str, tuple[str, float | None]]:
+    """The number each run outside the comparisons computed, as (metric id, value): the
+    Freedman-Lane p of its program, and the estimate of the missing-data sensitivity run at the
+    imputation shift nearest zero. None when the run computed no such number."""
+    found: dict[str, tuple[str, float | None]] = {}
+    for entry in bundle.robustness:
+        hid = entry.get("hypothesis_id")
+        if entry.get("kind") == "freedman_lane" and entry.get("experiment_id") in run_ids:
+            computed = entry.get("status") == "computed"
+            found[entry["experiment_id"]] = (
+                _permutation_metric(hid),
+                entry["p_value"] if computed else None,
+            )
+        elif entry.get("kind") == "missing_data_sensitivity" and f"{hid}-sensitivity" in run_ids:
+            grid = entry.get("grid") or []
+            row = min(grid, key=lambda r: abs(r["delta_sd"])) if grid else None
+            found[f"{hid}-sensitivity"] = (
+                f"{hid}-estimate",
+                None if row is None else row["estimate"],
+            )
+    return found
+
+
+def _trust(
+    plan: AnalysisPlan,
+    comparisons: Sequence[Mapping[str, Any]],
+    checks: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Beside the grade, per hypothesis, what a reader weighs it with: how many specifications
+    were computed, how many of them have the sign of the primary estimate and how many have an
+    interval that excludes zero, the power of the confirmation part at the smallest effect of
+    interest (None when the plan records none) and the checks that failed. Every value is read
+    from a computed row; none of them changes a verdict or a grade."""
+    found: dict[str, dict[str, Any]] = {}
+    for h in plan.hypotheses:
+        hid = h["id"]
+        own = [c for c in comparisons if c["analysis_id"] == f"{hid}-analysis"]
+        main = next((c for c in own if c["role"] == "primary"), None)
+        found[hid] = {
+            "specifications": len(own),
+            "same_sign": 0
+            if main is None
+            else sum((c["estimate"] > 0) == (main["estimate"] > 0) for c in own),
+            "exclude_zero": sum(
+                c["ci_low"] is not None and not c["ci_low"] <= 0 <= c["ci_high"] for c in own
+            ),
+            "power_at_sesoi": (h.get("split_choice") or {}).get("power"),
+            "failed_checks": [
+                c["check_id"]
+                for c in checks
+                if c["analysis_id"] == f"{hid}-analysis" and c["status"] == "violated"
+            ],
+        }
+    return found
+
+
+def _next_step_of(
+    verdict: Mapping[str, Any], hypothesis: Mapping[str, Any], lang: str = "en"
+) -> tuple[str, str]:
+    """The next step of a main verdict and why, by code: the step the finding settled; else the
+    step of the first flag of the verdict that names one; else more data, when the confirmation
+    part of the plan has less power at the smallest effect of interest than the plan wants. An
+    empty step when none of them applies."""
+    if verdict.get("next_step"):
+        return str(verdict["next_step"]), str(verdict.get("next_step_note") or "")
+    flags = verdict.get("flags") or []
+    for name, step, why in NEXT_STEP_FLAGS:
+        if name in flags:
+            return step, why
+    power = (hypothesis.get("split_choice") or {}).get("power")
+    wanted = (hypothesis.get("decision_rule") or {}).get("mde_power")
+    if power is not None and wanted is not None and power < wanted:
+        return (
+            "collect_more_data",
+            say("power_below_wanted", lang, power=format(power, "g"), wanted=format(wanted, "g")),
+        )
+    return "", ""
+
+
+def _next_steps(package: dict[str, Any]) -> list[dict[str, str]]:
+    """What to do next, each as ``{what, why, test}``: the test of each explanation of a reading,
+    what would change a reading with its next study, and the draft of the next study."""
+    found: list[dict[str, str]] = []
+    reading = (package["results"].get("interpretation") or {}).get("readings") or []
+    for item in reading:
+        for e in item.get("explanations") or []:
+            if e.get("test"):
+                found.append({"what": e["kind"], "why": e["statement"], "test": e["test"]})
+        if change := item.get("would_change"):
+            found.append(
+                {
+                    "what": "what would change the reading",
+                    "why": change["text"],
+                    "test": change["next_study"],
+                }
+            )
+    if study := package["results"].get("next_study"):
+        found.append(
+            {
+                "what": "next study drafted from the exploration",
+                "why": f"candidate {study['candidate_id']} reached tier "
+                f"{study['confirmation_tier']}",
+                "test": study["statement"],
+            }
+        )
+    return found
+
+
+_MARK = re.compile(r"\{\{([A-Za-z0-9_.:-]+)\}\}")
+
+
+def _shown(value: Any) -> str:
+    return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+
+def resolve_marks(
+    package: dict[str, Any],
+    quoted: Sequence[Mapping[str, Any]] | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
+    """The package with each ``{{key}}`` mark of its published texts (the findings and the
+    interpretation) printed from the fact of ``quoted`` (by default
+    ``results.interpretation.facts``) that has that key. A mark with no fact stays as written,
+    is named in ``quality.validation.warnings`` and fails the package check."""
+    results = package["results"]
+    if quoted is None:
+        quoted = (results.get("interpretation") or {}).get("facts") or []
+    facts = {f["key"]: f["value"] for f in quoted if f.get("value") is not None}
+    left: list[str] = []
+
+    def fill(match: re.Match[str]) -> str:
+        if match.group(1) in facts:
+            return _shown(facts[match.group(1)])
+        left.append(match.group(1))
+        return match.group(0)
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return _MARK.sub(fill, node)
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        if isinstance(node, dict):
+            return {k: (v if k == "facts" else walk(v)) for k, v in node.items()}
+        return node
+
+    for key in ("findings", "interpretation", "next_steps"):
+        if key in results:
+            results[key] = walk(results[key])
+    if left:
+        warnings = package["quality"]["validation"]["warnings"]
+        named = ", ".join(sorted(set(left)))
+        warnings.append(say("warn_mark_not_recorded", lang, named=named))
+    return package
+
+
 def _added_analyses(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -512,6 +1255,7 @@ def _added_analyses(
 ) -> list[dict[str, Any]]:
     """One exploratory analysis per candidate found after the unseal, with its tier. A candidate
     that names no hypothesis of the plan is left out and named missing."""
+    lang = missing.language
     hypotheses = {h["id"]: h for h in plan.hypotheses}
     found: list[dict[str, Any]] = []
     for candidate in bundle.candidates:
@@ -519,31 +1263,48 @@ def _added_analyses(
         card = details.get("card") or {}
         hid = details.get("hypothesis_id")
         if hid not in hypotheses:
-            missing.add(
-                f"analysis of the candidate {candidate.claim_key}",
+            missing.note(
+                "missing_candidate",
                 "results.added_analyses",
-                "name the hypothesis of the candidate",
+                "missing_candidate_action",
+                claim=candidate.claim_key,
             )
             continue
         program = hypotheses[hid]["program"]
         outcome = _text(program["outcome"])
         if card.get("kind") == "redesign":
-            estimand = f"{_text(program['exposure'])} on {outcome}, redesigned"
-            comparison = "the main comparison with the covariates or population the redesign set"
+            estimand = say(
+                "added_estimand_redesign",
+                lang,
+                exposure=_text(program["exposure"]),
+                outcome=outcome,
+            )
+            comparison = say("added_comparison_redesign", lang)
             method = str(card["confirmation"]["test"].get("metric"))
         elif card.get("kind") == "screen":
             exposure = _text(card["exposure"])
-            estimand = f"association of {outcome} with {exposure}"
+            estimand = say("added_estimand_screen", lang, outcome=outcome, exposure=exposure)
             comparison = (
-                f"{exposure} = {card['one']} versus the other value"
+                say("added_comparison_one", lang, exposure=exposure, one=card["one"])
                 if card.get("one") is not None
-                else f"{exposure}, per standard deviation"
+                else say("added_comparison_per_sd", lang, exposure=exposure)
             )
             method = "association_coefficient"
         else:
             exposure = _text(program["exposure"])
-            estimand = f"interaction of {card.get('modifier')} with {exposure} on {outcome}"
-            comparison = f"{card.get('modifier')} = {card.get('level')} versus the other levels"
+            estimand = say(
+                "added_estimand_interaction",
+                lang,
+                modifier=card.get("modifier"),
+                exposure=exposure,
+                outcome=outcome,
+            )
+            comparison = say(
+                "added_comparison_level",
+                lang,
+                modifier=card.get("modifier"),
+                level=card.get("level"),
+            )
             method = "interaction_coefficient"
         found.append(
             {
@@ -557,12 +1318,10 @@ def _added_analyses(
                 "interval": None,
                 "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
                 "multiplicity": details.get("adjustment"),
-                "failure_policy": "A candidate that fails its test is kept with its reason and "
-                "never judged.",
+                "failure_policy": say("added_failure_policy", lang),
                 "decision": None,
                 "added_at": (_when(card.get("added_at")) or clock).isoformat(),
-                "reason": "found after the unseal as a post hoc analysis; confirmation tier "
-                f"{candidate.confirmation_tier.value}"
+                "reason": say("added_reason", lang, tier=candidate.confirmation_tier.value)
                 + (f"; {card['framing']}" if card.get("framing") else ""),
             }
         )
@@ -572,10 +1331,14 @@ def _added_analyses(
 def _figures(
     plan: AnalysisPlan,
     bundle: EvidenceBundle,
+    flow: Sequence[Mapping[str, Any]],
     descriptives: Sequence[Mapping[str, Any]],
-    comparison_ids: set[str],
+    comparisons: Sequence[Mapping[str, Any]],
+    analyses: Sequence[Mapping[str, Any]],
+    run_ids: set[str],
     units: Mapping[str, str],
     hypothesis_of: Mapping[str, str],
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
     questions = {s["id"]: s.get("question") or s["id"] for s in plan.figure_slots}
     found: list[dict[str, Any]] = []
@@ -589,7 +1352,7 @@ def _figures(
                 for s in steps
                 if isinstance(s.get("rows"), int)
             ]
-            sources = [d["descriptive_id"] for d in descriptives]
+            sources = [d["descriptive_id"] for d in flow]
             if rows and sources:
                 found.append(
                     {
@@ -597,40 +1360,36 @@ def _figures(
                         "chart_key": key,
                         "title": title,
                         "chart": "table",
-                        "x": {"field": "step", "label": "Step", "unit": None},
-                        "y": {"field": "rows", "label": "Rows", "unit": "rows"},
+                        "kind": "flow",
+                        "x": {"field": "step", "label": say("figure_step", lang), "unit": None},
+                        "y": {"field": "rows", "label": say("figure_rows", lang), "unit": "rows"},
                         "group": "program",
                         "rows": rows,
                         "source_ids": sources,
                     }
                 )
-        elif key == "estimate_interval" and data.get("experiment_id") in comparison_ids:
-            eid = data["experiment_id"]
-            found.append(
-                {
-                    "figure_id": figure["slot_id"],
-                    "title": title,
-                    "chart": "interval",
-                    "x": {"field": "comparison_id", "label": "Analysis", "unit": None},
-                    "y": {
-                        "field": "estimate",
-                        "label": "Estimate",
-                        "unit": units.get(hypothesis_of[eid]),
-                    },
-                    "group": None,
-                    "rows": [
-                        {
-                            "comparison_id": eid,
-                            "estimate": data.get("value"),
-                            "ci_low": data.get("ci_low"),
-                            "ci_high": data.get("ci_high"),
-                            "n_used": data.get("n_used"),
-                        }
-                    ],
-                    "source_ids": [eid],
-                }
-            )
-    return found
+    tables = [
+        table
+        for figure in bundle.tables_and_figures
+        if figure.get("chart_key") == "table_one"
+        for table in (figure["data"].get("hypotheses") or {}).values()
+    ]
+    tree = bundle.research_tree.model_dump(mode="json") if bundle.research_tree else None
+    compared = {c["comparison_id"] for c in comparisons}
+    # the main comparison is labelled with its entry id; the figure says what it is
+    labels = {
+        c["comparison_id"]: say("figure_primary", lang)
+        if c["role"] == "primary"
+        else str(c["label"])
+        for c in comparisons
+    }
+    return [
+        *found,
+        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
+        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels),
+        *tree_figures(tree),
+        *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
+    ]
 
 
 def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -671,17 +1430,24 @@ def result_package(
     *,
     now: datetime | None = None,
     models: Sequence[StageModelUse] = (),
+    cards: Mapping[str, DataCard] | None = None,
+    artifacts: Sequence[Mapping[str, Any]] = (),
+    language: str = "en",
 ) -> ExperimentResultPackage | None:
     """The package, or None when the plan has no hypothesis to state results for.
 
     ``run_record`` is the record of when the run started, its runs, attempts and environment; None
     when the run kept none. ``question`` is the researcher's problem in words. ``models`` names the
-    model of each role of each stage; the package holds provider and model id only."""
+    model of each role of each stage; the package holds provider and model id only. The sentences
+    code writes into it are in ``language``."""
     if not plan.hypotheses:
         return None
-    missing, warnings = _Missing(), []
+    lang = language
+    missing, warnings = _Missing(lang), []
     record = dict(run_record or {})
-    spec = _specification(plan, lock, snapshot, question, missing, warnings)
+    spec = _specification(
+        plan, lock, snapshot, question, missing, warnings, cards, searched=bundle.search
+    )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}
@@ -695,21 +1461,13 @@ def result_package(
         if _SHA.match(str(env.get("lockfile_sha256"))):
             environments.append(env)
         else:
-            missing.add(
-                "environment lockfile digest",
-                "provenance.environments",
-                "run the stage from a checkout that holds uv.lock",
-            )
+            missing.note("missing_lockfile", "provenance.environments", "missing_lockfile_action")
     if not environments:
-        missing.add(
-            "environment",
-            "provenance.environments",
-            "record the runtime and the lockfile of the run",
-        )
+        missing.note("missing_environment", "provenance.environments", "missing_environment_action")
     environment_id = environments[0]["environment_id"] if environments else None
     started = _when(record.get("started_at"))
     if started is None:
-        missing.add("start time of the run", "execution.started_at", "record the start of the run")
+        missing.note("missing_start", "execution.started_at", "missing_start_action")
         started = _when(lock.locked_at) or clock
     kept = {r["run_id"]: r for r in record.get("runs") or []}
     runs: list[dict[str, Any]] = []
@@ -726,7 +1484,7 @@ def result_package(
             status in {"failed", "skipped", "censored", "cancelled"}
             and not str(reason or "").strip()
         ):
-            reason = "the run record gives no reason"
+            reason = say("run_no_reason", lang)
         runs.append(
             {
                 "run_id": slot.entry_id,
@@ -747,11 +1505,7 @@ def result_package(
             }
         )
     if record.get("attempts") is None:
-        missing.add(
-            "attempts and exit reasons of the runs",
-            "execution.attempts",
-            "record each execution of a program",
-        )
+        missing.note("missing_attempts", "execution.attempts", "missing_attempts_action")
     run_ids = {r["run_id"] for r in runs}
     attempts = [
         {**a, "environment_id": environment_id if a.get("environment_id") else None}
@@ -762,16 +1516,10 @@ def result_package(
     # design
     parts = snapshot.split.get("parts") or {}
     if _SPLIT_ID not in parts:
-        missing.add(
-            "rows of the confirmation part",
-            "design.randomization",
-            "record the split sizes in the snapshot",
-        )
+        missing.note("missing_split_rows", "design.randomization", "missing_split_rows_action")
     split_method = snapshot.split.get("method") or snapshot.split.get("kind")
     if not split_method:
-        missing.add(
-            "split method", "design.randomization", "record the split method in the snapshot"
-        )
+        missing.note("missing_split_method", "design.randomization", "missing_split_method_action")
     # The draw counts from the digest of the primary file. Without one the seed field (an integer
     # in the contract) holds the run's base seed and the digest is already named missing.
     primary_sha = str(primary_source(snapshot).get("sha256"))
@@ -823,7 +1571,7 @@ def result_package(
         level: float | None = CI_LEVEL
         if low is None or high is None or not low <= estimate["value"] <= high:
             low = high = level = None
-            note = "; ".join(filter(None, [note, "the interval is not on the estimate"]))
+            note = "; ".join(filter(None, [note, say("interval_not_on_estimate", lang)]))
         comparisons.append(
             {
                 "comparison_id": entry_id,
@@ -839,7 +1587,7 @@ def result_package(
                 "ci_low": low,
                 "ci_high": high,
                 "ci_level": level,
-                "method": f"{estimate.get('metric')} ({method or 'standard errors not recorded'})",
+                "method": f"{estimate.get('metric')} ({method or say('se_not_recorded', lang)})",
                 "per_seed": None,
                 "note": note,
             }
@@ -867,7 +1615,7 @@ def result_package(
                 "robustness",
                 str(fork.get("name") or eid),
                 fork.get("change"),
-                None,
+                entry.get("se_method"),
             )
         elif entry.get("kind") == "fork" and eid in run_ids and entry.get("not_computed"):
             failed[eid] = _failure(eid, entry["not_computed"], attempts, "data")
@@ -877,16 +1625,24 @@ def result_package(
             failed[slot.entry_id] = _failure(slot.entry_id, run["status_reason"], attempts)
 
     checks: list[dict[str, Any]] = []
+    se_of = {
+        r["experiment_id"]: r.get("se_method")
+        for r in (*bundle.confirmatory_results, *bundle.robustness)
+        if r.get("experiment_id") and r.get("se_method")
+    }
     for d in bundle.diagnostics:
         eid = d.get("experiment_id")
         if eid in hypothesis_of and d.get("check"):
+            evidence = say("check_value", lang, value=d.get("value"))
+            if d["check"] == "heteroscedasticity" and d.get("bad") and se_of.get(eid) == "hc3":
+                evidence += say("check_hc3", lang, value=d.get("value"))
             checks.append(
                 {
                     "check_id": f"{eid}-{d['check']}",
                     "analysis_id": f"{hypothesis_of[eid]}-analysis",
                     "assumption": str(d["check"]).replace("_", " "),
                     "status": "violated" if d.get("bad") else "met",
-                    "evidence": f"value {d.get('value')}",
+                    "evidence": evidence,
                 }
             )
     for entry in bundle.robustness:
@@ -896,12 +1652,11 @@ def result_package(
                 {
                     "check_id": entry["experiment_id"],
                     "analysis_id": f"{entry['hypothesis_id']}-analysis",
-                    "assumption": "the negative control outcome is not associated with the "
-                    "exposure",
+                    "assumption": say("check_negative_control", lang),
                     "status": "not_checked"
                     if estimate is None
                     else ("violated" if entry.get("associated") else "met"),
-                    "evidence": entry.get("not_computed") or f"p {entry.get('p')}",
+                    "evidence": entry.get("not_computed") or say("check_p", lang, p=entry.get("p")),
                 }
             )
 
@@ -920,12 +1675,16 @@ def result_package(
             {
                 "check_id": entry["experiment_id"],
                 "analysis_id": f"{hid}-analysis",
-                "assumption": "the model's p value and the Freedman-Lane permutation p value of "
-                "the exposure lie on the same side of the level alpha",
+                "assumption": say("check_freedman_lane", lang),
                 "status": "not_checked" if not found else ("met" if agree else "violated"),
-                "evidence": f"permutation p {entry['p_value']}, model p {main_p[hid]}"
+                "evidence": say(
+                    "check_permutation_evidence",
+                    lang,
+                    permutation=entry["p_value"],
+                    model=main_p[hid],
+                )
                 if found
-                else str(entry.get("gap") or "no estimate to compare with"),
+                else str(entry.get("gap") or say("check_nothing_to_compare", lang)),
             }
         )
 
@@ -958,18 +1717,24 @@ def result_package(
         finding = findings.get(hid)
         if (
             finding is not None
-            and found.get("value") in (*_WITHHELD, "conditional")
+            and found.get("value") in (*_WITHHELD, "conditional", "exploratory")
             and v["verdict"] in _KEPT_VERDICTS
         ):
             # the reason is the field a reader of the package is sure to read: a claim withheld
             # or conditional must not travel as the bare verdict of the planned test, so it opens
             # with the finding's own answer
             withheld = (
-                f" Why: {str(found['reason']).rstrip('.')}." if found["value"] in _WITHHELD else ""
+                say("verdict_why_prefix", lang, reason=str(found["reason"]).rstrip("."))
+                if found["value"] in _WITHHELD
+                else ""
             )
-            why = (
-                f"{answer_words(finding)}{withheld} {next_step_words(finding)} "
-                f"The planned test alone reads: {why}"
+            why = say(
+                "verdict_planned_alone",
+                lang,
+                answer=answer_words(finding),
+                withheld=withheld,
+                next_step=next_step_words(finding),
+                why=why,
             )
         if note := v.get("adjustment_note"):
             why = f"{why} {note}"
@@ -980,6 +1745,10 @@ def result_package(
             "analysis_ids": [f"{hid}-analysis"],
             "comparison_ids": [v["experiment_id"]] if v["experiment_id"] in compared else [],
         }
+        step, step_why = _next_step_of(v, by_id.get(hid) or {}, lang)
+        if step:
+            entry["next_step"] = step
+            entry["next_step_note"] = step_why
         if v.get("identification"):  # absent on a bundle judged before identification existed
             entry["identification"] = v["identification"]
         # What the writing stage needs to see beside the verdict: the layers code reached and the
@@ -1004,10 +1773,12 @@ def result_package(
         if lines:
             entry["differences"] = lines
         for finding in contribution_findings(by_id.get(hid) or {}, lines):
-            missing.add(
-                f"contribution of {hid}: {finding}",
+            missing.note(
+                "missing_contribution",
                 "results.verdicts.differences",
-                "state the prior work of the claim and the margin source in the plan",
+                "missing_contribution_action",
+                hid=hid,
+                finding=finding,
             )
         verdicts.append(entry)
         for flag in v.get("flags") or []:
@@ -1025,18 +1796,20 @@ def result_package(
                 }
             )
 
-    flow = _flow_descriptives(bundle.tables_and_figures, hypothesis_of, run_ids)
+    flow = _flow_descriptives(bundle.tables_and_figures, hypothesis_of, run_ids, lang)
     descriptives = [
         *flow,
-        *_table_one_descriptives(bundle.tables_and_figures, snapshot, hypothesis_of, run_ids),
+        *_table_one_descriptives(bundle.tables_and_figures, snapshot, hypothesis_of, run_ids, lang),
+        *_outcome_end_descriptives(
+            plan,
+            snapshot,
+            {hid: eid for hid, eid in main_of.items() if eid in run_ids},
+            lang,
+        ),
     ]
     deviations = _deviations(bundle, sorted(run_ids))
     if bundle.candidates:
-        missing.add(
-            "added analyses (candidates found after the unseal)",
-            "results.added_analyses",
-            "stamp each candidate with the time it was added",
-        )
+        missing.note("missing_added", "results.added_analyses", "missing_added_action")
     added = _added_analyses(bundle, plan, snapshot, clock, missing)
     flags += [
         {
@@ -1060,38 +1833,82 @@ def result_package(
     for source in snapshot.sources:
         sha = str(source.get("sha256"))
         if not _SHA.match(sha):
-            missing.add(
-                f"digest of source {source.get('id')}",
+            missing.note(
+                "missing_digest",
                 "provenance.data",
-                "hash the file of the source",
+                "missing_digest_action",
+                id=source.get("id"),
             )
             continue
+        states = source.get("states") or {}
+        kind = source.get("data_kind") or "unknown"
         for key, label in (
-            ("licence", "licence"),
-            ("citation", "citation"),
-            ("source_url", "address"),
+            ("licence", "label_licence"),
+            ("citation", "label_citation"),
+            ("source_url", "label_address"),
         ):
-            if not source.get(key):
-                missing.add(
-                    f"{label} of source {source.get('id')}",
+            state = _field_state(source, key)
+            if state == "none_by_nature":
+                continue  # the field cannot exist for this data; its words say so
+            if state == "proposed":
+                missing.note(
+                    "missing_confirm_field",
                     "provenance.data",
-                    f"record the {label} of the source",
+                    "missing_confirm_field_action",
+                    pending=True,
+                    label=say(label, lang),
+                    id=source.get("id"),
                 )
-        if not pii:
-            missing.add(
-                f"personal-data review of source {source.get('id')}",
+            elif state != "confirmed":
+                missing.note(
+                    "missing_field",
+                    "provenance.data",
+                    "missing_field_action",
+                    label=say(label, lang),
+                    id=source.get("id"),
+                )
+        if kind in ("own_unpublished", "third_party_unpublished"):
+            for key, label in (("availability", "label_availability"), ("ethics", "label_ethics")):
+                if not source.get(key):
+                    missing.note(
+                        "missing_field",
+                        "provenance.data",
+                        "missing_stated",
+                        label=say(label, lang),
+                        id=source.get("id"),
+                    )
+        elif kind == "unknown" and states:
+            missing.note(
+                "missing_data_kind",
                 "provenance.data",
-                "record whether the source holds personal data",
+                "missing_data_kind_action",
+                id=source.get("id"),
+            )
+        if not pii:
+            missing.note(
+                "missing_personal",
+                "provenance.data",
+                "missing_personal_action",
+                id=source.get("id"),
             )
         data.append(
             {
                 "data_id": str(source["id"]),
                 "name": str(source.get("filename") or source["id"]),
-                "version": str(source.get("dataset_version_id") or _NOT_PROVIDED),
-                "uri": str(source.get("source_url") or source.get("filename") or _NOT_PROVIDED),
+                "version": _or_none(source.get("release")) or NOT_ESTABLISHED,
+                "uri": str(source.get("source_url") or source.get("filename") or source["id"]),
                 "sha256": sha,
-                "license": str(source.get("licence") or _NOT_PROVIDED),
-                "citation": str(source.get("citation") or _NOT_PROVIDED),
+                "license": _or_none(source.get("licence")) or NOT_ESTABLISHED,
+                "citation": _or_none(source.get("citation")) or NOT_ESTABLISHED,
+                "doi": _or_none(source.get("doi")),
+                "upload_id": _or_none(source.get("dataset_version_id")),
+                "data_kind": kind,
+                "states": {
+                    package_key: states.get(key) or "unknown"
+                    for key, package_key in _PACKAGE_FIELDS.items()
+                },
+                "availability": _or_none(source.get("availability")),
+                "ethics": _or_none(source.get("ethics")),
                 "personal_data": pii,
                 "rows": int(source.get("rows") or 0),
                 "columns": int(source.get("columns") or 0),
@@ -1101,22 +1918,66 @@ def result_package(
                     for k, v in parts.items()
                     if isinstance(v, int) and source.get("role") == "primary"
                 },
+                **(
+                    {"ida_summary": snapshot.ida_summary}
+                    if snapshot.ida_summary and source.get("role") == "primary"
+                    else {}
+                ),
             }
         )
-    code = [
-        {
-            "code_id": "locked-programs",
-            "entrypoint": "the programs of the analysis plan",
-            "command": f"{_generated_by()} computes each program of the plan",
-            "sha256": lock.program_hash,
-        }
-    ]
+    try:
+        main_source: Mapping[str, Any] | None = primary_source(snapshot)
+    except ValueError:
+        main_source = None
+    code = replication_code(lock, main_source)
     if environments:
         library_versions = bundle.replication_package.get("library_versions")
         environments = [
             {**e, "library_versions": library_versions} if library_versions else e
             for e in environments
         ]
+
+    for analysis in spec["analyses"]:
+        hid = analysis["hypothesis_ids"][0]
+        cited = _reference_of(plan, estimates.get(main_of.get(hid, "")))
+        if cited is None:
+            missing.note(
+                "missing_method_source",
+                "",
+                "missing_method_source_action",
+                by="missing_method_source_by",
+                hid=hid,
+                id=analysis["analysis_id"],
+            )
+            continue
+        analysis["reference"] = cited
+        for treatment in spec["treatments"]:
+            if treatment["treatment_id"].startswith(f"{hid}-"):
+                treatment["reference"] = cited
+    others = _other_estimates(bundle, run_ids)
+    for hid in sorted(
+        {
+            metric.partition("-permutation-p")[0]
+            for metric, _ in others.values()
+            if metric.endswith("-permutation-p")
+        }
+    ):
+        spec["metrics"].append(
+            {
+                "metric_id": _permutation_metric(hid),
+                "name": say("permutation_metric_name", lang, hid=hid),
+                "definition": say("permutation_metric_definition", lang),
+                "unit": "probability",
+                "direction": "lower",
+                "aggregation": say("permutation_metric_aggregation", lang),
+                "granularity": say("rows_analysed", lang),
+                "primary": False,
+                "valid_min": 0.0,
+                "valid_max": 1.0,
+            }
+        )
+    target = assurance_target(plan)
+    spec["assurance_target"] = target
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
@@ -1129,8 +1990,8 @@ def result_package(
         "conventions": {
             "timezone": "UTC",
             "notes": [
-                "An estimate is target minus reference, as the plan defines the exposure contrast.",
-                f"Intervals are {CI_LEVEL:.0%} confidence intervals.",
+                say("convention_estimate", lang),
+                say("convention_interval", lang, level=f"{CI_LEVEL:.0%}"),
             ],
         },
         "protocol": {
@@ -1159,6 +2020,7 @@ def result_package(
                 comparisons,
                 {m["metric_id"] for m in spec["metrics"]},
                 hypothesis_of,
+                others,
             ),
             "descriptives": descriptives,
             "comparisons": comparisons,
@@ -1170,9 +2032,22 @@ def result_package(
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
             "forecast_scores": forecast_scores(plan, lock, bundle),
             "next_study": next_study(plan, snapshot, bundle),
+            "findings": [f.model_dump(mode="json") for f in bundle.findings],
+            "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
         },
-        "artifacts": [],
-        "figures": _figures(plan, bundle, flow, compared, units, hypothesis_of),
+        "artifacts": [dict(a) for a in artifacts],
+        "figures": _figures(
+            plan,
+            bundle,
+            flow,
+            descriptives,
+            comparisons,
+            spec["analyses"],
+            run_ids,
+            units,
+            hypothesis_of,
+            lang,
+        ),
         "provenance": {
             "data": data,
             "code": code,
@@ -1180,15 +2055,21 @@ def result_package(
             "models": [m.model_dump(mode="json") for m in models],
         },
     }
-    missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
-    missing.add("assurance level achieved", "quality.assurance", "no level is defined for the plan")
+    if not artifacts:
+        missing.note("missing_artifacts", "artifacts", "missing_artifacts_action")
+    for c in comparisons:
+        if c["ci_low"] is None:
+            warnings.append(say("warn_no_interval_figure", lang, id=c["comparison_id"]))
     package["quality"] = {
-        "gates": _gates(plan, snapshot, bundle, package, flags),
+        "gates": _gates(plan, snapshot, bundle, package, flags, missing),
         "assurance": {
-            "target": None,
-            "achieved": None,
+            "target": target,
+            "achieved": assurance_level(plan, bundle),
             "unmet": [],
-            "conditions": _conditions(plan, snapshot),
+            "conditions": [
+                *_conditions(plan, snapshot, lang),
+                *([independence_words()] if any("second_path" in v for v in verdicts) else []),
+            ],
         },
         "validation": {
             "missing_items": missing.items,
@@ -1196,10 +2077,12 @@ def result_package(
             "warnings": warnings,
         },
     }
+    package["quality"]["trust"] = _trust(plan, comparisons, checks)
     package["quality"]["strobe"] = strobe_coverage(
         package, plan.model_dump(mode="json"), snapshot.model_dump(mode="json")
     )
-    return _finish(ExperimentResultPackage.model_validate(package))
+    package = resolve_marks(package, (bundle.interpretation or {}).get("facts") or [], lang)
+    return _finish(ExperimentResultPackage.model_validate(package), lang)
 
 
 def _second_path_of(result: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -1230,33 +2113,37 @@ def _failure(
     }
 
 
-def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
-    found = data_limits(snapshot)
+def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot, lang: str = "en") -> list[str]:
+    found = data_limits(snapshot, plan)
     for h in plan.hypotheses:
         hid = h["id"]
+
+        def population(text: str, hid: str = hid) -> str:
+            return say("condition_population", lang, hid=hid, text=text)
+
         if (said := h.get("speaks_for")) is not None:
             # code's statement of the rows, which covers every population limitation but one on
             # the outcome, which is never a filter
-            found.append(f"{hid} population: {said['words']}")
+            found.append(population(said["words"]))
             outcomes = set(h["program"].get("outcome") or [])
             found += [
-                f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                population(f"{p.get('column')}: {p.get('requirement')}")
                 for p in h.get("population_limitations") or []
                 if p.get("column") in outcomes
             ]
         else:
             found += [
-                f"{hid} population: {every_row_words(p)}"
+                population(every_row_words(p))
                 if p.get("why") == NOT_FILTERED
-                else f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+                else population(f"{p.get('column')}: {p.get('requirement')}")
                 for p in h.get("population_limitations") or []
             ]
         found += [
-            f"{hid} outcome: {o.get('column')}: {o.get('what')}"
+            say("condition_outcome", lang, hid=hid, column=o.get("column"), what=o.get("what"))
             for o in h.get("outcome_requirements") or []
         ]
         if _label(h) == "exploratory" and h.get("label_reason"):
-            found.append(f"{hid} is exploratory: {h['label_reason']}")
+            found.append(say("condition_exploratory", lang, hid=hid, reason=h["label_reason"]))
     return found
 
 
@@ -1266,8 +2153,10 @@ def _gates(
     bundle: EvidenceBundle,
     package: Mapping[str, Any],
     flags: Sequence[Mapping[str, Any]],
+    missing: _Missing,
 ) -> list[dict[str, Any]]:
     """Each gate from the record it names. A gate whose record is absent is pending."""
+    lang = missing.language
     results = package["results"]
     spec = package["protocol"]["specification"]
     planned = [h for h in spec["hypotheses"] if h["status"] == "planned"]
@@ -1286,18 +2175,44 @@ def _gates(
     violated = [c for c in independence if c["status"] == "violated"]
     unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
-    weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in ROBUSTNESS_FLAGS)]
+    weak = [
+        f for f in flags if any(f["flag_id"].endswith(x) for x in (*ROBUSTNESS_FLAGS, *_FORK_FLAGS))
+    ]
+    crossing = _forks_crossing_zero(plan, results["comparisons"], lang)
     deviations = package["protocol"]["deviations"]
     replicator = bundle.replicator_report
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
     data_ids = [d["data_id"] for d in package["provenance"]["data"]]
     env_ids = [e["environment_id"] for e in package["provenance"]["environments"]]
+    # the personal-data review is absent for every table with no sensitive column, so it is a note
+    # in the missing items and no ground to fail the gate
+    data_gaps = [
+        m
+        for m in missing.items
+        if m["required_by"] == "provenance.data" and m["item"] not in missing.personal
+    ]
+    data_failed = [m["item"] for m in data_gaps if m["item"] not in missing.pending]
+    data_pending = [m["item"] for m in data_gaps if m["item"] in missing.pending]
+    seconds = [
+        (v["hypothesis_id"], v["second_path"]) for v in results["verdicts"] if v.get("second_path")
+    ]
+    not_agreed = [
+        say(
+            "gate_second_not_equal",
+            lang,
+            hid=h,
+            status=s["status"],
+            reason=f" ({s['reason']})" if s.get("reason") else "",
+        )
+        for h, s in seconds
+        if s["status"] != "equal"
+    ]
 
     def gate(number: int, ok: bool | None, refs: Sequence[str], passed: str, otherwise: str):
         """``ok`` True passes, False fails, None leaves the gate pending (the record is absent)."""
-        gid, name = _GATES[number - 1]
+        gid = _GATES[number - 1][0]
         status = "pending" if ok is None else ("passed" if ok else "failed")
-        return _gate(gid, name, status, refs, passed if ok else otherwise)
+        return _gate(gid, say(f"gate_{gid}", lang), status, refs, passed if ok else otherwise)
 
     rerun = bool(replicator.get("entries")) and replicator.get("ran", True)
     designed = all(i in diagnosed for i in planned_ids)
@@ -1307,72 +2222,123 @@ def _gates(
             1,
             bool(planned) and all(h["metric_ids"] for h in planned),
             [m["metric_id"] for m in spec["metrics"]],
-            "every planned hypothesis names its metric",
-            "a planned hypothesis names no metric",
+            say("gate_1_pass", lang),
+            say("gate_1_fail", lang),
         ),
         gate(
             2,
-            True if data_ids and env_ids else None,
+            False if data_failed else (True if data_ids and env_ids and not data_pending else None),
             [*data_ids, *env_ids],
-            "the data digest and the environment are recorded",
-            "the data digest or the environment is not recorded",
+            say("gate_2_pass", lang),
+            say("gate_2_missing", lang, items="; ".join(data_failed))
+            if data_failed
+            else (
+                say("gate_2_pending", lang, items="; ".join(data_pending))
+                if data_pending
+                else say("gate_2_fail", lang)
+            ),
         ),
         gate(
             3,
             True if designed else None,
             [package["design"]["matrix_id"]],
-            "the design stage diagnosed every planned hypothesis before the lock",
-            "the design diagnosis lacks a planned hypothesis",
+            say("gate_3_pass", lang),
+            say("gate_3_fail", lang),
         ),
         gate(
             4,
             not violated if leakage_checked else None,
             [c["check_id"] for c in violated],
-            "no check of independence or negative control was violated",
+            say("gate_4_pass", lang),
             "; ".join(c["assumption"] for c in violated)
             or "; ".join(
-                f"the negative control {c['check_id']} was attempted and did not compute "
-                f"({c['evidence']})"
+                say("gate_4_unchecked", lang, id=c["check_id"], evidence=c["evidence"])
                 for c in unchecked
             )
-            or "no negative control or check of independence was recorded",
+            or say("gate_4_none", lang),
         ),
         gate(
             5,
             not major if deviations else None,
             [d["deviation_id"] for d in deviations],
-            f"{len(deviations)} deviation(s) declared, none that leaves a result out",
-            "a deviation left a result out" if deviations else "no deviation record was kept",
+            say("gate_5_pass", lang, count=len(deviations)),
+            say("gate_5_fail", lang) if deviations else say("gate_5_none", lang),
         ),
-        _gate(
-            *_GATES[5],
-            "not_applicable",
-            [],
-            "the study estimates associations in one table and compares no models",
-        ),
+        _gate(_GATES[5][0], say("gate_QG06", lang), "not_applicable", [], say("gate_6", lang)),
         gate(
             7,
-            False if weak else (True if forks else None),
+            False if weak or crossing else (True if forks else None),
             forks,
-            "a robustness fork was computed and no robustness flag was raised",
-            "; ".join(f["rationale"] for f in weak) or "no robustness fork gave an estimate",
+            say("gate_7_pass", lang),
+            "; ".join([*(f["rationale"] for f in weak), *crossing]) or say("gate_7_none", lang),
         ),
         gate(
             8,
-            replicator.get("all_equal") if rerun else None,
+            False if not_agreed else (replicator.get("all_equal") if rerun else None),
             ["locked-programs"],
-            "the rerun of every program matched the posted result",
-            "a rerun differs from the posted result",
+            say("gate_8_pass", lang),
+            "; ".join(
+                [
+                    *(
+                        [say("gate_8_rerun_differs", lang)]
+                        if not rerun or not replicator.get("all_equal")
+                        else []
+                    ),
+                    *not_agreed,
+                ]
+            ),
         ),
         gate(
             9,
             all(i in answered for i in planned_ids),
             planned_ids,
-            "every planned hypothesis has a verdict",
-            "a planned hypothesis has no verdict",
+            say("gate_9_pass", lang),
+            say("gate_9_fail", lang),
         ),
-        _gate(*_GATES[9], "pending", [], "the package is being checked"),
+        _gate(_GATES[9][0], say("gate_QG10", lang), "pending", [], say("gate_10", lang)),
     ]
+
+
+#: Flags a comparison fork raises when it moves the answer; the gate counts them as weak.
+_FORK_FLAGS = ("adjustment_dependent", ADJUSTMENT_FLIPS)
+
+
+def _forks_crossing_zero(
+    plan: AnalysisPlan, comparisons: Sequence[Mapping[str, Any]], lang: str = "en"
+) -> list[str]:
+    """The robustness forks whose interval holds zero while the interval of the main result of the
+    same hypothesis does not, as a sentence each. ``no_adjustment`` is left out: it shows the
+    confounding the planned set removes and never bears on the claim. A fork that moves the answer
+    against the margin is the flag ``adjustment_flips``."""
+    found: list[str] = []
+    main = {
+        c["analysis_id"]: c
+        for c in comparisons
+        if c["role"] == "primary" and c["ci_low"] is not None and c["ci_high"] is not None
+    }
+    for c in comparisons:
+        if c["role"] != "robustness" or c["ci_low"] is None or c["ci_high"] is None:
+            continue
+        hid = str(c["analysis_id"]).removesuffix("-analysis")
+        left_out = {
+            f["name"]
+            for f in (plan.robustness.get(hid) or {}).get("forks") or []
+            if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
+        }
+        base = main.get(c["analysis_id"])
+        if c["label"] in left_out or base is None:
+            continue
+        if not base["ci_low"] <= 0 <= base["ci_high"] and c["ci_low"] <= 0 <= c["ci_high"]:
+            found.append(
+                say(
+                    "fork_crosses_zero",
+                    lang,
+                    label=c["label"],
+                    low=f"{c['ci_low']:.3g}",
+                    high=f"{c['ci_high']:.3g}",
+                )
+            )
+    return found
 
 
 def _gate(
@@ -1389,7 +2355,7 @@ def _gate(
     }
 
 
-def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
+def _finish(package: ExperimentResultPackage, lang: str = "en") -> ExperimentResultPackage:
     """Set the last gate from the check of the package itself, then list the gates not passed. A
     package that fails its own check is not published: the error is recorded as a gap by
     ``build_package``."""
@@ -1398,7 +2364,7 @@ def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
         raise ValueError("; ".join(problems[:5]))
     gates = list(package.quality.gates)
     gates[-1] = gates[-1].model_copy(
-        update={"status": "passed", "rationale": "every id of the package resolves"}
+        update={"status": "passed", "rationale": say("gate_10_passed", lang)}
     )
     assurance = package.quality.assurance.model_copy(
         update={
@@ -1410,16 +2376,57 @@ def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
         }
     )
     quality = package.quality.model_copy(update={"gates": gates, "assurance": assurance})
-    return package.model_copy(update={"quality": quality})
+    finished = package.model_copy(update={"quality": quality})
+    # the status is the contract's own rule: complete when the check of a complete package holds
+    if finished.status == "partial":
+        complete = finished.model_copy(update={"status": "complete"})
+        if not check_result_package(complete):
+            return complete
+    return finished
 
 
 _PACKAGE_GAP = "result_package_gap"
+_SEARCH_GAP = "search_package_gap"
 
 
 def package_gaps(ws: Workspace) -> list[str]:
-    """The reason the run published no result package, when building it failed."""
-    gap = ws.get(_PACKAGE_GAP)
-    return [gap] if gap else []
+    """The reason the run published no result package, when building it failed, and the limits of
+    the approach search."""
+    found = [ws.get(_PACKAGE_GAP), ws.get(_SEARCH_GAP), *search.gaps(ws)]
+    return [gap for gap in found if gap]
+
+
+def _cards(ws: Workspace) -> dict[str, DataCard] | None:
+    """The card of each hypothesis, or None when the table cannot be read again."""
+    try:
+        return cards_of(ws.ctx, ws)
+    except DataUnavailable:
+        return None
+
+
+def _with_search(ws: Workspace, built: ExperimentResultPackage) -> ExperimentResultPackage:
+    """The package with one exploratory analysis for each approach the search tried: the
+    multiverse of what the Engineer ran, every row from a run result. When the package fails its
+    own check with them the package goes without them and the limit is kept as a gap."""
+    rows = search.added_analyses(ws, datetime.now(UTC))
+    if not rows:
+        return built
+    try:
+        added = [*built.results.added_analyses, *(AddedAnalysis.model_validate(r) for r in rows)]
+        results = built.results.model_copy(update={"added_analyses": added})
+        with_search = built.model_copy(update={"results": results})
+        problems = check_result_package(with_search)
+    except ValueError as exc:
+        problems = [f"{type(exc).__name__}: {str(exc)[:200]}"]
+    if problems:
+        ws.put(
+            _SEARCH_GAP,
+            "the approaches the search tried are in the workspace but not in the package: "
+            + "; ".join(problems[:3]),
+            Actor.code,
+        )
+        return built
+    return with_search
 
 
 def build_package(ws: Workspace) -> dict[str, Any] | None:
@@ -1429,21 +2436,44 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
     try:
+        bundle = handoff.build_bundle(ws)
         built = result_package(
             plan_of(ws),
             lock_of(ws),
             snapshot_of(ws),
-            handoff.build_bundle(ws),
+            bundle,
             mapping(ws, "run_record") or None,
             question,
             models=ws.ctx.request.inputs.stage_models,
+            cards=_cards(ws),
+            artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
+            language=ws.ctx.language,
         )
         if built is not None and (written := ws.get("interpretation")) is not None:
             reading = Interpretation.model_validate(written)
             results = built.results.model_copy(update={"interpretation": reading})
             built = built.model_copy(update={"results": results})
+        if built is not None:
+            built = _with_search(ws, built)
     except (KeyError, TypeError, ValueError) as exc:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
         return None
-    return None if built is None else built.model_dump(mode="json", by_alias=True)
+    if built is None:
+        return None
+    package = published(built, ws)
+    if bundle.research_tree is not None:
+        # the writing stage reads the tree's counts from the package, not from the bundle
+        package["research_tree"] = bundle.research_tree.model_dump(mode="json", by_alias=True)
+    return package
+
+
+def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
+    """The package as the engine publishes it: with its next steps listed, the limit that no blind
+    check ran before the unseal, and each quoted fact printed."""
+    package = built.model_dump(mode="json", by_alias=True)
+    package["results"]["next_steps"] = _next_steps(package)
+    lang = ws.ctx.language
+    line = say("condition_no_blind_checks", lang)
+    package["quality"]["assurance"]["conditions"].append(line)
+    return resolve_marks(package, lang=lang)

@@ -7,8 +7,11 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from logos_contract.handoff_decisions import EXPOSURE_FORM
+from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
 
+from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workbench import families, state
@@ -25,14 +28,17 @@ def _snapshot(fractions: dict | None = SPLIT, **options) -> dict:
     return snapshot
 
 
-def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=()):
-    """A workbench run after its prelude; ``pick`` is the model's answer of the family call."""
+def _built(
+    tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=(), chosen=()
+):
+    """A workbench run after its prelude; ``pick`` is the model's answer of the family call and
+    ``chosen`` the hypotheses of the findings a confirmation round tests (none: the first round)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     ctx, ws = world.world(
         tmp_path,
-        settings={"mode": "workbench"},
         snapshot=snapshot or _snapshot(),
         hypothesis_set=hypothesis_set,
+        chosen=chosen,
     )
     for hid in drop_default:
         world.clear_default(ws, hid)
@@ -90,6 +96,15 @@ def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(t
     assert [f["levels"] for f in pair["population"] if f["variable"] == "JobSat"] == [["7", "8"]]
     two = ws.get(state.FIRST_ANSWERS)["H2"]
     assert trend["n_rows"] == two["n_rows"] and trend["n_used"] > two["n_used"]
+    # the question of whom to compare is asked for this exposure: its options pass the frame rules
+    shown = world.call(ctx, ws, "show_levels", variables=["JobSat"])
+    assert "error" not in shown
+    ctx.reply = ("researcher", "per_step", "")
+    answered = world.call(ctx, ws, "ask_comparison")
+    assert answered.get("status") == "researcher", answered
+    with bound_workspace(ws):
+        form = researcher_answer(ledger.records(ws), EXPOSURE_FORM, "H2")
+    assert form is not None and form.value["contrast"] == "per unit"
 
 
 def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
@@ -104,13 +119,19 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
 
 
 def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_design(tmp_path):
-    from logos_experiment_design.tools.family import SetArgs, _set
+    from logos_experiment_design.tools.family import ColumnGround, SetArgs, _set
+    from logos_experiment_design.tools.workbench_rules import candidates_of
 
     ctx, ws, _ = _built(tmp_path)
     hid = next(h for h, p in ws.get("programs").items() if p["covariates"])
     with bound_workspace(ws):
         before = assemble(ws)
-        _set(ctx, SetArgs(hypothesis_id=hid, covariates=[], reason="x" * 30))
+        # no adjustment: every candidate column has a role that leaves it out, and its reason
+        roles = {
+            c: ColumnGround(role="not-related", reason="the column is left out of this design")
+            for c in candidates_of(ws, hid)
+        }
+        _set(ctx, SetArgs(hypothesis_id=hid, covariates=[], roles=roles, reason="x" * 30))
         after = assemble(ws)
 
     def claim(plan):
@@ -125,10 +146,10 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
     ctx, ws, _ = _built(tmp_path)
     jobs = [j for j in ctx.sent if j.table.calls[0].op == "estimate"]
-    # one first answer per hypothesis, and one more for each design that adjusts: the same
-    # design tried with no adjustment
+    # one first answer per hypothesis, and two more for each design that adjusts: the same
+    # design with no adjustment, and with the wide set
     adjusting = sum(1 for p in ws.get("programs").values() if p["covariates"])
-    assert len(jobs) == 3 + adjusting
+    assert len(jobs) == 3 + 2 * adjusting
     for job in jobs:
         call = job.table.calls[0]
         assert "parts" not in call.args["split"] and "rows" not in call.args
@@ -163,3 +184,51 @@ def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
     assert built.get("programs")[hid]["family"] == family
     sap = render_sap(assemble(built))
     assert "computed once" in sap and "no claim on it can be assessed as supported" in sap
+
+
+def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform_reads(tmp_path):
+    from logos_engine.harness import Actor
+
+    from logos_experiment_design.workbench import build
+
+    ctx, ws, _ = _built(tmp_path)
+    program = ws.get("programs")["H1"]
+    scored = {
+        **program,
+        "outcome": ["JobSat_score"],
+        "transforms": [
+            *program["transforms"],
+            {"kind": "zscore", "variables": ["JobSat"], "levels": [], "into": "JobSat_score"},
+        ],
+    }
+    ws.put("programs", {**ws.get("programs"), "H1": scored}, Actor.code)
+    state.drop_gaps(ws, "diagnosis_not_done", "H1")
+    with bound_workspace(ws):
+        made = build._light_diagnosis(ctx, ws, "H1")
+    assert made is not None
+    held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
+    assert "diagnosis_not_done" not in {g["kind"] for g in held}
+    assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
+
+
+def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):
+    """The outcome under another name (JobSat -> JobSat_score) may not also adjust the estimate."""
+    from logos_experiment_design import programs
+
+    _, ws, _ = _built(tmp_path)
+    program = ws.get("programs")["H1"]
+    scored = {
+        **program,
+        "outcome": ["JobSat_score"],
+        "transforms": [
+            *program["transforms"],
+            {"kind": "scale_mean", "variables": ["JobSat"], "levels": [], "into": "JobSat_score"},
+        ],
+    }
+    own = [c for c in program["covariates"] if c != "JobSat"]
+    clean = programs.problems(ws, "H1", {**scored, "covariates": own})
+    # positive control: the same program without the source column adds no problem
+    assert programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]}) != clean
+    assert len(programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]})) == (
+        len(clean) + 1
+    )

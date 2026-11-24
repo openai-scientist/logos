@@ -12,6 +12,7 @@ from logos_discovery.sources.base import (
     get_json,
     host_of,
     named_with_format,
+    published_digests,
 )
 
 __all__ = ["resolve"]
@@ -44,12 +45,15 @@ def resolve(client: httpx.Client, hit: Hit) -> Hit:
         fmt = file_format(entry["key"])
         url = entry["links"]["self"]
         if fmt is not None and host_of(url) in IMPORT_HOSTS["zenodo"]:
+            sha256, md5 = published_digests(entry.get("checksum"))
             files.append(
                 CandidateFile(
                     url=url,
                     filename=named_with_format(entry["key"], fmt, f"zenodo-{record['id']}"),
                     format=fmt,
                     size_bytes=entry.get("size"),
+                    published_sha256=sha256,
+                    published_md5=md5,
                 )
             )
     if not files:

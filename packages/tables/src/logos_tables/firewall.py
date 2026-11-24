@@ -105,7 +105,7 @@ TABLE_WORDS = frozenset(
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
         "complete_within", "per_level", "distinct", "filled", "within",
         "statistics", "min", "p1", "p25", "median", "p75", "p99", "max",
-        "level_rows", "unlisted",
+        "level_rows", "unlisted", "bins", "edges",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "unit_breaks", "cut",
         "mixed_units", "ratio",
@@ -128,7 +128,7 @@ TABLE_WORDS = frozenset(
         OUTCOME_BEFORE_UNSEAL,
         "screening", "findings", "not_applicable", "category", "severity", "statistic",
         "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",
-        "order_unconfirmed",
+        "order_unconfirmed", "outcome_zero_missing",
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
@@ -160,6 +160,11 @@ TABLE_WORDS = frozenset(
         "design_unsupported", "unsupported",
         "partial_association", "anchor", "partial_r2", "df_resid", "no_numeric_side",
         "implied_r2", "perfect_fit",
+        "leverage", "residuals", "influence", "form", "convention", "2p/n", "4/n", "n_above",
+        "p5", "p90", "p95", "beyond", "kurtosis", "normality", "jarque_bera",
+        "estimate_after", "same_sign", "excludes_zero", "excludes_zero_after", "n_dropped",
+        "heteroscedasticity", "breusch_pagan", "by_fitted", "by_level",
+        "reset", "ramsey_reset", "by_exposure", "p",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

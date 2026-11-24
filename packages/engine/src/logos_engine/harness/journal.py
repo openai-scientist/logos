@@ -49,6 +49,8 @@ class StageReview(BaseModel):
     rounds: int = 0
     #: Every note the researcher gave, oldest first.
     notes: list[str] = Field(default_factory=list)
+    #: What the agent answered to the last note it worked on; shown when the question comes again.
+    reply: str = ""
     #: The researcher answered, or no question was due: nothing more is asked.
     closed: bool = False
     #: The researcher's own reply accepted the stage. Never set by an assumed answer.
@@ -110,6 +112,9 @@ class HarnessState(BaseModel):
     #: researcher, by the id of their question in the inbox: the tool, its arguments and the
     #: action, so the approved call runs as it was made.
     later: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: What the agent decided in place of a question the researcher was not owed, one line each
+    #: (what, why, how to reverse); the stage review lists them.
+    decided: list[str] = Field(default_factory=list)
 
 
 class Journal:

@@ -86,7 +86,6 @@
       "type": "string"
     },
     "text": {
-      "maxLength": 600,
       "title": "Text",
       "type": "string"
     }

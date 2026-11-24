@@ -24,6 +24,9 @@ from management.research.models import (
 )
 from management.research.schemas.runs import CurrentStage, RunItem
 
+#: `config_snapshot` key of a stage run that holds the PI's advice for its accept.
+ADVICE_KEY = "pi_advice"
+
 
 async def get_run(
     db: AsyncSession, project_id: UUID, run_id: UUID, *, lock: bool = False
@@ -135,6 +138,9 @@ def current_stage_item(stage: StageRun) -> CurrentStage:
         open_gate=gate_with_digest(stage.open_gate),
         tokens_used=stage.tokens_used,
         case_version=case_version_of(stage),
+        pi_advice=(stage.config_snapshot or {}).get(ADVICE_KEY)
+        if stage.status == "COMPLETED"
+        else None,
     )
 
 

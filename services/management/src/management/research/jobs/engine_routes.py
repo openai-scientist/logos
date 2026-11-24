@@ -63,6 +63,21 @@ async def submit(
     if body.table is not None:
         bound = await _bound_to_run(db, request, engine_key, run, body.table)
         body = body.model_copy(update={"table": bound})
+    if body.bundle is not None:
+        # The bundle reads the exploration rows of the run's split, for every stage: the digest
+        # is the Platform's, never the stage's. A run with no split gets none, and the runner
+        # computes nothing.
+        digest = await run_split_digest(db, request.app.state, run)
+        # A confirm bundle reads the confirmation rows only for code a commit of the envelope
+        # names; the SHA-256 the runner compares is the Platform's, never the stage's.
+        commit = None
+        if body.bundle.purpose == "confirm":
+            run = await envelope.lock_run(db, stage)
+            commit = await envelope.commit_for_confirm(db, request.app.state, run, body.bundle.code)
+        bound = body.bundle.model_copy(
+            update={"split_mask_sha256": digest, "commit_sha256": commit}
+        )
+        body = body.model_copy(update={"bundle": bound})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=body)
     await db.flush()
     return {"job_id": str(job.id)}

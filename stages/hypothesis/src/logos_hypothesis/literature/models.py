@@ -135,6 +135,8 @@ class Paper:
     pages: str = ""
     #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
     pub_type: str = ""
+    #: Where the source says an open-access copy of the work can be read; empty when it says none.
+    oa_url: str = ""
 
     def is_published_by(self, cutoff: date) -> bool:
         """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
@@ -187,6 +189,7 @@ class Paper:
             "issue": self.issue,
             "pages": self.pages,
             "pub_type": self.pub_type,
+            **({"oa_url": self.oa_url} if self.oa_url else {}),
             "source_records": [r.to_dict() for r in self.source_records],
         }
 
@@ -228,7 +231,12 @@ class Paper:
             issue=str(data.get("issue", "")),
             pages=str(data.get("pages", "")),
             pub_type=str(data.get("pub_type", "")),
+            oa_url=str(data.get("oa_url", "")),
         )
+
+
+#: What a source's error holds when the search did not ask it because it needs a key and has none.
+SKIPPED_NO_KEY = "skipped, no key"
 
 
 @dataclass

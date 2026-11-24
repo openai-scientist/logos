@@ -1,51 +1,31 @@
-"""set_protocol: the protocol of a hypothesis, with the fields of its claim type."""
+"""The check of a protocol: the fields of its claim type, and for a causal claim no exposure or
+covariate measured after the outcome. Code writes every protocol."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
-from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, current_workspace
-from pydantic import BaseModel, Field
+from logos_engine.harness import Workspace
 
-from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
-from logos_experiment_design.workspace import (
-    PROTOCOL_FIELDS,
-    hypothesis_of,
-    mapping,
-    put,
-    timeline_of,
-)
-
-SET_PROTOCOL = ActionType(name="experiment_design.set_protocol", group=ActionGroup.content_judgment)
-
-
-class ProtocolArgs(BaseModel):
-    hypothesis_id: str
-    fields: dict[str, str] = Field(
-        description="Every field of the claim type's protocol: causal claims emulate a target "
-        "trial (eligibility, treatment_strategies, assignment, time_zero, follow_up, outcome, "
-        "causal_contrast, assumptions); association claims have population, variables, summary."
-    )
+from logos_experiment_design.problem_words import say
+from logos_experiment_design.workspace import PROTOCOL_FIELDS, hypothesis_of, mapping, timeline_of
 
 
 def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) -> list[str]:
     hypothesis = hypothesis_of(ws, hid)
     if hypothesis is None:
-        return [f"{hid}: it is not a hypothesis of the set"]
+        return [say("not_a_hypothesis", hid=hid)]
     if fields is None:
-        return [f"{hid}: it has no protocol"]
+        return [say("protocol_none", hid=hid)]
     claim = hypothesis["claim_type"]
     wanted = PROTOCOL_FIELDS[claim]
     found = [
-        f"{hid}: protocol.{name} is empty ({claim} claims need {name})"
+        say("protocol_empty", hid=hid, name=name, claim=claim)
         for name in wanted
         if not str(fields.get(name) or "").strip()
     ]
     found += [
-        f"{hid}: protocol.{name} is not a field of a {claim} protocol"
+        say("protocol_field", hid=hid, name=name, claim=claim)
         for name in fields
         if name not in wanted
     ]
@@ -59,35 +39,5 @@ def protocol_problems(ws: Workspace, hid: str, fields: dict[str, Any] | None) ->
             if timeline.after_any(v, hypothesis["outcome"])
         ]
         if after:
-            found.append(
-                f"{hid}: {', '.join(after)} is measured after the outcome and cannot be an "
-                "exposure or covariate of a causal claim"
-            )
+            found.append(say("protocol_after", hid=hid, columns=", ".join(after)))
     return found
-
-
-def _set(ctx: RunContext, args: ProtocolArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if reason := unknown_hypothesis(ws, args.hypothesis_id):
-        return refuse(reason)
-    if problems := protocol_problems(ws, args.hypothesis_id, args.fields):
-        return refuse(first(problems))
-    put(ws, "protocols", {**mapping(ws, "protocols"), args.hypothesis_id: args.fields})
-    return {"ok": True, "hypothesis_id": args.hypothesis_id}
-
-
-def protocol_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                "set_protocol",
-                "Write the protocol of one hypothesis with the fields of its claim type. A "
-                "causal claim states the target trial it emulates; an exposure or covariate "
-                "measured after the outcome is refused.",
-                ProtocolArgs,
-                _set,
-                mutates=True,
-            ),
-            SET_PROTOCOL.name,
-        )
-    ]

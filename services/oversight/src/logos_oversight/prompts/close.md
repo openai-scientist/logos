@@ -6,6 +6,10 @@ are met and which are not; the key decisions you and the researcher made (from t
 why; open risks and threats to validity; what the researcher should do next (for example, which
 experiment to run first). Do not oversell.
 
+Code refuses a report sentence that says what the records do not hold: literature support when
+the review included no paper, or an unconfirmed order for a column the plan does not leave open.
+After repeated refusals the report goes out without your text, so write only what a record says.
+
 Next research. When the context lists a next research list, code built it from this run's
 results; you own one decision about it: its order. Argue the order with rank_next_research
 before you decide: put first what best answers the case, give each proposal one reason line.

@@ -159,3 +159,104 @@ def test_fidelity_is_large_for_a_wrong_twin():
     result = fidelity(wrong, release())
     assert result["marginal_max_tv"] > 0.2
     assert result["correlation_max_abs_diff"] > faithful["correlation_max_abs_diff"] + 0.1
+
+
+#: The data checks and the dictionary of two outcomes no release reads: a rating with a stated
+#: range, and a pass with two allowed labels.
+OUTCOME_CHECKS = [
+    {"id": "range:sat", "kind": "range", "columns": ["sat"], "params": {"min": 0, "max": 10}},
+    {
+        "id": "levels:passed",
+        "kind": "levels",
+        "columns": ["passed"],
+        "params": {"allowed": ["no", "yes"]},
+    },
+]
+OUTCOME_DICTIONARY = [
+    {"column": "sat", "measure": "scale"},
+    {"column": "passed", "measure": "nominal"},
+    {"column": "group", "measure": "nominal"},
+    {"column": "age", "measure": "scale"},
+]
+BLIND_ARGS = {**ARGS, "columns": ARGS["columns"][:3], "related": ["age", "hours", "group"]}
+
+
+def _blind_golden(program, seed):
+    from logos_analysis.program import golden
+    from logos_analysis.twin import synthetic_outcomes
+
+    answer = relations(source(), BLIND_ARGS)
+    assert not {"sat", "passed"} & set(answer["columns"])  # no outcome value is released
+    answer = synthetic_outcomes(answer, ["sat", "passed"], OUTCOME_DICTIONARY, OUTCOME_CHECKS)
+    card = twin_card(answer, OUTCOME_DICTIONARY, MIN_CELL)
+    return answer, golden(program, card, draw_twin(answer, card, 4_000, seed), seed)
+
+
+@pytest.mark.parametrize(
+    ("family", "outcome", "changes"),
+    [
+        ("linear_regression", "sat", {"covariates": ["age"]}),
+        ("mean_difference", "sat", {}),
+        ("logistic_regression", "passed", {"event_level": "yes"}),
+    ],
+)
+def test_a_twin_with_an_unreleased_outcome_gives_a_golden_output_stable_by_seed(
+    family, outcome, changes
+):
+    from tests.helpers import experiment
+
+    program = experiment(family=family, outcome=[outcome], reference_level="control", **changes)
+    answer, first = _blind_golden(program, 11)
+    _, again = _blind_golden(program, 11)
+    assert answer["synthetic"] == ["sat", "passed"]
+    assert "not_computed" not in first["estimate"], first
+    assert first["sha256"] == again["sha256"]
+    # positive control: another seed draws another twin, so the hash moves
+    assert _blind_golden(program, 12)[1]["sha256"] != first["sha256"]
+
+
+def test_a_synthetic_rating_stays_in_its_range_around_its_middle():
+    from logos_analysis.twin import synthetic_column
+
+    column = synthetic_column("sat", OUTCOME_CHECKS, {}, 1_000)
+    values = column["quantiles"]["values"]
+    assert min(values) >= 0 and max(values) <= 10 and column["integer"]
+    assert column["mean"] == 5 and column["sd"] == pytest.approx(10 / 6)
+    labels = synthetic_column("passed", OUTCOME_CHECKS, {}, 1_000)["levels"]
+    assert [x["label"] for x in labels] == ["no", "yes"] and labels[0]["count"] == labels[1][
+        "count"
+    ]
+    with pytest.raises(ValueError, match="no synthetic outcome"):
+        synthetic_column("other", OUTCOME_CHECKS, {}, 1_000)
+
+
+def test_a_twin_of_an_outcome_a_transform_makes_draws_the_range_of_its_source():
+    from logos_contract.artifacts import Transform
+
+    from logos_analysis.program import golden, outcome_sources
+    from logos_analysis.twin import synthetic_outcomes
+    from tests.helpers import experiment
+
+    chain = [
+        Transform(kind="reverse", variables=["sat"], into="sat_reversed"),
+        Transform(kind="zscore", variables=["sat_reversed"], into="sat_score"),
+    ]
+    program = experiment(
+        family="linear_regression",
+        outcome=["sat_score"],
+        covariates=["age"],
+        reference_level="control",
+        transforms=chain,
+    )
+    sources = outcome_sources(program)
+    assert sources == ["sat"]
+    # positive control: an outcome no transform makes is its own source
+    assert outcome_sources(experiment(outcome=["passed"])) == ["passed"]
+
+    answer = relations(source(), BLIND_ARGS)
+    answer = synthetic_outcomes(answer, sources, OUTCOME_DICTIONARY, OUTCOME_CHECKS)
+    assert answer["synthetic"] == ["sat"]
+    card = twin_card(answer, OUTCOME_DICTIONARY, MIN_CELL)
+    frame = draw_twin(answer, card, 4_000, 11)
+    assert numbers(frame, "sat").between(0, 10).all()
+    assert "not_computed" not in golden(program, card, frame, 11)["estimate"]

@@ -37,7 +37,6 @@ from logos_engine.spec import EngineBaseSettings
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import ask_researcher, refuse, unknown_hypothesis
-from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import put, shown_levels
 
 #: The questions the agent put in its own words, each with the answer: a list of dicts.
@@ -96,10 +95,6 @@ def _words(args: OwnQuestionArgs) -> list[str]:
     ]
 
 
-def _on(subject: Any) -> str | None:
-    return None if workbench.on(subject.ws) else "the run is not a workbench run"
-
-
 def _no_digit(subject: _Asked) -> str | None:
     if any(c.isdigit() for text in _words(subject.args) for c in text):
         return "your words hold a digit"
@@ -123,9 +118,6 @@ def _known(subject: Any) -> str | None:
     return unknown_hypothesis(subject.ws, hid) if hid else None
 
 
-WORKBENCH = ToolRule(
-    "The run is a workbench run.", _on, "the fixed questions of the stage ask the researcher"
-)
 KNOWN = ToolRule(
     "A hypothesis it names is one of the set.", _known, "take the id from the hypotheses listed"
 )
@@ -145,7 +137,7 @@ ROOM = ToolRule(
     "decide with your tools, record what you weighed with keep_design, and say in the lock "
     "explanation what the researcher should decide",
 )
-ASK_RULES = [WORKBENCH, KNOWN, NO_DIGIT, RELEASED, ROOM]
+ASK_RULES = [KNOWN, NO_DIGIT, RELEASED, ROOM]
 
 
 def _shown(ws: Workspace, columns: list[str]) -> list[str]:
@@ -158,7 +150,8 @@ def _shown(ws: Workspace, columns: list[str]) -> list[str]:
             for lv in levels
         )
         lines.append(f"- {column}: {said}")
-    return ["What the released rows show (rows outside the sealed confirmation part):", *lines]
+    head = "What the released rows show (rows outside the confirmation part, if there is one):"
+    return [head, *lines]
 
 
 def own_ask(ws: Workspace, args: OwnQuestionArgs) -> Ask:
@@ -260,7 +253,6 @@ def _kept_digit(subject: _Kept) -> str | None:
 
 
 KEEP_RULES = [
-    WORKBENCH,
     KNOWN,
     ToolRule(
         "Your words hold no digit: every number of the plan comes from code.",

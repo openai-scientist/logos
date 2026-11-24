@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from logos_experiment_design import families, releases
 from logos_experiment_design.families import COMPUTED_ONCE_MEANS, COVERED, second_path_of
 from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import hypotheses_of, mapping
 
 #: Families the menu leaves out: they may fail to converge or need a choice code does not check.
@@ -186,9 +187,7 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
     ws.put(state.MENU, menus, Actor.code)
     open_ids = {hid: options for hid, options in menus.items() if options}
     for hid in menus.keys() - open_ids.keys():
-        state.add_gap(
-            ws, "no_family", hid, f"{hid}: no registry family that code builds fits its variables"
-        )
+        state.add_gap(ws, "no_family", hid, say("no_family", hid=hid))
     if not open_ids:
         return {}
     options = ws.get(state.EVENT_OPTIONS) or {}
@@ -220,8 +219,7 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
                 ws,
                 state.EVENT_NOT_CHOSEN,
                 hid,
-                f"{hid}: nobody named the event of the outcome, so code took {named[hid]!r}, the "
-                "less frequent of its two labels; the sign of the effect reads against that label",
+                say("event_not_chosen", hid=hid, event=repr(named[hid])),
             )
     ws.put(state.EVENTS, named, Actor.code)
     chosen = {}
@@ -234,6 +232,6 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
                 ws,
                 state.FAMILY_NOT_CHOSEN,
                 hid,
-                f"{hid}: no family was chosen, so code took {chosen[hid]}, the first of the menu",
+                say("family_not_chosen", hid=hid, family=chosen[hid]),
             )
     return chosen

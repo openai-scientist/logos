@@ -101,6 +101,38 @@ def _summary(objects: Mapping[str, Any], run_mode: str | None) -> list[dict[str,
     return rows
 
 
+#: What of each tree node the package keeps: where it sits, what it was, how it ended and its
+#: one plain sentence. Estimates and diagnostics stay in the bundle, which is a member.
+_TREE_NODE_KEYS = (
+    "node_id",
+    "parent_id",
+    "stage",
+    "kind",
+    "hypothesis_id",
+    "status",
+    "reason_code",
+    "line",
+)
+
+
+def _research_tree(objects: Mapping[str, Any]) -> dict[str, Any]:
+    """The experiment tree the Execution bundle holds: the rows it read, how many nodes were
+    tried and how each ended, the multiplicity across every test, and each node's line. Empty
+    when the bundle holds no tree."""
+    tree = as_dict(get(objects, BUNDLE).get("research_tree"))
+    if not tree:
+        return {}
+    return {
+        "rows": tree.get("rows"),
+        "counts": tree.get("counts"),
+        "multiplicity": tree.get("multiplicity"),
+        "nodes": [
+            {key: node.get(key) for key in _TREE_NODE_KEYS}
+            for node in map(as_dict, as_list(tree.get("nodes")))
+        ],
+    }
+
+
 def _practical(result: Mapping[str, Any], outcome: list[Any]) -> dict[str, Any]:
     """The change between two exposure levels of the practical scale, when the result holds
     one: the levels, the change and its interval."""
@@ -154,7 +186,7 @@ def _records(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _decisions(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _decisions(objects: Mapping[str, Any], open_seal: bool = False) -> list[dict[str, Any]]:
     plan, lock, bundle = get(objects, PLAN), get(objects, LOCK), get(objects, BUNDLE)
     # the records the objects carry first; the plan and the bundle carry none yet, so their
     # decisions are read from their own fields
@@ -205,7 +237,15 @@ def _decisions(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "kind": "unseal",
                     "by": entry.get("approved_by"),
                     "at": entry.get("unsealed_at"),
-                    "detail": f"{len(as_list(entry.get('entries')))} sealed results opened",
+                    # the run's stored seal says whether anything was sealed; who approved the
+                    # unseal does not
+                    "open_seal": open_seal,
+                    "detail": f"{len(as_list(entry.get('entries')))} "
+                    + (
+                        "results, open with no unseal step"
+                        if open_seal
+                        else "sealed results opened"
+                    ),
                 }
             )
     for item in as_list(bundle.get("claim_acceptances")):
@@ -254,9 +294,20 @@ def _open_questions(
     objects: Mapping[str, Any], findings: Mapping[str, ResearchFinding]
 ) -> list[dict[str, str]]:
     snapshot, plan, bundle = get(objects, SNAPSHOT), get(objects, PLAN), get(objects, BUNDLE)
+    # the limits of the table as the findings re-evaluated them against the plan: a limit that a
+    # later record settled is no question; the snapshot's raw texts stand only when no finding
+    # exists to re-evaluate them
+    table_limits = (
+        list(
+            dict.fromkeys(
+                x.text for f in findings.values() for x in f.limits if x.source == "table"
+            )
+        )
+        if findings
+        else [str(text) for text in as_list(snapshot.get("table_limits"))]
+    )
     asked: list[tuple[str, str, str]] = [
-        (str(text), "data owner", "snapshot.table_limits")
-        for text in as_list(snapshot.get("table_limits"))
+        (text, "data owner", "snapshot.table_limits") for text in table_limits
     ]
     asked += [
         (
@@ -351,14 +402,18 @@ def manifest(
     answers: Sequence[Mapping[str, Any]] = (),
     premises: Sequence[SettledPremise] = (),
     run_mode: str | None = None,
+    limits: Sequence[Mapping[str, Any]] = (),
+    open_seal: bool = False,
 ) -> dict[str, Any]:
     """The package manifest. ``objects`` are the parsed member objects by schema id; ``files``
     describe every member (``path``, ``schema``, ``sha256``, ``size_bytes``, ``media_type``).
     The findings carry the selection in force (``findings_of`` with the run's ``answers`` and the
     researcher's ``premises``), so a selection changes the decisions, the open questions and the
     hash. ``package_hash`` covers everything but ``generated_at``, so two builds of one evidence
-    and one set of the researcher's answers agree. A package of an exploratory run carries
-    ``EXPLORATORY_LABEL`` on itself and on every claim of its summary."""
+    and one set of the researcher's answers agree. ``limits`` are the rows each accepted stage
+    stated for itself (``StatedLimit`` dumps); the manifest lists them when there are any.
+    A package of an exploratory run carries ``EXPLORATORY_LABEL`` on itself and on every
+    claim of its summary."""
     findings = findings_of(objects, answers, premises)
     members = sorted(
         (
@@ -386,8 +441,10 @@ def manifest(
         "inputs": _inputs(objects),
         **({"run_mode": run_mode} if run_mode else {}),
         "summary": _summary(objects, run_mode),
-        "decisions": [*_decisions(objects), *_selections(findings)],
+        **({"research_tree": tree} if (tree := _research_tree(objects)) else {}),
+        "decisions": [*_decisions(objects, open_seal), *_selections(findings)],
         "open_questions": _open_questions(objects, findings),
+        **({"stated_limits": [dict(x) for x in limits]} if limits else {}),
     }
     return {
         **body,

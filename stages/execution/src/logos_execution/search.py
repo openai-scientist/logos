@@ -1,0 +1,866 @@
+"""The approach search: before the unseal the Engineer writes analysis code for a hypothesis, the
+runner scores it in the sandbox on the exploration rows alone, and code ranks what was tried and
+commits the best approach through the Platform's commit entry. The committed code then runs once on
+the confirmation rows; its result waits in the envelope with the rest and is released at the unseal.
+
+What stays fixed: every locked program is still computed on the confirmation rows by the prelude,
+and its verdict, grade and claim are the ones the plan locked. An approach changes none of them. Its
+confirmatory result is one computation by code no second path refits, so it is kept as "computed
+once" next to the locked result and never raises a claim.
+
+Every number here comes from a runner result: the harness's held-out diagnostics of each approach
+and, after the unseal, the estimate of the confirm run. The Engineer's own words (a note per
+approach) hold no number. The ranking reads diagnostics only, never an estimate or a p-value, so
+the choice cannot follow an effect."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+from datetime import datetime
+from typing import Any
+
+from logos_contract import JobRequest, JobResult
+from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
+from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
+from logos_engine import EnvelopeRefused, RunContext
+from logos_engine.context import RunInterrupted
+from logos_engine.harness import Workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
+
+from logos_execution.data import tables
+from logos_execution.names import ENGINE_KEY
+from logos_execution.settings import ExecutionSettings
+from logos_execution.workspace import (
+    hypothesis_of,
+    limits_of,
+    lock_of,
+    mapping,
+    now,
+    plan_of,
+    put,
+    snapshot_of,
+)
+
+KEY = "search"
+#: The activity event that says the search stopped and the run went on with the locked programs.
+DROPPED = f"{ENGINE_KEY}.search_dropped"
+add_sentences(
+    {
+        "en": {
+            DROPPED: "Stopped trying other analyses; the run goes on with the locked programs only."
+        },
+        "vi": {
+            DROPPED: "Đã dừng thử các cách phân tích khác; chạy tiếp chỉ với các chương trình đã "
+            "khóa."
+        },
+    }
+)
+CONFIRM_PREFIX = "confirm:"
+COMMIT_PREFIX = "commit:"
+DRAFT, DEBUG, IMPROVE = "draft", "debug", "improve"
+#: The kind and status of the own-code analysis of a finding the researcher chose: the plan locked
+#: it, so it is never scored, ranked or counted among the approaches the search tried.
+CHOSEN = "chosen"
+SCORED, ERROR, NOT_COMPUTED = "scored", "error", "not_computed"
+BUSY = "not_run_sandbox_busy"
+TOO_FEW = "too_few_rows"
+#: What a free-code approach is: one computation, no independent second path.
+COMPUTED_ONCE = "computed once: the approach's code has no independent second computation"
+_BUSY_CODE = "sandbox_unavailable"
+
+
+class Refused(Exception):
+    """A call the search refuses; the message is the reason the agent reads."""
+
+
+# -- the ledger ----------------------------------------------------------------------------------
+
+
+def state(ws: Workspace) -> dict[str, Any]:
+    found = mapping(ws, KEY)
+    return {
+        "nodes": list(found.get("nodes") or []),
+        "commits": list(found.get("commits") or []),
+        "dropped": found.get("dropped"),
+    }
+
+
+def dropped(ws: Workspace) -> dict[str, Any] | None:
+    """Why the search stopped for the rest of the run, or None. A search that stopped is never
+    started again."""
+    return state(ws)["dropped"]
+
+
+class Unsettled(Exception):
+    """A commit or a confirm result of the search is not settled when the unseal is due."""
+
+
+def drop(ctx: RunContext, ws: Workspace, reason: str) -> None:
+    """Stop the search for good: the run goes on with the locked programs alone. The reason is a
+    limit of the package and an activity event; the rows tried stay, marked not completed."""
+    if dropped(ws) is not None:
+        return
+    found = state(ws)
+    found["dropped"] = {"reason": reason[:300], "at": now()}
+    _save(ws, found)
+    ctx.emit(
+        DROPPED,
+        {"reason": reason[:300]},
+        narrate(ctx, DROPPED, f"the approach search stopped: {reason[:300]}"),
+        check=False,
+    )
+
+
+def guarded(ctx: RunContext, ws: Workspace, step: Any) -> Any:
+    """Run one step of the search. A refusal is the agent's to read; any other failure drops the
+    search and the step answers that it stopped. A pause or a cancel is not a failure."""
+    try:
+        return step()
+    except (Refused, RunInterrupted):
+        raise
+    except Exception as error:  # noqa: BLE001  # any failure of a search step ends the search only
+        drop(ctx, ws, f"a search step raised {type(error).__name__}")
+        raise Refused(
+            "the approach search stopped after an error; the run goes on with the locked "
+            "programs alone"
+        ) from None
+
+
+def entries_for_unseal(ctx: RunContext, ws: Workspace) -> list[str]:
+    """The confirm results the unseal names beside the programs': every one whose receipt says the
+    envelope holds it, settled or not, because the Platform releases every held result at once. A
+    commit or a confirm that is not settled drops the search; a confirm with no receipt is left
+    out."""
+    try:
+        if dropped(ws) is None and any(
+            c["confirm"]["status"] == "pending" for c in state(ws)["commits"]
+        ):
+            raise Unsettled("a confirm result was not settled when the unseal was due")
+    except Unsettled as error:
+        drop(ctx, ws, str(error))
+    try:
+        return confirm_entry_ids(ws)
+    except Exception as error:  # noqa: BLE001  # the search never holds the unseal back
+        drop(ctx, ws, type(error).__name__)
+        return []
+
+
+def left_out_ids(refused: EnvelopeRefused) -> list[str]:
+    """The entry ids an ``ENTRIES_LEFT_OUT`` refusal lists as held and not named, read from the
+    structured field of the refusal and from nothing else."""
+    found = refused.detail.get("missing_entry_ids") if refused.code == "ENTRIES_LEFT_OUT" else None
+    return [i for i in found if isinstance(i, str)] if isinstance(found, list) else []
+
+
+def _save(ws: Workspace, found: dict[str, Any]) -> None:
+    put(ws, KEY, found)
+
+
+def nodes_of(ws: Workspace, hid: str | None = None) -> list[dict[str, Any]]:
+    return [n for n in state(ws)["nodes"] if hid is None or n["hypothesis_id"] == hid]
+
+
+def node_of(ws: Workspace, node_id: str) -> dict[str, Any] | None:
+    return next((n for n in state(ws)["nodes"] if n["node_id"] == node_id), None)
+
+
+def spent(ws: Workspace) -> int:
+    """The approaches that ran: a node the busy sandbox never ran does not count."""
+    return sum(n["status"] not in (BUSY, CHOSEN) for n in state(ws)["nodes"])
+
+
+def _depth(ws: Workspace, node: dict[str, Any]) -> int:
+    """How many debug tries in a row end at ``node``."""
+    depth = 0
+    while node["kind"] == DEBUG and node.get("parent"):
+        depth += 1
+        node = node_of(ws, node["parent"]) or {"kind": DRAFT}
+    return depth
+
+
+APPROACH_SUBJECT = "addition:approach"
+
+
+def researcher_approaches(ws: Workspace) -> list[dict[str, Any]]:
+    """The approach lines the researcher typed, each one candidate to try: the entries of the
+    research ledger whose subject starts with ``addition:approach``, by the researcher. A ledger
+    that cannot be read, or holds none, gives none."""
+    try:
+        from logos_engine import research_ledger
+
+        found = list(research_ledger.entries(ws))
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError):
+        return []
+    tried = {n.get("researcher_line") for n in nodes_of(ws)}
+    lines = []
+    for entry in found:
+        get = entry.get if isinstance(entry, dict) else lambda k, e=entry: getattr(e, k, None)
+        subject, by = str(get("subject") or ""), str(get("by") or "")
+        if not subject.startswith(APPROACH_SUBJECT) or by.lower() not in ("researcher", "user"):
+            continue
+        lines.append(
+            {
+                "subject": subject,
+                "text": str(get("quote") or ""),
+                "tried": subject in tried,
+            }
+        )
+    return lines
+
+
+# -- ranking -------------------------------------------------------------------------------------
+
+
+def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
+    """Whether the locked bounds let the approach be committed: it scored, every fold fitted, the
+    held-out exposure odds stay inside the overlap bounds and the weighted imbalance is small. A
+    measure that does not apply (a continuous exposure) is no bound."""
+    diag = node.get("diagnostics")
+    if node["status"] != SCORED or not diag:
+        return False
+    if (
+        not diag.get("converged")
+        or diag.get("fold_failures")
+        or diag.get("outcome_cv_loss") is None
+    ):
+        return False
+    overlap, smd = diag.get("overlap_outside_share"), diag.get("smd_max")
+    if overlap is not None and overlap > settings.search_max_overlap_outside:
+        return False
+    return smd is None or smd <= settings.search_max_smd
+
+
+def ranking(
+    ws: Workspace, hid: str, *, leave: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """The eligible approaches of a hypothesis, the one to commit first. The order reads the
+    held-out outcome loss (lower is better); a loss within the tolerance of the best is a tie that
+    the earliest approach wins."""
+    settings = limits_of(ws)
+    pool = [n for n in nodes_of(ws, hid) if eligible(n, settings) and n["node_id"] not in leave]
+    if not pool:
+        return []
+    best = min(n["diagnostics"]["outcome_cv_loss"] for n in pool)
+    ceiling = best * (1 + settings.search_loss_tolerance)
+    tied = [n for n in pool if n["diagnostics"]["outcome_cv_loss"] <= ceiling]
+    first = min(tied, key=lambda n: n["index"])
+    rest = sorted(
+        (n for n in pool if n is not first),
+        key=lambda n: (n["diagnostics"]["outcome_cv_loss"], n["index"]),
+    )
+    return [first, *rest]
+
+
+# -- running an approach -------------------------------------------------------------------------
+
+
+def _first(value: Any) -> str | None:
+    if isinstance(value, list):
+        return str(value[0]) if value else None
+    return None if value is None else str(value)
+
+
+def columns_of(program: dict[str, Any]) -> list[str]:
+    """The columns an approach is given: the variables of the hypothesis's main program."""
+    found: list[str] = []
+    for key in ("outcome", "exposure", "covariates"):
+        value = program.get(key)
+        for name in value if isinstance(value, list) else [value]:
+            if name and str(name) not in found:
+                found.append(str(name))
+    return found
+
+
+def _request(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    code: str,
+    purpose: str,
+    extra_columns: tuple[str, ...] = (),
+) -> JobRequest:
+    snapshot = snapshot_of(ws)
+    settings = limits_of(ws)
+    fractions = snapshot.split.get("fractions")
+    if not fractions:
+        raise Refused("the snapshot has no split, so there are no exploration rows to search on")
+    try:
+        source = tables.primary_source(snapshot)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    dataset = dict(ctx.params.get("dataset") or {})
+    version = dataset.get("dataset_version_id") or source.get("dataset_version_id")
+    if not version:
+        raise Refused("the run names no dataset version, so no runner can be asked")
+    outcome, exposure = _first(program.get("outcome")), _first(program.get("exposure"))
+    if outcome is None:
+        raise Refused("the main program names no outcome")
+    ask = BundleAsk(
+        filename=str(source.get("filename") or "dataset"),
+        code=code,
+        columns=[*columns_of(program), *(c for c in extra_columns if c not in columns_of(program))],
+        split=BundleSplit(
+            fractions=fractions,
+            unit_column=tables.split_unit(snapshot),
+            outcomes=list(snapshot.split.get("outcomes") or []),
+        ),
+        purpose=purpose,  # type: ignore[arg-type]  # one of the three purposes
+        folds=settings.search_folds,
+        outcome=outcome,
+        exposure=exposure,
+    )
+    return JobRequest(
+        kind="bundle",
+        dataset_version_id=str(version),
+        snapshot_sha256=str(source["sha256"]),
+        bundle=ask,
+        limits=JobLimits(max_seconds=settings.search_job_seconds),
+    )
+
+
+def job_wait(settings: Any) -> int:
+    """Seconds the engine waits for one job: its own time limit plus the margin for the claim and
+    the result."""
+    return settings.search_job_seconds + settings.search_job_margin_seconds
+
+
+def sha256_of(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
+    """The status of an approach and what the run gave, from the job result alone."""
+    found = result.bundle
+    if result.status == "not_computed" and result.not_computed == _BUSY_CODE:
+        return {"status": BUSY}
+    if found is not None and found.error is not None:
+        return {"status": ERROR, "error": found.error.model_dump(mode="json")}
+    if result.status == "done" and found is not None and found.diagnostics is not None:
+        if found.n_rows < settings.search_min_rows:
+            return {"status": TOO_FEW, "n_rows": found.n_rows}
+        return {
+            "status": SCORED,
+            "n_rows": found.n_rows,
+            "diagnostics": found.diagnostics.model_dump(mode="json"),
+        }
+    return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
+
+
+def classify_estimate(result: JobResult) -> dict[str, Any]:
+    """The status of an explore run and its estimate on the exploration rows, from the job result
+    alone: the estimate is the runner's, never the code's own report."""
+    found = result.bundle
+    if result.status == "not_computed" and result.not_computed == _BUSY_CODE:
+        return {"status": BUSY}
+    if found is not None and found.error is not None:
+        return {"status": ERROR, "error": found.error.model_dump(mode="json")}
+    if result.status == "done" and found is not None and found.estimate is not None:
+        return {
+            "status": SCORED,
+            "n_rows": found.n_rows,
+            "estimate": found.estimate.model_dump(mode="json"),
+        }
+    return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
+
+
+def _submit(
+    ctx: RunContext, ws: Workspace, program: dict[str, Any], code: str, *, fresh: bool = False
+) -> dict[str, Any]:
+    settings = limits_of(ws)
+    request = _request(ctx, ws, program, code, "search")
+    wait = job_wait(settings)
+    result = ctx.run_job_blocking(
+        request,
+        timeout_seconds=wait,
+        fresh=fresh,
+        queued_timeout_seconds=settings.search_queue_seconds,
+    )
+    return classify(result, settings)
+
+
+def resubmit_busy(ctx: RunContext, ws: Workspace) -> None:
+    """Ask the runner once more for each approach the busy sandbox did not run. It is asked at most
+    once more; one that is still unavailable stays "not run" and becomes a stated limit. Such a node
+    is never debugged and never scored."""
+    found = state(ws)
+    changed = False
+    for node in found["nodes"]:
+        if node["status"] != BUSY or node.get("retried"):
+            continue
+        hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
+        if hypothesis is None or spent(ws) >= limits_of(ws).search_max_nodes:
+            continue
+        node["retried"] = True
+        with contextlib.suppress(Refused):
+            node.update(_submit(ctx, ws, hypothesis["program"], node["code"], fresh=True))
+        changed = True
+    if changed:
+        _save(ws, found)
+
+
+def run_node(
+    ctx: RunContext,
+    ws: Workspace,
+    hid: str,
+    code: str,
+    note: str,
+    parent_id: str | None,
+    researcher_line: str | None = None,
+) -> dict[str, Any]:
+    """Run one approach on the exploration rows and record it. ``Refused`` says why it did not.
+    ``researcher_line`` is the subject of a researcher's approach line this approach carries
+    out."""
+    if researcher_line is not None and researcher_line not in {
+        a["subject"] for a in researcher_approaches(ws)
+    }:
+        raise Refused(f"{researcher_line} is not one of the researcher's approach lines")
+    settings = limits_of(ws)
+    if settings.search_max_nodes == 0:
+        raise Refused("the approach search is off in the settings")
+    hypothesis = hypothesis_of(plan_of(ws), hid)
+    if hypothesis is None:
+        raise Refused(f"{hid} is not a hypothesis of the plan")
+    resubmit_busy(ctx, ws)
+    if spent(ws) >= settings.search_max_nodes:
+        raise Refused(
+            f"the {settings.search_max_nodes} approaches the settings allow are spent; commit the "
+            "best one with commit_approach, or go on with the locked programs"
+        )
+    digest = sha256_of(code)
+    same = next((n for n in nodes_of(ws, hid) if n["code_sha256"] == digest), None)
+    if same is not None and same["status"] != BUSY:
+        raise Refused(f"this code was already tried as {same['node_id']}")
+    parent = None
+    if parent_id is not None:
+        parent = node_of(ws, parent_id)
+        if parent is None or parent["hypothesis_id"] != hid:
+            raise Refused(f"{parent_id} is not an approach of {hid}")
+        if parent["status"] == BUSY:
+            raise Refused(
+                f"{parent_id} never ran (the sandbox was busy), so there is nothing to build on"
+            )
+    kind = DRAFT if parent is None else DEBUG if parent["status"] != SCORED else IMPROVE
+    if parent is not None and kind == DEBUG and _depth(ws, parent) >= settings.search_max_debug:
+        raise Refused(
+            f"{parent_id} already had {settings.search_max_debug} debug tries; "
+            "start another approach instead"
+        )
+    ran = _submit(ctx, ws, hypothesis["program"], code)
+    found = state(ws)
+    index = len(found["nodes"]) + 1
+    node = {
+        "node_id": f"{hid}-N{index}",
+        "index": index,
+        "hypothesis_id": hid,
+        "parent": parent_id,
+        "kind": kind,
+        "note": note,
+        "by": "researcher" if researcher_line else "agent",
+        "researcher_line": researcher_line,
+        "code": code,
+        "code_sha256": digest,
+        "columns": columns_of(hypothesis["program"]),
+        "at": now(),
+        **ran,
+    }
+    found["nodes"].append(node)
+    _save(ws, found)
+    return node
+
+
+# -- commit and confirm --------------------------------------------------------------------------
+
+
+def _own_commits(ws: Workspace) -> list[dict[str, Any]]:
+    """The search's own commits; the commit of a chosen finding is the plan's, not the search's."""
+    return [c for c in state(ws)["commits"] if not c.get("chosen")]
+
+
+def _spent_commits(ws: Workspace) -> bool:
+    """Whether every commit made so far was confirmed and failed: only then may another follow."""
+    return all(c["confirm"]["status"] == "failed" for c in _own_commits(ws))
+
+
+def commit_best(ctx: RunContext, ws: Workspace, hid: str) -> dict[str, Any]:
+    """Commit the top-ranked approach of ``hid`` and confirm it once. The commit entry holds the
+    node id and the hash of the code, no number; the Platform lets the confirm bundle read the
+    confirmation rows only for that code. ``Refused`` says why nothing was committed."""
+    if hypothesis_of(plan_of(ws), hid) is None:
+        raise Refused(f"{hid} is not a hypothesis of the plan")
+    waiting = next((c for c in _own_commits(ws) if c["confirm"]["status"] == "pending"), None)
+    if waiting is not None:  # the confirm job is asked again, never a second commit
+        return confirm(ctx, ws, waiting["node_id"])
+    if _own_commits(ws) and not _spent_commits(ws):
+        raise Refused("an approach is already committed; a commit is confirmed once")
+    committed = frozenset(c["node_id"] for c in _own_commits(ws))
+    order = ranking(ws, hid, leave=committed)
+    if not order:
+        raise Refused(
+            f"no approach of {hid} meets the bounds (it scored, every fold fitted, overlap and "
+            "balance inside the settings), so the locked program stands alone"
+        )
+    return _commit(ctx, ws, order[0])
+
+
+def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
+    its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
+    lock = lock_of(ws)
+    entry_id = COMMIT_PREFIX + node["node_id"]
+    record = CommitRecord(node_id=node["node_id"], code_sha256=node["code_sha256"]).model_dump(
+        mode="json"
+    )
+    posted = EnvelopeEntry(
+        lock_id=lock.id,
+        spec_hash=lock.spec_hash,
+        entry_id=entry_id,
+        kind="commit",
+        job_id=f"search-{node['node_id']}",
+        finished_at=now(),
+        result=record,
+        result_sha256=result_sha256(record),
+    )
+    try:
+        receipt = ctx.envelope_post_blocking(posted)
+    except EnvelopeRefused as refused:
+        raise Refused(
+            f"the Platform refused the commit ({refused.code}): {refused.message}"
+        ) from None
+    found = state(ws)
+    commit = {
+        "node_id": node["node_id"],
+        "entry_id": entry_id,
+        "code_sha256": node["code_sha256"],
+        "committed_at": receipt.received_at,
+        "confirm": {"status": "pending"},
+        **({"chosen": True} if node.get("chosen") else {}),
+    }
+    found["commits"].append(commit)
+    _save(ws, found)
+    return confirm(ctx, ws, node["node_id"])
+
+
+def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
+    """Run the committed code once on the confirmation rows. The job holds a receipt and a closed
+    failure word and nothing else; the result waits in the envelope."""
+    found = state(ws)
+    commit = next(c for c in found["commits"] if c["node_id"] == node_id)
+    node = node_of(ws, node_id)
+    hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
+    extra = tuple(node.get("extra_columns") or ())
+    request = _request(ctx, ws, hypothesis["program"], node["code"], "confirm", extra)
+    settings = limits_of(ws)
+    try:
+        result = ctx.run_job_blocking(
+            request,
+            timeout_seconds=job_wait(settings),
+            queued_timeout_seconds=settings.search_queue_seconds,
+        )
+    except EnvelopeRefused as refused:
+        commit["confirm"] = {"status": "failed", "failure": f"refused: {refused.code}"}
+        _save(ws, found)
+        return commit
+    if result.receipt is not None:
+        commit["confirm"] = {
+            "status": "failed" if result.confirm_failure else "held",
+            "failure": result.confirm_failure,
+            "entry_id": result.receipt.entry_id,
+        }
+    elif result.status == "failed_technical" and (result.error or "").endswith("in poll"):
+        commit["confirm"] = {"status": "pending", "failure": "no answer in time"}
+    else:
+        commit["confirm"] = {
+            "status": "failed",
+            "failure": result.not_computed or result.status,
+        }
+    _save(ws, found)
+    return commit
+
+
+def chosen_code(plan: Any) -> list[dict[str, Any]]:
+    """The own-code analyses the locked plan holds for the findings the researcher chose, each as
+    the node the confirm runs: its analysis id, hypothesis, tree node, stored code and the extra
+    columns it reads. Read from the plan alone, so the job is the plan's, never the agent's."""
+    out = []
+    for hypothesis in plan.hypotheses:
+        for analysis in hypothesis.get("chosen_analyses") or []:
+            method = analysis.get("method") or {}
+            if analysis.get("approach") != "code":
+                continue
+            out.append(
+                {
+                    "node_id": analysis["analysis_id"],
+                    "hypothesis_id": hypothesis["id"],
+                    "tree_node": analysis["node_id"],
+                    "line": analysis.get("line") or "",
+                    "code": method.get("code") or "",
+                    "stored_sha256": method.get("code_sha256"),
+                    "extra_columns": list(method.get("columns") or []),
+                    "imports": list(method.get("imports") or []),
+                }
+            )
+    return out
+
+
+def confirm_chosen(ctx: RunContext, ws: Workspace) -> None:
+    """Commit and run once on the confirmation rows the stored code of each own-code finding the
+    plan locked. Its result is one computation, held in the envelope until the unseal, kept as
+    computed once and never a verdict. Code that is missing or whose hash is not the stored one is
+    never run: the commit records why, and the package states it."""
+    for planned in chosen_code(plan_of(ws)):
+        if node_of(ws, planned["node_id"]) is None:
+            found = state(ws)
+            digest = sha256_of(planned["code"]) if planned["code"] else None
+            program = hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            found["nodes"].append(
+                {
+                    **planned,
+                    "index": len(found["nodes"]) + 1,
+                    "parent": None,
+                    "kind": CHOSEN,
+                    "status": CHOSEN,
+                    "chosen": True,
+                    "note": "",
+                    "by": "researcher",
+                    "researcher_line": None,
+                    "code_sha256": digest,
+                    "columns": columns_of(program),
+                    "at": now(),
+                }
+            )
+            _save(ws, found)
+        node = node_of(ws, planned["node_id"])
+        commit = next((c for c in state(ws)["commits"] if c["node_id"] == node["node_id"]), None)
+        if commit is not None:
+            if commit["confirm"]["status"] == "pending":
+                confirm(ctx, ws, node["node_id"])
+            continue
+        if not node["code"] or node["code_sha256"] != node["stored_sha256"]:
+            why = "no stored code" if not node["code"] else "the code is not the stored code"
+            _chosen_failed(ws, node, why)
+            continue
+        try:
+            _commit(ctx, ws, node)
+        except Refused as refused:
+            _chosen_failed(ws, node, str(refused))
+
+
+def _chosen_failed(ws: Workspace, node: dict[str, Any], why: str) -> None:
+    found = state(ws)
+    found["commits"].append(
+        {
+            "node_id": node["node_id"],
+            "entry_id": None,
+            "code_sha256": node["code_sha256"],
+            "committed_at": None,
+            "confirm": {"status": "failed", "failure": why[:300]},
+            "chosen": True,
+        }
+    )
+    _save(ws, found)
+
+
+def confirm_entry_ids(ws: Workspace) -> list[str]:
+    """The confirm results the envelope holds for this run's commits: the unseal names them."""
+    return sorted(
+        c["confirm"]["entry_id"] for c in state(ws)["commits"] if c["confirm"].get("entry_id")
+    )
+
+
+def is_search_entry(entry_id: str) -> bool:
+    """A commit entry or the confirm result of one: held by the search, not by a program."""
+    return entry_id.startswith((COMMIT_PREFIX, CONFIRM_PREFIX))
+
+
+def keep_released(ws: Workspace, entries: list[Any]) -> None:
+    """Keep what the unseal released for each confirm: the estimate of the one computation, or the
+    reason it has none. The result is read as a job result and only its estimate and error stay."""
+    found = state(ws)
+    wanted = {c["confirm"].get("entry_id"): c for c in found["commits"]}
+    for entry in entries:
+        commit = wanted.get(entry.entry_id)
+        if commit is None:
+            continue
+        try:
+            result = JobResult.model_validate(entry.result)
+        except ValueError:
+            commit["confirm"]["released"] = {"reason": "the released result is not a job result"}
+            continue
+        bundle = result.bundle
+        released: dict[str, Any] = {"status": result.status}
+        if bundle is not None and bundle.estimate is not None:
+            released["estimate"] = bundle.estimate.model_dump(mode="json")
+            released["n_rows"] = bundle.n_rows
+        else:
+            released["reason"] = (
+                (bundle.error.type if bundle is not None and bundle.error else None)
+                or result.not_computed
+                or result.error
+                or result.status
+            )
+        commit["confirm"]["released"] = released
+    _save(ws, found)
+
+
+# -- what the package states ---------------------------------------------------------------------
+
+
+def multiverse(ws: Workspace) -> list[dict[str, Any]]:
+    """One row per approach tried, each from a run result: its status, the held-out diagnostics the
+    harness computed, its rank under the rule and, for the committed one, the confirm run. No row
+    holds text of the model but the note, which carries no number."""
+    settings = limits_of(ws)
+    commits = {c["node_id"]: c for c in state(ws)["commits"]}
+    stopped = dropped(ws) is not None
+    rank: dict[str, int] = {}
+    for hid in {n["hypothesis_id"] for n in nodes_of(ws)}:
+        for place, node in enumerate(ranking(ws, hid), 1):
+            rank[node["node_id"]] = place
+    rows = []
+    for node in nodes_of(ws):
+        commit = commits.get(node["node_id"])
+        row = {
+            "node_id": node["node_id"],
+            "hypothesis_id": node["hypothesis_id"],
+            "kind": node["kind"],
+            "parent": node.get("parent"),
+            "status": node["status"],
+            "code_sha256": node["code_sha256"],
+            "columns": node["columns"],
+            "note": node.get("note") or "",
+            "by": node.get("by") or "agent",
+            "researcher_line": node.get("researcher_line"),
+            "n_rows": node.get("n_rows"),
+            "diagnostics": node.get("diagnostics"),
+            "error": node.get("error"),
+            "reason": node.get("reason"),
+            "eligible": eligible(node, settings),
+            "rank": rank.get(node["node_id"]),
+            "committed": commit is not None,
+            "completed": not stopped,
+            **({"chosen": True, "tree_node": node.get("tree_node")} if node.get("chosen") else {}),
+        }
+        if commit is not None:
+            row["confirm"] = commit["confirm"]
+            row["confirm_computation"] = COMPUTED_ONCE
+        rows.append(row)
+    return rows
+
+
+def gaps(ws: Workspace) -> list[str]:
+    """The limits of the search the package states: approaches the busy sandbox never ran, and a
+    commit whose confirm gave no result."""
+    found = state(ws)
+    out = []
+    if found["dropped"]:
+        out.append(
+            "the approach search did not complete: " + found["dropped"]["reason"] + "; the "
+            "unseal named the locked programs alone and the approaches below are not completed"
+        )
+    busy = [n["node_id"] for n in found["nodes"] if n["status"] == BUSY]
+    if busy:
+        out.append(
+            "not run, sandbox busy after one more try: " + ", ".join(busy) + "; "
+            "they were never scored or debugged"
+        )
+    for commit in [] if found["dropped"] else found["commits"]:
+        status = commit["confirm"]
+        if status["status"] != "held":
+            out.append(
+                f"the confirm run of {commit['node_id']} gave no result ({status['status']}"
+                + (f", {status['failure']}" if status.get("failure") else "")
+                + ")"
+            )
+    return out
+
+
+def _fmt(value: Any) -> str:
+    return "none" if value is None else f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def added_analyses(ws: Workspace, clock: datetime) -> list[dict[str, Any]]:
+    """The multiverse as exploratory analyses of the package, one per approach. Each reason is
+    composed from the run result of that approach; the committed one adds its confirm run, kept as
+    computed once and never a verdict."""
+    out = []
+    for row in multiverse(ws):
+        if row.get("chosen"):  # locked with the plan: an analysis of the plan, not added after it
+            continue
+        hid = row["hypothesis_id"]
+        diag = row["diagnostics"] or {}
+        if row["status"] == SCORED:
+            said = (
+                f"scored on the exploration rows by {diag.get('folds')}-fold cross-validation: "
+                f"outcome loss {_fmt(diag.get('outcome_cv_loss'))}, exposure loss "
+                f"{_fmt(diag.get('exposure_cv_loss'))}, share outside the overlap bounds "
+                f"{_fmt(diag.get('overlap_outside_share'))}, largest weighted imbalance "
+                f"{_fmt(diag.get('smd_max'))}; "
+                + (f"rank {row['rank']}" if row["rank"] else "outside the locked bounds")
+            )
+        elif row["status"] == ERROR:
+            err = row["error"] or {}
+            said = (
+                f"failed in the {err.get('phase')} phase with {err.get('type')} "
+                f"at line {err.get('line')}"
+            )
+        elif row["status"] == BUSY:
+            said = "not run: the sandbox was busy after one more try; never scored"
+        else:
+            said = f"not scored: {row['reason'] or row['status']}"
+        if row["committed"]:
+            confirm_state = row["confirm"]
+            released = confirm_state.get("released") or {}
+            estimate = released.get("estimate")
+            if estimate:
+                said += (
+                    f"; committed, then run once on the confirmation rows: estimate "
+                    f"{_fmt(estimate['value'])} (95% interval {_fmt(estimate['ci_low'])} to "
+                    f"{_fmt(estimate['ci_high'])}, {estimate['n_used']} rows); {COMPUTED_ONCE}"
+                )
+            else:
+                why = (
+                    released.get("reason")
+                    or confirm_state.get("failure")
+                    or confirm_state["status"]
+                )
+                said += f"; committed, its confirm run gave no result ({why})"
+        out.append(
+            {
+                "analysis_id": f"search-{row['node_id']}",
+                "analysis_class": "exploratory",
+                "hypothesis_ids": [hid],
+                "metric_id": f"{hid}-estimate",
+                "estimand": (
+                    f"the locked estimand of {hid}, by approach {row['node_id']} ({row['kind']})"
+                ),
+                "comparison": "an approach the Engineer tried against the locked program",
+                "method": "analysis code run in the sandbox; the choice reads held-out diagnostics",
+                "interval": None,
+                "unit_of_analysis": "row",
+                "multiplicity": None,
+                "failure_policy": "An approach that fails is kept with its reason, never judged.",
+                "decision": None,
+                "added_at": clock.isoformat(),
+                "reason": said
+                if row["completed"]
+                else f"not completed, the search stopped: {said}",
+            }
+        )
+    return out
+
+
+def available(ws: Workspace) -> str | None:
+    """Why the search cannot run, or None."""
+    if ws.get("blind_end"):
+        return "the run ended before the unseal, so there is nothing to search"
+    if limits_of(ws).search_max_nodes == 0:
+        return "the approach search is off in the settings"
+    if dropped(ws) is not None:
+        return "the approach search stopped; the run goes on with the locked programs alone"
+    try:
+        snapshot_of(ws)
+    except (KeyError, ValueError):
+        return "the run holds no snapshot"
+    return None

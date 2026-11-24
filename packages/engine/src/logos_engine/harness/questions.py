@@ -37,15 +37,24 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from ..context import OTHER_OPTION, Answer, AskOption
+from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
+from .permissions import owed_request
 from .rules import HarnessRule, violations
 from .timing import emit_span
 
@@ -142,6 +151,15 @@ def _recommended_first(ask: Ask) -> str | None:
     return None
 
 
+def _sourced(ask: Ask) -> str | None:
+    bare = [
+        o.label
+        for o in ask.options
+        if o.facts and not o.source_refs and not all(f.ref for f in o.facts)
+    ]
+    return f"these options give facts with no source: {', '.join(bare)}" if bare else None
+
+
 #: The frame every question passes before it is asked.
 FRAME: tuple[HarnessRule, ...] = (
     HarnessRule("A question has words.", _no_words, "Write the question."),
@@ -163,7 +181,41 @@ FRAME: tuple[HarnessRule, ...] = (
     HarnessRule(
         "The recommended option comes first.", _recommended_first, "Put the suggestion first."
     ),
+    HarnessRule(
+        "An option that gives facts names its sources, or a source for every fact.",
+        _sourced,
+        "Give the card, column or record each option's facts come from.",
+    ),
 )
+
+
+def option(
+    id: str,
+    label: str,
+    does: str,
+    facts: Mapping[str, Any],
+    refs: Sequence[str],
+    *,
+    strategy: str = "",
+) -> AskOption:
+    """An option whose trade-off is shown as code-computed facts (name to value) with the
+    sources they come from; ``does`` says what picking it does."""
+    return AskOption(
+        id=id,
+        label=label,
+        description=does,
+        facts=[OptionFact(name=name, value=value) for name, value in facts.items()],
+        source_refs=list(refs),
+        strategy=strategy,
+    )
+
+
+def ranked(options: Iterable[AskOption], recommended: str) -> tuple[AskOption, ...]:
+    """The options with the recommended one first, at most ``OPTIONS_MAX`` of them."""
+    given = list(options)
+    first = [o for o in given if o.id == recommended]
+    rest = [o for o in given if o.id != recommended]
+    return tuple([*first, *rest][:OPTIONS_MAX])
 
 
 class QuestionRefused(Exception):
@@ -179,6 +231,27 @@ class QuestionRefused(Exception):
 def problems(ask: Ask, rules: Sequence[HarnessRule] = ()) -> list[str]:
     """What is wrong with ``ask`` by the frame and by ``rules``; empty when it may be asked."""
     return [problem for _, problem in violations((*FRAME, *rules), ask)]
+
+
+def _dumped(value: Any) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):  # a key json cannot write: the text of the value still has it
+        return str(value)
+
+
+def asked_problems(ctx: Any, ws: Workspace, question: Question, ask: Ask) -> list[str]:
+    """``problems`` of ``ask``, and for a question the agent chose to ask (``counted``: its words,
+    not a question code puts) the gate of student-facing text too: every number is a value of the
+    workspace or a fact of an option, the prompt fits a gate, and the words are in the run's
+    language when nothing translates them (``RunContext.text_problems``)."""
+    found = problems(ask, question.rules)
+    check = getattr(ctx, "text_problems", None)
+    if found or not question.counted or check is None:
+        return found
+    held = [_dumped(ws.get(name)) for name in ws.names()]
+    held += [str(f.value) for o in ask.options for f in o.facts if f.value is not None]
+    return check(ask.text, ask.options, ask.why, held)
 
 
 def _digest(ask: Ask) -> str:
@@ -273,7 +346,7 @@ class Questions:
                 continue
             if ask is None:
                 continue
-            if found_problems := problems(ask, question.rules):
+            if found_problems := asked_problems(self._ctx, self._ws, question, ask):
                 self._refuse(question, ask, found_problems)
                 continue
             self._order.setdefault(question.key, len(self._order))
@@ -399,7 +472,7 @@ class Questions:
         ask = question.build(self._ws)
         if ask is None:
             raise QuestionRefused(question.key, ["what the question needs is not known yet"])
-        if found := problems(ask, question.rules):
+        if found := asked_problems(self._ctx, self._ws, question, ask):
             self._refuse(question, ask, found)
             raise QuestionRefused(question.key, found)
         async with self._lock:
@@ -489,7 +562,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     ask = question.build(ws)
     if ask is None:
         raise QuestionRefused(question.key, ["what the question needs is not known yet"])
-    if found := problems(ask, question.rules):
+    if found := asked_problems(ctx, ws, question, ask):
         raise QuestionRefused(question.key, found)
     answer = ctx.ask(
         ask.text,
@@ -504,15 +577,92 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     return answer
 
 
+def owed(ctx: Any) -> bool:
+    """True when the run is light with the ``milestones`` preset: only a gate the researcher is
+    owed is asked (an S4 decision, a fact only they know, a disagreement between the agent's two
+    readings); every other ask is decided by the agent and listed."""
+    request = getattr(ctx, "request", None)
+    return request is not None and owed_request(request)
+
+
+#: The heading of the block that opens a stage review, and the words of each line in it. The
+#: Vietnamese catalog translates both, so a line reads in the run's language without a model.
+DECIDED_LABEL = "What the agent decided:"
+DECIDED_TOPIC = 'For "'
+DECIDED_TOOK = '" the agent chose "'
+DECIDED_WHY = ". Why it matters for the conclusion: "
+DECIDED_UNDO = " To change it, say so in your note at this review."
+
+
+def decided_line(ask: Ask, why: str) -> str:
+    """One plain sentence for a stage review, built from its parts: what the agent took, why it
+    matters for the conclusion, and how to change it. No id or code is shown."""
+    taken = next((o for o in ask.options if o.id == ask.recommended), ask.options[0])
+    what = f"{DECIDED_TOPIC}{ask.header or 'this step'}{DECIDED_TOOK}{taken.label}\""
+    if taken.description:
+        what += f" ({taken.description})"
+    reason = why.strip() if why.strip().endswith((".", "!", "?")) else f"{why.strip()}."
+    return f"{what}{DECIDED_WHY}{reason}{DECIDED_UNDO}"
+
+
+async def ask_or_decide(
+    ctx: Any, question: Question, *, why: str, fact: tuple[str, str] | None = None
+) -> Answer:
+    """``ask_question`` for a question that is not always owed. When the run is ``owed`` (only
+    owed gates are asked), the question is not asked: the recommended option is taken with ``by``
+    ``agent``, the run records it as an assumption, ``question.on_answer`` writes it, and a line
+    saying what, why and how to reverse it goes to the stage review. Otherwise the question is
+    asked as today. ``fact`` (a decision kind and subject) is accepted for callers but not used
+    yet: a fact the ledger holds is still asked, since its value is not mapped to an option."""
+    if not owed(ctx):
+        if (queue := current_questions()) is not None:
+            return await queue.ask_for(question)
+        return await asyncio.to_thread(ask_question, ctx, question)
+    from .loop import current_workspace
+
+    ws = current_workspace()
+    ask = question.build(ws)
+    if ask is None:
+        raise QuestionRefused(question.key, ["what the question needs is not known yet"])
+    if found := asked_problems(ctx, ws, question, ask):
+        raise QuestionRefused(question.key, found)
+    taken = next(o for o in ask.options if o.id == ask.recommended)
+    reason = ask.why or why or WHY
+    ctx.assume(ask.text, [o.label for o in ask.options], taken.label, reason)
+    answer = Answer(option_id=taken.id, label=taken.label, text="", by="agent")
+    queue = current_questions()
+    token = current_unit.set(f"question:{question.key}")
+    try:
+        async with queue.writing(question.feeds) if queue is not None else AsyncExitStack():
+            if inspect.iscoroutinefunction(question.on_answer):
+                await question.on_answer(ws, answer)
+            else:
+                await asyncio.to_thread(question.on_answer, ws, answer)
+    finally:
+        current_unit.reset(token)
+    ws.note_decided(decided_line(ask, why))
+    return answer
+
+
 __all__ = [
+    "DECIDED_LABEL",
+    "DECIDED_TOOK",
+    "DECIDED_TOPIC",
+    "DECIDED_UNDO",
+    "DECIDED_WHY",
     "FRAME",
     "HEADER_MAX",
     "Ask",
     "Question",
     "QuestionRefused",
     "Questions",
+    "ask_or_decide",
     "ask_question",
     "bound_questions",
     "current_questions",
+    "decided_line",
+    "option",
+    "owed",
     "problems",
+    "ranked",
 ]

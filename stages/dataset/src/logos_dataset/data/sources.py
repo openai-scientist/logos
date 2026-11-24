@@ -29,6 +29,7 @@ class SourceInfo(BaseModel):
     tentative: bool = False
     citation: str | None = None
     source_url: str | None = None
+    doi: str | None = None
 
 
 def file_sha256(path: Path) -> str:

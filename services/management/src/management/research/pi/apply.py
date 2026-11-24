@@ -16,6 +16,8 @@ from sqlalchemy import select
 
 from management.access.service import lock_project_scope
 from management.core.errors import APIError
+from management.research import explorations
+from management.research.admission import run_language
 from management.research.case import (
     SETTLED_MESSAGE,
     add_clarifications,
@@ -25,9 +27,13 @@ from management.research.case import (
 )
 from management.research.case import load as load_case
 from management.research.cost_ledger import record_consultation_usage
+from management.research.explorations import DATASET_ENGINE_KEY
+from management.research.jobs.envelope import LOCK_SCHEMA
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import (
     PiConsultation,
     ResearchRun,
+    RunArtifact,
     StageDecision,
     StageRun,
 )
@@ -44,11 +50,13 @@ from management.research.orchestrator import (
     validate_selection,
 )
 from management.research.pi.authority import escalation_stops, run_mode
+from management.research.pi.context import EXPLORED_EVENT
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
 from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
     add_note,
+    advises,
     emit_attention,
     end_failed_run,
     fail_consultation,
@@ -59,9 +67,10 @@ from management.research.pi.service import (
     result_tokens,
     result_usage_parts,
     run_active,
+    set_advice,
 )
 from management.research.project_record import record_pi_note
-from management.research.seal import seals_on_accept
+from management.research.seal import plan_explores, seals_on_accept
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 STUCK_AFTER = timedelta(minutes=10)
@@ -148,7 +157,9 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         return refuse(f"{decision.action} is not allowed")
     if decision.action == "accept" and stage_run is not None:
         run = await db.get(ResearchRun, stage_run.research_run_id)
-        if await seals_on_accept(db, run, stage_run):
+        if await seals_on_accept(db, run, stage_run) and not await plan_explores(
+            db, app_state, stage_run
+        ):
             return Escalation(
                 reason_code="out_of_scope",
                 message="Accepting this stage locks the plan; that is the researcher's decision.",
@@ -159,8 +170,30 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         and not decision.selection.get(rule.selection_key)
     ):
         return refuse(f"select at least one {rule.selection_key}")
-    if decision.action == "send_back" and decision.target_stage_key not in rule.targets:
-        return refuse("target stage is not allowed")
+    if decision.action == "send_back":
+        config = next(
+            (
+                c
+                for c in app_state.settings.pipelines[
+                    (await db.get(ResearchRun, stage_run.research_run_id)).pipeline_key
+                ]
+                if c.stage_key == decision.target_stage_key
+            ),
+            None,
+        )
+        # The dataset is the researcher's own start: no path leads back to it.
+        if (
+            decision.target_stage_key not in rule.targets
+            or config is None
+            or config.engine == DATASET_ENGINE_KEY
+        ):
+            return refuse("target stage is not allowed")
+    if decision.action == "explore" and not app_state.settings.explorer_url:
+        return refuse("the explorer is not available on this server")
+    if decision.action == "explore":
+        run = await db.get(ResearchRun, stage_run.research_run_id)
+        if not await explorations.explorable(db, app_state, run):
+            return refuse("the exploration rows are not available yet")
     if decision.action == "accept" and consultation.kind == "stage_outcome":
         whole, blocked = await _blocking_scope(db, app_state, stage_run)
         chosen = (
@@ -303,16 +336,54 @@ async def apply_decision(
         )
     if action == "send_back":
         note = "\n".join(filter(None, [decision.note, *result.handoff])) or None
+        primary = (stage_run.config_snapshot or {}).get("published_artifact_id")
+        if await db.scalar(
+            select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
+        ):
+            # The seal and the envelope keep holding: a new lock is required and the old
+            # numbers are not reused to choose. The researcher reads that they were seen.
+            add_note(
+                db,
+                run,
+                "observation",
+                f"Sent back to {decision.target_stage_key} after the confirmatory results were "
+                "released. Those results have been seen: what the run finds from here is "
+                "exploratory, and the plan needs a new lock.",
+                "pi",
+                consultation_id=cid,
+                stage_key=stage_run.stage_key,
+            )
         row = await send_back(
             db,
             app_state,
             stage_run,
             target_stage_key=decision.target_stage_key,
             note=note,
-            artifact_ids=[],
+            artifact_ids=[primary] if primary else [],
             **common,
         )
         return row.id
+    if action == "explore":
+        asked = await explorations.ask(
+            db, app_state, run, user_id or run.created_by_user_id, decision.question
+        )
+        append_run_event(
+            db,
+            run,
+            stage_run,
+            EXPLORED_EVENT,
+            {
+                "consultation_id": str(cid),
+                "exploration_note_id": str(asked.id),
+                "status": asked.status,
+            },
+            actor=actor,
+        )
+        # This question is answered: the next one is asked with the note in its context.
+        consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
+        await db.flush()
+        await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
+        return None
     if action == "stop":
         if not run_active(run) and stage_run is not None:
             # The run already ended (a failed stage): record the decision, nothing to cancel.
@@ -335,6 +406,91 @@ async def apply_decision(
         row = await rerun_stage(db, app_state, stage_run, **common)
         return row.id
     raise APIError(409, "CONSULTATION_NOT_ACTIONABLE", "This PI result has no action to apply")
+
+
+#: Stage names in plain words, per language; a stage not listed keeps its key.
+_STAGE_WORDS = {
+    "vi": {
+        "dataset": "dữ liệu",
+        "hypothesis": "giả thuyết",
+        "experiment_design": "thiết kế thí nghiệm",
+        "execution": "thực thi",
+    },
+    "en": {
+        "dataset": "data",
+        "hypothesis": "hypotheses",
+        "experiment_design": "experiment design",
+        "execution": "execution",
+    },
+}
+
+
+#: What a send-back after the researcher's lock drops and what it keeps: the lock and the plan are
+#: made again; the answers the Platform carries (``SETTLED_KINDS``) stay.
+_LOCK_DROPPED = {
+    "vi": (
+        " Bạn đã khóa kế hoạch: quay lại sẽ bỏ khóa và kế hoạch hiện tại, và bạn sẽ khóa lại "
+        "sau khi làm lại. Những gì bạn đã trả lời được giữ: ngưỡng, dự đoán, thứ tự thời điểm của "
+        "các cột và bộ điều chỉnh bạn đã duyệt."
+    ),
+    "en": (
+        " You locked the plan: going back drops the lock and the current plan, and you lock "
+        "again after the rework. What you answered stays: the margin, the forecast, the order "
+        "in time of the columns and the adjustment set you approved."
+    ),
+}
+
+
+async def locked_by_researcher(db, run) -> bool:
+    """Whether a stage run of ``run`` that still stands published a lock the researcher made."""
+    return (
+        await db.scalar(
+            select(RunArtifact.id)
+            .join(StageRun, StageRun.id == RunArtifact.stage_run_id)
+            .where(
+                RunArtifact.run_id == run.id,
+                RunArtifact.schema_id == LOCK_SCHEMA,
+                StageRun.status != "SUPERSEDED",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def proposal_words(language: str, result: ConsultationResult, locked: bool = False) -> str:
+    """What the PI proposes, why and on what, and what the researcher may choose instead, in
+    plain words for the researcher (Vietnamese for `vi`, English otherwise). A send-back after
+    the researcher's lock (``locked``) also says what it drops and what it keeps."""
+    decision = result.decision
+    lang = "vi" if language == "vi" else "en"
+    stage = _STAGE_WORDS[lang].get(decision.target_stage_key or "", decision.target_stage_key)
+    basis = "; ".join(p.point for p in result.evidence[:2] if p.point)
+    why = result.rationale or result.brief
+    drops = _LOCK_DROPPED[lang] if locked and decision.action == "send_back" else ""
+    if lang == "vi":
+        want = (
+            f"quay lại bước {stage}"
+            if decision.action == "send_back"
+            else f"hỏi thêm dữ liệu: {decision.question}"
+        )
+        return (
+            f"Trợ lý nghiên cứu đề xuất {want}. Lý do: {why}"
+            + (f" Dựa trên: {basis}." if basis else "")
+            + drops
+            + " Bạn có thể đồng ý bằng một lần bấm, hoặc tự chọn đi tiếp, hoặc quay lại bước khác."
+        )
+    want = (
+        f"go back to {stage}"
+        if decision.action == "send_back"
+        else f"ask the data a question: {decision.question}"
+    )
+    return (
+        f"The research assistant proposes to {want}. Why: {why}"
+        + (f" Based on: {basis}." if basis else "")
+        + drops
+        + " You can agree with one click, or choose to go on, or to go back to another stage."
+    )
 
 
 def _hand_over(db, run, consultation, stage_run, result):
@@ -699,6 +855,26 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
     auto = run_mode(run) == "auto"
     if consultation.authority != "pi" or (not auto and stops):
         _hand_over(db, run, consultation, stage_run, result)
+        if advises(consultation) and stage_run is not None:
+            # The PI advises the researcher's accept; nothing waits for it.
+            proposes = result.escalate is None and result.decision.action in (
+                "send_back",
+                "explore",
+            )
+            body = (
+                proposal_words(
+                    await run_language(db, run), result, await locked_by_researcher(db, run)
+                )
+                if proposes
+                else result.brief or result.rationale
+            )
+            set_advice(
+                stage_run,
+                "ready",
+                text=f"Advice from the PI: {body}" if body else None,
+                consultation_id=consultation.id,
+                action=result.decision.action if result.escalate is None else None,
+            )
         if consultation.authority == "pi":
             await emit_attention(
                 db,
@@ -809,8 +985,8 @@ def _questions_of(consultation, result) -> list[str]:
 async def _answer_and_ask_again(
     db, app_state, run, consultation, questions: list[str], answers: list[Clarification]
 ) -> None:
-    """The researcher answered the PI's open questions: store the answers in the case and ask for
-    the charter once more. That charter is final (`_close_open_questions`)."""
+    """The researcher answered the PI's open questions: store the answers in the case. No
+    charter is requested again."""
     unknown = [a.question for a in answers if a.question not in questions]
     if unknown:
         raise APIError(
@@ -847,7 +1023,6 @@ async def _answer_and_ask_again(
         "user",
         consultation_id=consultation.id,
     )
-    await request_consultation(db, app_state, run, "charter")
 
 
 async def endorse(

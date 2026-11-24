@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -44,6 +45,41 @@ def test_the_ceiling_share_matches_r_and_a_threshold_above_it_reports_nothing():
     assert ceiling["statistic"]["value"] == pytest.approx(REFERENCE["ceiling_share"], abs=1e-6)
     above = call(floor_ceiling_share=REFERENCE["ceiling_share"] + 0.01)
     assert "capped" not in hits("floor_ceiling", args=above)
+
+
+def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_none():
+    rng = np.random.default_rng(3)
+    grade = rng.integers(5, 20, 650)
+    grade[:15] = 0
+    frame = pd.DataFrame({"grade": grade, "other": rng.integers(5, 20, 650)})
+    both = call(numeric=["grade", "other"], outcomes=["grade"])
+    found = answer(frame, both)["findings"]
+    [floor] = [
+        f
+        for f in found
+        if f["check_id"] == "floor_ceiling"
+        and f["columns"] == ["grade"]
+        and f["statistic"]["name"] == "floor_share"
+    ]
+    assert floor["counts"]["n_at_end"] == 15
+    plain = call(numeric=["grade", "other"])
+    assert "grade" not in hits("floor_ceiling", frame, plain)
+
+
+def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_nothing_else_is():
+    rng = np.random.default_rng(5)
+    first = rng.integers(8, 18, 400)
+    last = first.copy()
+    last[:20] = 0
+    first[12:20] = 0  # control: a 0 beside an earlier 0 is no missing value
+    frame = pd.DataFrame({"first": first, "last": last})
+    args = call(numeric=["first", "last"], outcomes=["last"], earlier={"last": ["first"]})
+    found = answer(frame, args)["findings"]
+    [named] = [f for f in found if f["check_id"] == "outcome_zero_missing"]
+    assert named["columns"] == ["last", "first"]
+    assert named["counts"]["n_zero"] == 12
+    bare = call(numeric=["first", "last"], outcomes=["last"])  # control: no earlier column
+    assert "last" not in hits("outcome_zero_missing", frame, bare)
 
 
 def test_the_whipple_index_matches_r_and_finds_only_the_heaped_column():

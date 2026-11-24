@@ -321,11 +321,19 @@ def _matches(found: str, citation: str) -> bool:
     return len(_norm(found)) >= 12 and _norm(found) in _norm(citation)
 
 
+def _search_text(title: str) -> str:
+    """The title as the value of an OpenAlex ``title.search`` filter. The filter reads ``*`` and
+    ``?`` as wildcards (a title that ends "grades?" is refused with HTTP 400), ``,`` ``|`` and
+    ``:`` as the filter's own syntax, and refuses an empty value, so only words, digits, hyphens
+    and apostrophes stay."""
+    return re.sub(r"[^\w\s'-]|_", " ", title).strip()[:300]
+
+
 def _openalex(ref: Reference, fetch: Fetch, mailto: str) -> Source:
-    params = {
-        "filter": "title.search:" + re.sub(r"[,|:]", " ", title_of(ref.citation))[:300],
-        "per-page": "5",
-    }
+    text = " ".join(_search_text(title_of(ref.citation)).split())
+    if not text:
+        return _crossref_search(ref, fetch, mailto)  # no title to ask OpenAlex for
+    params = {"filter": "title.search:" + text, "per-page": "5"}
     if mailto:
         params["mailto"] = mailto
     try:

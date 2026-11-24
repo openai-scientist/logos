@@ -4,6 +4,7 @@ records found, and the PRISMA flow counted from them."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -13,9 +14,10 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.narrate import add as add_sentences
+from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.capture import search_coverage
 from logos_hypothesis.evidence.models import (
     ExclusionReason,
     NotScreenedReason,
@@ -24,6 +26,7 @@ from logos_hypothesis.evidence.models import (
     SearchEntry,
 )
 from logos_hypothesis.literature.models import (
+    SKIPPED_NO_KEY,
     LiteraturePort,
     Paper,
     SearchReport,
@@ -38,6 +41,18 @@ SEARCH = ActionType(name="hypothesis.search", group=ActionGroup.read_compute)
 #: The activity event of a search round: one when it starts, then at least every
 #: ``progress_seconds`` while the sources answer.
 SEARCH_PROGRESS = f"{ENGINE_KEY}.search_progress"
+add_sentences(
+    {
+        "en": {
+            SEARCH_PROGRESS: "Searching the literature, round {round}: {queries} queries sent to "
+            "{sources}; waiting for the answers."
+        },
+        "vi": {
+            SEARCH_PROGRESS: "Đang tìm tài liệu, vòng {round}: đã gửi {queries} truy vấn tới "
+            "{sources}, đang chờ kết quả."
+        },
+    }
+)
 
 T = TypeVar("T")
 
@@ -68,11 +83,9 @@ def build_prisma(
     records: list[dict[str, Any]],
     screening: list[dict[str, Any]],
     not_screened: list[dict[str, Any]] | None = None,
-    protocols: list[dict[str, Any]] | None = None,
 ) -> Prisma:
-    """The PRISMA counts of the run, all taken from the stored objects, with the coverage of the
-    search after each round. ``not_screened`` holds the records code left out of the screening,
-    each with its reason; ``protocols`` (every version) tells which cell a search string is of."""
+    """The PRISMA counts of the run, all taken from the stored objects. ``not_screened`` holds the
+    records code left out of the screening, each with its reason."""
     left_out = not_screened or []
     identified = sum(entry["hits"] for entry in search_log)
     by_source: dict[str, int] = {}
@@ -90,13 +103,12 @@ def build_prisma(
         identified_by_source=by_source,
         not_screened=len(left_out),
         not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
-        coverage=search_coverage(search_log, screening, protocols),
     )
 
 
-#: The status a source answers when it limits the rate of requests. Asking again does not help:
-#: the failure is outside the review, so code records it as a gap of the search and no agent
-#: repairs it.
+#: The status a source answers when it limits the rate of requests. The failure is outside the
+#: review, so a query that failed this way is asked again only ``source_retries`` times, after a
+#: wait; a failure that remains is a gap of the search shown to the researcher.
 RATE_LIMIT = "429"
 #: What a source's error holds when the client stopped asking it.
 _BREAKER = "circuit breaker"
@@ -112,6 +124,61 @@ def _unsent(error: str) -> bool:
     """The client never sent the query. An error that also holds the rate limit was answered by
     the source, and that answer is what stopped the client."""
     return _BREAKER in error and RATE_LIMIT not in error
+
+
+#: Why a source did not answer, by the words of its first error that is not the breaker's.
+CAUSE_QUOTA = "quota used up"
+CAUSE_RATE = "rate limited"
+CAUSE_TIMEOUT = "timed out"
+CAUSE_UNREACHABLE = "unreachable"
+CAUSE_NOT_CONFIGURED = "not configured"
+CAUSE_UNKNOWN = "stopped after earlier failures"
+
+
+def failure_cause(error: str) -> str:
+    """The reason in one phrase of CAUSE_* (or ``refused (HTTP n)``), read from a provider's error.
+    A breaker error says only that the client stopped asking, so it is a cause when nothing
+    earlier says more."""
+    if SKIPPED_NO_KEY in error:
+        return SKIPPED_NO_KEY
+    if "not configured" in error:
+        return CAUSE_NOT_CONFIGURED
+    if "too long" in error:
+        return CAUSE_QUOTA
+    if RATE_LIMIT in error:
+        return CAUSE_RATE + (", no API key configured" if "no API key configured" in error else "")
+    if "timeout" in error:
+        return CAUSE_TIMEOUT
+    if "transport error" in error:
+        return CAUSE_UNREACHABLE
+    if found := re.search(r"HTTP (\d{3})", error):
+        return f"refused (HTTP {found[1]})"
+    return CAUSE_UNKNOWN
+
+
+def source_causes(search_log: list[dict[str, Any]]) -> dict[str, str]:
+    """For each source that failed for a query, the cause of its first error that is not the
+    breaker's (the breaker opens because of that one), or that it was stopped."""
+    causes: dict[str, str] = {}
+    for source in failed_sources(search_log):
+        errors = [e["error"] for e in search_log if e["source"] == source and e.get("error")]
+        root = next((e for e in errors if _BREAKER not in e or RATE_LIMIT in e), errors[0])
+        causes[source] = failure_cause(root)
+    return causes
+
+
+def coverage_line(search_log: list[dict[str, Any]]) -> str:
+    """How many sources answered every query, and why each of the others did not: a source that
+    did not answer is never read as a source with no papers."""
+    sources = sorted({e["source"] for e in search_log})
+    causes = source_causes(search_log)
+    answered = [s for s in sources if s not in causes]
+    line = f"Coverage: {len(answered)} of {len(sources)} sources answered every query"
+    line += f" ({', '.join(answered)})" if answered else ""
+    line += "."
+    if causes:
+        line += " Not answered in full: " + "; ".join(f"{s} ({c})" for s, c in causes.items()) + "."
+    return line
 
 
 def _latest(search_log: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -143,13 +210,35 @@ def unsent_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
     return unsent
 
 
+def retryable(search_log: list[dict[str, Any]], retries: int) -> dict[str, list[str]]:
+    """The sources with the queries asking again can still mend: those whose latest answer failed
+    for another reason than a rate limit, and those that failed by a rate limit or an open breaker
+    and have been asked at most ``retries`` times since. A source skipped for want of a key is not
+    asked again: no later round gives it a key."""
+    latest = _latest(search_log)
+    found = {
+        source: kept
+        for source, queries in failed_sources(search_log, rate_limited=False).items()
+        if (kept := [q for q in queries if SKIPPED_NO_KEY not in latest[(source, q)]["error"]])
+    }
+    for source, queries in failed_sources(search_log, rate_limited=True).items():
+        for query in queries:
+            asked = sum(1 for e in search_log if (e["source"], e["query"]) == (source, query))
+            if asked <= retries:
+                found.setdefault(source, []).append(query)
+    return found
+
+
 def _to_ask(
-    queries: list[str], search_log: list[dict[str, Any]], sources: list[str]
+    queries: list[str],
+    search_log: list[dict[str, Any]],
+    sources: list[str],
+    retries: int = 0,
 ) -> dict[str, list[str]]:
     """Each query with the sources of the protocol still to ask, which may be none: each query and
     source pair is asked once, and again only when its answer failed for a reason that asking again
-    can mend. A rate limit is outside the review, so it is not one."""
-    mendable = failed_sources(search_log, rate_limited=False)
+    can mend (``retryable``)."""
+    mendable = retryable(search_log, retries)
     repeat = {(source, query) for source, found in mendable.items() for query in found}
     settled = {(entry["source"], entry["query"]) for entry in search_log} - repeat
     return {q: [s for s in sources if (s, q) not in settled] for q in dict.fromkeys(queries)}
@@ -192,19 +281,7 @@ def _prisma_from(ws: Workspace) -> Prisma:
         ws.get("records") or [],
         ws.get("screening") or [],
         ws.get("not_screened") or [],
-        ws.versions("protocol"),
     )
-
-
-def first_search_call(ws: Workspace) -> tuple[str, RunSearchArgs] | None:
-    """The first round, when the protocol is locked and no round has run: every search string of
-    the protocol, as the tool takes only those. Later rounds run the strings that new terms of the
-    concepts add, which is a choice of the agent."""
-    protocol = ws.get("protocol")
-    if ws.get("search_log") or protocol is None or not protocol.get("locked"):
-        return None
-    strings = protocol.get("search_strings") or []
-    return ("run_search", RunSearchArgs(queries=strings)) if strings else None
 
 
 def check_search_log(ws: Workspace) -> CheckResult:
@@ -213,7 +290,8 @@ def check_search_log(ws: Workspace) -> CheckResult:
     problems = check_prisma(_prisma_from(ws), len(ws.get("records") or []))
     if problems:
         return CheckResult(False, "the PRISMA counts do not add up: " + "; ".join(problems))
-    failed = failed_sources(ws.get("search_log") or [], rate_limited=False)
+    retries = (ws.get("limits") or {}).get("source_retries", 0)
+    failed = retryable(ws.get("search_log") or [], retries)
     if failed:
         named = "; ".join(
             f"{source} failed for {len(queries)} quer{'y' if len(queries) == 1 else 'ies'}"
@@ -221,8 +299,9 @@ def check_search_log(ws: Workspace) -> CheckResult:
         )
         return CheckResult(
             False,
-            f"a source did not answer ({named}), so its zero hits are not a finding; run the "
-            "queries again, or call cannot_repair to keep the failure as a gap of the review",
+            f"a source did not answer ({named}), so its zero hits are not a finding; send the "
+            "queries again with review_round, or call cannot_repair to keep the failure as a gap "
+            "of the review",
         )
     return CheckResult(True)
 
@@ -271,7 +350,7 @@ def check_stopping(
         return CheckResult(
             False,
             "no source answered in any round, so the search found nothing yet"
-            + (limit if capped else "; run the search again with a string that has not run"),
+            + (limit if capped else "; call review_round with a string that has not run"),
         )
     last = answered[-1]
     screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
@@ -284,13 +363,16 @@ def check_stopping(
         if r["found_in_round"] == last and r["record_id"] not in left_out
     ]
     if any(record_id not in screened for record_id in added):
-        return CheckResult(False, f"screen the records of round {last} first")
+        return CheckResult(
+            False,
+            f"the records of round {last} are not screened; call review_round with no queries",
+        )
     if not any(screened.values()):
         return CheckResult(
             False,
             "no record is eligible yet, so the search has not found the evidence; amend the "
-            "protocol (more terms for the concepts, or broader criteria), lock it, search and "
-            "screen again",
+            "protocol (more terms for the concepts, or broader criteria), lock it, then call "
+            "review_round",
         )
     read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
     if read < min_screened:
@@ -302,7 +384,7 @@ def check_stopping(
                 limit
                 if capped
                 else "; amend the protocol with new terms for a concept or new sources, lock it, "
-                "search and screen"
+                "then call review_round"
             ),
         )
     if len(answered) < 2:
@@ -313,8 +395,8 @@ def check_stopping(
                 limit
                 if capped
                 else "; a second round needs a search string that has not run: amend the "
-                "protocol with a new term for a concept, lock it, search with it and screen the "
-                "new records"
+                "protocol with a new term for a concept, lock it, then call review_round with "
+                "the new strings"
             ),
         )
     eligible = sum(1 for record_id in added if screened[record_id])
@@ -334,13 +416,14 @@ def check_stopping(
         False,
         f"the last round added {eligible} eligible papers and the round limit is not reached"
         f"{left}; a round needs a search string that has not run: amend the protocol with a new "
-        "term for a concept, lock it, search with it and screen the new records",
+        "term for a concept, lock it, then call review_round with the new strings",
     )
 
 
 def check_one_round(ws: Workspace) -> CheckResult:
-    """The search of a brief: one round that a source answered, with its records screened or
-    counted as not screened. A brief does not search for saturation; the published method says
+    """The search of a brief: a round that a source answered, with its records screened or counted
+    as not screened. Whether another round runs is the protocol's stop rule, read from the map
+    (``check_cell_support``). A brief does not search for saturation; the published method says
     so."""
     log = ws.get("search_log") or []
     if not log:
@@ -350,25 +433,10 @@ def check_one_round(ws: Workspace) -> CheckResult:
     done = {s["record_id"] for s in ws.get("screening") or []}
     done |= {n["record_id"] for n in ws.get("not_screened") or []}
     if any(r["record_id"] not in done for r in ws.get("records") or []):
-        return CheckResult(False, "screen the records of the round first")
+        return CheckResult(
+            False, "the records of the round are not screened; call review_round with no queries"
+        )
     return CheckResult(True)
-
-
-def refuse_early_give_up(
-    ws: Workspace, max_rounds: int | None, budget_share: float | None = None
-) -> str:
-    """The refusal of ``cannot_repair`` on the stopping rule while a round is free: the rule is
-    unmet for a reason the search can still change. Empty at the round limit and once the stage
-    has spent the share of its tokens that the search may use."""
-    if max_rounds is None or search_limit(ws, max_rounds, budget_share):
-        return ""
-    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
-    return (
-        f"{max_rounds - rounds_run} of {max_rounds} search rounds are still free, so the stopping "
-        "rule is not a gap of the review yet. Read its reason in contract_status, amend the "
-        "protocol with a new term for a concept, lock it, search with it and screen the "
-        "new records. Agreement between screeners is another item; it does not close this one."
-    )
 
 
 def _keys(doi: str, title: str) -> list[str]:
@@ -407,6 +475,7 @@ def _new_records(
                 pages=paper.pages,
                 type=paper.pub_type,
                 url=paper.url,
+                oa_url=paper.oa_url,
             )
         )
     return added
@@ -436,7 +505,7 @@ def found_ids(
     report: SearchReport, records: list[dict[str, Any]]
 ) -> dict[tuple[str, str], list[str]]:
     """For each query and source, the ids of the stored records the source returned for it, in
-    its rank order, each once: the captures that the coverage of the search counts."""
+    its rank order, each once."""
     by_key = {key: r["record_id"] for r in records for key in _keys(r["doi"], r["title"])}
     found: dict[tuple[str, str], list[str]] = {}
     for query, by_source in report.ranked.items():
@@ -517,6 +586,45 @@ def _entries(
     return [e.model_dump(mode="json") for e in entries]
 
 
+#: The source of a paper the researcher named in the case: it is looked up by its DOI and comes
+#: first among the records of the first round.
+RESEARCHER = "researcher"
+#: The workspace object of that lookup: the DOIs asked and the ones no provider could give.
+LOOKUP = "reference_lookup"
+
+
+async def _seeded(
+    ctx: RunContext,
+    ws: Workspace,
+    port: LiteraturePort,
+    report: SearchReport,
+    beat: Callable[[], None],
+) -> SearchReport:
+    """``report`` with the papers of the DOIs in the case in front, each found by the source
+    ``researcher``. A DOI no provider gives is kept in ``LOOKUP`` and becomes a stated limit; it
+    never fails the round."""
+    dois = list(dict.fromkeys(normalise_doi(d) for d in (ws.get("entry") or {}).get("dois") or []))
+    if not dois or ws.get(LOOKUP) is not None:
+        return report
+    looked = await beating(ctx, port.lookup(dois), beat)
+    by_doi = {normalise_doi(p.doi): p for p in looked.papers if p.doi}
+    ws.put(
+        LOOKUP,
+        {"asked": dois, "missing": [d for d in dois if d not in by_doi]},
+        Actor.code,
+    )
+    seeds = [by_doi[d] for d in dois if d in by_doi]
+    if not seeds:
+        return report
+    asked = {f"doi:{normalise_doi(p.doi)}": p for p in seeds}
+    return SearchReport(
+        papers=[*seeds, *report.papers],
+        per_source=report.per_source,
+        per_query={**{q: {RESEARCHER: 1} for q in asked}, **report.per_query},
+        ranked={**{q: {RESEARCHER: [p]} for q, p in asked.items()}, **report.ranked},
+    )
+
+
 def _run_search(
     literature: Callable[[RunContext], LiteraturePort],
 ) -> Callable[[RunContext, RunSearchArgs], Awaitable[dict[str, Any]]]:
@@ -535,18 +643,22 @@ def _run_search(
         log = ws.get("search_log") or []
         records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
-        asked = {q: s for q, s in _to_ask(args.queries, log, protocol["sources"]).items() if s}
+        retries = ctx.settings.source_retries
+        asked = {
+            q: s for q, s in _to_ask(args.queries, log, protocol["sources"], retries).items() if s
+        }
         if not asked:
             return {
                 "error": "every one of these queries already ran in an earlier round; a round "
                 "that repeats strings finds nothing new. Write a protocol version with a new term "
                 "for a concept of the evidence map, lock it, then search with it"
             }
-        cap = ctx.settings.search_rounds()
+        limits = ws.get("limits") or {}
+        cap = limits.get("max_search_rounds", ctx.settings.search_rounds())
         # A brief asks a source again once for the queries it failed for a reason asking again
         # can mend: that round finds no new string, it fills the hole of the first.
-        mendable = failed_sources(log, rate_limited=False)
-        retry = ctx.settings.review_depth == "brief" and all(
+        mendable = retryable(log, retries)
+        retry = limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
             q in mendable.get(s, []) for q, named in asked.items() for s in named
         )
         if round_number > cap + (1 if retry else 0):
@@ -567,11 +679,32 @@ def _run_search(
             ctx.emit(
                 SEARCH_PROGRESS,
                 {"round": round_number, "queries": len(asked), "sources": sources},
-                summary=f"search round {round_number}: {len(asked)} queries sent to "
-                f"{', '.join(sources)}, waiting for the answers",
+                summary=narrate(
+                    ctx,
+                    SEARCH_PROGRESS,
+                    f"search round {round_number}: {len(asked)} queries sent to "
+                    f"{', '.join(sources)}, waiting for the answers",
+                    round=round_number,
+                    queries=len(asked),
+                    sources=", ".join(sources),
+                ),
             )
 
         searching()
+        limited = failed_sources(log, rate_limited=True)
+        again = max(
+            (
+                sum(1 for e in log if (e["source"], e["query"]) == (s, q))
+                for q, named in asked.items()
+                for s in named
+                if q in limited.get(s, [])
+            ),
+            default=0,
+        )
+        if again:
+            # a source that limited the rate is asked again after a wait that doubles each time
+            wait = ctx.settings.source_retry_wait_seconds * 2 ** (again - 1)
+            await beating(ctx, asyncio.sleep(wait), searching)
         search = literature(ctx).search(
             list(asked),
             limit=ctx.settings.literature_max_results_per_query,
@@ -579,6 +712,8 @@ def _run_search(
             sources=asked,
         )
         report = await beating(ctx, search, searching)
+        if round_number == 1:
+            report = await _seeded(ctx, ws, literature(ctx), report, searching)
         today = datetime.now(UTC).date().isoformat()
         limit = ctx.settings.literature_max_results_per_query
         added = _new_records(report.papers, records, round_number)
@@ -608,9 +743,9 @@ def search_tools(literature: Callable[[RunContext], LiteraturePort]) -> list[Har
     tool = Tool(
         "run_search",
         "Run one search round with search strings of the locked protocol. Code asks only the "
-        "sources the protocol names, and asks a source again only when its answer failed for a "
-        "reason other than a rate limit. New papers become records; the search log and the PRISMA "
-        "counts are updated.",
+        "sources the protocol names, and asks a source again only when its answer failed: a rate "
+        "limit is asked again a bounded number of times, after a wait. New papers become "
+        "records; the search log and the PRISMA counts are updated.",
         RunSearchArgs,
         _run_search(literature),
         mutates=True,

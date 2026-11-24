@@ -35,6 +35,7 @@ class ProbeCtx:
 
     def __init__(self, engine_key: str, replies: list[Reply], budget: int = 100_000):
         self.engine_key = engine_key
+        self.language = "en"
         self.params: dict[str, Any] = {}
         self.llm = SentLLM(replies)
         self.budget = TokenBudget(budget, name="stage")

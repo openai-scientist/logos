@@ -15,10 +15,10 @@ from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
-from tests.flow.test_engine import ScriptedModel, create_inputs, turn, uploaded, world_spec
 from tests.support import world
+from tests.support.engine import ScriptedModel, create_inputs, turn, uploaded, world_spec
 
-SETTINGS = {**world.FAST, "mode": "workbench"}
+SETTINGS = {**world.FAST}
 POLICY = {"presets": {"experiment_design": "autopilot"}, "presence": "present"}
 SAID = (
     "It compares remote and in-person developers on what they reported, "
@@ -127,9 +127,12 @@ async def _run(
     model: WorkbenchModel,
     said: str = SAID,
     first: str | Callable[[Any], str] | None = None,
+    chosen: tuple[str, ...] = (),
 ):
     """The run to its end, every question approved; the lock question with ``said``, the first
-    one with ``first`` when given (a text, or one made from the model)."""
+    one with ``first`` when given (a text, or one made from the model). With ``chosen`` (the
+    hypotheses of the findings the researcher chose) the run is the confirmation round of those
+    findings, which locks with the researcher's sentence; without, it is the first round."""
     h = EngineHarness(
         world_spec(),
         tmp_path / "runs",
@@ -137,26 +140,26 @@ async def _run(
         settings=SETTINGS,
     )
     h.platform.job_handler = world.host(world.make_frame())
-    prompts: list[str] = []
+    gates: list[dict[str, Any]] = []
     async with await h.start():
-        run = await h.create(
-            "light", inputs=create_inputs(h, _snapshot()), permission_policy=POLICY
-        )
+        inputs = create_inputs(h, _snapshot())
+        inputs["chosen_findings"] = [
+            {"node_id": f"n-{hid}", "hypothesis_id": hid, "line": f"finding of {hid}"}
+            for hid in chosen
+        ]
+        run = await h.create("light", inputs=inputs, permission_policy=POLICY)
         for _ in range(900):
             state = await h.state(run)
             if state["phase"] in ("published", "failed", "cancelled"):
                 break
             if state["phase"] == "awaiting_researcher":
-                prompt = state["open_gate"]["prompt"]
-                prompts.append(prompt)
+                gates.append(state["open_gate"])
                 text = said
-                if first is not None and len(prompts) == 1:
+                if first is not None and len(gates) == 1:
                     text = first(model) if callable(first) else first
-                extra = (
-                    {"text": text}
-                    if text and "teach-back" not in prompt and "one sentence" in prompt
-                    else {}
-                )
+                # the lock question carries its records as data; the researcher's sentence goes
+                # with that answer only
+                extra = {"text": text} if text and state["open_gate"].get("data") else {}
                 if hook := getattr(model, "before_answer", None):
                     hook(extra.get("text", ""))
                 answered = await h.answer(
@@ -173,20 +176,17 @@ async def _run(
         if state["phase"] == "published":
             await h.wait_delivered(run)
         files = uploaded(h)
-        return state, prompts, files, h
+        return state, gates, files, h
 
 
 @pytest.mark.slow
 async def test_a_workbench_run_locks_with_a_teach_back_and_names_what_it_did_not_do(tmp_path):
     model = WorkbenchModel()
-    state, prompts, files, _ = await _run(tmp_path, model)
+    state, gates, files, _ = await _run(tmp_path, model, chosen=("H1", "H2"))
     assert state["phase"] == "published", state
     assert model.family_calls == 1
-    # one question only: the lock, which carries the design, the first answers and the gaps
-    assert len(prompts) == 1
-    assert "first answer on the exploration rows" in prompts[0]
-    assert "Not done before the lock" in prompts[0]
-    assert "one sentence" in prompts[0]
+    # one question only: the lock of the confirmation round, which asks for the sentence
+    assert len(gates) == 1 and gates[0]["data"]["records"]
     lock = Lock.model_validate(json.loads(files["lock.json"][1]))
     assert lock.teach_back == SAID and lock.teach_back_by == "researcher"
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
@@ -194,12 +194,8 @@ async def test_a_workbench_run_locks_with_a_teach_back_and_names_what_it_did_not
     assert {
         "robustness_not_done",
         "diagnosis_not_done",
-        "premortem_not_done",
-        "tiers_not_done",
         "forecasts_not_done",
     } <= kinds
-    sap = files["sap.md"][1].decode()
-    assert "## Chưa làm trước lock" in sap and "exploration" in sap
     assert all(h["first_answer"]["label"] == "exploration" for h in plan.hypotheses)
     assert files["exp_plan.md"][0].metadata["gaps"], "the gaps travel with the plan"
 
@@ -243,10 +239,10 @@ async def test_the_lock_handed_off_pins_the_plan_handed_off_after_a_challenge(
     # change_asked the first approving reply names a record to change, which locks nothing
     model = ChallengingModel()
     first = (lambda m: f"{SAID} Change {m.record} first.") if change_asked else None
-    state, prompts, files, _ = await _run(tmp_path, model, first=first)
+    state, gates, files, _ = await _run(tmp_path, model, first=first, chosen=("H1", "H2"))
     assert state["phase"] == "published", state
     assert model.record, "the reviewer named no record"
-    locks = [p for p in prompts if "one sentence" in p]
+    locks = [g for g in gates if g.get("data")]
     assert len(locks) == (2 if change_asked else 1)
     assert "lock.json" in files, "the hand-off holds no lock"
     lock = Lock.model_validate(json.loads(files["lock.json"][1]))

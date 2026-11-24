@@ -13,17 +13,21 @@ import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
+from logos_contract import InteractionMode
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel, Stakes
+from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import RoleParts, missing_parts
+from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import MAX_REFUSALS
+from logos_engine.i18n import add_templates
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
@@ -37,7 +41,7 @@ from logos_hypothesis import (
     snapshot_view,
     time_order,
 )
-from logos_hypothesis.evidence import brief, rivals, stakes
+from logos_hypothesis.evidence import brief, rivals
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -125,7 +129,11 @@ class Confounder(BaseModel):
 
 
 class Estimand(BaseModel):
-    population: str
+    population: str = Field(
+        description="The people the question's map names (its requirement and levels), in the "
+        "question's words, never a wider group. When the claim will speak for other rows (the row "
+        "is not confirmed, or names no level, so the design runs every row), say so and why."
+    )
     exposure_contrast: str
     outcome: str
     summary_measure: str
@@ -157,7 +165,14 @@ class ProposeArgs(BaseModel):
         description="For an effect question: the passages (passage:...) of the documents that "
         "state the exposure was assigned at random, by a lottery, a random draw or a coin flip, "
         "so nobody and nothing chose who got it. Leave empty when people chose, staff chose, or "
-        "no document says how it was assigned; the researcher confirms what you cite.",
+        "no document says how it was assigned. Give assignment_quote with them.",
+    )
+    assignment_quote: str = Field(
+        default="",
+        description="For an effect question: the words of one cited passage, copied exactly, "
+        "that say the exposure was assigned at random. Code looks for them in the passage; a "
+        "quote it does not find leaves the assignment proposed, which identifies nothing until "
+        "the researcher confirms it.",
     )
     # basis data is written by code when the proposal names a candidate of the scan (scan_rank),
     # so a tool call cannot claim it any other way
@@ -198,6 +213,13 @@ class ProposeArgs(BaseModel):
         "each with its parts. None is required; name only one whose parts you can state.",
     )
     constructs: list[Construct] = Field(default_factory=list)
+    request_id: str = Field(
+        default="",
+        description="The id of the researcher's open request that asks for this hypothesis. The "
+        "hypothesis is then stored as theirs, the request is closed, and their words stay "
+        "quoted as its source (draft_estimand.student_quote). You still write the statement, "
+        "the columns and the prediction.",
+    )
     scan_rank: int | None = Field(
         default=None,
         ge=1,
@@ -383,6 +405,18 @@ def student_ids(ws: Workspace) -> list[str]:
     return [h["id"] for h in _hypotheses(ws) if h.get("origin") == STUDENT]
 
 
+def unread_ids(ws: Workspace) -> list[str]:
+    """The ids of the student's claims that name their columns and whose question has no kind in
+    force: nobody has yet read what the question asks."""
+    return [
+        h["id"]
+        for h in _hypotheses(ws)
+        if h.get("origin") == STUDENT
+        and (h.get("variables") or {}).get("exposure")
+        and not ledger.has_kind(ws, h["id"])
+    ]
+
+
 def with_student(ws: Workspace, ids: list[str]) -> list[str]:
     """``ids`` with each claim of the student in front when it is missing: the claim is selected
     before the agent chooses."""
@@ -547,7 +581,13 @@ def handover_gaps(ws: Workspace) -> list[str]:
 
 
 def selection_gaps(ws: Workspace) -> list[str]:
-    return handover_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
+    return (
+        handover_gaps(ws)
+        + hypotheses_gaps(ws)
+        + outcome_gaps(ws)
+        + risk_gaps(ws)
+        + student_gaps(ws)
+    )
 
 
 def _after_outcome(
@@ -624,7 +664,14 @@ def parts_problems(
     agent's: this checks the shape of the argument, never its content. A confounder only cards
     name, with no column, needs no parts."""
     problems = []
+    after = ledger.after_exposure(ws)
     for c in confounders:
+        if c.column in after:
+            problems.append(
+                f"confounder {c.name!r} names {c.column!r}, which you placed after the "
+                f"exposure: it is a {ledger.MEDIATOR_NOT_ADJUSTED}, so it is no confounder"
+            )
+            continue
         if c.parts is None and c.column is None:
             continue
         if c.parts is None:
@@ -727,12 +774,18 @@ def unanswered_gaps(ws: Workspace) -> list[str]:
     return missing
 
 
-def check_hypotheses(ws: Workspace) -> CheckResult:
-    """At least two hypotheses (one when the chosen cells offer one pair), each backed, with
-    distinct claims, and one on each chosen gap: a gap chosen and then left without a hypothesis
-    is a part of the question dropped in silence. How many distinct pairs they cover beyond the
-    chosen gaps is the agent's to propose and the researcher's to approve."""
-    found = _hypotheses(ws)
+def _own_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
+    """What is wrong with one hypothesis on its own; none for one code wrote and keeps, whose
+    failed checks are known gaps."""
+    if h.get("origin") in _WRITTEN_BY_CODE:
+        return []
+    return [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
+
+
+def _shortfalls(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
+    """What the set lacks beyond one hypothesis that states the question: fewer hypotheses than
+    suggested, a chosen gap left without one, claims on the same columns, and the problems of
+    each hypothesis on its own."""
     problems: list[str] = []
     if missing := unanswered_gaps(ws):
         problems.append(
@@ -741,27 +794,55 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
             "when none can stand, call cannot_repair and say why, and the researcher sees it"
         )
     if len(found) < (least := _min_set(ws)):
-        return CheckResult(
-            False, "; ".join([f"{len(found)} hypotheses; propose at least {least}", *problems])
-        )
+        problems.append(f"{len(found)} hypotheses; propose at least {least}")
     keys = [_distinct_key(h) for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claims on the same columns are not distinct: {repeated}")
     for h in found:
-        problems += trace_problems(h, ws)
-        if h.get("origin") in _WRITTEN_BY_CODE:
-            continue  # code wrote it and keeps it; its failed checks are known gaps
-        problems += [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
-    if not problems:
+        problems += _own_problems(h, ws)
+    return problems
+
+
+def check_hypotheses(ws: Workspace) -> CheckResult:
+    """One hypothesis that states the question with no problem of its own, and no trace that
+    does not match the log it cites: a hypothesis from the scan must name the scan it came from.
+    Every other shortfall of the set (``_shortfalls``) is a limitation the hand-off states, and
+    the agent may still mend it."""
+    found = _hypotheses(ws)
+    traces = [p for h in found for p in trace_problems(h, ws)]
+    traces += [
+        f"{i}: read the student's question and the documents, then record what it asks "
+        "(read_student_claim)"
+        for i in unread_ids(ws)
+    ]
+    stating = [h for h in found if not trace_problems(h, ws) and not _own_problems(h, ws)]
+    if stating and not traces:
         return CheckResult(True)
+    problems = [*traces, *_shortfalls(ws, found)]
+    if not found:
+        problems.insert(0, "0 hypotheses; propose one that states the question")
+    elif not stating:
+        problems.insert(0, "no hypothesis states the question without a problem of its own")
     more = len(problems) - _SHOWN_PROBLEMS
     shown = "; ".join(problems[:_SHOWN_PROBLEMS]) + (f"; and {more} more" if more > 0 else "")
     return CheckResult(False, shown)
 
 
+def hypotheses_gaps(ws: Workspace) -> list[str]:
+    """The shortfalls of a set that holds a hypothesis stating the question, each a limitation of
+    the set handed over."""
+    found = _hypotheses(ws)
+    if not found or not check_hypotheses(ws).ok:
+        return []
+    return [f"limitation of the hypothesis set: {p}" for p in _shortfalls(ws, found)]
+
+
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
+#: Requests whose hypothesis was refused for sharing a pair with an earlier one of the researcher:
+#: request id to that hypothesis, the label the new one would have had and the pair.
+SAME_PAIR = "same_pair_requests"
 
 
 def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -776,14 +857,6 @@ def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> l
         }
         for h in hypotheses
     ]
-
-
-def stakes_of(ws: Workspace, h: dict[str, Any], family: int) -> Stakes:
-    """The stakes of ``h`` in a set of ``family`` hypotheses, from the confirmation rows the
-    dataset stage published and the claim's cell of the evidence map."""
-    cell = _cell(ws, h["exposure"], h["outcome"])
-    cell = cell_for_columns(cell, h.get("variables")) if cell is not None else None
-    return stakes.stakes(h, cell, stakes.confirmation_rows(ws.get("snapshot")), family)
 
 
 #: What a proposal reads of an effect; the quote stays on the card.
@@ -839,9 +912,7 @@ def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | No
         stored["risks"] = []
         return None
     variables, claim_type = stored["variables"], stored["claim_type"]
-    of_columns = column_logic.risks(
-        variables, snapshot_view.dictionary(snapshot), snapshot_view.leaking(snapshot)
-    )
+    of_columns = column_logic.risks(variables, snapshot_view.leaking(snapshot))
     found = of_columns + time_order.table_risks(variables, claim_type, snapshot)
     stored["risks"] = [text for _, text in found]
     told = of_columns + time_order.table_risks(variables, claim_type, snapshot, for_model=True)
@@ -882,6 +953,12 @@ def _draft(
     reason there are none (a string), or None when no check ran."""
     if ws.get("evidence_map") is None:
         return {"error": "the evidence map is not built; call build_map first"}
+    quote = ""
+    if args.request_id:
+        request = next((r for r in asked.open_of(ws) if r["id"] == args.request_id), None)
+        if request is None:
+            return {"error": f"no open request {args.request_id}"}
+        quote, actor = request["quote"], Actor.user  # the researcher asked for it: it is theirs
     trace: dict[str, Any] | None = None
     if args.scan_rank is not None:
         # a proposal on a candidate of the scan: its columns are checked against the log
@@ -943,6 +1020,7 @@ def _draft(
                 "question_kind": args.question_kind,
                 "kind_reason": args.kind_reason.strip(),
                 "assignment_refs": list(args.assignment_refs),
+                "assignment_quote": args.assignment_quote.strip(),
             }
             if args.question_kind
             else {}
@@ -953,7 +1031,11 @@ def _draft(
         "outcome": args.outcome,
         "card_ids": list(args.card_ids),
         "variables": args.variables.model_dump(mode="json"),
-        "draft_estimand": args.draft_estimand.model_dump(mode="json"),
+        "draft_estimand": {
+            **args.draft_estimand.model_dump(mode="json"),
+            # what the student asked for, kept as typed
+            **({"student_quote": quote} if quote else {}),
+        },
         "prediction": args.prediction,
         "direction_reason": args.direction_reason.strip(),
         "falsify": falsification(
@@ -1015,6 +1097,30 @@ def _draft(
     same = next((h for h in found if _distinct_key(h) == stored["pair_key"]), None)
     if same is not None:
         if user or same.get("origin") in ("user", STUDENT):
+            if args.request_id:
+                # the researcher's second claim on one pair is a rival of the first, not a
+                # second hypothesis: the pair is remembered so add_rival can tell them so
+                ws.update(
+                    SAME_PAIR,
+                    lambda held: {
+                        **(held or {}),
+                        args.request_id: {
+                            "hypothesis": same["id"],
+                            "label": stored["id"],
+                            "pair": " + ".join(stored["variables"]["exposure"])
+                            + " -> "
+                            + " + ".join(stored["variables"]["outcome"]),
+                        },
+                    },
+                    Actor.code,
+                )
+                return {
+                    "error": f"{same['id']} already makes the claim on {stored['pair_key']}; a "
+                    "second claim on the same columns is a rival of it, not another hypothesis. "
+                    f"Call add_rival with hypothesis_id {same['id']}, request_id "
+                    f"{args.request_id}, the kind of rival, the researcher's words as typed and "
+                    "the observable it predicts"
+                }
             return {
                 "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
                 "propose another"
@@ -1036,6 +1142,8 @@ def record_hypothesis(
     stored = _draft(ws, args, actor, verdicts)
     if "error" in stored:
         return stored
+    if args.request_id:
+        actor = Actor.user  # the researcher's request: the hypothesis is theirs
     found = _hypotheses(ws)
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
@@ -1043,8 +1151,10 @@ def record_hypothesis(
     else:
         ws.put("hypotheses", [*found, stored], actor)
     refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
+    closed = bool(args.request_id) and asked.close(ws, args.request_id, PROPOSE.name)
     return {
         "id": stored["id"],
+        **({"request_closed": closed} if args.request_id else {}),
         "claim_key": stored["claim_key"],
         **({"revised": True} if revised else {}),
         # a premise that may not overrule the one in force is not recorded; the hypothesis stands
@@ -1208,12 +1318,6 @@ def _set_problems(
     return problems + coverage.problems(ws, not_studied, ids)
 
 
-DIRECTION_WORDS = {
-    "> 0": "higher exposure, higher outcome",
-    "< 0": "higher exposure, lower outcome",
-    "!= 0": "a difference in either direction",
-    "≈ 0": "no meaningful difference",
-}
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
 _PRIOR_ART_TITLE = 60
@@ -1247,7 +1351,10 @@ def _prior_art_label(h: dict[str, Any]) -> str:
     art = h.get("prior_art")
     if art:
         return f"a paper tests it ({_clip(str(art.get('title') or ''), _PRIOR_ART_TITLE)})"
-    return str(h.get("contribution_type") or "not set").replace("_", " ")
+    kind = str(h.get("contribution_type") or "")
+    if kind == ContributionType.user_defined:
+        return "none chosen, this is your own claim"
+    return CONTRIBUTION_WORDS.get(kind, "not set")
 
 
 #: The basis said in a few words; a gap basis is not said, since the chosen gaps say it.
@@ -1257,11 +1364,11 @@ BASIS_WORDS = {
     HypothesisBasis.data: "the exploration rows of the table",
 }
 MAP_WORDS = {
-    MapLabel.supported_prior: "at least half of the prior studies with a direction point the way "
-    "it expects",
-    MapLabel.contested: "the prior studies conflict, or fewer than half point the way it expects",
-    MapLabel.no_prior: "no prior study",
-    MapLabel.unmapped: "off the map",
+    MapLabel.supported_prior: "at least half of the earlier studies that show a direction point "
+    "the way it expects",
+    MapLabel.contested: "the earlier studies disagree, or fewer than half point the way it expects",
+    MapLabel.no_prior: "none found",
+    MapLabel.unmapped: "none looked at for these columns",
 }
 
 
@@ -1275,32 +1382,34 @@ def map_words(ws: Workspace, h: dict[str, Any]) -> str:
         and cell is not None
         and (why := not_read(cell_for_columns(cell, h.get("variables"))))
     ):
-        return f"none placed, and the search cannot show none exists: {why}"
+        return f"none found, and the search cannot show that none exists: {why}"
     return MAP_WORDS[label]
 
 
 #: What the selection says of the covariates: the design stage's code chooses them, whatever this
 #: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
-COVARIATES_WORDS = "covariates chosen by code at design"
+COVARIATES_WORDS = "the next stage picks which columns to hold steady"
 
 
-def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int = 1) -> str:
-    """One selected hypothesis from its stored fields, by code, with its rivals and its stakes in
-    a set of ``family`` hypotheses. The only model words are the first sentence of its statement,
-    when that sentence is short."""
+def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
+    """One selected hypothesis from its stored fields, by code, with its rivals. The only model
+    words are the first sentence of its statement, when that sentence is short."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
         f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
-        f"{h.get('claim_type') or 'claim'}; {COVARIATES_WORDS}; prior art: {_prior_art_label(h)}."
+        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}; {COVARIATES_WORDS}"
     )
     if h.get("origin") == STUDENT:
-        line += " This is the claim you stated; it is always selected."
+        # the claim the student stated needs no "earlier work" line: it says it is theirs
+        line += ". This is the claim you stated; it is always selected."
         if problems := hypothesis_problems(h, current_workspace()):
             line += (
                 f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
                 "Approving keeps it with these gaps."
             )
+    else:
+        line += f"; earlier work: {_prior_art_label(h)}."
     if h.get("origin") == DATA:
         trace = h["exploration"]
         line += (
@@ -1319,9 +1428,9 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
         line += f" Evidence: {sentence(support)}."
     if basis := BASIS_WORDS.get(h.get("basis")):
         line += f" Basis: {basis}."
-    line += f" Map: {map_words(current_workspace(), h)}."
+    line += f" Earlier studies: {map_words(current_workspace(), h)}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
-        line += f" Cell: {cell_sentence(cell)}."
+        line += f" Earlier evidence: {cell_sentence(cell)}."
         if cell.direction_unclear:
             line += (
                 " Direction unclear: the good side proposed for the outcome column differs from "
@@ -1333,7 +1442,6 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, family: int =
     line += rivals.line(
         rivals.as_records_stand((ws.get(rivals.RIVALS) or {}).get(h["id"]), h, ledger.held(ws))
     )
-    line += stakes.line(stakes_of(ws, h, family))
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
 
@@ -1461,7 +1569,7 @@ def describe_selection(args: SelectArgs) -> str:
     text = ""
     for limit in (140, 80, 0):
         chosen = [
-            _chosen_line(by_id[i], i == args.primary, limit, len(ids))
+            _chosen_line(by_id[i], i == args.primary, limit)
             if i in by_id
             else f"- {i}: not a proposed hypothesis"
             for i in ids
@@ -1592,6 +1700,20 @@ def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str
     return [d for d in dropped if d.get("id") not in held]
 
 
+def requests_open(ws: Workspace) -> str | None:
+    """Why the set is not offered while the researcher has an open request: what they asked for,
+    a hypothesis or a rival of their own among it, is answered before they approve (S4)."""
+    if not (waiting := asked.open_of(ws)):
+        return None
+    return (
+        f"the set is not offered: {len(waiting)} request(s) of the researcher are open "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request: a rival or "
+        "hypothesis they asked for is stored as theirs with add_rival and the request's id, "
+        "anything else is done by a tool that changed the work, or declined with a reason they "
+        "read. Then call select_set again"
+    )
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -1600,6 +1722,8 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name != SELECT_SET:
         return None
     ws = current_workspace()
+    if refusal := requests_open(ws):
+        return refusal
     ids, dropped, _ = with_pairs(
         ws,
         with_student(ws, list(args.get("ids") or [])),
@@ -1636,6 +1760,73 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws.put(EXPOSURE_LISTING, listing_of(ws, ids), Actor.code)
     known_gaps(ws)
     return {"ok": True, "ids": ids, "primary": args.primary}
+
+
+SET_HANDED_LINE = (
+    "Hypothesis set the stage hands over, awaiting your approval: {ids}. Primary: {primary}."
+)
+add_templates(
+    "vi",
+    [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chờ bạn duyệt: {ids}. Chính: {primary}.")],
+)
+
+
+def handed_set_lines(ws: Workspace) -> list[str]:
+    """The line that names the set the stage hands over while no selection of the researcher's
+    approval is held: each id, the primary marked. Nothing when the set is approved or none
+    exists."""
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return []
+    chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    if chosen is None:
+        return []
+    return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
+
+
+def set_awaits_approval(ws: Workspace) -> bool:
+    """Whether the stage hands over a set the researcher never approved: no valid selection is
+    stored (``select_set`` stores one only after the researcher approved it at its question) and
+    a best set exists. The review question comes again while this holds."""
+    return handover_selection(ws) is not None and not check_selected_set(ws).ok
+
+
+SET_BY_POLICY = "Hypothesis set handed over as chosen by the policy, not approved by you"
+add_templates(
+    "vi", [(SET_BY_POLICY, "bộ giả thuyết chuyển đi do chính sách tự chọn, chưa được bạn duyệt")]
+)
+
+
+def assume_handed_set(ctx: RunContext, ws: Workspace) -> None:
+    """In an auto run the stage hands over its best set with no researcher's approval: one
+    assumption says so. A light run asks the researcher at its review question instead."""
+    if ctx.mode is not InteractionMode.auto or handover_selection(ws) is None:
+        return
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return
+    ctx.assume(
+        SET_BY_POLICY, ["policy"], "policy", "an auto run has no researcher to approve the set"
+    )
+
+
+def approve_handed_set(ws: Workspace, gate_id: str) -> None:
+    """The researcher accepted the stage at its review question: the set it hands over (the
+    selection held when that holds, else ``handover_selection``) is stored as a selection the
+    researcher approved, with the gate as its source. Nothing is stored when the set would still
+    fail the checks of a selection, or when a selection the researcher approved is held."""
+    if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
+        return
+    chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
+    if chosen is None or _set_problems(
+        ws,
+        chosen["ids"],
+        chosen["primary"],
+        chosen.get("dropped") or [],
+        chosen.get("not_studied") or [],
+    ):
+        return
+    ws.put("selected_set", {**chosen, "approved_by": "researcher", "gate_id": gate_id}, Actor.user)
+    ws.put(EXPOSURE_LISTING, listing_of(ws, chosen["ids"]), Actor.code)
+    known_gaps(ws)
 
 
 def check_selected_set(ws: Workspace) -> CheckResult:

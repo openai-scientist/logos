@@ -105,6 +105,73 @@ def _missing_fork(
     }
 
 
+def _read_as_missing(request: dict[str, Any], program: IndexedExperiment) -> Any:
+    """The rule of the main program that leaves out the rows this doubt names, when the researcher
+    read the code as missing: the main program already reads without them, so the fork reads with
+    them."""
+    value = request.get("value")
+    if request["kind"] != SUSPECT_CODE or value is None:
+        return None
+    return next(
+        (
+            r
+            for r in program.drop_rows
+            if r.variable == request["column"] and r.value == float(value)
+        ),
+        None,
+    )
+
+
+def _fork_with_rows(
+    rule: Any,
+    said: str,
+    program: IndexedExperiment,
+    card: DataCard,
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    seed: int,
+    limits: ExecutionSettings,
+    merge_rare_below: int | None,
+) -> dict[str, Any]:
+    """The fork of a code the main program leaves out: the main program on the rows the rule
+    leaves in, and the rows it took out. ``rows_added`` counts the rows the fork reads and the
+    main program does not; under the minimum cell it is hidden, and so is ``n_used``."""
+    wider = program.model_copy(update={"drop_rows": [r for r in program.drop_rows if r != rule]})
+    unit = unit_column(frame)
+    both = [
+        prepare(p, card, frame, seed, keep, unit_column=unit, merge_rare_below=merge_rare_below)
+        for p in (program, wider)
+    ]
+    if any(isinstance(b, str) for b in both):
+        gap = next(b for b in both if isinstance(b, str))
+        return {"status": "gap", "gap": gap, "rule": said}
+    added = len(both[1].frame) - len(both[0].frame)
+    if added == 0:
+        return {"status": "not_needed", "rule": said, "rows_added": 0}
+    result = program_result(
+        wider,
+        card,
+        frame,
+        keep,
+        seed,
+        limits.permutation_k,
+        kind=DATA_DOUBT,
+        merge_rare_below=merge_rare_below,
+    )
+    if result.get("estimate") is None:
+        return {"status": "gap", "gap": result.get("not_computed"), "rule": said}
+    shown = added >= limits.min_cell
+    return {
+        "status": "done",
+        "rule": f"{said}, kept (the main program leaves them out)",
+        "rows_added": added if shown else f"<{limits.min_cell}",
+        "n_used": result["n_used"] if shown else None,
+        "estimate": result["estimate"],
+        "permutation_p": result.get("permutation_p"),
+        "fallback": result.get("fallback"),
+    }
+
+
 def fork_body(
     requests: list[dict[str, Any]],
     program: IndexedExperiment,
@@ -125,6 +192,10 @@ def fork_body(
     doubted, rule = _doubted_rows(requests[0], frame, card)
     if doubted is None:
         return {"status": "gap", "gap": rule}
+    if (read := _read_as_missing(requests[0], program)) is not None:
+        return _fork_with_rows(
+            read, rule, program, card, frame, keep, seed, limits, merge_rare_below
+        )
     main = prepare(
         program,
         card,

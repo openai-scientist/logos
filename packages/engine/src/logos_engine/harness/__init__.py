@@ -39,13 +39,14 @@ from .permissions import effective_level, floor_note, policy_for
 from .project import (
     PROJECT_TOOL_NAMES,
     earlier_answers_of,
+    earlier_orders,
     keep_answer,
     load_views,
     project_tools,
     same_question,
     where_answered,
 )
-from .questions import Ask, Question, QuestionRefused, ask_question
+from .questions import Ask, Question, QuestionRefused, ask_or_decide, ask_question, owed
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -93,7 +94,9 @@ __all__ = [
     "Verification",
     "Workspace",
     "add_signal",
+    "ask_or_decide",
     "ask_question",
+    "owed",
     "agent_fix",
     "answer_text",
     "answered_by",
@@ -108,6 +111,7 @@ __all__ = [
     "evaluate",
     "load_views",
     "earlier_answers_of",
+    "earlier_orders",
     "keep_answer",
     "same_question",
     "where_answered",

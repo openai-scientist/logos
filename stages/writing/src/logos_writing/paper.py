@@ -45,6 +45,7 @@ from logos_writing.tokens import (
 TABLES = {
     "tab:main": "The planned comparisons, their robustness checks and the sensitivity analysis",
     "tab:models": "Each model's mean over the runs, by metric",
+    "tab:flow": "The rows that remain after each filtering step of the analysis",
 }
 Role = Literal[
     "topic",
@@ -259,6 +260,9 @@ class Frame:
     story: StoryNeeds | None = None
     #: The spelling the printed paper uses.
     spelling: str = "en-US"
+    #: The language of the manuscript, so its figures and captions match its text ("en"; the
+    #: Platform translates a download for the reader).
+    language: str = "en"
     #: How the printed paper writes counts: "cse" as numerals, "default" as written.
     numbers: str = "cse"
     #: How the printed paper names an interval: "interval" or "CI".

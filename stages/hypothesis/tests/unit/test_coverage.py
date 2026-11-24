@@ -1,13 +1,22 @@
 """A selection accounts for every testable target: a hypothesis exists on it, or not_studied names
 it with a reason. Code lists the targets; the reasons are free text."""
 
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from logos_contract import InteractionMode
 from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis.evidence.models import Concept, Peco, Protocol
 from logos_hypothesis.hypotheses import (
+    SET_BY_POLICY,
+    approve_handed_set,
+    assume_handed_set,
+    check_selected_set,
+    handed_set_lines,
     handover_selection,
+    set_awaits_approval,
 )
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -61,6 +70,7 @@ def snapshot(extra: int = 0) -> dict[str, Any]:
 
 class _Ctx:
     engine_key = "hypothesis"
+    language = "en"
     settings = HypothesisSettings()
 
     def write(self, name: str, value: Any) -> None:
@@ -109,3 +119,34 @@ def test_a_set_handed_over_without_a_selection_still_names_what_it_leaves_out():
     targets = {r["target"] for r in handed["not_studied"]}
     assert {CELL, "tutoring_attended", "coffee_cups"} <= targets
     assert all(r["reason"].strip() for r in handed["not_studied"])
+
+
+def test_the_set_handed_over_is_approved_only_by_the_researchers_accept():
+    ws = workspace()
+    assert not check_selected_set(ws).ok
+    assert "H1, H2, H3" in handed_set_lines(ws)[0]
+    assert set_awaits_approval(ws)  # the review question is asked again while this holds
+    approve_handed_set(ws, "ask_user-3")
+    stored = ws.get("selected_set")
+    assert stored["approved_by"] == "researcher" and stored["gate_id"] == "ask_user-3"
+    assert check_selected_set(ws).ok and handed_set_lines(ws) == []
+    assert not set_awaits_approval(ws)
+
+
+@pytest.mark.parametrize(
+    ("mode", "accepted", "assumed"),
+    [
+        (InteractionMode.auto, False, 1),
+        (InteractionMode.light, False, 0),
+        (InteractionMode.auto, True, 0),
+    ],
+)
+def test_an_auto_run_that_hands_over_an_unapproved_set_says_so_once(mode, accepted, assumed):
+    ws = workspace()
+    said: list[str] = []
+    ctx = SimpleNamespace(mode=mode, assume=lambda question, *rest: said.append(question))
+    if accepted:
+        approve_handed_set(ws, "ask_user-1")
+    assume_handed_set(ctx, ws)  # type: ignore[arg-type]
+    assert said == [SET_BY_POLICY] * assumed
+    assert not check_selected_set(ws).ok or accepted  # the gap stays: nothing was approved

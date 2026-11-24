@@ -7,6 +7,13 @@ import json
 
 import pytest
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.handoff import ClaimAcceptance
+from logos_contract.handoff_finding import (
+    DecisiveQuestion,
+    FindingAnswer,
+    FindingBound,
+    FindingReply,
+)
 
 from logos_execution import handoff
 from logos_execution.report.result_package import result_package
@@ -126,3 +133,64 @@ def test_the_acceptance_of_a_claim_travels_with_its_verdict(ws):
         "at": "2026-11-16T00:00:00.000000Z",
     }
     assert after["H2"]["claim_acceptance"]["accepted"] is False
+
+
+# run1: an adjusted association, inconclusive, whose 90% interval rules out a benefit of the
+# margin; and a claim that turns on the order of one column with the exposure
+_RUN1 = {
+    "claim": "inconclusive",
+    "codes": ["not_computed"],
+    "claim_kind": "associates",
+    "rules_out": FindingBound(
+        below=-1.489, above=-0.041, margin=1.0, ruled_out=["above"], predicted="above"
+    ),
+}
+_ORDER = {
+    "claim": "conditional",
+    "codes": ["timing"],
+    "claim_kind": "associates",
+    "answers": [
+        FindingAnswer(premise="Medu before paid", experiment_id="H1-main", verdict="x", claim="x"),
+        FindingAnswer(premise="Medu after paid", experiment_id="H1-fork-1", verdict="x", claim="x"),
+    ],
+    "decisive": DecisiveQuestion(
+        question="q",
+        columns=["Medu"],
+        replies=[
+            FindingReply(reply="before", words="w", selects="H1-main"),
+            FindingReply(reply="after", words="w", selects="H1-fork-1"),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", [_RUN1, _ORDER], ids=["run1", "order"])
+def test_the_package_carries_each_finding_and_its_acceptance_as_typed_data(ws, shape):
+    bundle = handoff.build_bundle(ws)
+    findings = [
+        f.model_copy(update=shape) if f.hypothesis_id == "H1" else f for f in bundle.findings
+    ]
+    accepted = ClaimAcceptance(
+        hypothesis_id="H1", accepted=True, teach_back=SENTENCE, by="user", at="2026-11-16T00:00Z"
+    )
+    package = result_package(
+        plan_of(ws),
+        lock_of(ws),
+        snapshot_of(ws),
+        bundle.model_copy(update={"findings": findings, "claim_acceptances": [accepted]}),
+        mapping(ws, "run_record"),
+    )
+    assert package is not None
+    # the stored form: what the writing stage reads back
+    read = ExperimentResultPackage.model_validate_json(
+        json.dumps(package.model_dump(mode="json", by_alias=True))
+    )
+    assert check_result_package(read) == []
+    assert read.results.findings == findings
+    assert read.results.claim_acceptances == [accepted]
+    h1 = next(f for f in read.results.findings if f.hypothesis_id == "H1")
+    assert (h1.claim, h1.claim_kind) == (shape["claim"], "associates")
+    assert h1.rules_out == shape.get("rules_out")
+    assert (h1.decisive.columns if h1.decisive else None) == (
+        ["Medu"] if "decisive" in shape else None
+    )

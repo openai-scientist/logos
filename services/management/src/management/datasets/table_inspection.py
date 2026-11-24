@@ -7,8 +7,12 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 
 import pyreadstat
+from logos_contract.delimited import delimiter_of
 
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv, check_header, inspect_csv
+
+# The header line is read this far to find its delimiter; a longer line is cut, not refused.
+_HEADER_BYTES = 1024 * 1024
 
 # File types the Platform reads, by extension; `.zip` takes the type of the file inside it.
 DATA_TYPES = {
@@ -61,15 +65,18 @@ def inspect_statistical(handle: IO[bytes], extension: str) -> CsvSummary:
     return CsvSummary(row_count=int(rows), column_names=columns)
 
 
-def inspect_tsv(handle: IO[bytes]) -> CsvSummary:
-    return inspect_csv(handle, delimiter="\t")
+def text_delimiter(handle: IO[bytes], extension: str) -> str:
+    """The delimiter of a text table by its header line (``delimiter_of``), as the engines read
+    it. Leaves the file at position 0."""
+    handle.seek(0)
+    line = handle.readline(_HEADER_BYTES)
+    handle.seek(0)
+    return delimiter_of(line.decode("utf-8-sig", errors="replace"), f"data{extension}")
 
 
 def inspect_by_extension(handle: IO[bytes], extension: str) -> CsvSummary:
-    if extension == ".csv":
-        return inspect_csv(handle)
-    if extension == ".tsv":
-        return inspect_tsv(handle)
+    if extension in (".csv", ".tsv"):
+        return inspect_csv(handle, delimiter=text_delimiter(handle, extension))
     return inspect_statistical(handle, extension)
 
 

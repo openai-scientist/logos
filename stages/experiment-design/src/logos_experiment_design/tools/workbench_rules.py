@@ -13,6 +13,7 @@ from logos_contract.handoff_decisions import parts_words
 from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
+from logos_experiment_design import ledger
 from logos_experiment_design.families import takes_number
 from logos_experiment_design.programs import ordered_numbers
 from logos_experiment_design.tools.common import unknown_hypothesis
@@ -25,7 +26,6 @@ from logos_experiment_design.workspace import (
     variables_of,
 )
 
-NOT_WORKBENCH = "this run is not a workbench run"
 #: The form of set_comparison that reads an ordered exposure per step over every level.
 PER_STEP = "per_step"
 NO_DESIGN = "has no design to change"
@@ -49,22 +49,20 @@ class Call:
     high: float | None = None
     #: The parts of the role of each open column, in words.
     order_reasons: tuple[tuple[str, str], ...] = ()
+    #: The role and the reason the agent gave each candidate column: ``(column, role, reason)``.
+    roles: tuple[tuple[str, str, str], ...] = ()
 
 
 def _known(call: Call) -> bool:
-    return state.on(call.ws) and hypothesis_of(call.ws, call.hypothesis_id) is not None
+    return hypothesis_of(call.ws, call.hypothesis_id) is not None
 
 
 def _designed(call: Call) -> bool:
     return _known(call) and call.hypothesis_id in mapping(call.ws, "programs")
 
 
-def _workbench(call: Call) -> str | None:
-    return None if state.on(call.ws) else NOT_WORKBENCH
-
-
 def _hypothesis(call: Call) -> str | None:
-    return unknown_hypothesis(call.ws, call.hypothesis_id) if state.on(call.ws) else None
+    return unknown_hypothesis(call.ws, call.hypothesis_id)
 
 
 def _design(call: Call) -> str | None:
@@ -117,19 +115,55 @@ def _not_barred(call: Call) -> str | None:
         if name in ends:
             continue  # the rule on the exposure and the outcome names it
         hid, outcome = call.hypothesis_id, hypothesis["outcome"][0]
+        if (
+            ledger.barred_by_role(call.ws, hid, name)
+            and ledger.mediated_answer(call.ws, hid, name) is None
+        ):
+            continue  # the researcher's role is put to them once, in the set's own question
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
             if name in reasons:
+                # the parts are recorded as the agent's proposal; they place nothing, so the
+                # main program leaves the column out until the researcher confirms its order
                 continue
             return (
-                f"{name} has no order with the exposure that anyone confirmed: to adjust for it, "
+                f"{name} has no order with the exposure that anyone confirmed: to propose it, "
                 f"send order_parts with the key {name!r} and its role in parts (can the exposure "
                 "change it, can the outcome change it, can it change the exposure, can it change "
-                "the outcome, when it is fixed), each with one sentence. The plan then shows your "
-                "parts as a proposal the researcher did not confirm"
+                "the outcome, when it is fixed), each with one sentence. The timing question puts "
+                "your parts to the researcher as a proposal, and the main program adjusts for the "
+                "column only once they confirm its order"
             )
         if why:
             return f"{name} cannot adjust: {why}"
+    return None
+
+
+def candidates_of(ws: Workspace, hid: str) -> list[str]:
+    """Every column that may adjust the design of ``hid``: the dictionary columns but the exposure,
+    the outcomes, the keys, the dates, the copies of an end and every column confirmed after the
+    exposure. The set of the agent answers for each of them."""
+    from logos_experiment_design import adjustment  # noqa: PLC0415
+
+    program = mapping(ws, "programs").get(hid)
+    return adjustment.wide_set(ws, {**program, "covariates": []}) if program else []
+
+
+def _grounds(call: Call) -> str | None:
+    if not _designed(call):
+        return None
+    adjusting = ("confounder", "precision")
+    given = {column: (role, why.strip()) for column, role, why in call.roles}
+    candidates = candidates_of(call.ws, call.hypothesis_id)
+    if missing := [c for c in candidates if c not in given or not given[c][1]]:
+        return (
+            f"roles has no role and reason for {', '.join(missing)}: give every candidate column, "
+            "in the set or out, its role and a one-line reason"
+        )
+    if clash := [c for c in call.covariates if c in given and given[c][0] not in adjusting]:
+        return f"{clash[0]} is in covariates but its role {given[clash[0]][0]} leaves it out"
+    if clash := [c for c in candidates if c not in call.covariates and given[c][0] in adjusting]:
+        return f"{clash[0]} has the role {given[clash[0]][0]} but covariates leaves it out"
     return None
 
 
@@ -244,10 +278,6 @@ def _control(call: Call) -> str | None:
     return found[0] if found else None
 
 
-def workbench_only(fix: str) -> ToolRule:
-    return ToolRule("The run is a workbench run.", _workbench, fix)
-
-
 KNOWN = ToolRule(
     "The hypothesis is one of the set, named by its id.",
     _hypothesis,
@@ -276,9 +306,17 @@ NOT_ENDS = ToolRule(
 NOT_BARRED = ToolRule(
     "No adjustment column is a key, a near copy of the outcome, a copy of the exposure or a "
     "column the exposure could have changed. A column whose order with the exposure nobody "
-    "confirmed needs its role in parts in order_parts.",
+    "confirmed needs its role in parts in order_parts: a proposal the researcher confirms before "
+    "the main program adjusts for it.",
     _not_barred,
     "leave that column out, or give a column whose order is open its parts in order_parts",
+)
+GROUNDED = ToolRule(
+    "Every candidate column, in the set or out, has a role (confounder, precision, "
+    "instrument-excluded, mediator-excluded or not-related) and a one-line reason in roles; the "
+    "columns in covariates are those with the role confounder or precision.",
+    _grounds,
+    "give each candidate column the role and the reason the refusal lists",
 )
 HAS_GROUPS = ToolRule(
     "The exposure has groups; a numeric exposure is compared per unit and has no order to set.",
@@ -339,12 +377,10 @@ CONTROL = ToolRule(
     "choose another column, or send none with the reason no column can be one",
 )
 
-_REPAIR = "outside a workbench run the agent repairs the plan with set_program"
-FAMILY_RULES = (workbench_only(_REPAIR), KNOWN, ON_MENU)
-TRY_RULES = (workbench_only(_REPAIR), KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
-ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED)
+FAMILY_RULES = (KNOWN, ON_MENU)
+TRY_RULES = (KNOWN, COLUMNS, NOT_ENDS, NOT_BARRED)
+ADJUSTMENT_RULES = (*TRY_RULES, DESIGNED, GROUNDED)
 COMPARISON_RULES = (
-    workbench_only(_REPAIR),
     KNOWN,
     DESIGNED,
     HAS_GROUPS,
@@ -353,7 +389,6 @@ COMPARISON_RULES = (
     DIFFER,
 )
 POPULATION_RULES = (
-    workbench_only(_REPAIR),
     KNOWN,
     DESIGNED,
     POPULATION_COLUMN,
@@ -361,23 +396,9 @@ POPULATION_RULES = (
     POPULATION_KIND,
     POPULATION_LEVELS,
 )
-CONTROL_RULES = (
-    workbench_only("outside a workbench run the agent sets it with set_robustness"),
-    KNOWN,
-    DESIGNED,
-    CONTROL,
-)
-FORK_RULES = (
-    workbench_only("outside a workbench run the agent sets it with set_robustness"),
-    KNOWN,
-    DESIGNED,
-)
-MARGIN_RULES = (
-    workbench_only("outside a workbench run the agent proposes a margin itself"),
-    KNOWN,
-    MARGIN_DESIGNED,
-)
-MEASURE_RULES = (workbench_only("outside a workbench run run_diagnosis measures the power"),)
+CONTROL_RULES = (KNOWN, DESIGNED, CONTROL)
+FORK_RULES = (KNOWN, DESIGNED)
+MARGIN_RULES = (KNOWN, MARGIN_DESIGNED)
 
 
 def call_of(ws: Workspace, args: Any) -> Call:
@@ -397,5 +418,9 @@ def call_of(ws: Workspace, args: Any) -> Call:
         order_reasons=tuple(
             (column, parts_words(parts))
             for column, parts in (getattr(args, "order_parts", None) or {}).items()
+        ),
+        roles=tuple(
+            (column, ground.role, ground.reason)
+            for column, ground in (getattr(args, "roles", None) or {}).items()
         ),
     )

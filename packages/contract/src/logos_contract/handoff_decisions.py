@@ -18,6 +18,7 @@ the record that replaced it. Authority runs researcher over agent over code.
 Each hand-off object carries the records as they stand when it is published: the records of the
 objects it was built on, with their present status, and its own after them."""
 
+import hashlib
 from collections.abc import Iterable, Sequence
 from typing import Any, Literal, Self
 
@@ -28,6 +29,9 @@ from logos_contract.base import ContractModel
 __all__ = [
     "ADJUSTMENT_SET",
     "ANSWER_SELECTED",
+    "ASSIGNMENT",
+    "ASSIGNMENTS",
+    "ASSIGNMENT_BY_MEASURED",
     "AUTHORITY",
     "EXPLORATION_SEEN",
     "REVIEW_FINDING",
@@ -42,6 +46,7 @@ __all__ = [
     "COLUMN_TIME",
     "COLUMN_TYPE",
     "COLUMN_UNIT",
+    "CLAIM_PART",
     "COVARIATE_ROLE",
     "COVARIATE_ROLES",
     "DERIVED_ROLES",
@@ -50,6 +55,7 @@ __all__ = [
     "Challenge",
     "Decision",
     "IMPLICATIONS",
+    "LedgerEntry",
     "IMPLICATION_ASSUMES",
     "IMPLICATION_OF_ROLE",
     "ImplicationTest",
@@ -77,13 +83,18 @@ __all__ = [
     "QUESTION_COLUMN",
     "QUESTION_KIND",
     "QUESTION_KINDS",
+    "RIVAL",
     "SENSITIVE",
     "STATUS_RANK",
+    "STUDENT_FORECAST",
     "TIME_TIERS",
     "UNMEASURED_CAUSE",
     "ground_words",
+    "grounded_time",
+    "held_rivals",
     "in_force",
     "of_kind",
+    "rival_subject",
     "role_subject",
     "settled_order",
     "unmeasured_causes",
@@ -109,6 +120,10 @@ COLUMN_ROLE = "column_role"
 COLUMN_TIME = "column_time"
 #: Which column covers one requirement of the question; the subject is ``<kind>:<requirement>``.
 QUESTION_COLUMN = "question_column"
+#: One part of the claim the researcher stated (``question``, ``exposure`` or ``outcome``, the
+#: subject); the value is their words or the column. A part taken from the data step cites that
+#: step's record in ``evidence_refs``; a part they typed cites nothing.
+CLAIM_PART = "claim_part"
 #: The kind of sensitive attribute a column holds, or None when it holds none.
 SENSITIVE = "sensitive"
 #: The verdict of the table for the question; the subject is ``table``.
@@ -124,6 +139,18 @@ QUESTION_KIND = "question_kind"
 #: The values of a ``question_kind``: describe a quantity, compare groups, an association, an
 #: effect of the exposure.
 QUESTION_KINDS = ("describe", "compare", "associate", "effect")
+#: How the exposure of a hypothesis was assigned, when a document or the researcher states it
+#: (``ASSIGNMENTS``); the subject is its id. Its ``reason`` is the words that say it and its
+#: ``evidence_refs`` the passages (``passage:...``) that hold them. It stands only on a passage
+#: code found in the documents the snapshot holds, or on the researcher's word.
+ASSIGNMENT = "assignment"
+#: The values of an ``assignment``: nobody and nothing chose who got the exposure (a lottery, a
+#: random draw, a coin flip).
+ASSIGNMENTS = ("random",)
+#: The other value of an ``assignment``: the researcher states that who got the exposure was
+#: decided only by things the table measures. It is not a random assignment (it is not in
+#: ``ASSIGNMENTS``); it counts only with the researcher's own confirmation.
+ASSIGNMENT_BY_MEASURED = "by_measured"
 #: The predicted direction of a hypothesis (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``); subject its id.
 DIRECTION = "direction"
 #: How the exposure of a hypothesis would change its outcome; the subject is its id.
@@ -133,13 +160,30 @@ COVARIATE_ROLE = "covariate_role"
 #: A cause of both the exposure and the outcome that no column measures, named in words (the
 #: value); the subject is ``role_subject(exposure, outcome, name)``.
 UNMEASURED_CAUSE = "unmeasured_cause"
+#: A rival explanation of a hypothesis that a person or code adds beside the ones the hypothesis
+#: stage named: the value is ``{"kind", "statement", "columns", "card_ids"}`` (``RivalKind``), the
+#: subject ``rival_subject(hypothesis id, statement)``. The plan merges each record in force into
+#: the rivals of its hypothesis, with who wrote it.
+RIVAL = "rival"
 #: The gaps of the evidence map the review works on; the subject is ``gaps``.
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
 MARGIN = "margin"
+#: The probability the student gave, before the lock, that the verdict of a hypothesis will be
+#: ``supported``; the subject is its id. Only the researcher writes it.
+STUDENT_FORECAST = "student_forecast"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"
+#: The ending of the subject of the ``adjustment_set`` record of the columns code added to the set
+#: the researcher approved (``H1:+code``): code's, resting on the researcher's record of the set.
+CODE_ADDED_SUFFIX = ":+code"
+
+
+def code_added_subject(hypothesis_id: str) -> str:
+    return f"{hypothesis_id}{CODE_ADDED_SUFFIX}"
+
+
 #: How the main program enters the exposure (``linear``, ``categorical``, a transform's name).
 EXPOSURE_FORM = "exposure_form"
 #: Which rows the main program keeps: ``{"filters": [...], "population": [...]}``.
@@ -179,6 +223,13 @@ DERIVED_ROLES = COVARIATE_ROLES[:5]
 def role_subject(exposure: str, outcome: str, column: str) -> str:
     """The subject of a ``covariate_role``: what ``column`` is to the pair exposure, outcome."""
     return f"{exposure}->{outcome}:{column}"
+
+
+def rival_subject(hid: str, statement: str) -> str:
+    """The subject of a ``rival``: the hypothesis and the words of the rival, so the same words
+    for the same hypothesis are one record."""
+    digest = hashlib.sha256(" ".join(statement.split()).casefold().encode()).hexdigest()[:10]
+    return f"{hid}:{digest}"
 
 
 class RolePart(ContractModel):
@@ -511,6 +562,46 @@ class Decision(ContractModel):
         return self
 
 
+LedgerKind = Literal[
+    "fact", "decision", "open_question", "limit", "words", "hypothesis", "finding", "question"
+]
+LedgerSource = Literal["data", "document", "student", "agent"]
+LedgerState = Literal["confirmed", "suggested", "none"]
+
+
+class LedgerEntry(ContractModel):
+    """One line of the research ledger a stage hands to the next, so a later stage does not ask
+    again what an earlier one learned. It is a view over the stage's records, never a second
+    source: a fact or a decision is a ``Decision`` read in other words, a ``words`` entry is what
+    the researcher typed, an ``open_question`` a request not yet done, a ``limit`` a limit of the
+    data, a ``hypothesis`` a node of the question's tree (``parent``), a ``finding`` an answer that
+    points to its computations. Entries are only added; one that replaces another names it in
+    ``supersedes``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    id: str = Field(min_length=1)
+    kind: LedgerKind
+    #: What it is about: ``<decision kind>:<decision subject>`` for a fact or a decision.
+    subject: str = Field(min_length=1)
+    value: Any = None
+    source: LedgerSource
+    #: ``confirmed``: the researcher said it or a document states it; ``suggested``: nobody stands
+    #: behind it yet; ``none``: no claim of truth (a question, a limit, a replaced entry).
+    state: LedgerState
+    by: DecisionBy
+    at: str = ""  # ISO 8601
+    supersedes: str | None = None
+    #: The researcher's words, verbatim, when the entry is theirs.
+    quote: str | None = None
+    stage: str = ""
+    #: For a ``hypothesis``: the id of the entry it descends from; None for a root of the tree.
+    parent: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For a ``finding``: the ids of the computations it rests on, never a number a model wrote.
+    computation_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For a ``finding``: the envelope entries that hold those computations' results.
+    envelope_refs: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
 #: How strong a status is, for the record in force.
 STATUS_RANK = {"overruled": 0, "proposed": 1, "standing": 2, "confirmed": 3}
 
@@ -523,11 +614,16 @@ def of_kind(records: Iterable[Decision], kind: str, subject: str | None = None) 
 def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision | None:
     """The record of ``kind`` on ``subject`` a reader acts on: of the records not overruled, the
     one with the strongest status, then the most authority, then the latest. None when there is
-    none. Every reader uses this rule; the engine's ``decisions`` module is the one writer."""
+    none. A ``column_time`` that names no tier (unknown, cannot tell) is never a position, so only
+    the records with a tier take part: the order an agent argued stays in force beside it. Every
+    reader uses this rule; the engine's ``decisions`` module is the one writer."""
     found = [
         (r, i)
         for i, r in enumerate(records)
-        if r.kind == kind and r.subject == subject and r.status != "overruled"
+        if r.kind == kind
+        and r.subject == subject
+        and r.status != "overruled"
+        and (kind != COLUMN_TIME or r.value in TIME_TIERS)
     ]
     if not found:
         return None
@@ -538,7 +634,7 @@ def in_force(records: Sequence[Decision], kind: str, subject: str) -> Decision |
 TIME_TIERS = ("before", "concurrent", "after")
 
 
-def _grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
+def grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
     """The ``column_time`` in force of ``column`` when a reader can see its ground: the
     researcher said it, or it stands on a passage whose independent reading agrees."""
     found = in_force(records, COLUMN_TIME, column)
@@ -554,13 +650,13 @@ def _grounded_time(records: Sequence[Decision], column: str) -> Decision | None:
 
 def settled_order(records: Sequence[Decision], exposure: str, outcome: str) -> Decision | None:
     """The record that settles that ``exposure`` came before ``outcome``, or None. The outcome's
-    order in force is ``after`` on a ground a reader can see (``_grounded_time``), and the
+    order in force is ``after`` on a ground a reader can see (``grounded_time``), and the
     exposure's, when it has one on such a ground, is earlier. Every stage reads the order of a
     pair with this rule, so an order settled once is not asked or listed as open again."""
-    late = _grounded_time(records, outcome)
+    late = grounded_time(records, outcome)
     if late is None or late.value != "after":
         return None
-    early = _grounded_time(records, exposure)
+    early = grounded_time(records, exposure)
     if early is not None and TIME_TIERS.index(early.value) >= TIME_TIERS.index("after"):
         return None
     return late
@@ -575,8 +671,9 @@ def ground_words(record: Decision) -> str:
     reading = record.time_reading
     if reading is not None and reading.sentence:
         return f'a document of this run says "{reading.sentence}"; an independent reading agrees'
-    said = f": {record.reason}" if record.reason else ""
-    return f"{record.by} stated it{said}"
+    who = "the assistant" if record.by == "agent" else "an automatic check"
+    said = f", based on: {record.reason}" if record.reason else ""
+    return f"{who} said so{said}"
 
 
 def unmeasured_causes(records: Sequence[Decision], exposure: str, outcome: str) -> list[Decision]:
@@ -587,3 +684,12 @@ def unmeasured_causes(records: Sequence[Decision], exposure: str, outcome: str) 
         r.subject for r in records if r.kind == UNMEASURED_CAUSE and r.subject.startswith(prefix)
     )
     return [r for s in subjects if (r := in_force(records, UNMEASURED_CAUSE, s)) is not None]
+
+
+def held_rivals(records: Sequence[Decision], hid: str) -> list[Decision]:
+    """The ``rival`` records in force for hypothesis ``hid``, in order of writing."""
+    prefix = f"{hid}:"
+    subjects = dict.fromkeys(
+        r.subject for r in records if r.kind == RIVAL and r.subject.startswith(prefix)
+    )
+    return [r for s in subjects if (r := in_force(records, RIVAL, s)) is not None]

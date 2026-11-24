@@ -1,0 +1,65 @@
+{
+  "$id": "urn:research-contract:ExplorationDigest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One exploration note of the run: a question over the exploration rows and its answer.\nConfirmation and reserve rows never appear in it.",
+  "properties": {
+    "columns": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "message": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Message"
+    },
+    "question": {
+      "title": "Question",
+      "type": "string"
+    },
+    "row_count": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Row Count"
+    },
+    "rows": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question",
+    "status"
+  ],
+  "title": "ExplorationDigest",
+  "type": "object"
+}

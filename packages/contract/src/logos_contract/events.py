@@ -23,6 +23,12 @@ LIFECYCLE_TYPES = frozenset(
 )
 
 
+#: An activity event (not a lifecycle one) an engine sends for each node the search adds to the
+#: research tree; its payload is a ``logos_contract.tree.TreeNode`` dump, and ``step_key``,
+#: ``actor`` and ``summary`` are set as for any activity event.
+EXPLORATION_NODE_ADDED = "exploration.node_added"
+
+
 class TokenUsage(ContractModel):
     input_tokens: int = Field(0, ge=0)
     output_tokens: int = Field(0, ge=0)

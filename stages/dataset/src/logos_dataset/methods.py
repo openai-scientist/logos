@@ -10,6 +10,7 @@ from typing import Any
 
 from logos_contract.artifacts import DataCard
 from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.words import VERDICT_WORDS
 
 from logos_dataset import record
 
@@ -27,6 +28,11 @@ def _sample_sentence(attributes: Mapping[str, Any]) -> str:
         said = (
             "Participants chose to take part, so the sample is self-selected and its results "
             f"describe these participants, not {larger}."
+        )
+    elif sampling == "convenience":
+        said = (
+            "Participants were those within reach, so the sample is a convenience sample and "
+            f"its results describe these participants, not {larger}."
         )
     elif sampling == "census":
         said = f"The file holds every unit of {larger}."
@@ -111,7 +117,7 @@ def _verdict_sentences(
         if accepted_by
         else "has not been accepted by the researcher"
     )
-    words = record.VERDICT_WORDS[fitness[0]]
+    words = VERDICT_WORDS[fitness[0]]
     out = [f"The data are {words} for the question; the verdict {accepted}."]
     if (ceiling := record.strongest_ceiling(pairs)) is not None:
         out.append(f"The strongest claim they can carry is to {record.CEILING_WORDS[ceiling]}.")

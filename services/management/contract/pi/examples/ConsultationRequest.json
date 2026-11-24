@@ -63,8 +63,10 @@
     },
     "references": [
       {
+        "by": null,
         "citation": "10.1000/example.2024.1",
-        "note": "The original method A"
+        "note": "The original method A",
+        "role": "literature"
       }
     ],
     "status": "settled",
@@ -72,6 +74,28 @@
   },
   "consultation_id": "c1",
   "contract_version": "1.0.0",
+  "explorations": [
+    {
+      "columns": [
+        "group",
+        "mean_score"
+      ],
+      "message": null,
+      "question": "Which group has the higher mean score?",
+      "row_count": 2,
+      "rows": [
+        {
+          "group": "A",
+          "mean_score": 71.2
+        },
+        {
+          "group": "B",
+          "mean_score": 64.8
+        }
+      ],
+      "status": "ok"
+    }
+  ],
   "gate": null,
   "interaction_mode": "light",
   "kind": "stage_outcome",

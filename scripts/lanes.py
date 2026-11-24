@@ -960,12 +960,14 @@ def why(paths: list[str], graph: Graph) -> None:
 
 def doctor() -> int:
     problems = []
-    members = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    workspace = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"][
+        "workspace"
+    ]
     dirs = {
         p.parent.relative_to(ROOT).as_posix()
-        for m in members["tool"]["uv"]["workspace"]["members"]
+        for m in workspace["members"]
         for p in ROOT.glob(f"{m}/pyproject.toml")
-    }
+    } - set(workspace.get("exclude", []))
     known = {spec["dir"] for spec in projects().values()}
     problems += [f"workspace member {d} has no [projects] entry" for d in sorted(dirs - known)]
     lanes = all_lanes()

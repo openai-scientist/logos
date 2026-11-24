@@ -33,7 +33,8 @@ MAX_PER_REQUEST = 50
 LOOKUP_BATCH = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted,biblio"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted,biblio,"
+    "open_access,best_oa_location"
 )
 
 
@@ -86,6 +87,7 @@ class OpenAlexProvider:
             breaker=self.breaker,
             spacer=self._spacer,
             sleep=self._sleep,
+            keyed=bool(self._api_key),
         )
         try:
             return response.json()
@@ -181,7 +183,20 @@ def parse_work(item: dict[str, Any]) -> Paper:
     else:
         url = openalex_id
     record = SourceRecord(provider="openalex", source_id=openalex_id, url=openalex_id or url)
+    best = item.get("best_oa_location") or {}
+    is_open = (item.get("open_access") or {}).get("is_oa") is True
+    oa_url = (
+        str(
+            (item.get("open_access") or {}).get("oa_url")
+            or best.get("landing_page_url")
+            or best.get("pdf_url")
+            or ""
+        ).strip()
+        if is_open
+        else ""
+    )
     return Paper(
+        oa_url=oa_url,
         paper_id="",
         title=title,
         authors=authors,

@@ -1,28 +1,3 @@
-import pytest
-
-
-@pytest.mark.parametrize(
-    ("option", "typed", "recorded"),
-    [
-        ("approve", "", 10.0),  # positive control: a yes keeps the proposal
-        ("other", "10", 10.0),
-        ("other", "11", 11.0),  # S4: a number near the proposal is still the researcher's own
-        ("other", "30", 30.0),
-    ],
-)
-def test_the_margin_the_researcher_types_is_the_margin_recorded(tmp_path, option, typed, recorded):
-    from logos_engine.context import Answer
-
-    from logos_experiment_design.tools.decision import _judge_margin
-    from logos_experiment_design.workspace import mapping
-    from tests.support import world
-
-    _, ws = world.world(tmp_path)
-    answer = Answer(option_id=option, label=option, text=typed, by="researcher")
-    _judge_margin(ws, "H1", 10.0, answer)
-    assert mapping(ws, "sesoi_statements")["H1"]["sesoi"] == recorded
-
-
 def test_percentage_points_convert_to_the_log_odds_ratio_at_the_share():
     import math
 

@@ -29,7 +29,7 @@ from typing import Any
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import adjustment, programs, releases
+from logos_experiment_design import adjustment, ledger, programs, releases
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workbench.state import ADJUSTMENT as ADJUSTMENT_CHOICES
 from logos_experiment_design.workspace import (
@@ -74,18 +74,47 @@ def flagged_columns(ws: Workspace) -> set[str]:
     }
 
 
+def role_set(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
+    """The default set of ``hypothesis`` derived by code from the roles the researcher confirmed
+    and the timeline, in dictionary order. In: the columns the timeline places before the exposure
+    and the columns the researcher called a common cause that no order puts after it. Out: a column
+    the researcher called a mediator or a collider (unless they decided to keep adjusting for
+    it), a column the timeline puts after the outcome or after the exposure, and every column the
+    structural bars of the module text remove."""
+    hid = hypothesis.get("id", "")
+    causes = set(ledger.common_causes_of(ws, hid))
+    entering = {
+        *_eligible(ws, hypothesis, before=True),
+        *(n for n in _eligible(ws, hypothesis, before=False) if n in causes),
+    }
+    timeline = timeline_of(ws)
+    return [
+        name
+        for name in variables_of(ws)
+        if name in entering
+        and ledger.barred_by_role(ws, hid, name) is None
+        and not any(timeline.precedes(o, name) for o in hypothesis["outcome"])
+    ]
+
+
 def candidates_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     """The dictionary columns that may adjust the claim of ``hypothesis``, before the table's own
-    bars (see the module text), in dictionary order."""
-    return _eligible(ws, hypothesis, before=True)
+    bars (see the module text), in dictionary order: ``role_set``."""
+    return role_set(ws, hypothesis)
 
 
 def not_before_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     """The columns that pass every bar of ``candidates_of`` except the time axis: the dictionary
-    says they are not measured before the exposure. The outcome of any hypothesis of the set is not
-    one: the study measures it after the exposure on purpose."""
+    says they are not measured before the exposure and no role of the researcher's brings them
+    in. The outcome of any hypothesis of the set is not one: the study measures it after the
+    exposure on purpose."""
     outcomes = {name for h in ws.get("hypotheses") or [] for name in h["outcome"]}
-    return [name for name in _eligible(ws, hypothesis, before=False) if name not in outcomes]
+    entering = set(role_set(ws, hypothesis))
+    return [
+        name
+        for name in _eligible(ws, hypothesis, before=False)
+        if name not in outcomes and name not in entering
+    ]
 
 
 def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[str]:
@@ -154,10 +183,6 @@ def _record(
     return record
 
 
-#: How many of these columns the lock question names for one hypothesis; the plan lists them all.
-LOCK_NOT_BEFORE_SHOWN = 5
-
-
 def _related_late(
     ws: Workspace, asked: dict[str, str], answers: dict[str, dict[str, Any]]
 ) -> list[str]:
@@ -223,19 +248,6 @@ def _unanswered(
         elif "error" in answer:
             found[name] = f"the data host answered: {answer['error']}"
     return found
-
-
-def lock_not_before_lines(ws: Workspace, hid: str) -> list[str]:
-    """``not_before_problems`` as the lock question shows them: the strongest few and a count, so
-    that a table measured all at once does not bury the other problems."""
-    lines = not_before_problems(ws, hid)
-    if len(lines) <= LOCK_NOT_BEFORE_SHOWN:
-        return lines
-    more = len(lines) - LOCK_NOT_BEFORE_SHOWN
-    return [
-        *lines[:LOCK_NOT_BEFORE_SHOWN],
-        f"{hid}: {more} more columns like these are listed in the limitations of the plan.",
-    ]
 
 
 def not_before_problems(ws: Workspace, hid: str) -> list[str]:
@@ -362,54 +374,6 @@ def default_of(ws: Workspace, hid: str) -> list[str]:
 def added_of(ws: Workspace, hid: str) -> dict[str, str]:
     """The columns the researcher asked to add to the adjustment of ``hid``, with the reason."""
     return dict(mapping(ws, ADDITIONS).get(hid) or {})
-
-
-def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[str]:
-    """Why a column may not be added to the program of ``hid``: the claim is causal (its diagram
-    holds the extra columns), the researcher typed no request in this stage, the column breaks a
-    bar of the rule (not in the dictionary, not measured before the exposure, a key, the claim's
-    own exposure or outcome, or already in the default), or its reason does not quote them."""
-    if not added:
-        return []
-    hypothesis = hypothesis_of(ws, hid)
-    if hypothesis is None:
-        return [f"{hid}: it is not a hypothesis of the set"]
-    if hypothesis["claim_type"] == "causal":
-        return [
-            f"{hid}: a causal claim takes an extra column in the adjustment set of its diagram; "
-            "call set_dag with it instead of added_covariates"
-        ]
-    words = ws.researcher_words()
-    if not words:
-        return [
-            f"{hid}: a column joins the default covariates only at the researcher's typed "
-            "request in this stage, and they typed none"
-        ]
-    known = variables_of(ws)
-    barred = {*hypothesis["exposure"], *hypothesis["outcome"]}
-    timeline = timeline_of(ws)
-    found: list[str] = []
-    for name, reason in added.items():
-        row = known.get(name)
-        if row is None:
-            found.append(f"{hid}: {name} is not a column of the dictionary")
-        elif name in barred:
-            found.append(f"{hid}: {name} is the exposure or the outcome of the claim")
-        elif row.get("role") == "key":
-            found.append(f"{hid}: {name} is a key, so it cannot adjust")
-        elif not dated_before(timeline, name, hypothesis["exposure"]):
-            found.append(
-                f"{hid}: {name} is not measured before the exposure, so it cannot be added"
-            )
-        elif name in default_of(ws, hid):
-            found.append(f"{hid}: {name} is already a default covariate")
-        elif not programs.quotes_researcher(reason, words):
-            shown = "; ".join(f'"{w}"' for w in words)
-            found.append(
-                f"{hid}: the reason for adding {name} must quote the researcher's words "
-                f"({programs.QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
-            )
-    return found
 
 
 def chosen_for_claim(ws: Workspace, hypothesis: dict[str, Any]) -> set[str]:

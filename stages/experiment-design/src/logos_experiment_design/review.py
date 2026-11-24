@@ -107,14 +107,14 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
 
 def readable(ws: Workspace) -> dict[str, Any]:
     """The stored records the reviewer may read to check the plan: the dataset's findings (no data
-    row) and dictionary by column, and the decision rules and SESOI statements by hypothesis id.
-    The answers of the data host's releases are hidden from every agent and are not listed."""
+    row) and dictionary by column, and the decision rules by hypothesis id (each says where its
+    SESOI came from). The answers of the data host's releases are hidden from every agent and are
+    not listed."""
     snapshot = mapping(ws, "snapshot")
     return {
         "findings": snapshot.get("findings") or [],
         "dictionary": {row["column"]: row for row in snapshot.get("dictionary") or []},
         "decision_rules": mapping(ws, "decision_rules"),
-        "sesoi_statements": mapping(ws, "sesoi_statements"),
     }
 
 

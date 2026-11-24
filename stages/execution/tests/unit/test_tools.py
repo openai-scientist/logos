@@ -1,9 +1,16 @@
 """Each tool refuses what it must, with a reason that says what to do next, and writes its object
 when the call is sound."""
 
-import pytest
+import copy
+import dataclasses
 
-from logos_execution.workspace import mapping
+import pytest
+from logos_contract import AnalysisPlan
+from logos_contract.handoff import content_hash
+
+from logos_execution import handoff, prelude, tree
+from logos_execution.data import lockcheck
+from logos_execution.workspace import put
 from tests.support import world
 
 
@@ -30,21 +37,17 @@ SEALED = "results are sealed until request_unseal succeeds"
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
-        ("explore", {"hypothesis_id": "H1", "modifiers": ["site"]}),
-        ("propose_candidate", {"ledger_index": 0, "statement": "x"}),
-        ("set_aside", {"ledger_index": 0, "reason": "x"}),
-        ("confirm_candidates", {}),
         ("post_hoc", {"hypothesis_id": "H1", "reason": "x", "covariates": []}),
     ],
 )
-def test_the_exploration_tools_refuse_while_the_results_are_sealed(sealed, tool, args):
+def test_post_hoc_refuses_while_the_results_are_sealed(sealed, tool, args):
     ctx, ws = sealed
     assert world.call(ctx, ws, tool, **args) == {"error": SEALED}
 
 
 def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unsealed):
     ctx, ws = unsealed
-    assert ws.get("unseal")["approved_by"] == "user"
+    assert ws.get("unseal")["approved_by"] == "auto"
     assert set(ws.get("results")) == set(ctx.platform.entries)
     assert {
         v["hypothesis_id"] for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
@@ -79,48 +82,7 @@ def test_a_released_result_that_is_not_its_receipt_is_not_used(w):
     assert any("does not match the receipt" in d["why"] for d in ws.get("deviations"))
 
 
-def test_a_candidate_needs_a_surprising_entry_and_numbers_from_it(unsealed):
-    ctx, ws = unsealed
-    assert (
-        "no entry 0"
-        in world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="x")["error"]
-    )
-    world.call(ctx, ws, "explore", hypothesis_id="H2", modifiers=["site"])
-    assert (
-        "stayed under its noise bar"
-        in world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="x")["error"]
-    )
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    refused = world.call(
-        ctx, ws, "propose_candidate", ledger_index=1, statement="The effect is 42 points larger."
-    )
-    assert "number 42 is not taken from a computed value" in refused["error"]
-    entry = ws.get("ledger")[1]
-    z = f"{entry['best_cell']['z']:.2f}"
-    accepted = world.call(
-        ctx, ws, "propose_candidate", ledger_index=1, statement=f"Site s differs, z about {z}."
-    )
-    assert accepted["candidate"] == "C1"
-    card = mapping(ws, "candidates")["cards"][0]
-    assert (card["modifier"], card["level"], card["direction"]) == ("site", "s", "positive")
-    assert card["tier"] is None and ws.get("ledger")[1]["candidate"] == "C1"
-    again = world.call(ctx, ws, "propose_candidate", ledger_index=1, statement="Site s differs.")
-    assert "has a candidate or a reason already" in again["error"]
-
-
-def test_confirm_needs_a_candidate_and_sets_the_tier_from_the_reserve_and_the_validation(unsealed):
-    ctx, ws = unsealed
-    assert "no candidate waits" in world.call(ctx, ws, "confirm_candidates")["error"]
-    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
-    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
-    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "replicated"}}
-    card = mapping(ws, "candidates")["cards"][0]
-    assert card["confirmation"]["part"] == "reserve"
-    assert card["confirmation"]["test"]["p_adjusted"] < 0.05
-    assert ws.get("ledger")[0]["candidate_outcome"] == "tier replicated"
-
-
-def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifier(unsealed):
+def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_an_identifier(unsealed):
     ctx, ws = unsealed
     refused = world.call(
         ctx, ws, "deviate", what="three more covariates", why="a gain of 12 percent"
@@ -137,3 +99,67 @@ def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifie
         ctx, ws, "post_hoc", hypothesis_id="H1", reason="H1 without covariates", covariates=[]
     )
     assert done["label"] == "post hoc"
+    put(ws, tree.KEY, {"nodes": [{"node_id": "n01"}]})
+    ok = world.call(ctx, ws, "deviate", what="n01 and R2 both test H1", why="n01 is the plan, R1")
+    assert ok["ok"]
+    for text in ("n02 is better", "a gain in 2 nodes", "R2 = 0.4"):
+        refused = world.call(ctx, ws, "deviate", what=text, why="skew")
+        assert "is not taken from a computed value" in refused["error"], text
+
+
+def _relocked(w, mutate):
+    """The world with its plan changed and locked again, so the plan is the locked plan."""
+    plan = copy.deepcopy(w.plan)
+    mutate(plan)
+    held = AnalysisPlan.model_validate(plan)
+    lock = {
+        **w.lock,
+        "pinned": {held.id: content_hash(held)},
+        "spec_hash": content_hash(held),
+        "program_hash": lockcheck.program_hash(held),
+        "golden_outputs_hash": lockcheck.golden_hash(held),
+    }
+    return dataclasses.replace(w, plan=plan, lock=lock)
+
+
+def _unclean_golden(plan):
+    plan["design_diagnosis"]["hypotheses"]["H1"]["golden"]["sha256"] = "0" * 64
+
+
+def _no_alpha(plan):
+    plan["hypotheses"][1]["decision_rule"].pop("alpha")
+
+
+@pytest.mark.parametrize(("returns", "ends"), [(None, False), (1, True)])
+def test_an_unclean_rehearsal_is_a_gap_unless_a_return_to_design_is_allowed(
+    tmp_path, returns, ends
+):
+    settings = None if returns is None else {"blind_end_returns": returns}
+    _, ws = world.prepared(_relocked(world.build(tmp_path), _unclean_golden), settings=settings)
+    assert not ws.get("lock_check")  # positive control: the plan is the locked plan
+    assert any(not e["golden_equal"] for e in ws.get("rehearsal"))
+    assert bool(ws.get("blind_end")) is ends
+    if not ends:
+        assert any("rehearsal is not clean" in p for p in ws.get("blind_warnings"))
+        assert any("rehearsal is not clean" in g for g in prelude.blind_gaps(ws))
+
+
+def test_a_hypothesis_without_a_test_level_is_unsealed_and_not_judged_with_the_reason(tmp_path):
+    ctx, ws = world.prepared(_relocked(world.build(tmp_path), _no_alpha))
+    assert not ws.get("lock_check")
+    assert world.call(ctx, ws, "request_unseal")["ok"]
+    verdicts = {
+        v["hypothesis_id"]: v for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
+    }
+    assert verdicts["H2"]["verdict"] == "inconclusive" and verdicts["H2"]["alpha"] is None
+    assert "no test level (alpha)" in verdicts["H2"]["reason"]
+    assert verdicts["H2"]["p"] is not None  # the number is still reported
+    assert verdicts["H1"]["verdict"] == "supported" and verdicts["H1"]["alpha"] == 0.05
+    published = {
+        v["hypothesis_id"]: v
+        for v in handoff.build_bundle(ws).verdicts
+        if v["experiment_id"].endswith("main")
+    }
+    assert published["H2"]["assessment"]["value"] == "inconclusive"
+    assert "no test level (alpha)" in published["H2"]["assessment"]["reason"]
+    assert published["H1"]["assessment"]["value"] != "inconclusive"

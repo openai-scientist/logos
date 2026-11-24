@@ -16,7 +16,6 @@ def run(mode):
 @pytest.mark.parametrize(
     ("kind", "expected"),
     [
-        ("charter", ["pi", "researcher"]),
         ("stage_outcome", ["pi", "researcher"]),
         ("failure", ["pi", "researcher"]),
         ("close", ["pi"] * 2),

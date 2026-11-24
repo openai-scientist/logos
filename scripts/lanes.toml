@@ -33,7 +33,7 @@ ignore = [
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "eval/freeze/**",      # the hash record of a bench's input tables; no test reads it
-    "services/runner/sandbox/**",  # the sandbox image; the images job builds it
+    "services/explorer/**",  # outside the uv workspace; its smoke script is its check
     "plans/**",            # local, gitignored working notes
     "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]
@@ -47,6 +47,7 @@ ignore = [
 "eval/recompute/**" = ["logos-eval:tests"]
 "packages/recompute/**" = ["logos-eval:tests"]  # tests load the command line, which imports the package by path
 "packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
+"services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -102,6 +103,9 @@ shards = 2
 
 [projects.logos-discovery]
 dir = "packages/discovery"
+
+[projects.logos-connectors]
+dir = "packages/connectors"
 
 [projects.logos-analysis]
 dir = "packages/analysis"

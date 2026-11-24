@@ -377,6 +377,69 @@
       "title": "ConsultationKind",
       "type": "string"
     },
+    "ExplorationDigest": {
+      "description": "One exploration note of the run: a question over the exploration rows and its answer.\nConfirmation and reserve rows never appear in it.",
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "row_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Row Count"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "status"
+      ],
+      "title": "ExplorationDigest",
+      "type": "object"
+    },
     "FailureInfo": {
       "properties": {
         "code": {
@@ -397,6 +460,18 @@
     },
     "Gate": {
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action"
+        },
         "artifact_ids": {
           "items": {
             "type": "string"
@@ -505,12 +580,31 @@
           "title": "Description",
           "type": "string"
         },
+        "facts": {
+          "items": {
+            "$ref": "#/$defs/OptionFact"
+          },
+          "title": "Facts",
+          "type": "array"
+        },
         "label": {
           "title": "Label",
           "type": "string"
         },
         "option_id": {
           "title": "Option Id",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "strategy": {
+          "default": "",
+          "title": "Strategy",
           "type": "string"
         }
       },
@@ -800,7 +894,6 @@
           "type": "string"
         },
         "text": {
-          "maxLength": 600,
           "title": "Text",
           "type": "string"
         }
@@ -812,6 +905,48 @@
         "target_stage_key"
       ],
       "title": "Obligation",
+      "type": "object"
+    },
+    "OptionFact": {
+      "description": "One code-computed fact about a gate option, with the source it comes from.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "title": "Ref",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "OptionFact",
       "type": "object"
     },
     "OversightSettings": {
@@ -874,7 +1009,8 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"
@@ -967,6 +1103,22 @@
     },
     "Reference": {
       "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "researcher",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
         "citation": {
           "maxLength": 500,
           "minLength": 3,
@@ -977,6 +1129,15 @@
           "default": "",
           "maxLength": 500,
           "title": "Note",
+          "type": "string"
+        },
+        "role": {
+          "default": "literature",
+          "enum": [
+            "literature",
+            "data"
+          ],
+          "title": "Role",
           "type": "string"
         }
       },
@@ -1266,6 +1427,13 @@
     "contract_version": {
       "title": "Contract Version",
       "type": "string"
+    },
+    "explorations": {
+      "items": {
+        "$ref": "#/$defs/ExplorationDigest"
+      },
+      "title": "Explorations",
+      "type": "array"
     },
     "gate": {
       "anyOf": [

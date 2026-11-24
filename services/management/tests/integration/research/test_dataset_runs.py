@@ -1,19 +1,22 @@
 """A run with a dataset: the dataset pipeline, the file as first input, earlier-stage inputs, and
 the research case that the dataset stage settles."""
 
+import json
 from uuid import UUID
 
 import httpx
 import pytest
 from logos_contract import PLATFORM_DATASET, Inputs
+from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.base import REVIEW_FINDINGS
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
 from management.core.errors import APIError
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
-from management.research.models import ResearchRun, StageRun
+from management.research.models import ResearchRun, RunEvent, StageRun
 from management.research.orchestrator import start_stage
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
@@ -133,6 +136,79 @@ async def _finish_stage(harness, client, session, project, run, fakes, key):
     body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
     accepted = await client.post(f"{stage_url}/accept", json=body, headers=_headers(session))
     assert accepted.status_code == 200, accepted.text
+
+
+DATA_DOI = "10.24432/C5TG6P"
+PAPER = f"P. Cortez and A. Silva, Student performance, 2008. https://doi.org/{DATA_DOI}"
+
+
+@pytest.mark.parametrize(
+    ("source", "added", "reasons"),
+    [
+        # the author and the year are fields, so a citation that starts with an initial is fine
+        ({"creators": ["Cortez, Paulo", "Silva, Alice"], "year": 2008}, True, []),
+        # control: the same citation as prose only has no surname to match, and the gap is shown
+        ({}, False, ["no_structured_author"]),
+        # control: data with no DOI by nature is no gap, so no event
+        (
+            {
+                "doi": "none: own unpublished data",
+                "states": {"doi": "none_by_nature", "citation": "none_by_nature"},
+            },
+            False,
+            [],
+        ),
+    ],
+)
+async def test_accepting_the_dataset_stage_cites_the_data_from_stated_fields_only(
+    env, source, added, reasons
+):
+    harness, client, session, project, version, fakes = env
+    card = {
+        "title": "Exam scores",
+        "n_rows": 2,
+        "n_columns": 1,
+        "source": {"filename": "d.csv", "format": "csv", "sha256": version["sha256"]},
+        "variables": [
+            {
+                "name": "x",
+                "position": 0,
+                "type": "numeric",
+                "measure": "scale",
+                "measure_source": "code",
+                "summary": {"n_valid": 2, "n_missing": 0},
+            }
+        ],
+    }
+    primary = {
+        "id": "primary",
+        "doi": DATA_DOI,
+        "citation": PAPER,
+        "states": {"doi": "confirmed", "citation": "confirmed"},
+        **source,
+    }
+    snapshot = DatasetSnapshot(id="dataset-snapshot", version=1, sources=[primary])
+    fakes["dataset"].extra_artifacts = [
+        (DATASET_DATA_CARD, json.dumps(card).encode()),
+        (HANDOFF_SCHEMAS[DatasetSnapshot], snapshot.model_dump_json().encode()),
+    ]
+    started = await _start(
+        client, session, project, dataset_version_id=version["id"], intent=EXPLORE
+    )
+    run = started.json()["data"]
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+    current = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}")
+    references = current.json()["data"]["case"]["references"]
+    assert [(r["role"], DATA_DOI.lower() in r["citation"].lower()) for r in references] == (
+        [("data", True)] if added else []
+    )
+    async with harness.factory() as db:
+        events = await db.scalars(
+            select(RunEvent).where(
+                RunEvent.run_id == UUID(run["id"]), RunEvent.type == "case.data_reference_missing"
+            )
+        )
+        assert [e.payload["reason"] for e in events] == reasons
 
 
 async def test_exploring_a_dataset_starts_the_dataset_stage_on_a_draft_case(env):
@@ -281,3 +357,36 @@ async def test_a_pdf_of_the_project_goes_to_the_dataset_stage_as_its_documentati
     assert (await client.get(unnamed, headers=key)).status_code == 404
     other_stage = path.replace("/dataset/files/", "/hypothesis/files/")
     assert (await client.get(other_stage, headers=key)).status_code == 404
+
+
+async def test_a_text_file_is_documentation_and_a_table_is_not(env):
+    _, client, session, project, version, fakes = env
+    table = await _project_file(client, session, project, "rows.csv", b"a,b\n1,2\n")
+    notes = await _project_file(client, session, project, "notes.txt", b"score: exam points\n")
+    refused = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[table["id"]],
+        intent=EXPLORE,
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "DOCUMENTATION_NOT_PDF"
+    assert fakes["dataset"].requests == []
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        documentation_file_ids=[notes["id"]],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    (request,) = fakes["dataset"].requests
+    (source,) = request.inputs.params["extra_sources"]
+    assert (source["artifact_id"], source["role"], source["filename"]) == (
+        notes["id"],
+        "documentation",
+        "notes.txt",
+    )

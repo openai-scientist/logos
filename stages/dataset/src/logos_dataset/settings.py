@@ -37,17 +37,13 @@ class DatasetSettings(BaseModel):
     # an agent codes the ordered text labels of a column of the question as numbers; code checks
     # the coding and the researcher confirms it; the values do not change
     encode_orders: bool = True
-    # an agent searches the exploration rows for relations with the columns of the findings; code
-    # keeps a lead only below the noise bar of shuffles; the investigation has its own budget
-    investigate_max_ops: int = Field(3, ge=0)  # searches of one run
-    investigate_budget_seconds: int = Field(120, ge=0)  # seconds of computing of one run
-    leads_max: int = Field(5, ge=0)  # leads handed to the hypothesis stage; 0 turns it off
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
-    exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
+    # rows kept for exploration; the experiment tree grows only on them, so half of the rows
+    exploration_fraction: float = Field(0.5, gt=0, lt=1)
     # a run with its own question also keeps exploration rows, when the confirmation part stays
     # large enough; off, only a run that looks for its question in the data has them
     split_keeps_exploration: bool = True
@@ -56,13 +52,20 @@ class DatasetSettings(BaseModel):
     # (task bench:recovery): main effect power 200/200, planted candidate confirmed 191/200, a
     # false supported claim on 10 of the 200 null tables
     reserve_fraction: float = Field(0.15, ge=0, lt=1)
-    # complete rows below this leave no split: the whole table confirms, with no exploration rows,
-    # a limit the plan states; it rejects no table
+    # complete rows below this are a small table: no reserve, an exploration part of
+    # ``split_small_exploration`` and a weak confirmation the plan states; it rejects no table
     split_min_rows: int = Field(200, ge=1)
+    split_small_exploration: float = Field(0.7, gt=0, lt=1)  # rows explored in a small table
     # a split by unit gives every part at least this many units (a few units give standard errors
     # that cannot be trusted); with fewer units the table is not split
     split_min_units: int = Field(30, ge=2)
     split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
+    # the exploration share is lowered when the confirmation part would detect less than this
+    # standardised effect (a medium one: no smallest effect of interest exists at this stage), but
+    # never under ``split_min_exploration``; at the default it equals ``exploration_fraction``, so
+    # the share is not lowered; set it lower to let a weak confirmation part take rows back
+    split_target_effect: float = Field(0.5, gt=0)
+    split_min_exploration: float = Field(0.5, gt=0, lt=1)
     split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
     split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
     # screening of the primary table; every value below is a starting value, not yet calibrated
@@ -191,6 +194,7 @@ class DatasetSettings(BaseModel):
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
     document_max_bytes: int = Field(50_000_000, ge=1)  # largest documentation file read from a zip
     document_max_chars: int = Field(2_000_000, ge=1)  # text kept per documentation file
+    document_max_pages: int = Field(200, ge=1)  # pages of a PDF read per documentation file
     document_read_chars: int = Field(6000, ge=100)  # text one read_document call returns
     # a quote shorter than this cannot stand for a passage of the documentation
     quote_min_chars: int = Field(10, ge=1)
@@ -198,6 +202,9 @@ class DatasetSettings(BaseModel):
     # dated against the exposure and the outcome: how many, and how long each may be
     dating_passages: int = Field(3, ge=1)
     dating_passage_chars: int = Field(600, ge=50)
+    # the prose of the documentation that names no single column, shown to the call that writes
+    # the dataset's unit of observation and description: at most this many characters
+    describe_prose_chars: int = Field(2000, ge=100)
     # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
     # how often a computation over a table that is still going says so to the researcher

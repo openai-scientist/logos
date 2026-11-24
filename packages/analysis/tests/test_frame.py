@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from logos_contract import ProfileOptions
 from logos_contract.artifacts import (
+    DropRows,
     RowFilter,
     Summary,
     SurveyDesign,
@@ -185,6 +186,12 @@ def test_a_level_the_card_does_not_list_is_dropped_when_it_has_no_merged_label(f
     analysis = build_analysis(frame, rare_level_card(merged=False), experiment(), keep_all(), 1)
     assert set(analysis.frame["group"]) == {"a", "b"}
     assert not analysis.frame.index.isin(range(5)).any()
+    # every row lost only to the unseen level is counted; with a merged label there is none
+    seen = frame.copy()
+    seen.loc[:4, "group"] = "a"
+    whole = build_analysis(seen, rare_level_card(merged=False), experiment(), keep_all(), 1)
+    assert analysis.dropped_unseen_level == int(whole.frame.index.isin(range(5)).sum()) > 0
+    assert whole.dropped_unseen_level == 0
 
 
 def test_a_population_keeps_a_named_level_the_release_hid_as_rare(frame):
@@ -347,6 +354,19 @@ def test_scale_mean_scores_a_rated_column_whose_labels_are_numbers(frame, card):
     with pytest.raises(NotComputedError) as caught:
         build_analysis(frame, rated, words, keep_all(), 1)
     assert caught.value.reason == "levels"
+    # a number the release's card does not list (it lists the rating from its 1st to its 99th
+    # percentile) is a score, not a dropped row
+    rating.type = "numeric"
+    rating.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
+    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
+    frame.loc[:2, "age"] = "0"
+    frame.loc[3:4, "age"] = "4.0"
+    out = build_analysis(
+        frame, rated, experiment(covariates=["age_score"], transforms=[mean]), keep_all(), 1
+    ).frame
+    kept = out.index.isin(range(5))
+    assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
+    assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
 
 
 def test_scale_mean_leaves_the_rows_of_a_merged_rare_levels_label_without_a_score(frame, card):
@@ -383,30 +403,6 @@ def test_without_steps_the_analysis_is_the_same(frame, card):
     first = build_analysis(frame, card, row, keep_all(), 1)
     second = build_analysis(frame, card, row, keep_all(), 1, [])
     pd.testing.assert_frame_equal(first.frame, second.frame)
-
-
-def test_a_rated_number_outside_the_released_range_is_a_score_not_a_dropped_row(frame, card):
-    rated = card.model_copy(deep=True)
-    rating = next(v for v in rated.variables if v.name == "age")
-    # the card of a release lists the rating from its 1st to its 99th percentile only
-    rating.measure, rating.type = "ordinal", "numeric"
-    rating.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
-    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
-    frame.loc[:2, "age"] = "0"
-    frame.loc[3:4, "age"] = "4.0"
-    mean = Transform(kind="scale_mean", variables=["age"], into="age_score")
-    analysis = build_analysis(
-        frame, rated, experiment(covariates=["age_score"], transforms=[mean]), keep_all(), 1
-    )
-    out = analysis.frame
-    kept = out.index.isin(range(5))
-    assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
-    assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
-    plain = build_analysis(frame, rated, experiment(outcome=["age"]), keep_all(), 1)
-    assert list(plain.levels["age"]) == ["0", "1", "2", "3", "4"]
-    adjusted = build_analysis(frame, rated, experiment(covariates=["age"]), keep_all(), 1)
-    assert "age" not in adjusted.levels
-    assert set(adjusted.frame["age"]) == {0.0, 1.0, 2.0, 3.0, 4.0}
 
 
 def test_an_ordinal_number_covariate_with_a_rare_level_adjusts_a_logistic_fit_as_one_number():
@@ -615,3 +611,35 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
     # Positive control: without the table the copies are drawn alone and the digest differs.
     with pytest.raises(SplitMismatch, match="differs"):
         rebuild_split(len(table), recorded)
+
+
+def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_zero(frame, card):
+    frame.loc[:29, "age"] = "0"
+    frame.loc[:9, "y"] = "-99"  # a missing code: no earlier value above 0 on these rows
+    row = experiment(covariates=["age"])
+    kept = build_analysis(frame, card, row, keep_all(), 1).frame
+    rule = DropRows(variable="age", value=0, when_above=["y"], source="outcome_floor:age")
+    steps: list[dict] = []
+    left = build_analysis(
+        frame, card, row.model_copy(update={"drop_rows": [rule]}), keep_all(), 1, steps
+    ).frame
+    zeros = [i for i in kept.index if i < 30]
+    # rows 0-9 have no value in y (missing code), so they were never in the frame; of the rest, the
+    # zeros of age all have y above 0 and go
+    assert zeros and set(kept.index) - set(left.index) == set(zeros)
+    assert {s["step"]: s["rows"] for s in steps}["drop age read as missing"] > len(left)
+
+
+def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
+    """``complete_on`` takes a row out of a design that does not use the column, so a design with
+    no covariate reads the rows of the design that adjusts for one."""
+    frame.loc[:49, "age"] = ""
+    main, fork = experiment(), experiment(covariates=["age"])
+    alone = build_analysis(frame, card, main, keep_all(), 1).frame
+    beside = build_analysis(frame, card, fork, keep_all(), 1).frame
+    assert len(alone) > len(beside)
+    shared = main.model_copy(update={"complete_on": ["age"]})
+    assert build_analysis(frame, card, shared, keep_all(), 1).frame.index.equals(beside.index)
+    # a column the card does not describe takes no row out
+    unknown = main.model_copy(update={"complete_on": ["nowhere"]})
+    assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)

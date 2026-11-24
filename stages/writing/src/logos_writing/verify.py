@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from logos_writing import craft
 from logos_writing.edits import Faults, broken_form, with_text
 from logos_writing.evidence import COMPARED, VERDICT_WORDS
+from logos_writing.exhibits import exhibit_of
 from logos_writing.paper import (
     NAMED_ONLY,
     POINTER_GROUP,
@@ -282,8 +283,8 @@ def source_premise(s, cards: bool = False) -> str:
 
 
 def exhibit_title(key: str, frame: Frame) -> str:
-    figures = {f"fig:{f.figure_id}": f.title for f in frame.evidence.pkg.figures}
-    return figures.get(key) or TABLES.get(key, key)
+    shown = exhibit_of(frame.evidence.pkg, key)
+    return (shown.title if shown else "") or TABLES.get(key, key)
 
 
 def exhibit(key: str, frame: Frame) -> str:

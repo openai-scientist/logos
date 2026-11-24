@@ -43,6 +43,8 @@ from logos_contract.handoff_decisions import (
 from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace
 
+from logos_dataset.record import NOT_STATED, STATE_PREFIX
+
 STAGE = "dataset"
 #: The dictionary attribute behind each kind, and back.
 ROW_KINDS = {
@@ -72,6 +74,13 @@ def _note(ws: Workspace, **fields: Any) -> None:
         return  # a weaker decider leaves the record in force as it is
 
 
+def left_open(ws: Workspace, column: str, reason: str) -> None:
+    """Write that the documents leave the time of ``column`` open, as the agent's record (a
+    ``column_time`` of ``unknown``): a later stage reads the column as already looked at, and the
+    time stays a limit."""
+    _note(ws, kind=COLUMN_TIME, subject=column, value="unknown", by="agent", reason=reason)
+
+
 def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
     """Write the agent's tier ``record`` again with the independent reading of the passage it
     cites (``time_reading``): it stands when the two agree, else it stays proposed, both kept."""
@@ -87,19 +96,67 @@ def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
     )
 
 
+def _agent_covariate(record: Decision) -> bool:
+    return (
+        record.kind == QUESTION_COLUMN
+        and record.by == "agent"
+        and record.status == "standing"
+        and record.subject.startswith("covariate:")
+    )
+
+
+def carried_covariates(ws: Workspace, mapped: Sequence[Mapping[str, Any]]) -> list[Decision]:
+    """The covariates the agent chose in an earlier run, carried in, when the question map
+    ``mapped`` has the exposure and the outcome the researcher confirmed in that run: for another
+    pair of columns they are not this question's."""
+    records = held(ws)
+    confirmed = {
+        kind: {
+            r.value["column"]
+            for r in records
+            if r.kind == QUESTION_COLUMN
+            and r.by == "researcher"
+            and r.status == "confirmed"
+            and r.subject.startswith(f"{kind}:")
+            and carried_from(r) is not None
+            and isinstance(r.value, Mapping)
+            and r.value.get("column")
+        }
+        for kind in ("exposure", "outcome")
+    }
+    now = {
+        kind: {r["column"] for r in mapped if r.get("kind") == kind and r.get("column")}
+        for kind in ("exposure", "outcome")
+    }
+    if not all(confirmed[k] and confirmed[k] == now[k] for k in confirmed):
+        return []
+    standing = [r for r in records if _agent_covariate(r) and carried_from(r) is not None]
+    return [
+        r
+        for r in standing
+        if in_force(records, QUESTION_COLUMN, r.subject) is r and isinstance(r.value, Mapping)
+    ]
+
+
 def carry(ws: Workspace, carried: Sequence[Decision]) -> None:
     """Take into the records the premises the researcher settled on this file in earlier runs, as
     the Platform sent them: each the researcher's, confirmed, citing the run it came from. Only
-    a record of the researcher is taken; a new answer of theirs supersedes it like any other."""
-    found = [r for r in carried if r.by == "researcher" and r.status == "confirmed"]
-    have = {r.id for r in held(ws)}
-    new = [r for r in found if r.id not in have]
-    if new:
-        ws.put(
-            decisions.OBJECT,
-            [r.model_dump(mode="json") for r in [*held(ws), *new]],
-            Actor.code,
-        )
+    a record of the researcher is taken, but the covariates of a question map they confirmed, which
+    stay the agent's; a new answer of theirs supersedes any of them like any other."""
+    found = [
+        r
+        for r in carried
+        if (r.by == "researcher" and r.status == "confirmed") or _agent_covariate(r)
+    ]
+    with ws.exclusive():
+        have = {r.id for r in held(ws)}
+        new = [r for r in found if r.id not in have]
+        if new:
+            ws.put(
+                decisions.OBJECT,
+                [r.model_dump(mode="json") for r in [*held(ws), *new]],
+                Actor.code,
+            )
 
 
 def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, Any]:
@@ -140,10 +197,11 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
     refs: list[str] = []
     claim = row.get("time_claim") if attr == "time_axis" else None
     if claim and claim.get("evidence"):
-        # the passage that places the column on the timeline is the agent's reason, or the file's
+        # the passage that places the column on the timeline is the agent's reason, or the file's;
+        # a researcher's answer shown with that passage stays theirs
         evidence = claim["evidence"]
         source = claim.get("source") or "document"
-        by = "code" if source == "file" else by
+        by = "code" if source == "file" and by != "researcher" else by
         refs = [f"{_PASSAGE}:{source}:{evidence['locator']}"]
         reason = reason or evidence["quote"]
     elif mark == "codebook":
@@ -227,8 +285,31 @@ def _fitness(ws: Workspace, new: Mapping[str, Any]) -> None:
 
 
 def _provenance(ws: Workspace, new: Mapping[str, Any]) -> None:
+    """A part is the researcher's only when they stated it: its record carries their quote when
+    code read it from their words. A part nobody stated (a placeholder, an unknown kind of data) is
+    a gap and has no record; a part that cannot exist for the kind of data is code's."""
+    from logos_dataset.tools.provenance import PROPOSED  # noqa: PLC0415 - it imports the workspace
+
+    read = ws.get(PROPOSED) or {}
+    quotes = {**(read.get("read") or {}), **(read.get("parts") or {})}
     for part, text in new.items():
-        _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="researcher")
+        if part.startswith(STATE_PREFIX):
+            if text == "none_by_nature":
+                _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="code")
+            continue
+        state = new.get(STATE_PREFIX + part)
+        if text == NOT_STATED or state == "unknown":
+            continue
+        if state == "none_by_nature":
+            _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="code")
+            continue
+        said = quotes.get(part) or {}
+        quote = said.get("quote", "") if said.get("value") == text else ""
+        current = in_force(held(ws), ORIGIN_PART, part)
+        same = current is not None and (current.by, current.value) == ("researcher", text)
+        if same and not quote:
+            continue  # their word in force already, with the quote it was recorded with
+        _note(ws, kind=ORIGIN_PART, subject=part, value=text, by="researcher", reason=quote)
 
 
 #: Who stands behind a write of the workspace.
@@ -252,9 +333,19 @@ def after_put(ws: Workspace, name: str, old: Any, new: Any, actor: Actor) -> Non
 # -- the wire fields the snapshot fills from the records ------------------------------------------
 
 
+def unplaced(records: Sequence[Decision], column: str) -> Decision | None:
+    """The record that says nobody can place ``column`` when no tier does: the researcher's
+    "cannot tell" first, else the newest reading that names no tier. In force reads only tiers,
+    so without this an unknown would read as code's when a model or the researcher said it."""
+    held = [r for r in decisions.of_kind(records, COLUMN_TIME, column) if r.status != "overruled"]
+    said = [r for r in held if r.by == "researcher"]
+    return (said or held)[-1] if held else None
+
+
 def time_claim(record: Decision | None) -> Claim:
-    """The tier claim of a column from the record in force. The timeline has no standing status: a
-    standing tier is still a proposal there, and the record says who stands behind it."""
+    """The tier claim of a column from the record in force, or from ``unplaced`` when no tier is
+    in force. The timeline has no standing status: a standing tier is still a proposal there, and
+    the record says who stands behind it."""
     if record is None or record.value not in ("before", "concurrent", "after"):
         # no answer yet is code's report; an unknown names who wrote it
         source = "code" if record is None else mark_of(record)

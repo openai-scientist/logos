@@ -410,6 +410,7 @@ def run(ctx: RunContext) -> StepResult:
                 ],
                 "narrow",
                 f"{ROUNDS} rounds ended with no ruling from the record: {x.ruling}",
+                action="debate_claim",
             )
             choice, by = answer.option_id, answer.by
         else:

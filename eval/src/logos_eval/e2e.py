@@ -14,13 +14,14 @@ here prints or writes them. Only the hand-off objects and the events are saved, 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -361,6 +362,25 @@ def claim_params(claim: dict[str, str]) -> dict[str, str]:
     return params
 
 
+def endorses(row: dict[str, Any], answers: Sequence[dict[str, Any]]) -> tuple[bool, str]:
+    """Whether the scripted researcher takes the PI's advice on a consultation, and the rule. A
+    student who approved the lock of a stage does not send that stage back on the PI's word; every
+    other piece of advice is taken."""
+    # the Platform stores the PI's result as dumped, so the action is `result.decision.action`
+    action = ((row.get("result") or {}).get("decision") or {}).get("action")
+    if not action:
+        return True, "endorse PI (action not readable)"
+    decision = {"action": action}
+    stage = row.get("stage_key")
+    locked = any(
+        a.get("stage") == stage and str(a.get("rule", "")).startswith(f"{LOCK_PLAN}: approve")
+        for a in answers
+    )
+    if decision.get("action") == "send_back" and locked:
+        return False, "PI send-back not endorsed: the student already approved this stage's lock"
+    return True, "endorse PI"
+
+
 def decide(
     gate: dict[str, Any],
     dissent: set[str] | None = None,
@@ -551,6 +571,17 @@ def write_run_files(record: Record, out: Path) -> None:
     (out / checks.EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
+def append_events(out: Path, events: Sequence[dict[str, Any]]) -> None:
+    """Add the events of one poll to the events file as they arrive, so a driver that dies midway
+    keeps every event it saw; the end of the run writes the whole file again."""
+    if not events:
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in events)
+    with (out / checks.EVENTS_FILE).open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"{line}\n" for line in lines))
+
+
 def _latest(stages: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {s["stage_key"]: s for s in stages}
 
@@ -650,6 +681,7 @@ def drive(
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
     endorsed: set[str] = set()
+    declined: set[str | None] = set()  # stages whose PI advice the Platform refused
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
@@ -676,6 +708,7 @@ def drive(
             sleep(config.poll_seconds)
             continue
         record.events.extend(new)
+        append_events(out, new)
         seq = new[-1]["seq"] if new else seq
         for event in new:
             payload = event.get("payload") or {}
@@ -684,11 +717,37 @@ def drive(
             ):
                 selections[event.get("stage_run_id") or ""] = payload["selection"]
         rows = platform.open_consultations(project_id, run_id)
-        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE}
+        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE} - declined
         for row in rows:
             if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
-                platform.endorse(project_id, run_id, row["id"])
                 endorsed.add(row["id"])
+                takes, rule = endorses(row, record.answers)
+                if not takes:
+                    # the researcher reads the advice and goes on: no wait for this stage
+                    declined.add(row.get("stage_key"))
+                    thinking.discard(row.get("stage_key"))
+                    record.answers.append(
+                        {"stage": row.get("stage_key"), "kind": row["kind"], "rule": rule}
+                    )
+                    print(f"did not endorse the PI's {row['kind']}: {rule}")
+                    continue
+                try:
+                    platform.endorse(project_id, run_id, row["id"])
+                except PlatformError as exc:
+                    if not 400 <= exc.status < 500:
+                        raise
+                    # the researcher reads the refusal and decides the stage by hand: no wait
+                    declined.add(row.get("stage_key"))
+                    thinking.discard(row.get("stage_key"))
+                    record.answers.append(
+                        {
+                            "stage": row.get("stage_key"),
+                            "kind": row["kind"],
+                            "rule": f"PI advice refused: {exc.code}",
+                        }
+                    )
+                    print(f"the PI's {row['kind']} was refused: {exc.code}: {exc.message}")
+                    continue
                 record.answers.append(
                     {"stage": row.get("stage_key"), "kind": row["kind"], "rule": "endorse PI"}
                 )
@@ -756,7 +815,9 @@ def drive(
         if any(s["stage_key"] == last and s["stage_run_id"] in accepted for s in record.stages):
             await_close(platform, record, config, out, sleep=sleep, clock=clock)
             record.stages = platform.stages(project_id, run_id)
-            record.events.extend(platform.events(project_id, run_id, seq))
+            tail = platform.events(project_id, run_id, seq)
+            record.events.extend(tail)
+            append_events(out, tail)
             return
         # a send-back reopens a run that ended on the missing input: its status was read before
         if run["status"] in FINISHED and not sent_back - before:
@@ -825,6 +886,56 @@ def sign_in(platform: Platform, email: str, code: str | None) -> None:
     platform.sign_in(email, code)
 
 
+def add_platform_flags(parser: argparse.ArgumentParser, log_container: str | None = None) -> None:
+    """The flags that say which Platform a driver signs in to and how it reads the codes."""
+    parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
+    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
+    parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
+    parser.add_argument("--code", help="the sign-in code from the Platform log")
+    parser.add_argument(
+        "--log-container",
+        default=log_container,
+        help="the Platform's docker container: the sign-in and confirmation codes are read from "
+        "its log instead of asked for (a developer machine only)",
+    )
+
+
+@contextlib.contextmanager
+def platform_session(
+    args: argparse.Namespace,
+    transport: httpx.BaseTransport | None = None,
+    cheap: dict[str, Any] | None = None,
+) -> Iterator[Platform]:
+    """A signed-in Platform client built from the platform flags. The codes are read from the
+    container log when ``--log-container`` is given. With ``cheap``, the hypothesis engine's
+    overrides are changed by it for the session and put back on exit."""
+    platform = Platform(args.url, args.origin, transport=transport)
+    platform.confirmation_code = lambda ask: read_code(
+        args.log_container, args.email, "Confirmation code", ask
+    )
+    code = args.code
+    if code is None and args.log_container:
+        code = read_code(
+            args.log_container,
+            args.email,
+            "Sign-in code",
+            lambda: platform.start_sign_in(args.email),
+        )
+    sign_in(platform, args.email, code)
+    if cheap is None:
+        yield platform
+        return
+    # The keys the cheap profile sets are the bench's own: a drive killed before its restore left
+    # them behind, so they are never kept as the values to restore.
+    stored = platform.data("GET", "/admin/engines/hypothesis/settings")["overrides"]
+    before = {key: value for key, value in stored.items() if key not in cheap}
+    platform.set_engine_settings("hypothesis", {**before, **cheap})
+    try:
+        yield platform
+    finally:
+        platform.set_engine_settings("hypothesis", before)
+
+
 def start(
     platform: Platform,
     record: Record,
@@ -870,9 +981,10 @@ def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None
     record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id, record.run_id = target.split(":", 1)
-    failed = [
-        s for s in platform.stages(record.project_id, record.run_id) if s["status"] == "FAILED"
-    ]
+    listed = platform.stages(record.project_id, record.run_id)  # oldest first
+    latest = {s["stage_key"]: s for s in listed}
+    # a stage already started again after it failed is running or waits at a gate: not failed
+    failed = [s for s in listed if s["status"] == "FAILED" and latest[s["stage_key"]] is s]
     if not failed:  # a driver that stopped: the run goes on from where it stands
         print(f"run {record.run_id}: no failed stage, driving it on")
         return
@@ -892,15 +1004,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--out", type=Path, required=True, help="folder for the saved run and proof"
     )
-    parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
-    parser.add_argument("--origin", default=DEFAULT_ORIGIN, help="an Origin the Platform allows")
-    parser.add_argument("--email", default=DEFAULT_EMAIL, help="the development admin's address")
-    parser.add_argument("--code", help="the sign-in code from the Platform log")
-    parser.add_argument(
-        "--log-container",
-        help="the Platform's docker container: the sign-in and confirmation codes are read from "
-        "its log instead of asked for (a developer machine only)",
-    )
+    add_platform_flags(parser)
     parser.add_argument("--problem", default=DEFAULT_PROBLEM)
     parser.add_argument("--domain", action="append", default=[], help="a research domain")
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
@@ -956,7 +1060,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=[],
         metavar=("ENGINE", "JSON"),
         help="settings of one engine the Platform sends with each run, as a JSON object, for "
-        'example: experiment_design \'{"mode": "workbench"}\'; they stay set on the Platform',
+        'example: experiment_design \'{"power_reps": 100}\'; they stay set on the Platform',
     )
     parser.add_argument(
         "--last-stage",
@@ -999,39 +1103,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         pipeline=RESEARCH_PIPELINE if args.last_stage == "execution" else FULL_PIPELINE,
     )
     record = Record()
-    platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
-    platform.confirmation_code = lambda ask: read_code(
-        args.log_container, config.email, "Confirmation code", ask
-    )
     try:
-        if args.code is None and args.log_container:
-            args.code = read_code(
-                args.log_container,
-                config.email,
-                "Sign-in code",
-                lambda: platform.start_sign_in(config.email),
-            )
-        sign_in(platform, config.email, args.code)
-        for engine, overrides in args.engine_setting:
-            platform.set_engine_settings(engine, json.loads(overrides))
-        if args.resume:
-            resume(platform, record, env, args.resume)
-            saved = args.out / "run.json"
-            if saved.exists():
-                record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
-        else:
-            start(
-                platform,
-                record,
-                env,
-                args.file,
-                config,
-                tag,
-                args.validation_file,
-                args.project,
-            )
-        drive(platform, record, config, args.out)
+        with platform_session(args) as platform:
+            for engine, overrides in args.engine_setting:
+                platform.set_engine_settings(engine, json.loads(overrides))
+            if args.resume:
+                resume(platform, record, env, args.resume)
+                saved = args.out / "run.json"
+                if saved.exists():
+                    record.answers = json.loads(saved.read_text(encoding="utf-8")).get(
+                        "answers", []
+                    )
+            else:
+                start(
+                    platform,
+                    record,
+                    env,
+                    args.file,
+                    config,
+                    tag,
+                    args.validation_file,
+                    args.project,
+                )
+            drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
     except KeyboardInterrupt:

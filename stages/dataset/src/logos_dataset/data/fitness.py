@@ -6,8 +6,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_contract.handoff import Fitness
+from logos_contract.handoff_dataset import DataLimit
 
-from logos_dataset.data.pair_fitness import named_columns
+from logos_dataset.data.pair_fitness import NON_PROBABILITY, named_columns, no_covariate_reason
 from logos_dataset.data.recipe import UNCONFIRMED_RULE
 from logos_dataset.data.split import SplitDecision
 
@@ -25,6 +26,7 @@ _ATTRIBUTE_LIMITS = (
     ("measurement", "self_report", "self_report", "self-reported answers"),
     ("design", "cross_section", "cross_section", "one cross-section"),
     ("sampling", "self_selected", "self_selected", "self-selected sample"),
+    ("sampling", "convenience", "convenience_sample", "convenience sample"),
     ("design", "panel", "not_independent_rows", _DECLARED_REPEATS.format("a panel")),
     (
         "design",
@@ -80,6 +82,76 @@ def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["text"] for a in anomalies[:_SHOWN])
 
 
+def self_reported(
+    question_map: Sequence[Mapping[str, Any]], attributes: Mapping[str, Any]
+) -> list[str] | None:
+    """The exposure and outcome columns whose own measurement group says self-report; a column in
+    no group takes the table-level word. None when the source states no groups: the table-level
+    word then stands for every column."""
+    groups = attributes.get("measurement_groups") or []
+    if not groups:
+        return None
+    by_column = {c: g["measurement"] for g in groups for c in g["columns"]}
+    table = attributes.get("measurement")
+    columns = sorted(
+        {
+            str(r["column"])
+            for r in question_map
+            if r["kind"] in ("exposure", "outcome") and r.get("column")
+        }
+    )
+    return [c for c in columns if by_column.get(c, table) == "self_report"]
+
+
+def limit_records(
+    rules: Sequence[str],
+    reasons: Sequence[str],
+    question_map: Sequence[Mapping[str, Any]],
+    attributes: Mapping[str, Any],
+    pairs: Sequence[Any] = (),
+    arms: Sequence[int] | None = None,
+) -> list[DataLimit]:
+    """The limits a later record can settle, from the rules that fired (``rules`` and ``reasons``
+    run in step) and the pairs whose positivity waits for the covariates of a plan. The other
+    limits stay text in ``table_limits``."""
+    found: list[DataLimit] = []
+    for rule, text in zip(rules, reasons, strict=True):
+        if rule == "self_report":
+            columns = self_reported(question_map, attributes) or []
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="measurement",
+                    subject=",".join(columns) or "table",
+                    text=text,
+                    settled_by="measurement",
+                )
+            )
+        elif rule == "underpowered":
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="allocation",
+                    subject="allocation",
+                    text=text,
+                    settled_by="split.allocation",
+                    arms=None if arms is None else [int(a) for a in arms],
+                )
+            )
+    found += [
+        DataLimit(
+            rule="positivity_no_covariate",
+            kind="covariates",
+            subject=f"{p.exposure}/{p.outcome}",
+            text=p.positivity.reason,
+            settled_by="plan.covariates",
+        )
+        for p in pairs
+        if p.positivity.reason == no_covariate_reason(p.exposure)
+    ]
+    return found
+
+
 def _by_role(question_map: Sequence[Mapping[str, Any]], chosen: Any) -> str:
     """Which columns measure the exposure and the outcome among the rows ``chosen`` keeps, as
     "RemoteWork and WorkExp measure the exposure, and JobSat measures the outcome"; empty for
@@ -122,6 +194,7 @@ def fitness(
     anomalies: Sequence[Mapping[str, Any]] = (),
     wide_failures: Sequence[Mapping[str, Any]] = (),
     incomplete: str | None = None,
+    outcome_floors: Sequence[str] = (),
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired. The limits of this
     question come first and those of the design of the source after them.
@@ -139,13 +212,14 @@ def fitness(
     ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly that touches a question
     column is a limit too; one of other columns stays a finding and says nothing of this question.
     ``wide_failures`` are the checks that fail on many rows (``columns``, ``text``); one on a
-    question column is a limit. ``incomplete`` is the reason when most rows are not complete on
-    the question's columns. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
-    verdict as it was. A population row says who the question is about: while the researcher has
-    not confirmed it (``coverage_by``) the verdict carries ``population_unconfirmed``, and a
-    population no column covers carries ``population_gap``, and a proxy population with no level
-    chosen, which keeps every row, carries ``population_not_narrowed``. A map with no population
-    row states nothing about it.
+    question column is a limit. ``outcome_floors`` are the limits of outcomes whose 0s may stand
+    for a measure never taken, each already a sentence. ``incomplete`` is the reason when most
+    rows are not complete on the question's columns. A rule in ``_STATED_ONLY`` is stated with its
+    reason and leaves the verdict as it was. A population row says who the question is about:
+    while the researcher has not confirmed it (``coverage_by``) the verdict carries
+    ``population_unconfirmed``, and a population no column covers carries ``population_gap``, and a
+    proxy population with no level chosen, which keeps every row, carries
+    ``population_not_narrowed``. A map with no population row states nothing about it.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -179,6 +253,13 @@ def fitness(
         reasons.append(incomplete)
     for key, value, rule, reason in _ATTRIBUTE_LIMITS:
         if source_attributes.get(key) == value:
+            reported = self_reported(question_map, source_attributes)
+            if rule == "self_report" and reported:
+                reason = f"self-reported answers ({', '.join(reported)})"
+            elif rule == "self_report" and reported is not None:
+                # every column of the question was made another way: the table-level word is not
+                # a limit of this question
+                continue
             rules.append(rule)
             reasons.append(reason)
     sampling, represents = source_attributes.get("sampling"), source_attributes.get("represents")
@@ -198,7 +279,7 @@ def fitness(
             "the answers are stated as measured by an instrument, which would lift the limit of "
             "self-reported answers, but the researcher has not confirmed it, so the limit stays"
         )
-    if sampling != "self_selected" and not stands_for:
+    if sampling not in NON_PROBABILITY and not stands_for:
         rules.append("sample_unknown")
         reasons.append(
             f"it is not shown that the sample stands for the larger set (sampling: "
@@ -220,10 +301,17 @@ def fitness(
     if confirming is not None and confirming < split.required_n:
         rules.append("underpowered")
         reasons.append(
-            f"the rows that confirm are fewer than the {split.required_n} one comparison of two "
-            "equal groups needs for the planned effect size, so such a comparison has less power "
-            "than planned; a comparison of unequal groups needs more"
+            f"the rows kept for checking your claim are fewer than the {split.required_n} that "
+            "the comparison needs, at the sizes of its groups, to find a small difference (0.2 "
+            "standard deviations, the default), so it may miss a real difference of that size"
         )
+        if split.mde is not None:
+            # a line of its own: a reader who sees the sentence above cut short still finds it
+            rules.append("underpowered_mde")
+            reasons.append(
+                f"the smallest difference those rows detect is {split.mde:.2f} standard "
+                "deviations (approximate, before the method is chosen)"
+            )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))
@@ -245,14 +333,17 @@ def fitness(
         if found := [a for a in of_question if a.get("kind") == kind]:
             rules.append(kind)
             reasons.append(reason(found))
+    if outcome_floors:
+        rules.append("outcome_floor")
+        reasons.append("; ".join(outcome_floors[:_SHOWN]))
     if found := [w for w in wide_failures if set(w["columns"]) & in_question]:
         rules.append("check_fails_widely")
         reasons.append(_column_reason(found))
     if stated_gaps:
         rules.append("gap_unconfirmed")
         reasons.append(
-            f"a model reports that no column covers the {' and '.join(stated_gaps)}; the "
-            "researcher has not confirmed it, so the table is not rejected for it"
+            f"the assistant reports that no column covers the {' and '.join(stated_gaps)}; you "
+            "have not confirmed this, so the table is not rejected for it"
         )
     if proxies := _by_role(question_map, lambda r: r["coverage"] == "proxy"):
         rules.append("proxy")
@@ -262,7 +353,7 @@ def fitness(
         lambda r: r["coverage"] in ("exact", "derived") and r.get("coverage_by") != "researcher",
     ):
         rules.append("coverage_unconfirmed")
-        reasons.append(f"the model reads that {read}; the researcher has not confirmed it")
+        reasons.append(f"the assistant read that {read}; you have not confirmed this yet")
     populations = [r for r in question_map if r["kind"] == "population"]
     if any(r["coverage"] == "gap" for r in populations):
         rules.append("population_gap")
@@ -290,8 +381,8 @@ def fitness(
     ):
         rules.append("population_unconfirmed")
         reasons.append(
-            f"who the question is about is the model's reading of {', '.join(unconfirmed)}; the "
-            "researcher has not confirmed it, so it narrows no claim yet"
+            f"who the question is about is the assistant's reading of {', '.join(unconfirmed)}; "
+            "you have not confirmed it, so it narrows no claim yet"
         )
     if any(r["kind"] == "covariate" and r["coverage"] == "gap" for r in question_map):
         rules.append("covariate_gap")
@@ -307,7 +398,12 @@ def fitness(
             f"plan requirement: {', '.join(needing)}"
         )
     lowering = [rule for rule in rules if rule not in _STATED_ONLY]
-    ranked = sorted(zip(rules, reasons, strict=True), key=lambda limit: limit[0] in _OF_THE_DESIGN)
+    # the smallest difference the confirming rows detect is the number a reader needs first, so it
+    # leads the limits of the question and never falls into "and N more"
+    ranked = sorted(
+        zip(rules, reasons, strict=True),
+        key=lambda limit: (limit[0] in _OF_THE_DESIGN, limit[0] != "underpowered_mde"),
+    )
     return (
         Fitness.fit_with_limits if lowering else Fitness.fit,
         [reason for _, reason in ranked],

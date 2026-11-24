@@ -38,6 +38,7 @@ __all__ = [
     "ResearchFinding",
     "ShapeLevel",
     "answer_words",
+    "bound_words",
     "comparability_words",
     "computation_words",
     "dimension_words",
@@ -70,6 +71,9 @@ class FindingAnswer(ContractModel):
     estimate: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    #: The equivalence interval, level 90%, which says what the answer rules out.
+    ci90_low: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    ci90_high: float | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The unit of the estimate in words (the outcome per unit of the exposure, an odds ratio).
     unit: str = ""
     rows: int | None = None
@@ -193,6 +197,9 @@ class FindingLimit(ContractModel):
     text: str
     source: Literal["claim", "plan", "table", "shape", "rows", "computation"]
     changes_claim: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: What a data limit is about and the record that settles it; left out when not a data limit.
+    subject: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    settled_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingReview(ContractModel):
@@ -238,6 +245,9 @@ class FindingExposure(ContractModel):
         "not_recorded",
     ] = "not_recorded"
     reads: list[str] = Field(default_factory=list)
+    # With ``rows`` ``second_look``: whether the earlier unseal was of this same claim (True) or of
+    # another question on the same rows (False); None when ``rows`` is ``fresh``.
+    same_question: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingComparability(ContractModel):
@@ -298,15 +308,27 @@ class FindingAcross(ContractModel):
 
 
 class FindingBound(ContractModel):
-    """What the interval of the answer a finding leads with rules out, from its locked numbers:
-    every effect below ``below`` and above ``above``, so a reader tells a tight null from an
-    interval that says little. ``margin`` is the smallest effect that matters, when the plan set
-    one."""
+    """What the equivalence interval (level 90%) of the answer a finding leads with rules out, from
+    its locked numbers: every effect below ``below`` and above ``above``, so a reader tells a tight
+    null from an interval that says little. ``margin`` is the smallest effect that matters, when
+    the plan set one. ``ruled_out`` are the sides (``above``, ``below``) on which an effect of the
+    margin or more is ruled out, and ``predicted`` the side the claim predicts."""
 
     model_config = _FROZEN
     below: float
     above: float
     margin: float | None = None
+    ruled_out: list[Literal["above", "below"]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    predicted: Literal["above", "below"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # how many independent computations stand behind the interval, when it is not two that agree
+    # (S5): ``computed once`` or ``differs``; absent when the two agree
+    computations: Literal["computed once", "differs"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class FindingProvenance(ContractModel):
@@ -396,6 +418,10 @@ class ResearchFinding(ContractModel):
     )
     #: Why the claim may, or may not, be stated as an effect, in words. Left out when empty.
     identification: str = Field(default="", exclude_if=lambda value: not value)
+    #: What decided the claim kind, one line each, read by code from the records: the assignment
+    #: it stands on, each rival that lowers it (closed, with the ground, or open), the order or
+    #: the question kind that limits it. Left out when empty.
+    decided_by: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The quantities a describing question asks for; empty for any other question.
     estimates: list[FindingEstimate] = Field(
         default_factory=list, exclude_if=lambda value: not value
@@ -405,13 +431,15 @@ class ResearchFinding(ContractModel):
 # The one wording of a finding's answer. Every reader that states the answer in words (the
 # Platform's report, the experiment result's reason) calls these and words nothing itself.
 
-_CLAIM_WORDS = {
+CLAIM_WORDS = {
     "supported": "Supported",
     "unsupported": "Not supported",
     "inconclusive": "Inconclusive",
     "invalid": "Withheld as invalid",
     "conditional": "Conditional",
+    "exploratory": "Exploratory, not confirmed",
 }
+_CLAIM_WORDS = CLAIM_WORDS  # the earlier private name
 _BY_WORDS = {"researcher": "the researcher", "agent": "an agent", "code": "a rule of code"}
 _STATE_WORDS = {
     "confirmed": "confirmed by the researcher",
@@ -469,14 +497,16 @@ def premise_words(premise: FindingPremise) -> str:
 
 #: Where a locked answer places the effect, in words that never name a claim: an answer that
 #: turns on an open premise is not ``supported`` whatever its verdict.
-_PLACE_WORDS = {
+PLACE_WORDS = {
     "supported": "clear of the margin in the predicted direction",
     "contradicted": "clear of the margin against the prediction",
     "equivalent": "inside the margin",
     "trivial": "clear of zero but inside the margin",
+    "size_ruled_out": "short of the margin on the predicted side",
     "inconclusive": "not settled against the margin",
     "not_computed": "not computed",
 }
+_PLACE_WORDS = PLACE_WORDS  # the earlier private name
 
 
 def order_words(order: dict[str, str]) -> str:
@@ -584,21 +614,45 @@ def _across_words(finding: ResearchFinding) -> str:
     return said
 
 
-def _bound_words(finding: ResearchFinding) -> str:
-    """What the interval of an inconclusive lead answer rules out."""
-    bound = finding.rules_out
-    if bound is None:
-        return ""
-    said = f" The interval rules out effects below {_n(bound.below)} and above {_n(bound.above)}"
-    if bound.margin is not None:
-        reach = bound.above > bound.margin or bound.below < -bound.margin
-        said += (
-            f"; it reaches past the margin that matters ({_n(bound.margin)}), so it cannot say "
-            "whether an effect that matters is there"
-            if reach
-            else f"; it stays inside the margin that matters ({_n(bound.margin)})"
+_SIDE_WORDS = {"above": "an increase", "below": "a decrease"}
+_PREDICTED_WORDS = {"above": "the predicted increase", "below": "the predicted decrease"}
+_ASSURANCE_WORDS = {
+    "computed once": " (computed once, not confirmed by a second path)",
+    "differs": " (the two independent computations differ)",
+}
+
+
+def bound_words(bound: FindingBound) -> str:
+    """What the equivalence interval rules out, in one sentence: the sizes of the margin or more it
+    rules out on each side, and how far it leaves each other side open. The one wording of
+    ``logos_analysis.verdict.rules_out`` for every reader."""
+    if bound.margin is None:
+        return (
+            f"The 90% interval runs from {_n(bound.below)} to {_n(bound.above)}; the plan set no "
+            "margin that matters, so the data are not read against one."
         )
-    return said + "."
+    margin = _n(bound.margin)
+    reach = {"above": bound.above, "below": -bound.below}
+    sides = sorted(reach, key=lambda side: side != bound.predicted)
+    if not bound.ruled_out:
+        return (
+            f"No effect of {margin} or more is ruled out on either side: the 90% interval allows "
+            f"{_SIDE_WORDS[sides[0]]} of up to {_n(reach[sides[0]])} and "
+            f"{_SIDE_WORDS[sides[1]]} of up to {_n(reach[sides[1]])}."
+        )
+    assurance = _ASSURANCE_WORDS.get(bound.computations or "", "")
+
+    def clause(side: str) -> str:
+        if side not in bound.ruled_out:
+            return f"{_SIDE_WORDS[side]} of up to {_n(reach[side])} is not"
+        said = _PREDICTED_WORDS[side] if side == bound.predicted else _SIDE_WORDS[side]
+        return f"{said} of {margin} or more is ruled out"
+
+    return f"At the 90% level, {'; '.join(clause(side) for side in sides)}{assurance}."
+
+
+def _bound_words(finding: ResearchFinding) -> str:
+    return f" {bound_words(finding.rules_out)}" if finding.rules_out else ""
 
 
 def answer_words(finding: ResearchFinding) -> str:
@@ -686,9 +740,10 @@ def computation_words(finding: ResearchFinding) -> str:
 def exposure_words(exposure: FindingExposure) -> str:
     """The exposure dimension: what the confirmation rows and the hypothesis had been through."""
     if exposure.rows == "second_look":
+        asked = "another question" if exposure.same_question is False else "this claim"
         rows = (
             f"a second look: {exposure.earlier_runs} earlier run(s) on this dataset file already "
-            "unsealed this claim on these rows"
+            f"unsealed {asked} on these rows"
         )
     else:
         rows = "fresh: no earlier run unsealed this claim on these rows"
