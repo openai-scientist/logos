@@ -78,6 +78,23 @@ def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
     # the filters the programs ran are listed; none of them, and no transform, learns from rows
     assert spec["tuning"] == "none"
     assert {s["fitted_on"] for s in spec["preprocessing"]} <= {"no value is learned from the rows"}
+    # the split counts agree with its parts: exploration rows first, confirmation rows after
+    snapshot = parts(ws)[2]
+    counted = {"exploration": 328, "confirmation": 321, "reserve": 0}
+    split_of = {**snapshot.split, "parts": counted}
+    drawn = built(ws, snapshot=snapshot.model_copy(update={"split": split_of}))
+    split = drawn.design.randomization.splits[0]
+    assert (split.n_train, split.n_test, split.facts) == (328, 321, counted)
+    # the objectives follow the claim kind the plan holds
+    assert (spec["claim_kind"], spec["classification"]["objectives"]) == (
+        "causal",
+        ["causal_effect"],
+    )
+    plan = parts(ws)[0]
+    associated = [{**h, "claim_type": "association"} for h in plan.hypotheses]
+    kept = built(ws, plan=plan.model_copy(update={"hypotheses": associated}))
+    spec = kept.protocol.specification
+    assert (spec.claim_kind, spec.classification.objectives) == ("association", ["comparison"])
 
 
 @pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])

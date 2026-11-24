@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from logos_writing.evidence import Evidence, chosen_directions
+from logos_writing.evidence import Evidence, chosen_directions, part_words
 from logos_writing.paper import TO_COMPLETE, DraftParagraph, Sentence, WrittenSection
 from logos_writing.sources import Source, names_source
 
@@ -263,6 +263,10 @@ def _grid(grid: dict) -> str:
     )
 
 
+#: The adjective of a claim kind that does not read as one.
+_STUDY_KIND = {"association": "associational"}
+
+
 def methods_section(evidence: Evidence) -> list[DraftParagraph]:
     pkg = evidence.pkg
     spec = pkg.protocol.specification
@@ -271,14 +275,21 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
     splits = random.splits
     same = len({(s.n_train, s.n_test, s.method) for s in splits}) == 1
     design = [
-        f"The study is {spec.claim_kind}. It asks: {spec.question}",
+        f"The study is {_STUDY_KIND.get(spec.claim_kind, spec.claim_kind)}. "
+        f"It asks: {spec.question}",
         f"Its objective was to {_lower(spec.objective)}",
         "The data were split by the rule the study protocol states: "
         + _quoted(random.method)
         + (
             f" Each of the {len(splits)} splits ({_lower(splits[0].method)}) holds "
-            f"{{{{{splits[0].split_id}.n_train}}}} for training and "
-            f"{{{{{splits[0].split_id}.n_test}}}} for testing"
+            + (
+                f"{{{{{splits[0].split_id}.n_train}}}} in its exploration part, searched before "
+                f"the plan was locked, and {{{{{splits[0].split_id}.n_test}}}} in its "
+                "confirmation part, held sealed until the plan was locked"
+                if part_words(splits[0])[0] == "exploration"
+                else f"{{{{{splits[0].split_id}.n_train}}}} for training and "
+                f"{{{{{splits[0].split_id}.n_test}}}} for testing"
+            )
             if splits and same
             else ""
         ),
