@@ -195,7 +195,59 @@ def _text(value: Any) -> str:
 
 
 def _label(hypothesis: Mapping[str, Any]) -> str:
+    """The class of a hypothesis's analyses: confirmatory when the plan labels it so, and when it
+    tests a finding the researcher chose after the experiment tree (the plan was locked before
+    rows no try touched); the plan's own label reason stays a limit beside it."""
+    if hypothesis.get("chosen_analyses"):
+        return "confirmatory"
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
+
+
+def _chosen_rows(
+    h: Mapping[str, Any], main: dict[str, Any], searched: Sequence[Mapping[str, Any]], lang: str
+) -> list[dict[str, Any]]:
+    """The analyses of the findings the researcher chose for ``h``: a registry node that is the
+    main program names itself on the main analysis (``node_ids``); an own-code node is its own
+    confirmatory analysis, run once in the sandbox, so its ``computation`` is computed once, it
+    has no decision and its ``result`` is the released estimate or why there is none."""
+    rows = []
+    released = {r["node_id"]: r for r in searched if r.get("chosen")}
+    for a in h.get("chosen_analyses") or []:
+        if a.get("approach") != "code":
+            if not a.get("differs"):
+                main.setdefault("node_ids", []).append(a["node_id"])
+            continue
+        method = a.get("method") or {}
+        confirm = (released.get(a["analysis_id"]) or {}).get("confirm") or {}
+        estimate = (confirm.get("released") or {}).get("estimate")
+        rows.append(
+            {
+                **main,
+                "analysis_id": a["analysis_id"],
+                "analysis_class": "confirmatory",
+                "method": say(
+                    "analysis_method_code",
+                    lang,
+                    sha=str(method.get("code_sha256") or "")[:12],
+                    modules=", ".join(method.get("imports") or []) or say("nothing", lang),
+                ),
+                "multiplicity": None,
+                "decision": None,
+                "node_ids": [a["node_id"]],
+                "computation": "computed once",
+                "result": (
+                    {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
+                    if estimate
+                    else {
+                        "reason": (confirm.get("released") or {}).get("reason")
+                        or confirm.get("failure")
+                        or confirm.get("status")
+                        or "not run"
+                    }
+                ),
+            }
+        )
+    return rows
 
 
 def _levels(hypothesis: Mapping[str, Any], lang: str = "en") -> tuple[str, str]:
@@ -647,6 +699,7 @@ def _specification(
     missing: _Missing,
     warnings: list[str],
     cards: Mapping[str, DataCard] | None = None,
+    searched: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     lang = missing.language
     planned = plan.hypotheses
@@ -751,36 +804,36 @@ def _specification(
                 "direction": "less" if direction == "< 0" else "greater",
                 "min_effect": rule.get("sesoi"),
             }
-        analyses.append(
-            {
-                "analysis_id": f"{hid}-analysis",
-                "analysis_class": _label(h),
-                "hypothesis_ids": [hid],
-                "metric_id": metric_id,
-                "estimand": _measure(h, lang),
-                "comparison": say("analysis_comparison", lang, target=target, reference=reference),
-                "method": say(
-                    "analysis_method",
+        main_analysis = {
+            "analysis_id": f"{hid}-analysis",
+            "analysis_class": _label(h),
+            "hypothesis_ids": [hid],
+            "metric_id": metric_id,
+            "estimand": _measure(h, lang),
+            "comparison": say("analysis_comparison", lang, target=target, reference=reference),
+            "method": say(
+                "analysis_method",
+                lang,
+                family=program["family"],
+                covariates=_text(program.get("covariates") or say("nothing", lang)),
+            ),
+            "interval": interval,
+            "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
+            "multiplicity": (
+                say(
+                    "multiplicity",
                     lang,
-                    family=program["family"],
-                    covariates=_text(program.get("covariates") or say("nothing", lang)),
-                ),
-                "interval": interval,
-                "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
-                "multiplicity": (
-                    say(
-                        "multiplicity",
-                        lang,
-                        correction=family["secondary_correction"],
-                        count=len(family.get("order") or []),
-                    )
-                    if family.get("secondary_correction")
-                    else None
-                ),
-                "failure_policy": say("failure_policy", lang),
-                "decision": decision,
-            }
-        )
+                    correction=family["secondary_correction"],
+                    count=len(family.get("order") or []),
+                )
+                if family.get("secondary_correction")
+                else None
+            ),
+            "failure_policy": say("failure_policy", lang),
+            "decision": decision,
+        }
+        analyses.append(main_analysis)
+        analyses += _chosen_rows(h, main_analysis, searched, lang)
         rules.append(
             _decision_words(hid, _label(h), rule, rule.get("alpha"), lang)
             + _margin_source(plan.decisions, hid, lang)
@@ -1358,7 +1411,9 @@ def result_package(
     lang = language
     missing, warnings = _Missing(lang), []
     record = dict(run_record or {})
-    spec = _specification(plan, lock, snapshot, question, missing, warnings, cards)
+    spec = _specification(
+        plan, lock, snapshot, question, missing, warnings, cards, searched=bundle.search
+    )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}

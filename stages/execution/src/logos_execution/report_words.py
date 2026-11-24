@@ -136,6 +136,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{family}, adjusted for {covariates}",
         "{family}, hiệu chỉnh theo {covariates}",
     ),
+    "analysis_method_code": (
+        "own analysis code of the chosen finding (SHA-256 {sha}, imports {modules}), run once in "
+        "the sandbox: computed once, no second computation",
+        "mã phân tích tự viết của phát hiện đã chọn (SHA-256 {sha}, dùng {modules}), chạy một "
+        "lần trong sandbox: chỉ tính một lần, không có lần tính thứ hai",
+    ),
     "nothing": ("nothing", "không có gì"),
     "multiplicity": (
         "{correction} across {count} hypotheses",

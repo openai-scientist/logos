@@ -24,7 +24,7 @@ from logos_engine import RunContext, StepError, research_ledger
 from logos_engine.harness import Workspace, add_signal
 from pydantic import ValidationError
 
-from logos_execution import branches, names, programs, run_record
+from logos_execution import branches, names, programs, run_record, search
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import FLAG
@@ -345,6 +345,16 @@ def prelude_envelope(ctx: RunContext, ws: Workspace) -> None:
     programs.post_kind(ctx, ws, programs.ROBUSTNESS)
 
 
+def prelude_chosen_code(ctx: RunContext, ws: Workspace) -> None:
+    """Run once on the confirmation rows, through the runner and the sandbox, the stored code of
+    each own-code finding the researcher chose and the plan locked (``search.confirm_chosen``).
+    Its result waits in the envelope with the programs' and is computed once."""
+    if reason := _clean(ws):
+        _skip(ws, "chosen_code", reason)
+        return
+    search.confirm_chosen(ctx, ws)
+
+
 PRELUDE = [
     prelude_inputs,
     prelude_lock,
@@ -352,4 +362,5 @@ PRELUDE = [
     prelude_dry_runs,
     prelude_blind_end,
     prelude_envelope,
+    prelude_chosen_code,
 ]

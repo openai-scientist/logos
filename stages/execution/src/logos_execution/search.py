@@ -60,6 +60,9 @@ add_sentences(
 CONFIRM_PREFIX = "confirm:"
 COMMIT_PREFIX = "commit:"
 DRAFT, DEBUG, IMPROVE = "draft", "debug", "improve"
+#: The kind and status of the own-code analysis of a finding the researcher chose: the plan locked
+#: it, so it is never scored, ranked or counted among the approaches the search tried.
+CHOSEN = "chosen"
 SCORED, ERROR, NOT_COMPUTED = "scored", "error", "not_computed"
 BUSY = "not_run_sandbox_busy"
 TOO_FEW = "too_few_rows"
@@ -165,7 +168,7 @@ def node_of(ws: Workspace, node_id: str) -> dict[str, Any] | None:
 
 def spent(ws: Workspace) -> int:
     """The approaches that ran: a node the busy sandbox never ran does not count."""
-    return sum(n["status"] != BUSY for n in state(ws)["nodes"])
+    return sum(n["status"] not in (BUSY, CHOSEN) for n in state(ws)["nodes"])
 
 
 def _depth(ws: Workspace, node: dict[str, Any]) -> int:
@@ -470,10 +473,14 @@ def run_node(
 # -- commit and confirm --------------------------------------------------------------------------
 
 
+def _own_commits(ws: Workspace) -> list[dict[str, Any]]:
+    """The search's own commits; the commit of a chosen finding is the plan's, not the search's."""
+    return [c for c in state(ws)["commits"] if not c.get("chosen")]
+
+
 def _spent_commits(ws: Workspace) -> bool:
     """Whether every commit made so far was confirmed and failed: only then may another follow."""
-    commits = state(ws)["commits"]
-    return all(c["confirm"]["status"] == "failed" for c in commits)
+    return all(c["confirm"]["status"] == "failed" for c in _own_commits(ws))
 
 
 def commit_best(ctx: RunContext, ws: Workspace, hid: str) -> dict[str, Any]:
@@ -482,19 +489,24 @@ def commit_best(ctx: RunContext, ws: Workspace, hid: str) -> dict[str, Any]:
     confirmation rows only for that code. ``Refused`` says why nothing was committed."""
     if hypothesis_of(plan_of(ws), hid) is None:
         raise Refused(f"{hid} is not a hypothesis of the plan")
-    waiting = next((c for c in state(ws)["commits"] if c["confirm"]["status"] == "pending"), None)
+    waiting = next((c for c in _own_commits(ws) if c["confirm"]["status"] == "pending"), None)
     if waiting is not None:  # the confirm job is asked again, never a second commit
         return confirm(ctx, ws, waiting["node_id"])
-    if state(ws)["commits"] and not _spent_commits(ws):
+    if _own_commits(ws) and not _spent_commits(ws):
         raise Refused("an approach is already committed; a commit is confirmed once")
-    committed = frozenset(c["node_id"] for c in state(ws)["commits"])
+    committed = frozenset(c["node_id"] for c in _own_commits(ws))
     order = ranking(ws, hid, leave=committed)
     if not order:
         raise Refused(
             f"no approach of {hid} meets the bounds (it scored, every fold fitted, overlap and "
             "balance inside the settings), so the locked program stands alone"
         )
-    node = order[0]
+    return _commit(ctx, ws, order[0])
+
+
+def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
+    its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
     lock = lock_of(ws)
     entry_id = COMMIT_PREFIX + node["node_id"]
     record = CommitRecord(node_id=node["node_id"], code_sha256=node["code_sha256"]).model_dump(
@@ -523,6 +535,7 @@ def commit_best(ctx: RunContext, ws: Workspace, hid: str) -> dict[str, Any]:
         "code_sha256": node["code_sha256"],
         "committed_at": receipt.received_at,
         "confirm": {"status": "pending"},
+        **({"chosen": True} if node.get("chosen") else {}),
     }
     found["commits"].append(commit)
     _save(ws, found)
@@ -536,7 +549,8 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     commit = next(c for c in found["commits"] if c["node_id"] == node_id)
     node = node_of(ws, node_id)
     hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
-    request = _request(ctx, ws, hypothesis["program"], node["code"], "confirm")
+    extra = tuple(node.get("extra_columns") or ())
+    request = _request(ctx, ws, hypothesis["program"], node["code"], "confirm", extra)
     settings = limits_of(ws)
     try:
         result = ctx.run_job_blocking(
@@ -563,6 +577,89 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
         }
     _save(ws, found)
     return commit
+
+
+def chosen_code(plan: Any) -> list[dict[str, Any]]:
+    """The own-code analyses the locked plan holds for the findings the researcher chose, each as
+    the node the confirm runs: its analysis id, hypothesis, tree node, stored code and the extra
+    columns it reads. Read from the plan alone, so the job is the plan's, never the agent's."""
+    out = []
+    for hypothesis in plan.hypotheses:
+        for analysis in hypothesis.get("chosen_analyses") or []:
+            method = analysis.get("method") or {}
+            if analysis.get("approach") != "code":
+                continue
+            out.append(
+                {
+                    "node_id": analysis["analysis_id"],
+                    "hypothesis_id": hypothesis["id"],
+                    "tree_node": analysis["node_id"],
+                    "line": analysis.get("line") or "",
+                    "code": method.get("code") or "",
+                    "stored_sha256": method.get("code_sha256"),
+                    "extra_columns": list(method.get("columns") or []),
+                    "imports": list(method.get("imports") or []),
+                }
+            )
+    return out
+
+
+def confirm_chosen(ctx: RunContext, ws: Workspace) -> None:
+    """Commit and run once on the confirmation rows the stored code of each own-code finding the
+    plan locked. Its result is one computation, held in the envelope until the unseal, kept as
+    computed once and never a verdict. Code that is missing or whose hash is not the stored one is
+    never run: the commit records why, and the package states it."""
+    for planned in chosen_code(plan_of(ws)):
+        if node_of(ws, planned["node_id"]) is None:
+            found = state(ws)
+            digest = sha256_of(planned["code"]) if planned["code"] else None
+            program = hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            found["nodes"].append(
+                {
+                    **planned,
+                    "index": len(found["nodes"]) + 1,
+                    "parent": None,
+                    "kind": CHOSEN,
+                    "status": CHOSEN,
+                    "chosen": True,
+                    "note": "",
+                    "by": "researcher",
+                    "researcher_line": None,
+                    "code_sha256": digest,
+                    "columns": columns_of(program),
+                    "at": now(),
+                }
+            )
+            _save(ws, found)
+        node = node_of(ws, planned["node_id"])
+        commit = next((c for c in state(ws)["commits"] if c["node_id"] == node["node_id"]), None)
+        if commit is not None:
+            if commit["confirm"]["status"] == "pending":
+                confirm(ctx, ws, node["node_id"])
+            continue
+        if not node["code"] or node["code_sha256"] != node["stored_sha256"]:
+            why = "no stored code" if not node["code"] else "the code is not the stored code"
+            _chosen_failed(ws, node, why)
+            continue
+        try:
+            _commit(ctx, ws, node)
+        except Refused as refused:
+            _chosen_failed(ws, node, str(refused))
+
+
+def _chosen_failed(ws: Workspace, node: dict[str, Any], why: str) -> None:
+    found = state(ws)
+    found["commits"].append(
+        {
+            "node_id": node["node_id"],
+            "entry_id": None,
+            "code_sha256": node["code_sha256"],
+            "committed_at": None,
+            "confirm": {"status": "failed", "failure": why[:300]},
+            "chosen": True,
+        }
+    )
+    _save(ws, found)
 
 
 def confirm_entry_ids(ws: Workspace) -> list[str]:
@@ -643,6 +740,7 @@ def multiverse(ws: Workspace) -> list[dict[str, Any]]:
             "rank": rank.get(node["node_id"]),
             "committed": commit is not None,
             "completed": not stopped,
+            **({"chosen": True, "tree_node": node.get("tree_node")} if node.get("chosen") else {}),
         }
         if commit is not None:
             row["confirm"] = commit["confirm"]
@@ -688,6 +786,8 @@ def added_analyses(ws: Workspace, clock: datetime) -> list[dict[str, Any]]:
     computed once and never a verdict."""
     out = []
     for row in multiverse(ws):
+        if row.get("chosen"):  # locked with the plan: an analysis of the plan, not added after it
+            continue
         hid = row["hypothesis_id"]
         diag = row["diagnostics"] or {}
         if row["status"] == SCORED:

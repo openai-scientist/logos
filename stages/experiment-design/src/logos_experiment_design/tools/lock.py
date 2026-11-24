@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design import plan as plan_module
+from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
 from logos_experiment_design.tools import described, folded, mediated
@@ -30,7 +31,6 @@ from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     ALL_ROWS,
-    chosen_of,
     diagnosis_alpha,
     exploration_rows,
     exploring,
@@ -707,36 +707,21 @@ def _detect_words(ws: Workspace, hid: str) -> str:
     return f"smallest effect that matters {value}{detects}"
 
 
-def _shared_test_words(hid: str, found: list[dict[str, Any]]) -> list[str]:
-    """What the researcher is told when they chose more than one finding of one question: the plan
-    holds one confirmatory test of a question, so the findings share it and none is dropped
-    unseen. Each is named with its line; the researcher may object and pick the analysis."""
-    return [
-        f"  You chose {len(found)} findings for {hid}; the plan holds one confirmatory test of "
-        f"{hid}, the one above, so they share it:",
-        *(f"  - {c['node_id']}: {_sentence(c.get('line') or c['node_id'])}" for c in found),
-        f"  The test runs the plan's own analysis of {hid} on the confirmation rows, not the code "
-        "of a finding. To confirm a different analysis of it, object and say which.",
-    ]
-
-
 def confirm_words(ws: Workspace, explanation: str = "") -> str:
     """The lock of the second round, a short card: what is compared, adjusted for what, what
-    effect it can detect and what the researcher decides. Gaps, decided lines and review points are
-    in the stage report."""
+    effect it can detect, each chosen finding as its own analysis with its method, and what the
+    researcher decides. Gaps, decided lines and review points are in the stage report."""
     risks.record_missing(ws)
     lines = [_prior_look_words(ws)]
     for h in hypotheses_of(ws)[:_GATE_HYPOTHESES]:
         hid = h["id"]
-        found = [c for c in chosen_of(ws) if c.get("hypothesis_id") == hid]
-        what = found[0].get("line") if len(found) == 1 else None
+        program = plan_module.main_program(ws, hid)
         lines += [
-            f"{hid}: {_exposure_outcome(ws, h)}" + (f" ({_sentence(what)})" if what else ""),
+            f"{hid}: {_exposure_outcome(ws, h)}",
             f"  Adjusted for: {_columns_words(ws, hid)}.",
             f"  Level {diagnosis_alpha(ws, hid):.4g}; {_detect_words(ws, hid)}.",
+            *chosen_lock_lines(ws, hid, program.model_dump(mode="json") if program else {}),
         ]
-        if len(found) > 1:
-            lines += _shared_test_words(hid, found)
     lines.append(f"Rows: {_split_words(ws)}.")
     if reading := explanation.strip():
         lines.append(f"Agent's reading: {_clip(reading, 240)}")

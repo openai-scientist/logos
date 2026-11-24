@@ -4,12 +4,14 @@ proposal or changes it. The tool puts one short question with the proposal as it
 records the researcher's own reply: only that reply is the choice. With no researcher the answer
 is none, so the run ends with the exploration package; the proposal alone confirms nothing. A
 choice of 1 or 2 findings is the stage's request to go back to the design stage with them
-(``chosen_findings``: node id, hypothesis id and line, as the contract's ``ChosenFinding``); the
+(``chosen_findings``: node id, hypothesis id, line and the method the node ran, as the contract's
+``ChosenFinding``); the
 design stage locks them with the researcher and the next round tests them on rows no try has
 touched. The numbers of each finding come from the tree, never from the proposal's words."""
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import Any
 
@@ -31,7 +33,7 @@ from pydantic import BaseModel, Field
 from logos_execution import tree
 from logos_execution.report_words import say
 from logos_execution.tools.common import number_refusal, refuse
-from logos_execution.workspace import mapping, now, put
+from logos_execution.workspace import hypothesis_of, mapping, now, plan_of, put
 
 #: The tool puts the question itself and records only a researcher's reply, so the action passes
 #: the pipeline without a question of its own.
@@ -163,12 +165,59 @@ def chosen_ids(ws: Workspace) -> list[str]:
 
 
 def chosen_of(ws: Workspace) -> list[dict[str, Any]]:
-    """The chosen findings as ``ChosenFinding`` dicts (node id, hypothesis id, line)."""
+    """The chosen findings as ``ChosenFinding`` dicts (node id, hypothesis id, line, method)."""
     return list(mapping(ws, KEY).get("chosen") or [])
 
 
 def _kept(ws: Workspace, answer: Answer) -> None:
     """The tool reads the answer it gets back and writes it itself."""
+
+
+def imports_of(code: str) -> list[str]:
+    """The top-level modules the code imports, in the order they first appear."""
+    try:
+        parsed = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return []
+    found: list[str] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            found += [a.name.split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            found.append(node.module.split(".")[0])
+    return list(dict.fromkeys(found))
+
+
+def method_of(stored: dict[str, Any], plan_program: dict[str, Any] | None) -> dict[str, Any]:
+    """How a node of the tree computed, as the contract's ``ChosenMethod``: the registry program it
+    ran (its own, else the plan's program of its hypothesis), or the code the sandbox ran with
+    its hash, the extra columns it read and the modules it imports. Read from the stored node,
+    never from a model's words."""
+    if stored["approach"] == tree.REGISTRY:
+        program = dict(stored.get("program") or plan_program or {})
+        return {
+            "approach": "registry",
+            "family": program.get("family"),
+            "family_version": program.get("method_version"),
+            "covariates": list(program.get("covariates") or []),
+            "program": program,
+        }
+    code = stored.get("code") or ""
+    return {
+        "approach": "code",
+        "code": code,
+        "code_sha256": stored.get("code_sha256"),
+        "columns": list(stored.get("extra_columns") or []),
+        "imports": imports_of(code),
+    }
+
+
+def _method(ws: Workspace, node_id: str, hid: str) -> dict[str, Any] | None:
+    stored = tree.node_of(tree.state(ws), node_id)
+    if stored is None:
+        return None
+    hypothesis = hypothesis_of(plan_of(ws), hid) or {}
+    return method_of(stored, hypothesis.get("program"))
 
 
 def _put(
@@ -179,14 +228,18 @@ def _put(
     why: str,
     proposal: dict[str, Any] | None = None,
 ) -> None:
-    chosen = [
-        {
-            "node_id": nodes[i - 1]["node_id"],
-            "hypothesis_id": nodes[i - 1]["hypothesis_id"],
-            "line": nodes[i - 1].get("line") or nodes[i - 1]["node_id"],
-        }
-        for i in picked
-    ]
+    chosen = []
+    for i in picked:
+        node = nodes[i - 1]
+        method = _method(ws, node["node_id"], node["hypothesis_id"])
+        chosen.append(
+            {
+                "node_id": node["node_id"],
+                "hypothesis_id": node["hypothesis_id"],
+                "line": node.get("line") or node["node_id"],
+                **({"method": method} if method is not None else {}),
+            }
+        )
     put(
         ws,
         KEY,
