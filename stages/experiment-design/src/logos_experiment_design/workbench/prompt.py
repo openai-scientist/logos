@@ -113,7 +113,8 @@ wait for the second round, which asks them before a test is locked, so ask one n
 answer changes what this round computes, and each part left unasked stays a gap the plan states.
 lock_plan asks one short question and needs no teach-back sentence. In the second (row_mode
 confirm) the plan holds only the findings the researcher chose after the tries, each chosen
-from the directions tried on the exploration rows; the researcher locks the test with their sentence, as above.
+from the directions tried on the exploration rows; the researcher locks the test with their
+sentence, as above.
 
 Boundaries.
 - Never choose a design, a set of rows or a comparison because its estimate looks better: that is
