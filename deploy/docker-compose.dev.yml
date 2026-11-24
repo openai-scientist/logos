@@ -236,7 +236,7 @@ services:
       RUNNER_PLATFORM_URL: http://management:8080
       RUNNER_MODE: cloud
       RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
-      RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-4}
+      RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-2}
       RUNNER_SANDBOX_URL: http://sandboxd:8080
       RUNNER_SANDBOX_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
     depends_on:
@@ -260,8 +260,8 @@ services:
     environment:
       SANDBOXD_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
       SANDBOXD_IMAGE: logos-sandbox:dev
-      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-1g}
-      SANDBOXD_SLOTS: ${SANDBOXD_SLOTS:-4}
+      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-512m}
+      SANDBOXD_SLOTS: ${SANDBOXD_SLOTS:-2}
       SANDBOXD_QUEUE_SECONDS: ${SANDBOXD_QUEUE_SECONDS:-300}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
