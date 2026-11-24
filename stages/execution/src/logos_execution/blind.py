@@ -61,7 +61,7 @@ REPORT_SHAPE: dict[str, Any] = {
         },
         "covariate_sentence": SCALAR,
     },
-    "flags": {"not_computed": SCALAR},
+    "flags": {"not_computed": SCALAR, "missing_columns": [SCALAR]},
     "seconds": SCALAR,
     "drift": SCALAR,
     "signals": {

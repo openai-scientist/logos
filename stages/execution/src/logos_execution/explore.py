@@ -85,6 +85,9 @@ TREE_FILE, TREE_MD_FILE = "research_tree.json", "research_tree.md"
 TREE_SCHEMA = TREE
 TREE_MD_SCHEMA = f"{ENGINE_KEY}.research_tree_markdown/v1"
 SANDBOX_BUSY, DUPLICATE, NO_CODE_REASON = "sandbox_busy", "duplicate", "no_code"
+#: A debug that failed with the very error of the code it repaired: the branch stops, and the
+#: tree agent reads this reason beside the error.
+SAME_FAILURE = "same_failure_twice"
 #: A node whose code could not run because no runner is online: the reason code, the node's error
 #: and the limit the tree states once. Debugging or redrafting cannot fix a missing runner, so the
 #: tree goes on with registry programs only.
@@ -381,7 +384,9 @@ def _job_failed(node: dict[str, Any], ran: dict[str, Any]) -> bool:
     elif status == search.NOT_COMPUTED and ran.get("reason") == NO_RUNNER:
         _fail(node, NO_RUNNER_ERROR, NO_RUNNER_REASON)
     elif status == search.NOT_COMPUTED:
-        _fail(node, f"not computed: {ran.get('reason')}")
+        lacking = ran.get("missing")
+        named = f" (the file has no column {', '.join(lacking)})" if lacking else ""
+        _fail(node, f"not computed: {ran.get('reason')}{named}")
     else:
         return False
     return True
@@ -463,6 +468,10 @@ def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
         _fail(node, f"{type(error).__name__} in the tree step")
     node["ran"] = True
     node["at"] = now()
+    if node["kind"] == DEBUG and not node["ok"] and node["reason"] is None:
+        parent = tree.node_of(tree.state(ws), node["parent_id"]) if node["parent_id"] else None
+        if parent is not None and parent["error"] and parent["error"] == node["error"]:
+            node["reason"] = SAME_FAILURE
     _store(ws, node)
     if node["reason"] == NO_RUNNER_REASON:
         _state_no_runner(ws)

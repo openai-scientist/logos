@@ -361,6 +361,17 @@ def sha256_of(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
 
+def _not_computed(result: JobResult) -> dict[str, Any]:
+    """A job with no result: why, and the columns the request named that the file lacks."""
+    found = {
+        "status": NOT_COMPUTED,
+        "reason": result.not_computed or result.error or result.status,
+    }
+    if result.missing_columns:
+        found["missing"] = list(result.missing_columns)
+    return found
+
+
 def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
     """The status of an approach and what the run gave, from the job result alone."""
     found = result.bundle
@@ -376,7 +387,7 @@ def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
             "n_rows": found.n_rows,
             "diagnostics": found.diagnostics.model_dump(mode="json"),
         }
-    return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
+    return _not_computed(result)
 
 
 def classify_estimate(result: JobResult) -> dict[str, Any]:
@@ -393,7 +404,7 @@ def classify_estimate(result: JobResult) -> dict[str, Any]:
             "n_rows": found.n_rows,
             "estimate": found.estimate.model_dump(mode="json"),
         }
-    return {"status": NOT_COMPUTED, "reason": result.not_computed or result.error or result.status}
+    return _not_computed(result)
 
 
 def _submit(

@@ -3,6 +3,7 @@
   "confirm_failure": null,
   "environment": null,
   "error": null,
+  "missing_columns": null,
   "not_computed": null,
   "profile": null,
   "receipt": null,

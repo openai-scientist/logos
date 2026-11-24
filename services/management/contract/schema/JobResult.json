@@ -1232,6 +1232,22 @@
       "default": null,
       "title": "Error"
     },
+    "missing_columns": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Missing Columns"
+    },
     "not_computed": {
       "anyOf": [
         {

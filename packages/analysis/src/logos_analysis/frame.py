@@ -517,7 +517,7 @@ def build_analysis(
     ) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable")
+            raise NotComputedError("missing_variable", (name,))
         variable = variables[name]
         if variable.type == "date":
             raise NotComputedError("unsupported")
@@ -535,14 +535,14 @@ def build_analysis(
             )
     binarized: set[str] = set()
     for transform in row.transforms:
-        if any(n not in columns.series for n in transform.variables):
-            raise NotComputedError("missing_variable")
+        if lacking := tuple(n for n in transform.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
         made = _apply(transform, columns, variables)
         if made:
             binarized.add(made)
     names = row_variables(row)
-    if any(n not in columns.series for n in names):
-        raise NotComputedError("missing_variable")
+    if lacking := tuple(n for n in names if n not in columns.series):
+        raise NotComputedError("missing_variable", lacking)
     frame = pd.DataFrame({n: columns.series[n] for n in names})
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
@@ -639,7 +639,7 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
     variable, ``unsupported`` for a date variable."""
     name = condition.variable
     if name not in variables or name not in kept.columns:
-        raise NotComputedError("missing_variable")
+        raise NotComputedError("missing_variable", (name,))
     variable = variables[name]
     if variable.type == "date":
         raise NotComputedError("unsupported")
@@ -676,7 +676,7 @@ def _design_columns(
         if name is None:
             continue
         if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable")
+            raise NotComputedError("missing_variable", (name,))
         variable = variables[name]
         if slot == "weight":
             if variable.measure not in NUMERIC_MEASURES:

@@ -102,6 +102,8 @@ def dry_run(
         )
     except NotComputedError as error:
         report["flags"]["not_computed"] = error.reason
+        if error.columns:
+            report["flags"]["missing_columns"] = list(error.columns)
     except Exception:  # a library failure on this data is a program that cannot be computed
         report["flags"]["not_computed"] = "error"
     else:
