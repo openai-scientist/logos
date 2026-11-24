@@ -415,9 +415,11 @@ def brief_tools() -> list[HarnessTool]:
         "the common causes, mediators and colliders the field names for the relation, each with "
         "the cards that name it and the dataset column that measures it (none when the table "
         "does not); the direction the field expects and how settled it is; up to eight cards to "
-        "cite. Every claim names its cards. Code computes the size of the effect from the cards "
-        "and records each role and direction as a premise for the design; a cell written again "
-        "replaces its entry.",
+        "cite. Every claim names its cards, and a card that says nothing of a role is no ground "
+        "for it. The roles are premises the design stage reads, so name the strongest common "
+        "cause first. Call it for every testable cell once the map exists. Code computes the "
+        "size of the effect from the cards and records each role and direction as a premise for "
+        "the design; a cell written again replaces its entry.",
         WriteBriefArgs,
         _write_brief,
         mutates=True,

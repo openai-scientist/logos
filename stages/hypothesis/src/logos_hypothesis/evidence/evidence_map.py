@@ -16,8 +16,6 @@ from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.appraisal import check_appraisal
-from logos_hypothesis.evidence.cards import check_cards
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
@@ -795,25 +793,12 @@ class BuildMapArgs(BaseModel):
     outcome_sides: list[OutcomeSide] = Field(default_factory=list)
 
 
-class _CodeBuildArgs(BuildMapArgs):
-    """The build code makes when the agent has not (or not fully) given the sides: it proposes no
-    side, so the cells read as the cards say. Only code builds this; the tool's schema is
-    ``BuildMapArgs``."""
-
-    without_sides: bool = True
-
-
-_NoArgs = _CodeBuildArgs
-
-
 def _side_problem(ws: Workspace, args: BuildMapArgs) -> str | None:
     """A side for a concept the protocol lacks, or the first build that leaves an outcome concept
-    without a side (when no complete set is stored). Code's own build is exempt."""
+    without a side (when no complete set is stored)."""
     known = {o["key"] for o in (ws.get("protocol") or {}).get("outcomes") or []}
     if unknown := sorted({s.outcome for s in args.outcome_sides} - known):
         return f"these are not outcome concepts of the protocol: {', '.join(unknown)}"
-    if getattr(args, "without_sides", False):
-        return None
     given = {s.outcome for s in args.outcome_sides} | set(ws.get("outcome_sides") or {})
     if missing := sorted(known - given):
         return (
@@ -876,14 +861,6 @@ def map_tools() -> list[HarnessTool]:
             BUILD_MAP.name,
         )
     ]
-
-
-def build_map_call(ws: Workspace) -> tuple[str, BuildMapArgs] | None:
-    """The build of the map, when the cards and the appraisals are final and the stored map is
-    missing or differs from them."""
-    if not (check_cards(ws).ok and check_appraisal(ws).ok):
-        return None
-    return None if check_map(ws).ok else ("build_map", _CodeBuildArgs())
 
 
 def check_cell_support(ws: Workspace) -> CheckResult:

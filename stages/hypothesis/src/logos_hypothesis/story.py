@@ -140,7 +140,9 @@ def build_story(ws: Workspace) -> StageStory:
         if chosen.get("by") == "code":
             b.code_decided(
                 f"{ENGINE_KEY}.select_gaps",
-                "The top-ranked gaps were taken because no researcher chose.",
+                "The gaps the agent proposed were kept because no researcher chose."
+                if chosen.get("proposed")
+                else "The top-ranked gaps were taken because no researcher chose.",
                 chosen=",".join(chosen["ids"]),
                 affected=[gaps.SELECTED],
             )

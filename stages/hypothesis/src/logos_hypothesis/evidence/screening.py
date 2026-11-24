@@ -783,22 +783,6 @@ def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[Harness
     return [HarnessTool(screen, SCREEN.name)]
 
 
-def screen_call(ws: Workspace) -> tuple[str, ScreenArgs] | None:
-    """The screening of every record not yet screened against the criteria of the locked protocol:
-    the call the tool makes with no record ids."""
-    raw = ws.get("protocol")
-    if raw is None:
-        return None
-    protocol = Protocol.model_validate(raw)
-    if not protocol.locked:
-        return None
-    valid = valid_versions(ws, protocol)
-    done = {s["record_id"] for s in ws.get("screening") or [] if s["protocol_version"] in valid}
-    done |= set(_left_out(ws))
-    todo = [r for r in ws.get("records") or [] if r["record_id"] not in done]
-    return ("screen", ScreenArgs()) if todo else None
-
-
 def check_screening(ws: Workspace) -> CheckResult:
     records = [Record.model_validate(r) for r in ws.get("records") or []]
     screenings = [Screening.model_validate(s) for s in ws.get("screening") or []]

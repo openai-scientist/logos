@@ -212,6 +212,7 @@ H2 = hypothesis(
 )
 
 REASON = "the stopping rule asks for another round"
+OUTCOME_SIDES = [{"outcome": "satisfaction", "good": "up"}, {"outcome": "pay", "good": "up"}]
 
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
@@ -233,15 +234,21 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
         [("run_search", {"queries": [ROUND_3]})],
         [("screen", {})],
     ],
+    "screening": [[("screen", {})]],
     "cards": [[("extract_cards", {})]],
     "appraisal": [[("appraise", {})]],
-    "evidence_map": [[("build_map", {})]],
+    "evidence_map": [[("build_map", {"outcome_sides": OUTCOME_SIDES})]],
+    "selected_gaps": [[("record_gap_choice", {"ids": ["G1"], "reason": "It is the top gap."})]],
     "hypotheses": [
         [("propose_hypothesis", H1)],
         [("propose_hypothesis", H2)],
         [("check_prior_art", {"hypothesis_id": "H1"})],
     ],
-    "selected_set": [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]],
+    "selected_set": [
+        [("write_rivals", {})],
+        [("confirm_covariate_roles", {})],
+        [("select_set", {"ids": ["H1", "H2"], "primary": "H1"})],
+    ],
 }
 
 

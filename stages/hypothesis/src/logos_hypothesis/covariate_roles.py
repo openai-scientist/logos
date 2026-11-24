@@ -158,6 +158,9 @@ def _take(ctx: RunContext, ws: Workspace, text: str) -> dict[str, Any]:
 
 async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     ws = current_workspace()
+    ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
+    # the second reading of each role is made before the question, so the conflicts come first
+    await asyncio.to_thread(roles.challenge, ctx, ws)
     found = rows(ws)
     if ws.get(ASKED) is not None or not found:
         return {"asked": False}
@@ -198,11 +201,26 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     return told
 
 
-def roles_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call code makes before the set is selected: the question, once, when a third column has
-    a role the researcher has not confirmed."""
-    ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
-    return (TOOL, _NoArgs()) if ws.get(ASKED) is None and rows(ws) else None
+def feedback(ws: Workspace) -> list[str]:
+    """What the agent still owes the researcher about roles, as advice and never a block: the third
+    columns whose role is not theirs while the question has not been put."""
+    if ws.get(ASKED) is not None or not (found := rows(ws)):
+        return []
+    return [
+        f"{len(found)} third columns have a role the researcher has not confirmed: ask them with "
+        f"{TOOL} before select_set, or leave the roles as proposals"
+    ]
+
+
+def unconfirmed_gaps(ws: Workspace) -> list[str]:
+    """The roles that stay proposals at the hand-off, as a stated limit: the design stage adjusts
+    only for a role the researcher stands behind."""
+    found = rows(ws)
+    return (
+        [f"covariate roles: {len(found)} third columns have a role nobody confirmed (proposals)"]
+        if found
+        else []
+    )
 
 
 def tools() -> list[HarnessTool]:
@@ -211,8 +229,10 @@ def tools() -> list[HarnessTool]:
             Tool(
                 TOOL,
                 "Ask the researcher what each third column is to the exposure and the outcome, "
-                "conflicts first, and record the roles they confirm or state. Code calls it "
-                "before the set is selected; you do not.",
+                "conflicts first, and record the roles they confirm or state. Call it after the "
+                "hypotheses and their rivals are written, since the rivals name third columns, "
+                "and before select_set; it asks once, and a role nobody confirmed stays a "
+                "proposal the hand-off states as a limit.",
                 _NoArgs,
                 _ask,
                 mutates=True,
