@@ -182,14 +182,17 @@ def line(gap: dict[str, Any]) -> str:
     return text
 
 
-def pick_refusal(picked: Any, ranked: list[dict[str, Any]]) -> str | None:
-    """Why the ids a researcher sent are not a choice, or None. One to three gaps, each of them in
-    the list; the gap of the student's claim is added by code, so a researcher who has one may
-    send none."""
-    if isinstance(picked, str):
-        picked = [p.strip() for p in picked.split(",") if p.strip()]
-    if not isinstance(picked, list) or not all(isinstance(p, str) for p in picked):
-        return "send the ids of the gaps as a list, for example G1 and G2"
+def pick_refusal(
+    picked: Any, ranked: list[dict[str, Any]], asked: list[str] | None = None
+) -> str | None:
+    """Why the ids a researcher sent are not a choice, or None. Each id is a gap of the list; the
+    gap of the student's claim is kept by code whatever is sent, so naming it is never refused and
+    a researcher who has one may send none. At most ``MAX_PICKS`` gaps, except gaps the question
+    itself asks about (``asked``): the researcher may take all of those, so any part of them is a
+    choice too."""
+    picked = picked_ids(picked, ranked)
+    if picked is None:
+        return f"send the ids of the gaps as a list, for example {example_ids(ranked)}"
     known = {g["id"] for g in ranked if not g["student"]}
     if unknown := [p for p in picked if p not in known]:
         return f"{', '.join(unknown)} is not one of the gaps you can pick"
@@ -198,9 +201,29 @@ def pick_refusal(picked: Any, ranked: list[dict[str, Any]]) -> str | None:
     own = any(g["student"] for g in ranked)
     if not own and not picked:
         return "name at least one gap"
-    if len(picked) > MAX_PICKS:
-        return f"name at most {MAX_PICKS} gaps"
+    if len(picked) > MAX_PICKS and not set(picked) <= set(asked or []):
+        return (
+            f"name at most {MAX_PICKS} gaps, or only gaps your question asks about, as many as "
+            "you want"
+        )
     return None
+
+
+def picked_ids(picked: Any, ranked: list[dict[str, Any]]) -> list[str] | None:
+    """The ids sent, without the gap of the student's claim (code keeps it whatever is sent);
+    None when they are not a list of ids. A comma-separated string is a list."""
+    if isinstance(picked, str):
+        picked = [p.strip() for p in picked.split(",") if p.strip()]
+    if not isinstance(picked, list) or not all(isinstance(p, str) for p in picked):
+        return None
+    student = {g["id"] for g in ranked if g["student"]}
+    return [p for p in picked if p not in student]
+
+
+def example_ids(ranked: list[dict[str, Any]]) -> str:
+    """Two ids the researcher can pick, for the example of the question."""
+    ids = [g["id"] for g in ranked if not g["student"]][:2]
+    return " and ".join(ids) if ids else "the ids of the list"
 
 
 def chosen_cells(ws: Workspace) -> set[tuple[str, str]] | None:
