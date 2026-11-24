@@ -166,6 +166,16 @@ def lock_refusal(ws: Workspace) -> str | None:
     return None
 
 
+def _unlockable(ws: Workspace) -> str | None:
+    """Every reason the lock will be refused that needs no answer of the researcher, so they are
+    never asked to lock a plan that code refuses."""
+    if refusal := requests_open(ws):
+        return refusal
+    if ws.get("lock") is not None and items.check_lock(ws).ok:
+        return None
+    return lock_refusal(ws) or (None if exploring(ws) else described.stuck(ws))
+
+
 def _owned(ws: Workspace, hid: str, column: str) -> bool:
     """Whether the researcher decided, with their reason, to keep adjusting for ``column``."""
     kept = ledger.mediated_answer(ws, hid, column)
@@ -968,7 +978,7 @@ def lock_tools() -> list[HarnessTool]:
             options=lock_options,
             take=scope_taken,
             on_option=object_to_lock,
-            precheck=lambda _args: requests_open(current_workspace()),
+            precheck=lambda _args: _unlockable(current_workspace()),
         ),
         HarnessTool(
             Tool(
