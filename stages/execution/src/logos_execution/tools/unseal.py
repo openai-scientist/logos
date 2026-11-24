@@ -6,7 +6,7 @@ from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.envelope import UnsealRequest
-from logos_engine import EnvelopeRefused, Tool
+from logos_engine import AskOption, EnvelopeRefused, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.loop import peek
@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from logos_execution import items, judging, programs, search
 from logos_execution.names import ENGINE_KEY
+from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
@@ -50,6 +51,53 @@ class NoArgs(BaseModel):
     pass
 
 
+#: The options of the question that opens the results; only ``APPROVE`` opens them.
+APPROVE, NOT_NOW = "approve", "not_now"
+#: The topic label of the question (at most 12 characters).
+HEADER = "Open results"
+
+
+def _researcher_approval(
+    ctx: RunContext, ws: Workspace, lock_id: str, count: int
+) -> tuple[str, str]:
+    """Put the unseal to the researcher (S4) and return ``(gate_id, "")`` when they approved it,
+    else ``("", why not)``. An answer the agent or a default gave never opens the results, and
+    the stored answer of a question is the same after a stop, so a rerun asks nothing twice."""
+    lang = ws.ctx.language
+    answer = ctx.ask(
+        say("unseal_ask", lang, lock=lock_id, n=count),
+        [
+            AskOption(
+                id=APPROVE,
+                label=say("unseal_approve", lang),
+                description=say("unseal_approve_does", lang),
+            ),
+            AskOption(
+                id=NOT_NOW,
+                label=say("unseal_not_now", lang),
+                description=say("unseal_not_now_does", lang),
+            ),
+        ],
+        NOT_NOW,
+        say("unseal_why", lang),
+        header=HEADER,
+        action=UNSEAL.name,
+        yours=True,
+        counted=False,  # code asks, not the agent: it spends none of the agent's questions
+    )
+    if answer.by != "researcher":
+        return "", (
+            "only the researcher opens the results, and no researcher answered; the results "
+            "stay sealed and the run ends with the unseal open, so do not call it again"
+        )
+    if answer.option_id != APPROVE or not answer.gate_id:
+        return "", (
+            "the researcher did not open the results now; they stay sealed, so do not call "
+            "request_unseal again and finish with the unseal open"
+        )
+    return answer.gate_id, ""
+
+
 def _unseal_precheck(args: NoArgs) -> str | None:
     ws = current_workspace()
     return unseal_refusal(ws) if sealed(ws) else None
@@ -62,16 +110,19 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             return refuse(reason)
         lock = lock_of(ws)
         named = search.entries_for_unseal(ctx, ws)
+        # the confirm results of the committed approaches are held by the Platform too, and
+        # every result of the lock is named; a search that is not settled is dropped and the
+        # list is the programs' alone
+        entry_ids = sorted({*programs.receipts(ws), *named})
+        gate_id, declined = _researcher_approval(ctx, ws, lock.id, len(entry_ids))
+        if declined:
+            return refuse(declined)
         request = UnsealRequest(
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
-            # the confirm results of the committed approaches are held by the Platform too, and
-            # every result of the lock is named; a search that is not settled is dropped and the
-            # list is the programs' alone
-            entry_ids=sorted({*programs.receipts(ws), *named}),
-            # no click: the Platform holds the order (every result posted and named), the lock was
-            # the researcher's decision
-            approved_by="auto",
+            entry_ids=entry_ids,
+            approved_by="user",
+            approval_gate_id=gate_id,
             contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
         )
         try:

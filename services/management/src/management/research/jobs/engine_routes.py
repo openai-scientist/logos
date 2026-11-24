@@ -162,4 +162,4 @@ async def unseal_envelope(
     """Release every result of a lock at once. A second unseal returns the first answer."""
     stage = await _open_stage(db, engine_key, stage_run_id)
     run = await envelope.lock_run(db, stage)
-    return await envelope.unseal(db, request.app.state, run, body)
+    return await envelope.unseal(db, request.app.state, run, body, stage)

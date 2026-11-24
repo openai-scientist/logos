@@ -27,6 +27,7 @@ from logos_contract.handoff import content_hash
 from logos_contract.handoff_decisions import COLUMN_TIME, Decision
 from logos_contract.runs import ArtifactRef, Inputs, PriorUnseal
 from logos_engine import EnvelopeRefused, InputFile
+from logos_engine.context import Answer
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
 from logos_tables.ops import OPS
@@ -689,6 +690,8 @@ class StubCtx:
         self.run_id = f"stub-run-{next(self._runs)}"
         self.settings = ExecutionSettings(**{**FAST, **(settings or {})})
         self.params: dict[str, Any] = params or {}
+        self.asked: list[dict[str, Any]] = []
+        self.reply: tuple[str, str] = ("researcher", "approve")
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
         self.events: list[dict[str, Any]] = []
@@ -726,6 +729,14 @@ class StubCtx:
 
     def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
         return self.platform.unseal(request)
+
+    def ask(self, question: str, options: list[Any], recommended: str, why: str, **more: Any):
+        """The researcher's answer to a question: ``self.reply`` is ``(who, option id)``."""
+        self.asked.append({"question": question, "options": options, **more})
+        who, option_id = self.reply
+        label = next(o.label for o in options if o.id == option_id)
+        gate_id = f"ask_user-{len(self.asked)}" if who == "researcher" else ""
+        return Answer(option_id=option_id, label=label, text="", by=who, gate_id=gate_id)
 
 
 def prepared(

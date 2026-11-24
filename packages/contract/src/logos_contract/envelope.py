@@ -76,6 +76,10 @@ class UnsealRequest(ContractModel):
     spec_hash: str
     entry_ids: list[str]
     approved_by: Literal["auto", "user"]
+    #: The question gate the researcher answered to approve this unseal. The Platform releases
+    #: nothing for ``approved_by="user"`` unless the run holds that gate, answered by a person
+    #: with the approving option.
+    approval_gate_id: str | None = None
     #: Contract item key -> state.
     contract_status: dict[str, str]
 

@@ -27,7 +27,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import RunnerJob
-from management.research.models import ResearchRun, StageRun
+from management.research.models import ResearchRun, StageDecision, StageRun
 from management.research.seal import latest_artifact, plan_explores
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -35,6 +35,8 @@ LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
 DESIGN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 #: The entry id of a confirm bundle's result is this plus the entry id of its commit.
 CONFIRM_PREFIX = "confirm:"
+#: The option of the execution stage's unseal question that opens the results.
+APPROVE_OPTION = "approve"
 
 
 def _utc(moment: datetime) -> datetime:
@@ -324,12 +326,37 @@ def _released(unseal: EnvelopeUnseal, rows: list[EnvelopeEntryRow]) -> UnsealRes
     )
 
 
-async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> UnsealResult:
+async def _check_approval(db, stage: StageRun, body: UnsealRequest) -> None:
+    """The unseal is the researcher's act (S4): it needs a question gate of this stage run that a
+    signed-in person answered with the approving option. An automatic approval is never taken."""
+    decision = None
+    if body.approved_by == "user" and body.approval_gate_id:
+        decision = await db.scalar(
+            select(StageDecision).where(
+                StageDecision.stage_run_id == stage.id,
+                StageDecision.gate_id == body.approval_gate_id,
+                StageDecision.actor == "user",
+                StageDecision.decided_by_user_id.is_not(None),
+            )
+        )
+    if decision is None or decision.payload.get("option_id") != APPROVE_OPTION:
+        raise APIError(
+            409,
+            "UNSEAL_NOT_APPROVED",
+            "The results are opened only after the researcher approves it. Ask the researcher, "
+            "then send the unseal with the gate they answered.",
+        )
+
+
+async def unseal(
+    db, app_state, run: ResearchRun, body: UnsealRequest, stage: StageRun
+) -> UnsealResult:
     await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
     rows = await _rows(db, run, body.lock_id)
     done = await _unsealed(db, run, body.lock_id)
     if done is not None:
         return _released(done, rows)
+    await _check_approval(db, stage, body)
     held = {row.entry_id for row in rows}
     asked = set(body.entry_ids)
     if absent := sorted(asked - held):

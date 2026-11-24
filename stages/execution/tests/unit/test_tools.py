@@ -45,9 +45,20 @@ def test_post_hoc_refuses_while_the_results_are_sealed(sealed, tool, args):
     assert world.call(ctx, ws, tool, **args) == {"error": SEALED}
 
 
+@pytest.mark.parametrize("reply", [("researcher", "not_now"), ("agent", "approve")])
+def test_request_unseal_sends_nothing_without_the_researchers_approval(sealed, reply):
+    ctx, ws = sealed
+    ctx.reply = reply
+    refused = world.call(ctx, ws, "request_unseal")
+    assert "error" in refused
+    assert ctx.platform.requests == [] and ws.get("unseal") is None
+    assert ctx.platform.unsealed is None
+
+
 def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unsealed):
     ctx, ws = unsealed
-    assert ws.get("unseal")["approved_by"] == "auto"
+    assert ws.get("unseal")["approved_by"] == "user"
+    assert ctx.platform.requests[0].approval_gate_id == "ask_user-1"
     assert set(ws.get("results")) == set(ctx.platform.entries)
     assert {
         v["hypothesis_id"] for v in ws.get("verdicts") if v["experiment_id"].endswith("main")

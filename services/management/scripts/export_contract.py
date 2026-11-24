@@ -396,7 +396,8 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "lock_id": "lock",
             "spec_hash": "0" * 64,
             "entry_ids": ["H1-main"],
-            "approved_by": "auto",
+            "approved_by": "user",
+            "approval_gate_id": "ask_user-3",
             "contract_status": {"confirmatory": "green"},
         },
         "UnsealResult": {

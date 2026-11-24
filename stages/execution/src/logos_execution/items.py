@@ -100,7 +100,8 @@ def check_unseal(ws: Workspace) -> CheckResult:
 def unseal_call(ws: Workspace) -> tuple[str, NoArgs] | None:
     """The call that opens the results of a plan with no confirmation part, once its programs are
     posted; None for a plan that holds a confirmation part, whose results open when the agent
-    calls ``request_unseal`` (no researcher answer is asked), after any blind check or amendment."""
+    calls ``request_unseal``, after any blind check or amendment. Either way the tool asks the
+    researcher before it opens anything."""
     if ws.get("unseal") is not None or ws.get("blind_end") or not all_rows_chosen(ws):
         return None
     if unmet(ws, ("lock", "confirmatory")):

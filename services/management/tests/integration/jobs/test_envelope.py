@@ -12,7 +12,7 @@ from sqlalchemy import select
 from management.core.engine_settings import EngineSettings
 from management.infra.file_store import put_json
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
-from management.research.models import RunArtifact, RunEvent, StageRun
+from management.research.models import RunArtifact, RunEvent, StageDecision, StageRun
 from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS
 from tests.helpers.research import open_pipeline, open_pipeline_api
@@ -33,6 +33,8 @@ LOCK = Lock(
 #: A value no response or event may show before the unseal.
 MARKER = 0.123456789
 DESIGN = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
+#: The question gate of the execution stage that the researcher answered with approve.
+APPROVED_GATE = "ask_user-1"
 
 
 @pytest.fixture
@@ -51,6 +53,22 @@ async def envelope(tmp_path):
         )
         db.add_all([design, execution])
         await db.flush()
+        # what the researcher and others answered at the stage's question gates
+        for gate_id, option_id, actor, user in (
+            (APPROVED_GATE, "approve", "user", run.created_by_user_id),
+            ("ask_user-2", "not_now", "user", run.created_by_user_id),
+            ("ask_user-3", "approve", "system", None),
+        ):
+            db.add(
+                StageDecision(
+                    stage_run_id=execution.id,
+                    gate_id=gate_id,
+                    action="answer_gate",
+                    payload={"option_id": option_id},
+                    actor=actor,
+                    decided_by_user_id=user,
+                )
+            )
         await store_lock(harness, db, run, design, LOCK)
         await db.commit()
         yield harness, db, run, execution
@@ -100,7 +118,8 @@ def unseal_body(entry_ids=("H1-main", "H2-main", "H1-fork"), **more) -> dict:
             lock_id="lock-1",
             spec_hash=SPEC_HASH,
             entry_ids=list(entry_ids),
-            approved_by="auto",
+            approved_by="user",
+            approval_gate_id=APPROVED_GATE,
             contract_status={},
         ).model_dump(mode="json")
         | more
@@ -198,6 +217,46 @@ async def test_an_unseal_the_user_approves_releases_the_results_and_records_who_
     assert marker in released.text
 
 
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"approved_by": "auto", "approval_gate_id": None},
+        {"approved_by": "auto"},  # an automatic approval is refused even with an answered gate
+        {"approval_gate_id": None},
+        {"approval_gate_id": "ask_user-2"},  # the researcher answered not now
+        {"approval_gate_id": "ask_user-3"},  # approve, but the system answered
+        {"approval_gate_id": "ask_user-9"},  # no such gate
+    ],
+)
+async def test_an_unseal_the_researcher_did_not_approve_releases_nothing(envelope, more):
+    harness, db, run, stage = envelope
+    marker = repr(MARKER)
+    async with harness.client() as client:
+        await post_all(client, stage)
+        refused = await unseal(client, stage, unseal_body(**more))
+        # positive control: the same request with the approved gate releases
+        released = await unseal(client, stage)
+    assert refused.status_code == 409 and refused.json()["code"] == "UNSEAL_NOT_APPROVED"
+    assert marker not in refused.text
+    events = (await db.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all()
+    assert not any(marker in f"{e.summary} {e.payload} {e.refs}" for e in events)
+    assert released.status_code == 200 and marker in released.text
+    assert (await db.scalars(select(EnvelopeUnseal))).one().approved_by == "user"
+
+
+async def test_an_unseal_needs_a_gate_of_its_own_stage_run(envelope):
+    harness, db, run, stage = envelope
+    other = StageRun(
+        research_run_id=run.id, stage_key="execution", engine_key="execution", status="RUNNING"
+    )
+    db.add(other)
+    await db.commit()
+    async with harness.client() as client:
+        await post_all(client, stage)
+        refused = await unseal(client, other, unseal_body())
+    assert refused.status_code == 409 and refused.json()["code"] == "UNSEAL_NOT_APPROVED"
+
+
 async def test_no_response_or_event_shows_a_result_before_the_unseal_and_the_unseal_does(envelope):
     harness, db, run, stage = envelope
     marker = repr(MARKER)
@@ -221,7 +280,7 @@ async def test_no_response_or_event_shows_a_result_before_the_unseal_and_the_uns
     receipts = {r.json()["entry_id"]: r.json()["received_at"] for r in before[:3]}
     assert body["last_confirmatory_at"] == max(receipts["H1-main"], receipts["H2-main"])
     assert body["unsealed_at"] > body["last_confirmatory_at"]
-    assert body["approved_by"] == "auto" and body["lock_id"] == "lock-1"
+    assert body["approved_by"] == "user" and body["lock_id"] == "lock-1"
 
 
 async def test_a_second_unseal_returns_the_first_answer_and_a_new_entry_is_closed_out(envelope):
