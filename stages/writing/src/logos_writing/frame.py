@@ -315,7 +315,7 @@ def lacks(value: str) -> bool:
 
 class StudyProfile(BaseModel):
     task: Literal["classification", "regression", "estimation"]
-    claim: Literal["predictive", "descriptive", "explanatory", "causal"]
+    claim: Literal["predictive", "descriptive", "explanatory", "association", "causal"]
     design: Literal["observational", "experiment"]
     phase: Literal["proposal", "results"]
     time: bool  # the data have an order in time a model could exploit

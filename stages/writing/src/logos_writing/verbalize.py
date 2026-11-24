@@ -263,6 +263,10 @@ def _grid(grid: dict) -> str:
     )
 
 
+#: The adjective of a claim kind that does not read as one.
+_STUDY_KIND = {"association": "associational"}
+
+
 def methods_section(evidence: Evidence) -> list[DraftParagraph]:
     pkg = evidence.pkg
     spec = pkg.protocol.specification
@@ -271,7 +275,8 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
     splits = random.splits
     same = len({(s.n_train, s.n_test, s.method) for s in splits}) == 1
     design = [
-        f"The study is {spec.claim_kind}. It asks: {spec.question}",
+        f"The study is {_STUDY_KIND.get(spec.claim_kind, spec.claim_kind)}. "
+        f"It asks: {spec.question}",
         f"Its objective was to {_lower(spec.objective)}",
         "The data were split by the rule the study protocol states: "
         + _quoted(random.method)
