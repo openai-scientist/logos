@@ -230,3 +230,23 @@ def test_a_reply_sent_a_little_at_a_time_is_cut_at_the_deadline(monkeypatch):
 def test_a_reply_read_as_a_stream_keeps_its_body():
     c = client(lambda request: httpx.Response(200, json=OK_BODY))
     assert c.complete(MESSAGES, [TOOL]).content == "done"
+
+
+def test_a_call_asks_for_a_streamed_reply_and_folds_its_parts_with_the_usage():
+    sent = []
+    chunks = [
+        {"choices": [{"delta": {"content": "do"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "ne"}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 2}},
+    ]
+    text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
+
+    reply = client(handler).complete(MESSAGES, [TOOL])
+    assert sent[0]["stream"] is True and sent[0]["stream_options"] == {"include_usage": True}
+    assert reply.content == "done"
+    assert reply.usage is not None and reply.usage.input_tokens == 11
+    assert reply.usage.output_tokens == 2
