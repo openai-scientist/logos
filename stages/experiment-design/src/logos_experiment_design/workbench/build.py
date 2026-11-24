@@ -966,6 +966,10 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
                 f"{words})"
             )
             reason = f"{answered}, so the main program leaves those rows out"
+            if not said:
+                reason = (
+                    f"code set this rule from the researcher's answer at the data step: {reason}"
+                )
         elif said:
             reason = (
                 f"the researcher wrote {said['words']!r}: no column, so the 0s of {column} stay "
@@ -978,7 +982,10 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
             kind=ROWS_KEPT,
             subject=ledger.left_out_subject(h["id"], f"floor:{column}"),
             value={"drop_rows": [rule] if named else []},
-            by="researcher",
+            # the columns they typed are theirs; a rule code drew from their data-step answer is
+            # code's, standing on that answer, and they approve it at the lock (approve_floor_rules)
+            by="researcher" if said else "code",
+            derived=True,
             reason=reason,
             evidence_refs=[rule["source"], *ledger.pair_ref(h)],
         )

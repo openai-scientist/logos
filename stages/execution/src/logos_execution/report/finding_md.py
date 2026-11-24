@@ -46,16 +46,6 @@ from logos_execution.report_words import TEMPLATES, say
 _DECIDED_RIVAL = re.compile(r"^(open|closed) ([a-z_]+)(?: on (.+?))?(?:: (.*))?$")
 _OPEN = "open: "
 _TEMPLATE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
-#: The sentence of the data stage about a zero read as missing, in both languages, with the outcome
-#: as its one slot; the page rewrites it when the plan leaves those rows out of the main result.
-_ZERO_EN = re.compile(
-    r"the table keeps them, so the main result about (.+?) still counts those rows and a second "
-    r"analysis leaves them out\."
-)
-_ZERO_VI = re.compile(
-    r"bảng vẫn giữ chúng, nên kết quả chính về (.+?) vẫn tính những dòng đó và một phân tích "
-    r"thứ hai bỏ chúng ra\."
-)
 #: How many nodes of the tree the page lists under each heading.
 _LISTED = 8
 
@@ -192,31 +182,8 @@ def _value(value: Any, lang: str) -> str:
     return str(value).replace("_", " ")
 
 
-def _data_fork(bundle: Mapping[str, Any], hid: str) -> Mapping[str, Any] | None:
-    """The data doubt fork of a hypothesis that reads left-out rows back in, when there is one."""
-    return next(
-        (
-            e
-            for e in bundle.get("robustness") or []
-            if e.get("kind") == "data_doubt_fork"
-            and e.get("hypothesis_id") == hid
-            and "rows_added" in e
-        ),
-        None,
-    )
-
-
-def _limit(text: str, lang: str, bundle: Mapping[str, Any], hid: str) -> str:
-    """A limit in words; a requirement kept as its fields reads as a sentence. The data stage
-    words a zero read as missing as a row the main result still counts; when the plan leaves
-    those rows out (a fork reads them back in), the sentence says that instead."""
-    fork = _data_fork(bundle, hid)
-    if fork is not None:
-        for pattern in (_ZERO_EN, _ZERO_VI):
-            text = pattern.sub(
-                lambda m: _t("f_zero_left_out", lang, outcome=m.group(1), added=fork["rows_added"]),
-                text,
-            )
+def _limit(text: str, lang: str) -> str:
+    """A limit in words; a requirement kept as its fields reads as a sentence."""
     try:
         fields = ast.literal_eval(text) if text.startswith("{") else None
     except (ValueError, SyntaxError):
@@ -410,7 +377,7 @@ def _section(
     for limit in finding.limits:
         if limit.changes_claim:
             continue
-        lines.append(_t("f_limit", lang, text=_limit(limit.text, lang, bundle, hid)))
+        lines.append(_t("f_limit", lang, text=_limit(limit.text, lang)))
     lines.append("")
 
     # what was assumed and who decided it
