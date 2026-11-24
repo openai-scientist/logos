@@ -7,6 +7,8 @@ step used, or a column whose bounds the caller declared."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -42,6 +44,16 @@ def expected_zero_share(values: np.ndarray) -> float | None:
     levels, sizes = np.unique(values[values > 0].astype(np.int64), return_counts=True)
     if len(levels) < 2:
         return None
+    return _zero_truncated_zero_share(levels.tobytes(), sizes.tobytes())
+
+
+@lru_cache(maxsize=512)
+def _zero_truncated_zero_share(level_bytes: bytes, size_bytes: bytes) -> float:
+    """The fit of ``expected_zero_share`` for one histogram of the values above zero. The fit reads
+    nothing but the histogram, and a screening that runs again on the same column fits the same
+    one, so the result is kept."""
+    levels = np.frombuffer(level_bytes, dtype=np.int64)
+    sizes = np.frombuffer(size_bytes, dtype=np.int64)
 
     def zero(theta: np.ndarray) -> float:
         mu, size = np.exp(theta)
