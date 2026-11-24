@@ -455,3 +455,33 @@ def test_a_column_placed_before_that_the_set_leaves_out_is_reported(at_timing):
 
     assert "Country" in placed_before_left_out(ws, "H1", ["WorkExp"])
     assert "Country" not in placed_before_left_out(ws, "H1", ["Country", "WorkExp"])
+
+
+@pytest.mark.parametrize("placed_by_researcher", [False, True])
+def test_the_timing_gap_names_only_the_columns_nobody_placed(at_timing, placed_by_researcher):
+    from logos_engine.decisions import note
+
+    from logos_experiment_design.timing import ranked_columns
+    from logos_experiment_design.workbench import state
+    from logos_experiment_design.workbench.prelude import _note_open_timing
+
+    ctx, ws = at_timing
+    if placed_by_researcher:  # their words, given in the hypothesis stage, already place each one
+        _, _, _, words = world.timing_reply(ws)
+        for column, word in words.items():
+            note(
+                ws,
+                kind=COLUMN_TIME,
+                subject=column,
+                value=ledger.TIER_OF_WORD[word],
+                by="researcher",
+                reason="what the researcher said in the hypothesis stage",
+                stage="hypothesis",
+                evidence_refs=["said:said:8806eccac99c"],
+            )
+    open_ = [item.column for item in ranked_columns(ws)]
+    _note_open_timing(ws)
+    gaps = [g for g in state.gaps_of(ws) if g["kind"] == state.TIMING_NOT_ASKED]
+    assert bool(gaps) is bool(open_)  # nothing left to ask: no gap
+    assert [c for c in RANK if c in open_] == [c for c in RANK if gaps and c in gaps[0]["text"]]
+    assert open_ == [] if placed_by_researcher else set(RANK) <= set(open_)
