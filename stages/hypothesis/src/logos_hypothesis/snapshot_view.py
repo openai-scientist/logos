@@ -64,14 +64,17 @@ def dictionary_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-ANSWERABLE, PARTIAL, UNKNOWN, NOT_ANSWERABLE = (
+ANSWERABLE, PARTIAL, UNKNOWN, DESCRIBABLE, NOT_ANSWERABLE = (
     "answerable",
     "partial",
     "unknown",
+    "describable",
     "not_answerable",
 )
-#: The feasibility of a pair, from what the table can answer best to what it cannot.
-FEASIBILITY_ORDER = (ANSWERABLE, PARTIAL, UNKNOWN, NOT_ANSWERABLE)
+#: The feasibility of a pair, from what the table can answer best to what it cannot. A pair at
+#: the ``descriptive`` ceiling is describable: the table gives an estimate with its interval, not
+#: a test of an association, so the direction stays a gap that ranks after those it can test.
+FEASIBILITY_ORDER = (ANSWERABLE, PARTIAL, UNKNOWN, DESCRIBABLE, NOT_ANSWERABLE)
 #: The sides of a pair that limit what the table can answer when the dataset stage limits them.
 _LIMITING_SIDES = ("measurement", "missing", "positivity", "cluster")
 
@@ -87,17 +90,17 @@ def feasibility(snapshot: dict[str, Any], exposure: str, outcome: str) -> tuple[
         ),
         None,
     )
-    if row is not None and row.get("claim_ceiling") == DESCRIPTIVE:
-        return (
-            NOT_ANSWERABLE,
-            f"the dataset stage says {exposure} and {outcome} can only be described",
-        )
     if near_copies(snapshot, [outcome]).get(exposure) == outcome:
         return NOT_ANSWERABLE, f"{exposure} is a near copy of {outcome}"
     if exposure in leaking(snapshot):
         return NOT_ANSWERABLE, f"a data check says {exposure} may carry the outcome"
     if Timeline.of_snapshot(snapshot).precedes(outcome, exposure):
         return NOT_ANSWERABLE, f"{outcome} is confirmed to come before {exposure}"
+    if row is not None and row.get("claim_ceiling") == DESCRIPTIVE:
+        return (
+            DESCRIBABLE,
+            f"the dataset stage says {exposure} and {outcome} can only be described or estimated",
+        )
     held = [s for s in _LIMITING_SIDES if row is not None and row[s]["status"] == "limited"]
     if row is not None and row["sample_strength"]["status"] != "ok":
         held.append("sample strength")
