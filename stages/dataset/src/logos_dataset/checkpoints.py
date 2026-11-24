@@ -245,6 +245,35 @@ _WORDS: dict[str, Checkpoint] = {
         otherwise="Take the first option, and the run records that you did not confirm it.",
         yours=True,
     ),
+    "dataset.confirm_timing": Checkpoint(
+        decides="Say when each column was recorded, relative to your exposure.",
+        why="Whether a column came before, with or after the exposure decides whether it can be "
+        "adjusted for or is itself a result of the exposure, and only you may know it.",
+        if_approved="The times you accept become your confirmed record and later stages do not "
+        "ask them again.",
+        risk="A wrong time can make a later stage adjust for a column the exposure changed.",
+        otherwise="The times stay proposals from the documentation and a limit of the data card.",
+        yours=True,
+    ),
+    "dataset.confirm_floor": Checkpoint(
+        decides="Say whether the 0s of your outcome are real scores or missing values.",
+        why="A 0 may be the lowest score or a measure that was never taken, and only you know "
+        "which.",
+        if_approved="Your reading is kept with the file. The values never change.",
+        risk="Reading real scores as missing, or the reverse, shifts what the outcome means.",
+        otherwise="The 0s stay real 0s, with their limit, and a later stage also analyses "
+        "without them.",
+        yours=True,
+    ),
+    "dataset.confirm_provenance": Checkpoint(
+        decides="Confirm where your data came from, as read from your documents and notes.",
+        why="Only you know where the data came from, so the assistant must not guess it.",
+        if_approved="Your answers are saved on the data card and the statements about the source "
+        "shown with them are confirmed.",
+        risk="A wrong answer puts a false statement about the origin of the data on the card.",
+        otherwise="The data card says the origin is not stated by you.",
+        yours=True,
+    ),
     "dataset.define_outcome": Checkpoint(
         idea=(
             "A study answers one question about one outcome, so you name it before you see "
@@ -340,6 +369,9 @@ HEADERS: dict[str, str] = {
     "dataset.undo_kind_fix": "Undo",
     "dataset.encode_order": "Order",
     "dataset.ask_population": "Audience",
+    "dataset.confirm_timing": "Timing",
+    "dataset.confirm_floor": "Zeros",
+    "dataset.confirm_provenance": "Provenance",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
     "dataset.harmonise_pair": "Pairing",
@@ -384,6 +416,9 @@ _LABELS_VI = {
     "dataset.encode_order": "mã hóa các nhãn chữ có thứ tự của một cột thành số",
     "dataset.undo_kind_fix": "hoàn tác một thay đổi mã đã làm trên giá trị của một cột",
     "dataset.ask_population": "nói câu hỏi của bạn nói về ai",
+    "dataset.confirm_timing": "nói từng cột được ghi lại khi nào so với yếu tố nghiên cứu",
+    "dataset.confirm_floor": "nói các số 0 của kết quả là điểm thật hay giá trị thiếu",
+    "dataset.confirm_provenance": "xác nhận dữ liệu đến từ đâu",
     "dataset.define_outcome": "chọn cột kết quả của nghiên cứu",
     "dataset.join_public_data": "nối dữ liệu của bạn với nguồn thứ hai qua khóa chung",
     "dataset.harmonise_pair": "ghép một cột của bạn với cột tương ứng của nguồn kiểm chứng",

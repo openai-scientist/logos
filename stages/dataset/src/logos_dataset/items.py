@@ -38,9 +38,8 @@ from logos_dataset.tools.cleaning import AnswerWordArgs, RequirementArgs
 from logos_dataset.tools.common import numeric_columns
 from logos_dataset.tools.dictionary import DescribeArgs, undescribed
 from logos_dataset.tools.fitness import AcceptArgs
-from logos_dataset.tools.population import AskPopulationArgs
 from logos_dataset.tools.public import gap_labels, searched_gaps, searches
-from logos_dataset.tools.question import MapArgs, OutcomeArgs, outcome_refusal
+from logos_dataset.tools.question import outcome_refusal
 from logos_dataset.words import open_words
 from logos_dataset.workspace import (
     COVERAGES,
@@ -390,7 +389,9 @@ def check_question_map(ws: Workspace) -> CheckResult:
         if is_exploring(ws) and outcome.get("question_id") not in proposed:
             problems.append("no proposed question is chosen")
     if population.pending(ws):
-        problems.append("the researcher has not been asked who the question is about")
+        problems.append(
+            "the researcher has not been asked who the question is about: call ask_population"
+        )
     return _red(problems)
 
 
@@ -409,36 +410,29 @@ def _mapped_outcome(ws: Workspace) -> str | None:
     return next(iter(columns)) if len(columns) == 1 else None
 
 
-def question_call(ws: Workspace) -> tuple[str, Any] | None:
-    """The next call of the question map that code makes: the map from the draft, then the
-    question about who the question is about, then the outcome the map names. A run that looks for
-    its own question in the data leaves the map and the outcome to the agent."""
-    if call := population_call(ws):
-        return call
+def question_map_draft(ws: Workspace) -> str:
+    """The draft of the question map for the agent to edit: the map a model wrote from the
+    researcher's question (``map_draft``) while no map is stored, then the outcome column the map
+    names while none is defined. Nothing for a run that looks for its own question in the data, and
+    nothing once the map and the outcome stand. The agent calls ``map_question``, ``define_outcome``
+    and ``ask_population`` itself; the researcher approves the pair at ``define_outcome``."""
     if is_exploring(ws):
-        return None
+        return ""
     if not question_rows(ws):
         requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
         question = str((ws.get("intent") or {}).get("objective") or "").strip()
-        if requirements and question:
-            return ("map_question", MapArgs(question=question, requirements=requirements))
-        return None
+        if not requirements or not question:
+            return ""
+        draft = {"question": question, "requirements": requirements}
+        return "map_question " + json.dumps(draft, ensure_ascii=False)
     column = _mapped_outcome(ws)
     if (
         ws.get("outcome") is None
         and column
         and outcome_refusal(ws, {"column": column, "question_id": None}) is None
     ):
-        return ("define_outcome", OutcomeArgs(column=column))
-    return None
-
-
-def population_call(ws: Workspace) -> tuple[str, AskPopulationArgs] | None:
-    """The question to the researcher about who the question is about, when a column lists a label
-    of the question and the stored answer does not stand for it: code makes it. The prelude
-    already asked it before the map; this call is left for the offers that only the map brings, and
-    the answer sets the population row."""
-    return ("ask_population", AskPopulationArgs()) if population.pending(ws) else None
+        return f"define_outcome column={column}"
+    return ""
 
 
 def check_split(ws: Workspace) -> CheckResult:

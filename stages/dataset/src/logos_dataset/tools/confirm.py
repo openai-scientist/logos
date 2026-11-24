@@ -1,0 +1,179 @@
+"""The questions that only the researcher can answer about what the stage read: when each column was
+recorded, whether the 0s of an outcome are real scores, and where the data came from. The agent
+decides when to put each one, after the question is mapped; code writes the card, reads the
+documentation and records the answer. A question nobody asked stays what an away researcher leaves:
+the time is a proposal, the 0s stay real 0s with their limit, and the data card says the origin is
+not stated by the researcher. The contract item ``confirmations`` lists what is still unasked."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType, Presence
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
+from pydantic import BaseModel
+
+from logos_dataset import confirmations, dating, time_reading
+from logos_dataset.tools import provenance_words
+from logos_dataset.tools.provenance import PROVENANCE_ASKED, ask_provenance
+from logos_dataset.workspace import short_list
+
+CONFIRM_TIMING = ActionType(name="dataset.confirm_timing", group=ActionGroup.read_compute)
+CONFIRM_FLOOR = ActionType(name="dataset.confirm_floor", group=ActionGroup.read_compute)
+CONFIRM_PROVENANCE = ActionType(name="dataset.confirm_provenance", group=ActionGroup.read_compute)
+
+
+class NoArgs(BaseModel):
+    """The call takes no argument: code builds the question from the workspace."""
+
+
+def _mapped(ws: Workspace) -> str | None:
+    exposure, outcome = time_reading.anchors(ws)
+    if exposure and outcome:
+        return None
+    return "the question has no exposure and outcome yet: map the question first"
+
+
+def _timing_open(ws: Workspace) -> str | None:
+    return None if confirmations.timing_open(ws) else "every column's time was asked already"
+
+
+def _floor_open(ws: Workspace) -> str | None:
+    if confirmations.floor_open(ws):
+        return None
+    return "no outcome has 0s that may be missing values that the researcher was not asked about"
+
+
+TIMING_RULES = (
+    ToolRule(
+        "The question names its exposure and its outcome.",
+        _mapped,
+        "map the question and define the outcome first",
+    ),
+    ToolRule(
+        "A column's time has not been put to the researcher yet.",
+        _timing_open,
+        "ask nothing: the times stay as they are",
+    ),
+)
+FLOOR_RULES = (
+    ToolRule(
+        "An outcome has 0s that the screening found where an earlier column of its own "
+        "measurement is above 0, and the researcher was not asked about them.",
+        _floor_open,
+        "ask nothing: the 0s stay as they are",
+    ),
+)
+
+_TIMING_SUMMARY = (
+    "Put to the researcher when each column was recorded, relative to the exposure: code dates the "
+    "columns from the documentation, reads the passages it cites a second time, then asks the "
+    "outcome's order against the exposure and one grouped card of the other times. Call it once "
+    "the question is mapped and the outcome defined. Without an answer the times stay proposals "
+    "and a stated limit."
+)
+_FLOOR_SUMMARY = (
+    "Ask the researcher whether the 0s of an outcome are real scores or missing values, for an "
+    "outcome the screening found 0 where an earlier column of its own measurement is above 0. The "
+    "values never change; the answer is the researcher's reading. Without an answer the 0s stay "
+    "real 0s, with their limit."
+)
+_PROVENANCE_SUMMARY = (
+    "Ask the researcher where the data came from, on one card that code prefills from the "
+    "documentation you read, your quoted notes and the source attributes you stated. Use it when "
+    "you have nothing to add that set_provenance would carry. Only the researcher's approval "
+    "records it; without it the data card says the origin is not stated by the researcher."
+)
+
+
+def _timing(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if found := violations(TIMING_RULES[:1], ws):
+        return observation(found)
+    dating.date(ctx, ws)
+    time_reading.read(ctx, ws)
+    if found := violations(TIMING_RULES[1:], ws):
+        return observation(found)
+    asked = confirmations.timing_open(ws)
+    confirmations.ask_timing(ctx, ws)
+    left = confirmations.timing_open(ws)
+    return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+
+
+def _floor(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if found := violations(FLOOR_RULES, ws):
+        return observation(found)
+    asked = confirmations.floor_open(ws)
+    confirmations.ask_floor(ctx, ws)
+    left = confirmations.floor_open(ws)
+    return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+
+
+def _provenance(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    provenance_words.read_documents(ctx, ws)
+    ask_provenance(ctx, ws)
+    return accepted(recorded=ws.get("provenance") is not None)
+
+
+def check_confirmations(ws: Workspace) -> CheckResult:
+    """What the stage would still put to the researcher and nobody has: a feedback row, never a
+    block. A researcher who is away is asked nothing, so nothing is open then."""
+    if policy_for(ws.ctx.request).presence is Presence.away:
+        return CheckResult(True, "the researcher is away: nothing is asked", not_applicable=True)
+    problems = []
+    if _mapped(ws) is None and (columns := confirmations.timing_open(ws)):
+        problems.append(
+            f"when {short_list(columns)} were recorded is not asked yet: call confirm_timing"
+        )
+    if columns := confirmations.floor_open(ws):
+        problems.append(
+            f"whether the 0s of {short_list(columns)} are real scores is not asked yet: call "
+            "confirm_floor"
+        )
+    if ws.get("provenance") is None and ws.get(PROVENANCE_ASKED) is None:
+        problems.append(
+            "where the data came from is not asked yet: call confirm_provenance, or "
+            "set_provenance with what you know"
+        )
+    return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
+
+
+def confirm_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "confirm_timing",
+                describe(_TIMING_SUMMARY, TIMING_RULES, ["confirm_timing()"]),
+                NoArgs,
+                _timing,
+                mutates=True,
+            ),
+            CONFIRM_TIMING.name,
+        ),
+        HarnessTool(
+            Tool(
+                "confirm_floor",
+                describe(_FLOOR_SUMMARY, FLOOR_RULES, ["confirm_floor()"]),
+                NoArgs,
+                _floor,
+                mutates=True,
+            ),
+            CONFIRM_FLOOR.name,
+        ),
+        HarnessTool(
+            Tool(
+                "confirm_provenance",
+                describe(_PROVENANCE_SUMMARY, (), ["confirm_provenance()"]),
+                NoArgs,
+                _provenance,
+                mutates=True,
+            ),
+            CONFIRM_PROVENANCE.name,
+        ),
+    ]

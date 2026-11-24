@@ -836,9 +836,15 @@ OUTCOME_RULES = (
 
 
 def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
-    """Why an outcome cannot be defined; the guard asks it before the researcher is asked."""
+    """Why an outcome cannot be defined; the tool's precheck asks it before the researcher is
+    asked."""
     found = violations(OUTCOME_RULES, _Outcome(ws, args.get("column"), args.get("question_id")))
     return found[0][1] if found else None
+
+
+def _precheck_outcome(raw: Any) -> str | None:
+    plain = raw.model_dump() if isinstance(raw, BaseModel) else dict(raw)
+    return outcome_refusal(current_workspace(), plain)
 
 
 def _outcome_schema(ws: Workspace) -> dict[str, Any]:
@@ -1030,5 +1036,6 @@ def question_tools() -> list[HarnessTool]:
             describe=on(OutcomeArgs, _describe_outcome),
             defers=True,
             schema=_outcome_schema,
+            precheck=_precheck_outcome,
         ),
     ]
