@@ -1,12 +1,14 @@
-"""The choice of gaps before any hypothesis is proposed. Code ranks the gaps of the evidence map and
-asks the researcher to pick one to three; for each chosen gap code writes four sentences and a model
-two checked ones. The question never blocks: an away researcher and an auto run take the gaps the
-question asks about (the top gap when it names none) and record that nobody confirmed them. A
+"""The choice of gaps before any hypothesis is proposed. Code ranks the gaps of the evidence map;
+the agent proposes one to three with its reason, and the researcher may veto or change the
+proposal; for each chosen gap code writes four sentences and a model two checked ones. The question
+never blocks: an away researcher and an auto run keep the agent's proposal (else the gaps the
+question asks about, the top gap when it names none) and record that nobody confirmed them. A
 failed check of the sentences is retried once, then kept as a finding."""
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
@@ -30,13 +32,15 @@ from logos_hypothesis.student_claim import _cell_keys
 SELECT_GAPS = ActionType(name="hypothesis.select_gaps", group=ActionGroup.pinned)
 RECORD_GAPS = ActionType(name="hypothesis.record_gaps", group=ActionGroup.read_compute)
 TOOL = "record_gap_choice"
-CHOOSE, TOP, QUESTION = "choose", "top", "question"
+CHOOSE, TOP, QUESTION, PROPOSAL = "choose", "top", "question", "proposal"
 _OPTIONS = [
     AskOption(id=CHOOSE, label="Work on the gaps I name (send their ids)"),
     AskOption(id=TOP, label="Work on the top-ranked gap"),
 ]
 #: Offered, and recommended, when the question names column pairs that are gaps.
 _ASKED = AskOption(id=QUESTION, label="Work on every gap my question asks about")
+#: Offered, and recommended, when the agent proposed the gaps.
+_PROPOSED = AskOption(id=PROPOSAL, label="Work on the gaps the agent proposes")
 _WHY = (
     "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose; the "
     "run never waits for a choice."
@@ -65,8 +69,21 @@ Rules, all checked by code:
 {RULE}"""
 
 
-class _NoArgs(BaseModel):
-    pass
+#: The most characters of the agent's reason for its proposal, which the researcher reads.
+_REASON_CHARS = 400
+
+
+class ProposeArgs(BaseModel):
+    ids: list[str] = Field(
+        default_factory=list,
+        description="The ids of the one to three gaps you propose, from the ranked gaps. May be "
+        "empty only when every gap is kept whatever you say (the student's own claim).",
+    )
+    reason: str = Field(
+        "",
+        description="Why these gaps, in plain sentences with no number: what each would add that "
+        "the others would not, and what the table can answer.",
+    )
 
 
 class _Tag(BaseModel):
@@ -91,9 +108,11 @@ def question(
     refusal: str = "",
     own: dict[str, list[str]] | None = None,
     asked: list[str] | None = None,
+    proposal: tuple[list[str], str] | None = None,
 ) -> str:
-    """The question in the frame of a decision. Every line comes from stored fields by code.
-    ``own`` holds, for each outcome the researcher approved, the gaps on it, best first;
+    """The question in the frame of a decision. Every line comes from stored fields by code,
+    except the agent's reason for its ``proposal`` (ids, reason), which is checked to hold no
+    number. ``own`` holds, for each outcome the researcher approved, the gaps on it, best first;
     ``asked`` the gaps on a column pair the question names."""
     ranked = found["ranked"]
     lines = [gaps.line(g) for g in ranked[:_SHOWN]]
@@ -105,6 +124,9 @@ def question(
         + "\n".join(lines)
         + f"\nTo choose, send one to {gaps.MAX_PICKS} ids, for example G1 and G2."
     )
+    if proposal:
+        ids, reason = proposal
+        content += f"\nI propose {', '.join(ids)}: {reason.strip()}"
     if asked:
         content += (
             f"\nYour question asks about {len(asked)} of them: {', '.join(asked)}. Choose "
@@ -120,7 +142,7 @@ def question(
         content += (
             f"\n{len(found['left_out'])} more cells are left out: the table cannot answer them."
         )
-    approve = _ASKED.label if asked else _OPTIONS[1].label
+    approve = _PROPOSED.label if proposal else _ASKED.label if asked else _OPTIONS[1].label
     return render(CHECKPOINTS[SELECT_GAPS.name], content, approve=approve)
 
 
@@ -259,11 +281,12 @@ async def _decide(
     own: dict[str, list[str]] | None = None,
     asked: list[str] | None = None,
     ws: Workspace | None = None,
+    proposal: tuple[list[str], str] | None = None,
 ) -> tuple[list[str], bool, str]:
-    """The ids picked, whether the researcher confirmed them, and who decided. When the question
-    names column pairs that are gaps (``asked``), the recommended choice is all of them: the
-    question is the researcher's, and the top gap alone would leave the rest of it unanswered.
-    Otherwise it is the top gap."""
+    """The ids picked, whether the researcher confirmed them, and who decided. The recommended
+    choice is the agent's ``proposal`` when it made one. Otherwise, when the question names
+    column pairs that are gaps (``asked``), it is all of them: the question is the researcher's,
+    and the top gap alone would leave the rest of it unanswered. Otherwise it is the top gap."""
     ranked = found["ranked"]
     top = ranked[0]["id"]
     kept = _selection(ranked, [], False, "code", own)["ids"]
@@ -274,6 +297,9 @@ async def _decide(
     options = [*_OPTIONS, _ASKED] if asked else list(_OPTIONS)
     recommended = QUESTION if asked else TOP
     default = list(asked) if asked else [top]
+    if proposal:
+        options = [_PROPOSED, *options]
+        recommended, default = PROPOSAL, list(proposal[0])
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "Which gaps does the researcher choose?",
@@ -285,10 +311,17 @@ async def _decide(
     refusal = ""
     for _ in range(MAX_REFUSALS + 1):
         answer = await ctx.ask_async(
-            question(found, refusal, own, asked), options, recommended, _WHY, counted=False
+            question(found, refusal, own, asked, proposal),
+            options,
+            recommended,
+            _WHY,
+            counted=False,
         )
         if answer.by != "researcher":
             return default, False, "code"  # an auto run applies the recommended option
+        if proposal and answer.option_id == PROPOSAL:
+            _keep_choice(ctx, ws, _pairs_word(ranked, list(proposal[0])))
+            return list(proposal[0]), True, "researcher"
         if answer.option_id == TOP:
             _keep_choice(ctx, ws, TOP)
             return [top], True, "researcher"
@@ -425,7 +458,7 @@ def anatomy_findings(ws: Workspace) -> list[str]:
 # -- the call -----------------------------------------------------------------------------------
 
 
-async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
+async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     ws = current_workspace()
     found = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))
     ws.put(gaps.CANDIDATES, found, Actor.code)
@@ -440,8 +473,11 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
             if carried is not None:
                 picked, confirmed, by = carried, True, "researcher"
             else:
-                picked, confirmed, by = await _decide(ctx, found, own, asked, ws)
+                proposal = (list(args.ids), args.reason.strip()) if args.ids else None
+                picked, confirmed, by = await _decide(ctx, found, own, asked, ws, proposal)
             chosen = _selection(ranked, picked, confirmed, by, own)
+            if not confirmed and args.ids and picked == list(args.ids):
+                chosen["proposed"] = list(args.ids)  # nobody vetoed or confirmed the proposal
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}
         ws.put(gaps.SELECTED, chosen, Actor.user if chosen["confirmed"] else Actor.code)
@@ -454,11 +490,48 @@ async def _choose(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     return {"ids": chosen["ids"], "confirmed": chosen["confirmed"]}
 
 
-def gaps_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call the contract item makes once the evidence map exists and no gap is chosen."""
-    if ws.get("evidence_map") is None or gaps.check_selected_gaps(ws).ok:
+def _proposal_problem(ws: Workspace, ranked: list[dict[str, Any]], args: ProposeArgs) -> str | None:
+    """Why the agent's proposal is not one, or None. Nothing is asked of it when every gap is kept
+    whatever it says (the researcher's own claim, an outcome they approved)."""
+    kept = _selection(ranked, [], False, "code", _outcome_gaps(ws, ranked))["ids"]
+    if not ranked or set(kept) == {g["id"] for g in ranked}:
         return None
-    return TOOL, _NoArgs()
+    if refusal := gaps.pick_refusal(args.ids, ranked):
+        return refusal
+    reason = args.reason.strip()
+    if not reason:
+        return "give the reason for the proposal in a sentence or two; the researcher reads it"
+    if len(reason) > _REASON_CHARS:
+        return f"the reason is longer than {_REASON_CHARS} characters; say it shorter"
+    if re.search(r"\d", reason):
+        return "the reason holds a number; write it in words, as the researcher reads it"
+    return None
+
+
+async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
+    """The agent's proposal, checked, then put to the researcher as the recommended choice."""
+    ws = current_workspace()
+    if ws.get("evidence_map") is None:
+        return {"error": "the evidence map is not built, so there are no gaps to choose from"}
+    if ws.get(gaps.SELECTED) is None:
+        ranked = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))["ranked"]
+        if problem := _proposal_problem(ws, ranked, args):
+            return {"error": problem, "gaps": [gaps.line(g) for g in ranked[:_SHOWN]]}
+    return await _choose(ctx, args)
+
+
+def gap_draft(ws: Workspace) -> str:
+    """The ranked gaps of the evidence map, for the task of the item that chooses them, so the
+    agent proposes from what the table can answer first. Empty before the map or once chosen."""
+    if ws.get("evidence_map") is None or ws.get(gaps.SELECTED) is not None:
+        return ""
+    ranked = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))["ranked"]
+    if not ranked:
+        return ""
+    lines = [gaps.line(g) for g in ranked[:_SHOWN]]
+    if (more := len(ranked) - _SHOWN) > 0:
+        lines.append(f"- and {more} more, lower in the ranking")
+    return "The gaps of the evidence map, those the table can answer first:\n" + "\n".join(lines)
 
 
 def gap_tools() -> list[HarnessTool]:
@@ -466,10 +539,14 @@ def gap_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "Ask the researcher which gaps to work on, then explain each chosen gap in six "
-                "sentences. Code calls it; you do not.",
-                _NoArgs,
-                _choose,
+                "Propose the one to three gaps to work on, with the reason: ids from the ranked "
+                f"gaps (at most {gaps.MAX_PICKS}) and a plain reason with no number. The "
+                "researcher is asked and may keep your proposal, change it or send other ids; "
+                "when they do not answer, your proposal stands. Then each chosen gap is "
+                "explained in six sentences. The gap of the student's own claim is always "
+                "included.",
+                ProposeArgs,
+                _propose,
                 mutates=True,
             ),
             RECORD_GAPS.name,

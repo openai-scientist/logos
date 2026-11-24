@@ -556,19 +556,6 @@ def card_tools() -> list[HarnessTool]:
     return [HarnessTool(tool, EXTRACT.name)]
 
 
-def extract_call(ws: Workspace) -> tuple[str, ExtractArgs] | None:
-    """The extraction of every included record that has no card: the call the tool makes with no
-    record ids."""
-    if ws.get("protocol") is None:
-        return None
-    have = {c["record_id"] for c in ws.get("cards") or []}
-    included = _included_ids(ws)
-    stale = any(r not in included for r in have)
-    return (
-        ("extract_cards", ExtractArgs()) if stale or any(r not in have for r in included) else None
-    )
-
-
 def check_cards(ws: Workspace) -> CheckResult:
     """Every finally included record has a card and every card is backed by its abstract."""
     raw = ws.get("protocol")

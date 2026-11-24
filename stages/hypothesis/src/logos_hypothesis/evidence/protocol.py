@@ -15,6 +15,7 @@ new sources or search strings keep the screening done so far."""
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -272,10 +273,10 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
 
 
 def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
-    """One model call for the first version of the protocol, stored as a draft for
-    ``protocol_call`` to write. It changes nothing once a draft or a protocol exists, so a resumed
-    run makes no second call. A call that fails or is refused leaves no draft, and the protocol
-    item gets its agent task."""
+    """One model call for the first version of the protocol, stored as a draft that the protocol
+    item's task shows (``protocol_draft``); the agent edits it, writes it and locks it. It changes
+    nothing once a draft or a protocol exists, so a resumed run makes no second call. A call that
+    fails or is refused leaves no draft, and the agent writes the protocol itself."""
     if ws.get(PROTOCOL_DRAFT) is not None or ws.get("protocol") is not None:
         return
 
@@ -315,18 +316,13 @@ def draft_first_protocol(ctx: RunContext, ws: Workspace, system: str) -> None:
         ws.put(PROTOCOL_DRAFT, result.output.model_dump(mode="json"), Actor.agent)
 
 
-def protocol_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The next call of the first protocol, once the one model call has answered: write what it
-    answered, then lock that version. A later version is an amendment, which an agent locks."""
+def protocol_draft(ws: Workspace) -> str:
+    """The first protocol the one model call drafted, as the arguments of ``write_protocol``, for
+    the agent to edit and write; empty once a protocol exists or when the call gave no draft."""
     draft = ws.get(PROTOCOL_DRAFT)
-    protocol = ws.get("protocol")
-    if draft is None:
-        return None
-    if protocol is None:
-        return "write_protocol", WriteProtocolArgs.model_validate(draft)
-    if protocol["version"] == 1 and not protocol.get("locked"):
-        return "lock_protocol", NoArgs()
-    return None
+    if draft is None or ws.get("protocol") is not None:
+        return ""
+    return "write_protocol arguments:\n" + json.dumps(draft, ensure_ascii=False, indent=1)
 
 
 def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:

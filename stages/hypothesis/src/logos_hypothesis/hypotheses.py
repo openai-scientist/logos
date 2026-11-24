@@ -129,7 +129,11 @@ class Confounder(BaseModel):
 
 
 class Estimand(BaseModel):
-    population: str
+    population: str = Field(
+        description="The people the question's map names (its requirement and levels), in the "
+        "question's words, never a wider group. When the claim will speak for other rows (the row "
+        "is not confirmed, or names no level, so the design runs every row), say so and why."
+    )
     exposure_contrast: str
     outcome: str
     summary_measure: str

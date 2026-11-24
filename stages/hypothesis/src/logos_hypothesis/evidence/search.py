@@ -284,17 +284,6 @@ def _prisma_from(ws: Workspace) -> Prisma:
     )
 
 
-def first_search_call(ws: Workspace) -> tuple[str, RunSearchArgs] | None:
-    """The first round, when the protocol is locked and no round has run: every search string of
-    the protocol, as the tool takes only those. Later rounds run the strings that new terms of the
-    concepts add, which is a choice of the agent."""
-    protocol = ws.get("protocol")
-    if ws.get("search_log") or protocol is None or not protocol.get("locked"):
-        return None
-    strings = protocol.get("search_strings") or []
-    return ("run_search", RunSearchArgs(queries=strings)) if strings else None
-
-
 def check_search_log(ws: Workspace) -> CheckResult:
     if not ws.get("search_log"):
         return CheckResult(False, "no search round has run yet")
@@ -442,23 +431,6 @@ def check_one_round(ws: Workspace) -> CheckResult:
     if any(r["record_id"] not in done for r in ws.get("records") or []):
         return CheckResult(False, "screen the records of the round first")
     return CheckResult(True)
-
-
-def refuse_early_give_up(
-    ws: Workspace, max_rounds: int | None, budget_share: float | None = None
-) -> str:
-    """The refusal of ``cannot_repair`` on the stopping rule while a round is free: the rule is
-    unmet for a reason the search can still change. Empty at the round limit and once the stage
-    has spent the share of its tokens that the search may use."""
-    if max_rounds is None or search_limit(ws, max_rounds, budget_share):
-        return ""
-    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
-    return (
-        f"{max_rounds - rounds_run} of {max_rounds} search rounds are still free, so the stopping "
-        "rule is not a gap of the review yet. Read its reason in contract_status, amend the "
-        "protocol with a new term for a concept, lock it, search with it and screen the "
-        "new records. Agreement between screeners is another item; it does not close this one."
-    )
 
 
 def _keys(doi: str, title: str) -> list[str]:
