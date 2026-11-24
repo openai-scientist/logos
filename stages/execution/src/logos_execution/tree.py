@@ -286,9 +286,11 @@ def best_choice(
         if n["hypothesis_id"] == hid and n["ok"] and n["stage"] in (INITIAL, TUNE)
     ]
     if fitted := [n for n in pool if has_fit(n, settings)]:
-        top = min(fitted, key=lambda n: (_fit_diagnostics(n)["outcome_cv_loss"], n["index"]))
+        top = search.first_within_tolerance(
+            fitted, lambda n: _fit_diagnostics(n)["outcome_cv_loss"], settings
+        )
         return top, HELD_OUT_FIT
-    if planned := [n for n in pool if n["approach"] == REGISTRY]:
+    if planned := [n for n in pool if n["approach"] == REGISTRY and not _folds_all_failed(n)]:
         return min(planned, key=lambda n: n["index"]), PLANNED_ANALYSIS
     if rest := [n for n in pool if not _folds_all_failed(n)]:
         return min(rest, key=lambda n: n["index"]), PARTIAL_FIT
@@ -310,7 +312,7 @@ def robust_anchor(found: dict[str, Any], hid: str, settings: Any) -> dict[str, A
         n
         for n in found["nodes"]
         if n["hypothesis_id"] == hid and n["ok"] and n["approach"] == REGISTRY
-        if n["stage"] == INITIAL
+        if n["stage"] == INITIAL and not _folds_all_failed(n)
     ]
     return min(planned, key=lambda n: n["index"]) if planned else best_of(found, hid, settings)
 
