@@ -315,9 +315,10 @@ class HarnessSpec:
     #: What that question shows besides the agent's work: the lines of what the stage's own code
     #: decided, which the researcher then answers for. An empty list shows nothing.
     stage_review_summary: Callable[[Workspace], list[str]] | None = None
-    #: The topic label (at most 12 characters) of that question. Set, the question carries the
-    #: full frame: a label, a description for each option and the recommended option marked.
-    stage_review_header: str = ""
+    #: The topic label (at most 12 characters) of that question. The question carries the full
+    #: frame: a label, a description for each option and the recommended option marked, all of
+    #: which the localised catalog has words for.
+    stage_review_header: str = "Stage review"
     #: When only owed gates are asked, the stage has no review question of its own: its summary
     #: lines and the lines of what the agent decided join the question of a ``reviewed_actions``
     #: action instead.
