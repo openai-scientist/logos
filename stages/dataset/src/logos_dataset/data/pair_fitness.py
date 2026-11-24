@@ -3,10 +3,13 @@
 Each dimension is read from what code measured: the findings of the screening checks, the data card
 and the rows complete on the pair. The ceiling follows from the dimensions alone:
 
-    descriptive  the pair cannot show an association: too little information per parameter or
-                 no count of it, an outcome that does not vary, an exposure with no contrast, or
-                 one column that copies or leaks the other, so that their link is mechanical
+    descriptive  the pair cannot show an association: too little information per parameter, an
+                 outcome that does not vary, an exposure with no contrast, or one column that
+                 copies or leaks the other, so that their link is mechanical
     association  every other pair
+
+A dimension code could not count stays unknown: it is no evidence either way, so it neither lowers
+the ceiling nor reads as ok, and the reason says what is missing.
 
 This stage never publishes a causal ceiling: a later stage opens a causal claim. The timing of a
 pair reads the tier the researcher gave the outcome on the timeline (before, concurrent or after
@@ -384,8 +387,9 @@ def _strength(
     exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
 ) -> tuple[PairDimension, bool]:
     """The information per parameter in the confirming part, and whether the pair cannot show an
-    association: under the floor, or with no count to tell. A rare level of the exposure limits
-    the strength and does not move the ceiling."""
+    association: under the floor. With no count to tell the dimension is unknown and the pair is
+    not under the floor, since a missing count is no evidence of a thin one. A rare level of the
+    exposure limits the strength and does not move the ceiling."""
     complete, share = facts.complete.get((exposure, outcome)), facts.confirmation_share
     variable = facts.variables.get(outcome)
     informative = (
@@ -394,9 +398,9 @@ def _strength(
     if complete is None or variable is None or informative is None or share is None:
         reason = (
             f"no count of the information about {outcome} in the rows that confirm is recorded, "
-            "so the pair stays descriptive"
+            "so whether it is enough is not known"
         )
-        return PairDimension(status="unknown", reason=reason), True
+        return PairDimension(status="unknown", reason=reason), False
     filled, word = informative
     valid = int(_summary(variable).get("n_valid") or 0)
     count = filled * complete / valid * share if valid else 0.0
