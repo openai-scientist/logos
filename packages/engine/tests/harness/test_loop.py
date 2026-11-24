@@ -180,6 +180,27 @@ def test_with_views_only_an_object_with_no_view_cannot_be_read_and_is_not_listed
     assert "42" in open_read.run(toy_ctx, _ReadArgs(name="secret"))["value"]
 
 
+def test_with_views_only_the_researchers_requests_stay_readable(toy_ctx):
+    """An agent asked to close the researcher's requests reads their words, whatever views the
+    stage lists, and not the record ids code keeps beside them."""
+    from logos_engine.harness import requests
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    views = {"greeting": lambda ws, value: {"text": "shown"}}
+    spec = replace(TOY, agent_views=views, views_only=True)
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    requests.add(ws, ["Adjust the main test for the enrolment columns."], "toy")
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    shown = read.run(toy_ctx, _ReadArgs(name=requests.REQUESTS))
+    assert "Adjust the main test for the enrolment columns." in shown["value"]
+    assert "baseline" not in shown["value"]
+    # a hidden object stays hidden, the requests included
+    closed = replace(spec, hidden=frozenset({requests.REQUESTS}))
+    hidden_read = next(t for t in _builtins(closed, ws, []) if t.name == "read_object")
+    assert "value" not in hidden_read.run(toy_ctx, _ReadArgs(name=requests.REQUESTS))
+
+
 def test_a_repair_task_shows_the_view_of_its_object_and_not_the_stored_value(toy_ctx):
     from logos_engine.harness.contract import ItemStatus
     from logos_engine.harness.loop import _task
