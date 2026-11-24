@@ -240,9 +240,11 @@ def bh_adjust(p_values: list[float]) -> list[float]:
     return adjusted
 
 
-#: The rule that chose the best node of a hypothesis: the lowest held-out loss among the nodes
-#: whose held-out fit was computed inside the locked bounds; else the planned analysis; else the
-#: earliest node whose held-out folds did not all fail.
+#: The rule that ranks the nodes of a hypothesis: the lowest held-out loss among the nodes whose
+#: held-out fit was computed inside the locked bounds (``held_out_fit``). Nothing else ranks: with
+#: no such node the hypothesis has no best node (``no_held_out_fit``), and the search builds on the
+#: planned analysis (``planned_analysis``) or else the earliest node whose held-out folds did not
+#: all fail (``partial_fit``), as an anchor and not as a winner.
 HELD_OUT_FIT, PLANNED_ANALYSIS, PARTIAL_FIT = "held_out_fit", "planned_analysis", "partial_fit"
 NO_FIT = "no_held_out_fit"
 
@@ -269,12 +271,13 @@ def _folds_all_failed(node: dict[str, Any]) -> bool:
 def best_choice(
     found: dict[str, Any], hid: str, settings: Any
 ) -> tuple[dict[str, Any], str] | None:
-    """The best node of a hypothesis among the first approaches and their improvements, with the
-    rule that chose it. One rule, read from the held-out fit alone (no estimate, no p-value):
-    among the nodes whose held-out fit was computed inside the locked bounds, the lowest outcome
-    loss (``held_out_fit``); when none has one, the planned analysis if it ran
-    (``planned_analysis``); else the earliest node whose folds did not all fail
-    (``partial_fit``). A node whose folds all failed is never the best."""
+    """The node the search builds on for a hypothesis, among the first approaches and their
+    improvements, with the rule that chose it. Only ``held_out_fit`` ranks, from the held-out fit
+    alone (no estimate, no p-value): among the nodes whose held-out fit was computed inside the
+    locked bounds, the lowest outcome loss, and that node is the best. When none has one, the
+    node is an anchor for the next tries, not a best: the planned analysis if it ran
+    (``planned_analysis``), else the earliest node whose folds did not all fail
+    (``partial_fit``). A node whose folds all failed is never an anchor."""
     pool = [
         n
         for n in found["nodes"]
@@ -291,19 +294,24 @@ def best_choice(
 
 
 def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
-    """The best node of a hypothesis (see ``best_choice``), or None when none qualifies."""
+    """The node the search builds on for a hypothesis (see ``best_choice``), or None when none
+    qualifies. It is the best node only when ``best_choice`` ranked it by ``held_out_fit``."""
     chosen = best_choice(found, hid, settings)
     return chosen[0] if chosen else None
 
 
 def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
-    """The best node of each hypothesis of the tree and the rule that chose it, in hypothesis
-    order: ``{hypothesis_id, node_id, rule}``."""
+    """The best node of each hypothesis of the tree and the rule that ranked it, in hypothesis
+    order: ``{hypothesis_id, node_id, rule}``. A hypothesis no node of which has a held-out fit
+    has no best node: its ``node_id`` is None and its rule is ``no_held_out_fit``."""
     found, settings = state(ws), limits_of(ws)
     out = []
     for hid in sorted({n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}):
-        if chosen := best_choice(found, hid, settings):
+        chosen = best_choice(found, hid, settings)
+        if chosen is not None and chosen[1] == HELD_OUT_FIT:
             out.append({"hypothesis_id": hid, "node_id": chosen[0]["node_id"], "rule": chosen[1]})
+        else:
+            out.append({"hypothesis_id": hid, "node_id": None, "rule": NO_FIT})
     return out
 
 
@@ -352,13 +360,14 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
             p_bh = adjusted.get(node["node_id"])
             if node["stage"] in (INITIAL, TUNE):
                 top = best.get(node["hypothesis_id"])
-                if top is not None and top[0] == node["node_id"]:
+                ranked = top is not None and top[1] == HELD_OUT_FIT
+                if ranked and top[0] == node["node_id"]:
                     reason = f"best:{top[1]}"
                 elif node["approach"] == REGISTRY:
                     reason = "baseline"
-                elif top is not None and top[1] == HELD_OUT_FIT:
+                elif ranked:
                     status, reason = DROPPED, f"outranked:{top[0]}"
-                else:  # no node has a held-out fit to rank by: the nodes stay, and say so
+                else:  # no node has a held-out fit to rank by: no best node, and the line says so
                     reason = NO_FIT
             elif node["approach"] == REGISTRY:
                 reason = "baseline"

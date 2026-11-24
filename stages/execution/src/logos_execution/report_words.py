@@ -1084,17 +1084,11 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Nút tốt nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ lại trong số "
         "các nút đã tính được độ khớp.",
     ),
-    "choose_best_planned_analysis": (
-        "Best node of {hid}: {node}, the planned analysis, because no other node has a computed "
-        "held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, phân tích theo kế hoạch, vì không nút nào khác tính "
-        "được độ khớp trên các hàng giữ lại.",
-    ),
-    "choose_best_partial_fit": (
-        "Best node of {hid}: {node}, the earliest node whose held-out folds did not all fail; "
-        "the planned analysis did not run and no node has a complete held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, nút sớm nhất có các nhóm giữ lại không lỗi hết; phân "
-        "tích theo kế hoạch không chạy được và không nút nào có độ khớp đầy đủ.",
+    "choose_best_no_held_out_fit": (
+        "No best node of {hid} yet: no node has a held-out fit computed inside the locked bounds, "
+        "so no try is ranked above the others.",
+        "Chưa có nút tốt nhất của {hid}: không nút nào tính được độ khớp trên các hàng giữ lại "
+        "trong giới hạn đã khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
     ),
     "choose_type_hint": (
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",
