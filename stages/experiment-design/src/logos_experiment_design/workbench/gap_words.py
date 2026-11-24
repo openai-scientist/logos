@@ -25,6 +25,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: chưa ai nêu biến cố của kết quả, nên code lấy {event}, nhãn ít gặp hơn trong hai "
         "nhãn; dấu của tác động được đọc theo nhãn đó",
     ),
+    "event_not_chosen_many": (
+        "{hid}: nobody named which label of the outcome the hypothesis is about among {labels}, "
+        "so no design of an event was built",
+        "{hid}: chưa ai nêu giả thuyết nói về nhãn nào của kết quả trong số {labels}, nên không "
+        "dựng thiết kế nào theo biến cố",
+    ),
     "family_not_chosen": (
         "{hid}: no family was chosen, so code took {family}, the first of the menu",
         "{hid}: chưa chọn họ mô hình nào, nên code lấy {family}, họ đầu tiên trong danh sách",

@@ -67,6 +67,7 @@ from logos_experiment_design.tools.estimands import (
 from logos_experiment_design.tools.program import constant_covariate_problems
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.workbench import choices, outlook, state
+from logos_experiment_design.workbench import families as wb_families
 from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import (
     DIRECTIONS,
@@ -295,6 +296,12 @@ def _protocol(h: dict[str, Any], contrast: Any, covs: list[str]) -> dict[str, st
     }
 
 
+def against_rest_column(outcome: str, event: str) -> str:
+    """The name of the column a binarize transform writes: the named label of ``outcome`` as "1",
+    every other label as "0"."""
+    return f"{outcome} = {event}"
+
+
 def _choice(
     option: dict[str, Any],
     exposure: str,
@@ -304,15 +311,24 @@ def _choice(
     event: str | None = None,
     per_step: bool = False,
     words: bool = False,
+    rest: bool = False,
 ) -> dict[str, Any]:
-    """The choice of the program; ``per_step`` reads an ordered exposure as a number, and
-    ``words`` says the outcome's levels are labels, not numbers."""
+    """The choice of the program; ``per_step`` reads an ordered exposure as a number, ``words``
+    says the outcome's levels are labels, not numbers, and ``rest`` that the outcome has more than
+    two labels, so a family of an event reads the named one against all the others."""
     family = option["family"]
     choice: dict[str, Any] = {
         "family": family,
         "covariates": covs if option["adjusts_for_covariates"] else [],
     }
-    if family in state.NEEDS_EVENT and event is not None:
+    if family in state.NEEDS_EVENT and event is not None and rest:
+        into = against_rest_column(outcome, event)
+        choice["transforms"] = [
+            {"kind": "binarize", "variables": [outcome], "levels": [event], "into": into}
+        ]
+        choice["outcome"] = into
+        choice["event_level"] = "1"
+    elif family in state.NEEDS_EVENT and event is not None:
         choice["event_level"] = event
     if option["outcome_transform"] == "scale_mean" and words:
         choice["transforms"] = [
@@ -350,7 +366,8 @@ def _program(
         # an outcome of whole-number levels is read as numbers as it stands; only word labels
         # would need a recode, which the researcher decides
         words = bool(word_labels(ws, outcome))
-        made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words)
+        rest = wb_families.against_rest(ws, hid)
+        made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words, rest)
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made

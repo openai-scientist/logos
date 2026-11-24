@@ -22,12 +22,13 @@ TRIED = "tried_designs"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 
-#: The two labels of each binary outcome, the more frequent first, and the label that counts as
-#: the event for each hypothesis: a family of an event (logistic regression) needs one.
+#: The labels of each outcome with two labels or more, the more frequent first, and the label that
+#: counts as the event for each hypothesis: a family of an event (logistic regression) needs one.
+#: With more than two labels the event is read against all the others together.
 EVENT_OPTIONS = "event_options"
 EVENTS = "event_levels"
 EVENT_NOT_CHOSEN = "event_level_not_chosen"
-#: Families of an event: on the menu only when the outcome has two labels, one of them the event.
+#: Families of an event: on the menu only when the outcome has two labels or more, one the event.
 NEEDS_EVENT = frozenset({"logistic_regression"})
 
 #: Gap kinds of a reviewer's open finding and of the first answer that has no rows to read.
