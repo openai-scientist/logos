@@ -8,8 +8,9 @@ import pytest
 from logos_contract import AnalysisPlan
 from logos_contract.handoff import content_hash
 
-from logos_execution import handoff, prelude
+from logos_execution import handoff, prelude, tree
 from logos_execution.data import lockcheck
+from logos_execution.workspace import put
 from tests.support import world
 
 
@@ -81,7 +82,7 @@ def test_a_released_result_that_is_not_its_receipt_is_not_used(w):
     assert any("does not match the receipt" in d["why"] for d in ws.get("deviations"))
 
 
-def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifier(unsealed):
+def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_an_identifier(unsealed):
     ctx, ws = unsealed
     refused = world.call(
         ctx, ws, "deviate", what="three more covariates", why="a gain of 12 percent"
@@ -98,6 +99,12 @@ def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_a_plan_identifie
         ctx, ws, "post_hoc", hypothesis_id="H1", reason="H1 without covariates", covariates=[]
     )
     assert done["label"] == "post hoc"
+    put(ws, tree.KEY, {"nodes": [{"node_id": "n01"}]})
+    ok = world.call(ctx, ws, "deviate", what="n01 and R2 both test H1", why="n01 is the plan, R1")
+    assert ok["ok"]
+    for text in ("n02 is better", "a gain in 2 nodes", "R2 = 0.4"):
+        refused = world.call(ctx, ws, "deviate", what=text, why="skew")
+        assert "is not taken from a computed value" in refused["error"], text
 
 
 def _relocked(w, mutate):

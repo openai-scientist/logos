@@ -707,21 +707,36 @@ def _detect_words(ws: Workspace, hid: str) -> str:
     return f"smallest effect that matters {value}{detects}"
 
 
+def _shared_test_words(hid: str, found: list[dict[str, Any]]) -> list[str]:
+    """What the researcher is told when they chose more than one finding of one question: the plan
+    holds one confirmatory test of a question, so the findings share it and none is dropped
+    unseen. Each is named with its line; the researcher may object and pick the analysis."""
+    return [
+        f"  You chose {len(found)} findings for {hid}; the plan holds one confirmatory test of "
+        f"{hid}, the one above, so they share it:",
+        *(f"  - {c['node_id']}: {_sentence(c.get('line') or c['node_id'])}" for c in found),
+        f"  The test runs the plan's own analysis of {hid} on the confirmation rows, not the code "
+        "of a finding. To confirm a different analysis of it, object and say which.",
+    ]
+
+
 def confirm_words(ws: Workspace, explanation: str = "") -> str:
     """The lock of the second round, a short card: what is compared, adjusted for what, what
     effect it can detect and what the researcher decides. Gaps, decided lines and review points are
     in the stage report."""
     risks.record_missing(ws)
     lines = [_prior_look_words(ws)]
-    chosen = {c.get("hypothesis_id"): c for c in chosen_of(ws)}
     for h in hypotheses_of(ws)[:_GATE_HYPOTHESES]:
         hid = h["id"]
-        what = (chosen.get(hid) or {}).get("line")
+        found = [c for c in chosen_of(ws) if c.get("hypothesis_id") == hid]
+        what = found[0].get("line") if len(found) == 1 else None
         lines += [
             f"{hid}: {_exposure_outcome(ws, h)}" + (f" ({_sentence(what)})" if what else ""),
             f"  Adjusted for: {_columns_words(ws, hid)}.",
             f"  Level {diagnosis_alpha(ws, hid):.4g}; {_detect_words(ws, hid)}.",
         ]
+        if len(found) > 1:
+            lines += _shared_test_words(hid, found)
     lines.append(f"Rows: {_split_words(ws)}.")
     if reading := explanation.strip():
         lines.append(f"Agent's reading: {_clip(reading, 240)}")
