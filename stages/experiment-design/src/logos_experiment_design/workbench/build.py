@@ -31,12 +31,15 @@ from logos_experiment_design.tools.dag import (
     confounders_of,
 )
 from logos_experiment_design.tools.diagnosis import (
+    FORK_RELEASE_GAP,
     PROGRESS,
     RELATIONS_TEXT,
     _diagnose_one,
     _needed,
     _release_all,
     _rows_to_draw,
+    local_rehearsal_release,
+    local_release,
     settle_label,
     twin_size,
 )
@@ -441,8 +444,15 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
     computes, else ``None`` with the gap."""
     program = programs.current(ws, hid)
     assert program is not None
-    args = releases.relations_args(ws, program.model_dump(mode="json"))
-    if reason := releases.release_missing(ctx, ws, [args]):
+    if local_release(ctx):
+        args, notes, reason = local_rehearsal_release(ctx, ws, hid)
+        state.drop_gaps(ws, FORK_RELEASE_GAP, hid)
+        if notes:
+            state.add_gap(ws, FORK_RELEASE_GAP, hid, f"{hid}: " + " ".join(notes))
+    else:
+        args = releases.relations_args(ws, program.model_dump(mode="json"))
+        reason = releases.release_missing(ctx, ws, [args])
+    if reason:
         state.add_gap(
             ws, "diagnosis_not_done", hid, f"{hid}: the twin could not be built: {reason}"
         )
@@ -498,7 +508,19 @@ def _signed(part: dict[str, Any]) -> float:
     return -float(part["abs"]) if part["negative"] else float(part["abs"])
 
 
-def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
+def refresh_rehearsal(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """Refresh the Local rehearsal after a fork edit changes the release it needs."""
+    if _light_diagnosis(ctx, ws, hid) is not None and not _reuse_measured(ctx, ws, hid):
+        state.drop_gaps(ws, "power_not_measured", hid)
+        rules = mapping(ws, "decision_rules")
+        rule = rules.get(hid) or {}
+        if rule.get("sesoi") is not None:
+            rule = {**rule, "label": "exploratory", "label_reason": NOT_MEASURED_YET}
+            put(ws, "decision_rules", {**rules, hid: rule}, Actor.code)
+    sync_diagnosis_gap(ws)
+
+
+def _measured_before(ctx: RunContext, ws: Workspace, hid: str) -> dict[str, Any] | None:
     """The power diagnosis this stage run already made of the design ``hid`` has now: the same
     program, smallest effect, direction and level. The rows, the seed and the settings of a stage
     run do not change, so measuring again would give the same entry after the same minutes. None
@@ -508,6 +530,7 @@ def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
     if program is None:
         return None
     now = (programs.sha(program), rule.get("sesoi"), rule.get("direction"))
+    release_ids = ((mapping(ws, "diagnosis").get(hid) or {}).get("twin") or {}).get("releases")
     for earlier in reversed(ws.versions("diagnosis")):
         entry = (earlier or {}).get(hid)
         if (
@@ -515,15 +538,16 @@ def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
             and not entry.get(LIGHT)
             and (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction")) == now
             and entry.get("alpha") == diagnosis_alpha(ws, hid)
+            and (not local_release(ctx) or entry["twin"]["releases"] == release_ids)
         ):
             return entry
     return None
 
 
-def _reuse_measured(ws: Workspace, hid: str) -> bool:
+def _reuse_measured(ctx: RunContext, ws: Workspace, hid: str) -> bool:
     """Put back the power this stage run already measured for the design ``hid`` has now, with the
     label it allows; False when this design was never measured."""
-    if (entry := _measured_before(ws, hid)) is None:
+    if (entry := _measured_before(ctx, ws, hid)) is None:
         return False
     put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
     _settle(ws, hid, entry)
@@ -568,9 +592,13 @@ def _power_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
     power, false positives, coverage and bias on fresh twins. The label of the hypothesis then
     follows from the measured power, and the plan states the smallest effect the design detects.
     A diagnosis that cannot run leaves the light one with the reason as a gap."""
-    if _reuse_measured(ws, hid):
+    if _reuse_measured(ctx, ws, hid):
         return
-    plan = _needed(ws, [hid])
+    shared = {}
+    if local_release(ctx):
+        release_id = mapping(ws, "diagnosis")[hid]["twin"]["releases"][0]
+        shared[hid] = next(r["args"] for r in releases.release_log(ws) if r["id"] == release_id)
+    plan = _needed(ws, [hid], shared)
     reason = _release_all(ctx, ws, plan)
     if reason is None:
         ctx.emit(
@@ -899,7 +927,7 @@ def build_hypothesis(
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power
-            _reuse_measured(ws, hid)
+            _reuse_measured(ctx, ws, hid)
     sync_diagnosis_gap(ws)
 
 

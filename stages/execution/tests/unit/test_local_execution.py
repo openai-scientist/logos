@@ -98,6 +98,22 @@ def test_the_prelude_job_runs_once_per_run(made):
     assert node.ops().count("prelude") == 1
 
 
+def test_local_fork_uses_columns_in_the_locked_rehearsal_release(tmp_path):
+    made = world.build(tmp_path, fork_columns=True)
+    node = FakeNode(made)
+    ctx, ws = local_run(made, node)
+    before = len(node.requests)
+    slot = slot_of(ws, "H1-fork-1")
+    with bound_workspace(ws):
+        assert ws.get("rehearsal")[0]["golden_equal"]
+        card = card_for(ctx, ws, "H1", ["age", "site"])
+        assert card.variable("age") and card.variable("site")
+        computed = programs.compute(ctx, ws, slot)
+    assert computed.get("estimate")
+    assert node.ops().count("prelude") == 1
+    assert node.ops()[before:] == ["program"]
+
+
 def test_a_local_main_program_is_computed_by_a_program_job(made):
     node = FakeNode(made)
     ctx, ws = local_run(made, node)

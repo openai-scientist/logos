@@ -8,7 +8,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import adjustment, covariates, programs, releases
@@ -19,6 +19,7 @@ from logos_experiment_design.adjustment import (
 )
 from logos_experiment_design.timing import TIMING_FORK
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
+from logos_experiment_design.tools.diagnosis import local_rehearsal_args, local_release
 from logos_experiment_design.tools.program import Choice
 from logos_experiment_design.workspace import (
     dated_before,
@@ -318,7 +319,15 @@ def _set(ctx: RunContext, args: RobustnessArgs) -> dict[str, Any]:
         ]
     if found:
         return refuse(first(found))
+    before = local_rehearsal_args(ws, hid) if local_release(ctx) else None
     put(ws, "robustness", {**mapping(ws, "robustness"), hid: entry})
+    if before is not None and before != local_rehearsal_args(ws, hid):
+        put(
+            ws,
+            "diagnosis",
+            {key: value for key, value in mapping(ws, "diagnosis").items() if key != hid},
+            Actor.code,
+        )
     _release_exposure_spread(ctx, ws, hid)
     return {"ok": True, "hypothesis_id": hid, "forks": [f["name"] for f in forks]}
 

@@ -10,6 +10,7 @@ here."""
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from logos_analysis import twin
@@ -22,7 +23,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import names, programs, releases
-from logos_experiment_design.plan import current_diagnosis
+from logos_experiment_design.plan import current_diagnosis, planned_forks
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.science import diagnosis as science
@@ -56,6 +57,9 @@ _PART_WORDS = {
 FORK_SHARE = 0.2
 #: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
 FIT_ROWS = 20_000
+# The Local Node Platform contract caps each Design relations call at 24 columns.
+NODE_RELATIONS_MAX_COLUMNS = 24
+FORK_RELEASE_GAP = "fork_columns_not_released"
 RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionGroup.read_compute)
 RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
@@ -186,8 +190,101 @@ def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None 
     return f"{hid}: {name} does not compute on the twin ({reason}).{named} {HINT}"
 
 
+def local_release(ctx: RunContext) -> bool:
+    return (ctx.params.get("dataset") or {}).get("storage") == "local"
+
+
+def local_rehearsal_args(
+    ws: Workspace, hid: str
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """Extend the main release with eligible fork columns, on the main release's rows."""
+    main = mapping(ws, "programs")[hid]
+    base = releases.relations_args(ws, main)
+    known = variables_of(ws)
+    snapshot = ws.get("snapshot") or {}
+    sensitive = snapshot.get("sensitive_columns") or {}
+    profile = (snapshot.get("table_profile") or {}).get("columns") or {}
+    columns = {c["name"]: c for c in base["columns"]}
+    related = list(base["related"])
+    requests = {
+        fork["name"]: releases.relations_args(ws, fork["program"])
+        for fork in planned_forks(ws, hid)
+    }
+    blocked: dict[str, str] = {}
+    for args in requests.values():
+        additions = {}
+        for column in args["columns"]:
+            name = column["name"]
+            if name in columns:
+                continue
+            shown = profile.get(name) or {}
+            levels = len(shown.get("levels") or []) + (shown.get("levels_not_listed") or 0)
+            if name in sensitive or known[name].get("role") == "key":
+                blocked[name] = f"{name} is marked sensitive or identifying"
+            elif column["kind"] == "categorical" and levels > base["max_levels"]:
+                blocked[name] = f"{name} has too many levels for the release"
+            else:
+                additions[name] = column
+        if len(columns) + len(additions) <= NODE_RELATIONS_MAX_COLUMNS:
+            columns.update(additions)
+    notes = []
+    for fork, args in requests.items():
+        related.extend(name for name in args["related"] if name in columns and name not in related)
+        missing = [c["name"] for c in args["columns"] if c["name"] not in columns]
+        if missing:
+            reasons = [
+                blocked.get(name, f"{name} would exceed the Local Node's column limit")
+                for name in missing
+            ]
+            notes.append(
+                f"Fork {fork} will lack a column description because {' and '.join(reasons)}."
+            )
+    return base, {**base, "columns": list(columns.values()), "related": related}, notes
+
+
+def local_rehearsal_release(
+    ctx: RunContext, ws: Workspace, hid: str
+) -> tuple[dict[str, Any], list[str], str | None]:
+    """Use one widened Local release, or keep the main program's release if the gate refuses."""
+    base, args, notes = local_rehearsal_args(ws, hid)
+    reason = releases.release_missing(ctx, ws, [args])
+    if args == base:
+        return args, notes, reason
+    held = {c["name"] for c in base["columns"]}
+    added = {c["name"] for c in args["columns"]} - held
+    if reason is None:
+        answer = releases.answer_of(ws, _release_for(ws, args)["id"])
+        # The existing Execution prelude gate also applies its floor to the replayed card.
+        if answer["complete"] < max(100, 20 * args["min_cell"]):
+            reason = "too few complete rows for the Local Node's rehearsal card"
+        else:
+            unlabelled = [
+                name
+                for name, column in answer["columns"].items()
+                if name in added and column["kind"] == "categorical" and not column["levels"]
+            ]
+            if unlabelled:
+                reason = (
+                    f"the data host could not release any level labels for {', '.join(unlabelled)}"
+                )
+    if reason:
+        known = variables_of(ws)
+        for fork in planned_forks(ws, hid):
+            missing = [
+                name for name in programs.read_columns(fork["program"], known) if name in added
+            ]
+            if missing:
+                notes.append(
+                    f"Fork {fork['name']} needs {', '.join(missing)} outside the rehearsal card "
+                    f"because the wider release could not be used ({reason})."
+                )
+        args = base
+        reason = releases.release_missing(ctx, ws, [base])
+    return args, notes, reason
+
+
 def _needed(
-    ws: Workspace, ids: list[str]
+    ws: Workspace, ids: list[str], shared: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]]:
     """Per hypothesis the programs to compile with the call that releases the data of each: the
     main program first, then the forks (a fork whose variables the main release holds shares it).
@@ -197,12 +294,16 @@ def _needed(
     own population filter is applied to the twin rows by the program, never sent to the data host.
     Every release keeps the ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
+    shared = shared or {}
     for hid in ids:
         main = mapping(ws, "programs")[hid]
-        main_args = releases.relations_args(ws, main)
+        main_args = shared[hid] if hid in shared else releases.relations_args(ws, main)
         held = {c["name"] for c in main_args["columns"]}
         rows = [("main", main, main_args)]
         for fork in (mapping(ws, "robustness").get(hid) or {}).get("forks", []):
+            if hid in shared:
+                rows.append((fork["name"], fork["program"], main_args))
+                continue
             fork_args = {
                 **releases.relations_args(ws, fork["program"]),
                 "population": main_args["population"],
@@ -263,6 +364,7 @@ def _diagnose_one(
     ws: Workspace,
     hid: str,
     rows: list[tuple[str, dict[str, Any], dict[str, Any]]],
+    notes: Sequence[str] = (),
 ) -> dict[str, Any]:
     started = time.monotonic()
     settings = ctx.settings
@@ -304,7 +406,7 @@ def _diagnose_one(
         {*failed, programs.repair_sha(program)} if status["main"] != "ok" else failed
     )
     fork_programs = dict(programs.fork_programs(ws, hid))
-    for name, _, args in rows[1:]:
+    for name, row, args in rows[1:]:
         fork = fork_programs[name]
         if time.monotonic() - started > FORK_SHARE * settings.diagnosis_seconds:
             # the cap bounds all the work of one hypothesis, the forks included
@@ -312,7 +414,14 @@ def _diagnose_one(
             continue
         _, fcard, fanswer, fn = twin_of(args)
         fframe = frame if args is rows[0][2] else twin.draw_twin(fanswer, fcard, fn, seed)
-        outcome = compile_program(fork, fcard, fframe, seed)
+        missing = [
+            c for c in programs.read_columns(row, variables_of(ws)) if fcard.variable(c) is None
+        ]
+        outcome = (
+            f"the rehearsal release could not describe {', '.join(missing)}"
+            if missing
+            else compile_program(fork, fcard, fframe, seed)
+        )
         status["forks"][name] = {
             "sha": programs.sha(fork),
             "result": outcome if isinstance(outcome, str) else "ok",
@@ -347,6 +456,7 @@ def _diagnose_one(
     )
     if unit_note is not None:
         entry["notes"].append(unit_note)
+    entry["notes"].extend(notes)
     entry["program_sha256"] = programs.sha(program)
     entry["power"]["n"] = analysed
     fit = rows[0][2].get("exposure_fit")
@@ -444,13 +554,19 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
         assert entry is not None
         done[hid] = _summary(entry, label_for(ws, hid, entry))
     ids = [hid for hid in ids if hid not in stored]
-    plan = _needed(ws, ids)
+    shared, notes = {}, {}
+    if local_release(ctx):
+        for hid in ids:
+            shared[hid], notes[hid], reason = local_rehearsal_release(ctx, ws, hid)
+            if reason:
+                return refuse(reason)
+    plan = _needed(ws, ids, shared)
     if reason := _release_all(ctx, ws, plan):
         return refuse(reason)
     failed: list[str] = []
     for hid in ids:
         try:
-            entry = _diagnose_one(ctx, ws, hid, plan[hid])
+            entry = _diagnose_one(ctx, ws, hid, plan[hid], notes.get(hid, []))
         except science.DiagnosisError as exc:
             failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
             continue

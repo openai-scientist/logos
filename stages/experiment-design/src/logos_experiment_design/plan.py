@@ -417,25 +417,30 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def planned_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+    """The agent's and code's forks as they will appear in the locked plan."""
+    entry = mapping(ws, "robustness").get(hid) or {}
+    forks = dict(programs.fork_programs(ws, hid))
+    return [
+        {
+            "name": f["name"],
+            "change": f["change"],
+            "program": forks[f["name"]].model_dump(mode="json"),
+        }
+        for f in entry.get("forks") or []
+    ] + [{**f, "program": f["program"].model_dump(mode="json")} for f in code_forks(ws, hid)]
+
+
 def _robustness(ws: Workspace) -> dict[str, Any]:
     result: dict[str, Any] = {}
     active = {h["id"] for h in hypotheses_of(ws)}
     for hid, entry in mapping(ws, "robustness").items():
         if hid not in active:
             continue
-        forks = {name: p for name, p in programs.fork_programs(ws, hid)}
         result[hid] = {
             **entry,
             **timing_entry(ws, hid),
-            "forks": [
-                {
-                    "name": f["name"],
-                    "change": f["change"],
-                    "program": forks[f["name"]].model_dump(mode="json"),
-                }
-                for f in entry.get("forks") or []
-            ]
-            + [{**f, "program": f["program"].model_dump(mode="json")} for f in code_forks(ws, hid)],
+            "forks": planned_forks(ws, hid),
         }
     return result
 

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, releases
 from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.diagnosis import local_rehearsal_args, local_release
 from logos_experiment_design.tools.workbench_rules import (
     CONTROL_RULES,
     FORK_RULES,
@@ -223,8 +224,11 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             "reason": args.reason.strip(),
             "overrides": overrides,
         }
+    before = local_rehearsal_args(ws, hid) if local_release(ctx) else None
     _put(ws, state.FORKS, hid, held or None)
     choices.apply_robustness(ws, hid)
+    if before is not None and before != local_rehearsal_args(ws, hid):
+        build.refresh_rehearsal(ctx, ws, hid)
     return accepted(
         hypothesis_id=hid,
         forks=[f["name"] for f in (mapping(ws, "robustness").get(hid) or {}).get("forks") or []],

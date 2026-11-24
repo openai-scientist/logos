@@ -264,6 +264,7 @@ def build(
     if_then: list[dict[str, Any]] | None = None,
     power: float = 1.0,
     masked: bool = False,
+    fork_columns: bool = False,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -272,7 +273,8 @@ def build(
     ``MASKED`` and two hypotheses on them: H3, ``dose`` on ``m`` with no adjustment and a
     comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
     for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
-    on ``m`` on rows no row matches, so it computes no estimate."""
+    on ``m`` on rows no row matches, so it computes no estimate. With ``fork_columns``,
+    H1's fork adds age and site, already described in H1's rehearsal release."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra, masked=masked)
     dictionary = [*DICTIONARY, *(MASKED if masked else [])]
@@ -323,7 +325,10 @@ def build(
 
     mains = {
         "H1": make_program(
-            "H1-main", covariates=["age"], hypothesis_ids=["H1"], rows="confirmation"
+            "H1-main",
+            covariates=[] if fork_columns else ["age"],
+            hypothesis_ids=["H1"],
+            rows="confirmation",
         ),
         "H2": make_program(
             "H2-main",
@@ -338,7 +343,8 @@ def build(
         "H1": make_program(
             "H1-fork-1",
             hypothesis_ids=["H1"],
-            family="mean_difference",
+            family="linear_regression" if fork_columns else "mean_difference",
+            covariates=["age", "site"] if fork_columns else [],
             role="exploratory",
             rows="confirmation",
         ),
@@ -416,6 +422,12 @@ def build(
             "min_cell": 5,
             "max_levels": 30,
         }
+        if hid == "H1" and fork_columns:
+            args["columns"].extend(
+                {"name": c, "kind": k, "levels": [], "missing": []}
+                for c, k in (("age", "numeric"), ("site", "categorical"))
+            )
+            args["related"].extend(["age", "site"])
         answer = json.loads(json.dumps(OPS["relations"](loaded, args)))
         card = twin_card(answer, dictionary, 5)
         drawn = draw_twin(answer, card, TWIN_N, TWIN_SEED)

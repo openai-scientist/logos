@@ -606,6 +606,11 @@ calculators. A power or a bias counts against the plan only when it misses its b
 than `power_mcse_factor` Monte Carlo errors. A variable whose 1st-to-99th percentile range is
 above `tail_ratio_limit` interquartile ranges is heavy-tailed.
 
+For a Local Node dataset, the logged rehearsal release describes the main program and the
+eligible columns of its planned robustness forks. It uses the main program's release population
+and the same disclosure limits. Design records a reason when it cannot describe a fork's columns.
+Execution replays the logged release and uses its card for the main program and the forks.
+
 **Margin order.** The SESOI of a hypothesis comes from, in this order: a literature card the
 hypothesis cites; the generic convention that code computes from the released spread of the
 outcome (a standardised small effect, divided by the spread of the exposure for a slope), which

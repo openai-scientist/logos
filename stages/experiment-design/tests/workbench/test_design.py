@@ -7,12 +7,14 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from logos_engine.harness import bound_workspace
+import pytest
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
+from logos_experiment_design.timing import UNCONFIRMED_FORK
 from logos_experiment_design.workbench import families, state
-from logos_experiment_design.workbench.prelude import prelude_workbench
+from logos_experiment_design.workspace import hypothesis_of, put
 from tests.support import world
 
 SPLIT = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
@@ -27,6 +29,8 @@ def _snapshot(fractions: dict | None = SPLIT, **options) -> dict:
 
 def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, drop_default=()):
     """A workbench run after its prelude; ``pick`` is the model's answer of the family call."""
+    from logos_experiment_design.workbench.prelude import prelude_workbench
+
     tmp_path.mkdir(parents=True, exist_ok=True)
     ctx, ws = world.world(
         tmp_path,
@@ -52,6 +56,74 @@ def _built(tmp_path: Path, *, snapshot=None, hypothesis_set=None, pick=None, dro
     finally:
         families.call_blocking = saved
     return ctx, ws, asked
+
+
+@pytest.mark.parametrize(
+    ("restricted", "covered"),
+    [
+        (None, {"Country", "EdLevel"}),
+        ("sensitive", {"EdLevel"}),
+        ("too many levels", {"EdLevel"}),
+        ("too few complete", set()),
+    ],
+)
+def test_local_workbench_rehearsal_release_covers_planned_timing_forks(
+    tmp_path, restricted, covered
+):
+    from logos_experiment_design.workbench import build
+
+    snapshot = _snapshot()
+    snapshot["split"] = {"kind": "none", "fractions": {"confirmation": 1.0}}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot)
+    ctx.params["dataset"]["storage"] = "local"
+    # Country and EdLevel have unconfirmed timing and are outside the selected main adjustment.
+    extra = {"Country", "EdLevel"}
+    world.open_timeline(ws, *sorted(extra))
+    world.judge_unplaced(ws, *sorted(extra))
+    ws.put(
+        state.ADJUSTMENT,
+        {"H1": {"covariates": ["WorkExp"], "by": "agent", "reason": "Use years of experience."}},
+        Actor.code,
+    )
+    snapshot = ws.get("snapshot")
+    if restricted == "sensitive":
+        snapshot = {**snapshot, "sensitive_columns": {"Country": "location"}}
+    elif restricted == "too many levels":
+        profile = {"columns": {"Country": {"levels_not_listed": 31}}}
+        snapshot = {**snapshot, "table_profile": profile}
+    elif restricted == "too few complete":
+        host = ctx.jobs
+
+        def sparse_joint_release(request):
+            answer = host(request)
+            (call,) = request.table.calls
+            names = {c["name"] for c in call.args.get("columns", []) if isinstance(c, dict)}
+            if call.op == "relations" and extra <= names:
+                return answer.model_copy(update={"table": [{**answer.table[0], "complete": 90}]})
+            return answer
+
+        ctx.jobs = sparse_joint_release
+    put(ws, "snapshot", snapshot, Actor.code)
+    jobs_before = len(ctx.sent)
+    with bound_workspace(ws):
+        build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
+        plan = assemble(ws)
+    h1 = next(h for h in plan.hypotheses if h["id"] == "H1")
+    assert extra.isdisjoint(h1["program"]["covariates"])
+    forks = {f["name"]: f["program"] for f in plan.robustness["H1"]["forks"]}
+    assert extra <= set(forks[UNCONFIRMED_FORK]["covariates"])
+    diagnosis = plan.design_diagnosis
+    (release_id,) = diagnosis["hypotheses"]["H1"]["twin"]["releases"]
+    release = next(r for r in diagnosis["releases"] if r["id"] == release_id)
+    assert release["node_job_id"]
+    assert extra & set(release["columns"]) == covered
+    assert extra & set(release["args"]["related"]) == covered
+    assert "JobSat" not in release["args"]["related"]
+    assert release["args"]["population"] == [] and "rows" not in release["args"]
+    calls = [call for job in ctx.sent[jobs_before:] for call in job.table.calls]
+    assert sum(call.op == "relations" and call.args == release["args"] for call in calls) == 1
+    if restricted:
+        assert any(restricted in gap["text"] for gap in plan.open_gaps if gap["field"] == "H1")
 
 
 def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(tmp_path):
