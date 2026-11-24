@@ -2,27 +2,31 @@
 
 The runner never holds the socket. It sends a bundle here: ``POST /run`` with the service key
 and, as the body, the input tar itself (``application/x-tar``: ``params.json``, ``bundle.py``,
-``input.parquet``, in that order). sandboxd checks the key before it reads the body, refuses a
-second run while one is going, and streams the body into the container's stdin as it arrives:
-it holds no copy of the frame. On the way it counts the bytes against the cap and reads the tar's
+``input.parquet``, in that order). sandboxd checks the key before it reads the body, runs up to
+``slots`` bundles at once (a run past that waits for a slot, up to ``queue_seconds``, then gets
+429), and streams the body into the container's stdin as it arrives: it holds no copy of the
+frame. On the way it counts the bytes against the cap and reads the tar's
 headers: exactly the three members in order, then only padding, and a valid ``params.json``,
 which must be complete before a container starts. A body that breaks either removes the container
 and gets 413 or 422. The image, the runtime, the memory (which must hold the frame) and every
 container flag come from sandboxd's own settings, never from a request.
 
-``HttpSandbox`` is the runner's side: it implements ``Sandbox`` over this route. A busy sandboxd
-(429) is asked again a bounded number of times; that, and any error of the transport, ends as
-``sandbox_unavailable``. The firewall stays in the runner, after this call."""
+``HttpSandbox`` is the runner's side: it implements ``Sandbox`` over this route. A sandboxd that
+stayed full for the whole wait (429) is asked again a bounded number of times; that, and any
+error of the transport, ends as ``sandbox_unavailable``. The firewall stays in the runner, after
+this call."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hmac
 import json
 import os
 import queue
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -46,6 +50,9 @@ TAR_TYPE = "application/x-tar"
 _KINDS = ("sandbox_unavailable", "timeout", "failed")
 #: Time the transport allows past the bundle's own limit, for starting and removing a container.
 _GRACE_SECONDS = 60.0
+#: How long sandboxd holds a run for a free slot before it answers 429 (its default setting);
+#: ``HttpSandbox`` allows this much more before it gives up on the answer.
+QUEUE_SECONDS = 300.0
 _HEADER = SERVICE_KEY_HEADER.lower().encode("latin-1")
 _BLOCK = 512
 _PARAMS_BYTES = 64 * 1024
@@ -69,12 +76,18 @@ class SandboxdSettings:
     max_seconds: float = 3600.0
     host: str = "0.0.0.0"
     port: int = 8080
+    #: Bundles that run at once; each container holds ``memory``, so slots x memory must fit.
+    slots: int = 4
+    queue_seconds: float = QUEUE_SECONDS
 
     @classmethod
     def from_environment(cls, environ: dict[str, str] | None = None) -> SandboxdSettings:
         env = os.environ if environ is None else environ
         if not env.get("SANDBOXD_KEY"):
             raise SettingsError("set SANDBOXD_KEY before starting sandboxd")
+        slots = int(env.get("SANDBOXD_SLOTS") or cls.slots)
+        if slots < 1:
+            raise SettingsError("SANDBOXD_SLOTS must be at least 1")
         return cls(
             key=env["SANDBOXD_KEY"],
             image=env.get("SANDBOXD_IMAGE") or DEFAULT_IMAGE,
@@ -86,6 +99,8 @@ class SandboxdSettings:
             max_seconds=float(env.get("SANDBOXD_MAX_SECONDS") or cls.max_seconds),
             host=env.get("SANDBOXD_HOST") or cls.host,
             port=int(env.get("SANDBOXD_PORT") or cls.port),
+            slots=slots,
+            queue_seconds=float(env.get("SANDBOXD_QUEUE_SECONDS") or cls.queue_seconds),
         )
 
 
@@ -264,7 +279,15 @@ class SandboxdApp:
             cpus=settings.cpus,
             tmpfs=settings.tmpfs,
         )
-        self._busy = asyncio.Lock()
+        self._slots = asyncio.Semaphore(settings.slots)
+        # One thread holds each running container and others feed its stdin, so the pool never
+        # runs short of the second kind while every slot is taken.
+        self._pool = ThreadPoolExecutor(max_workers=2 * settings.slots + 2)
+
+    def _thread(self, call: Callable[..., Any], *args: Any) -> asyncio.Future:
+        return asyncio.get_running_loop().run_in_executor(
+            self._pool, functools.partial(call, *args)
+        )
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
@@ -300,16 +323,20 @@ class SandboxdApp:
         given = headers.get(_HEADER, b"")
         if not hmac.compare_digest(given, self.settings.key.encode("utf-8")):
             return 401, {"detail": "a valid service key is required"}
-        if self._busy.locked():
-            return 429, {"detail": "a bundle is running"}
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
             return 400, {"detail": "bad content-length"}
         if declared > self.settings.max_body_bytes:
             return 413, {"detail": _REFUSED[413]}
-        async with self._busy:
+        try:
+            await asyncio.wait_for(self._slots.acquire(), self.settings.queue_seconds)
+        except TimeoutError:
+            return 429, {"detail": "every slot stayed busy"}
+        try:
             status, found = await self._stream(receive)
+        finally:
+            self._slots.release()
         if status != 200:
             return status, {"detail": _REFUSED[status]}
         return 200, _reply(found)
@@ -347,32 +374,32 @@ class SandboxdApp:
         if seconds is None:
             return 422, None
         chunks: queue.Queue = queue.Queue(maxsize=8)
-        run = asyncio.ensure_future(
-            asyncio.to_thread(self.sandbox.run_tar, _from_queue(chunks), seconds)
-        )
-        await asyncio.to_thread(chunks.put, bytes(held))
+        run = self._thread(self.sandbox.run_tar, _from_queue(chunks), seconds)
+        await self._thread(chunks.put, bytes(held))
         status = 200
         while more:
             data = await next_chunk()
             if isinstance(data, int):
                 status = data
                 break
-            await asyncio.to_thread(chunks.put, data)
+            await self._thread(chunks.put, data)
         if status == 200 and not check.complete:
             status = 422
-        await asyncio.to_thread(chunks.put, _END if status == 200 else _ABORT)
+        await self._thread(chunks.put, _END if status == 200 else _ABORT)
         found = await run
         return status, found
 
 
 @dataclass(frozen=True)
 class HttpSandbox:
-    """The runner's ``Sandbox`` over sandboxd's ``POST /run``. A busy sandboxd is asked again
-    after ``backoff`` seconds, doubled each time, ``BUSY_TRIES`` times in all."""
+    """The runner's ``Sandbox`` over sandboxd's ``POST /run``. sandboxd holds a run for a free
+    slot up to ``queue_seconds``; one that still answers 429 is asked again after ``backoff``
+    seconds, doubled each time, ``BUSY_TRIES`` times in all."""
 
     url: str
     key: str = field(repr=False)
     backoff: float = 1.0
+    queue_seconds: float = QUEUE_SECONDS
     transport: httpx.BaseTransport | None = field(default=None, repr=False, compare=False)
 
     def run(self, code: str, parquet: bytes, limits: Limits) -> dict | SandboxError:
@@ -381,7 +408,8 @@ class HttpSandbox:
         target = self.url.rstrip("/") + RUN_PATH
         try:
             with httpx.Client(
-                transport=self.transport, timeout=limits.seconds + _GRACE_SECONDS
+                transport=self.transport,
+                timeout=limits.seconds + _GRACE_SECONDS + self.queue_seconds,
             ) as client:
                 for attempt in range(BUSY_TRIES):
                     if attempt:
