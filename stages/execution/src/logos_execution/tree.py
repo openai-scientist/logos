@@ -597,12 +597,12 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
     }
 
 
-def split_second_computations(
+def split_same_estimate(
     kept: list[dict[str, Any]], found: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split the kept nodes into distinct inquiries and second computations. A draft or tune node
+    """Split the kept nodes into distinct inquiries and same-estimate checks. A draft or tune node
     of a hypothesis that has a kept registry baseline estimates the plan's own estimand again by
-    other code: it checks the baseline (a second path) and is no other finding. A direction
+    other code: it checks the baseline and is no other finding. A direction
     (subgroup, modifier, other outcome) is a different question and stays."""
     stored = {n["node_id"]: n for n in found["nodes"]}
     based = {

@@ -299,7 +299,7 @@ INQUIRY_TASK = (
 
 INQUIRY_CHOICE_TASK = (
     "Propose which distinct inquiries of the round, 0 to 2, are worth confirming on the sealed "
-    "rows, and say why, with choose_findings. A second computation of the same estimate is "
+    "rows, and say why, with choose_findings. The same estimate by another code path is "
     "evidence for it and is shown as such, not as another finding. Weigh what each inquiry "
     "answers about the claim and its open rivals, what it rests on and what the search could "
     "not show. Do not propose a finding for the size of its effect or the smallness of its p. "

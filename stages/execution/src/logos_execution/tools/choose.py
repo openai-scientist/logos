@@ -53,17 +53,18 @@ def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
     only a node with a hypothesis can be confirmed."""
     nodes = tree.tree_summary(ws)["kept"]
     if limits_of(ws).outcome_tasks:
-        nodes, _ = tree.split_second_computations(nodes, tree.state(ws))
+        nodes, _ = tree.split_same_estimate(nodes, tree.state(ws))
     return [dict(n) for n in nodes if n.get("hypothesis_id")][:MAX_LISTED]
 
 
-def second_computations(ws: Workspace) -> list[dict[str, Any]]:
+def same_estimate_checks(ws: Workspace) -> list[dict[str, Any]]:
     """The kept nodes that compute a baseline's estimand again by other code: evidence for the
-    baseline (a second path), not findings to confirm. Empty unless the investigation flag is on."""
+    baseline (not the independent recompute), not findings to confirm. Empty unless the
+    investigation flag is on."""
     if not limits_of(ws).outcome_tasks:
         return []
     kept = tree.tree_summary(ws)["kept"]
-    return [dict(n) for n in tree.split_second_computations(kept, tree.state(ws))[1]]
+    return [dict(n) for n in tree.split_same_estimate(kept, tree.state(ws))[1]]
 
 
 def _short(value: Any) -> str:
@@ -117,11 +118,11 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
-    for n in second_computations(ws):
+    for n in same_estimate_checks(ws):
         e = n["estimate"]
         lines.append(
             say(
-                "choose_second",
+                "choose_same_estimate",
                 lang,
                 hid=n["hypothesis_id"],
                 value=_short(e.get("value")),
@@ -284,8 +285,8 @@ def _put(
             "chosen": chosen,
             "reason": why,
             **(
-                {"second_computations": [n["node_id"] for n in second_computations(ws)]}
-                if second_computations(ws)
+                {"same_estimate_checks": [n["node_id"] for n in same_estimate_checks(ws)]}
+                if same_estimate_checks(ws)
                 else {}
             ),
             # the Engineer's proposal and whether the researcher's choice is the same set: the
