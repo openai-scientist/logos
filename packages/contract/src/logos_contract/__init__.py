@@ -21,6 +21,7 @@ from .artifacts import (
 from .base import (
     CONTRACT_VERSION,
     EVIDENCE_RECORDS,
+    EXECUTION_RESEARCH_TREE,
     EXECUTION_RESULTS,
     EXPERIMENT_DESIGN_DECISIONS,
     EXPERIMENT_DESIGN_EXP_PLAN,
@@ -379,6 +380,7 @@ __all__ = [
     "TokenUsage",
     "CONTRACT_VERSION",
     "EVIDENCE_RECORDS",
+    "EXECUTION_RESEARCH_TREE",
     "EXECUTION_RESULTS",
     "BundleAsk",
     "BundleControl",

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EXECUTION_RESEARCH_TREE,
     EXTRA_SOURCES_PARAM,
     FAILURE_ENGINE_RUN_LOST,
     FAILURE_STAGE_TIME_LIMIT,
@@ -2047,13 +2048,33 @@ async def _chosen_findings(db, app_state, stage_run) -> list[ChosenFinding]:
     return []
 
 
+async def _explored_tree(db, run) -> dict[str, RunArtifact]:
+    """The research tree of the explore round whose chosen findings the latest send-back carried,
+    as an input of the round that confirms them; empty when no send-back chose findings. The
+    explore round is superseded by that send-back, so the walk over accepted stages never
+    reaches it."""
+    sent = await db.scalars(
+        select(StageDecision)
+        .join(StageRun, StageDecision.stage_run_id == StageRun.id)
+        .where(StageRun.research_run_id == run.id, StageDecision.action == "send_back")
+        .order_by(StageDecision.decided_at.desc())
+    )
+    for decision in sent:
+        if not decision.payload.get("chosen_findings"):
+            continue
+        found = await _latest_by_schema(db, decision.stage_run_id)
+        return {k: a for k, a in found.items() if k == EXECUTION_RESEARCH_TREE}
+    return {}
+
+
 async def _extra_input_refs(
     db, app_state, run, stage_run, primary, next_config
 ) -> list[ArtifactRef]:
     """What else the next engine gets, of the schemas it accepts: the latest version of each other
     artifact of the stage just accepted, then of each earlier accepted stage, nearest first. One
     artifact per schema: the nearest wins. The primary's schema is never repeated. A dataset run
-    adds its dataset when the engine accepts it."""
+    adds its dataset when the engine accepts it. The research tree of the explore round that
+    chose the findings goes to an engine that accepts it."""
     if next_config is None:
         return []
     caps = await engine_capabilities(app_state, next_config.engine)
@@ -2070,6 +2091,7 @@ async def _extra_input_refs(
                 chosen[schema_id] = artifact
 
     take(await _latest_by_schema(db, stage_run.id, skip_id=primary.id))
+    take(await _explored_tree(db, run))
     pipeline = app_state.settings.pipelines[run.pipeline_key]
     index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
     for config in reversed(pipeline[:index]):

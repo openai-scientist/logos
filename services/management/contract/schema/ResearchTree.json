@@ -168,6 +168,18 @@
       "title": "Nodes",
       "type": "array"
     },
+    "round": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round"
+    },
     "rows": {
       "additionalProperties": true,
       "title": "Rows",

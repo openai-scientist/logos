@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from logos_writing.evidence import Evidence
+from logos_writing.evidence import Evidence, chosen_directions
 from logos_writing.paper import TO_COMPLETE, DraftParagraph, Sentence, WrittenSection
 from logos_writing.sources import Source, names_source
 
@@ -358,6 +358,27 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
                 else ""
             )
         )
+        if "tree.chosen" in ledger:
+            # what the search chose, with its exploratory estimates, and why they are not the
+            # evidence for the claim the confirmation tests
+            where = (
+                " in round {{tree.round}} on {{tree.rows}}"
+                if "tree.round" in ledger and "tree.rows" in ledger
+                else ""
+            )
+            picks = _join(
+                [f"{n} {{{{tree.{n}}}}} ({{{{tree.{n}.ci}}}})" for n, _ in chosen_directions(pkg)]
+            )
+            analysis.append(
+                f"Of these, the researcher chose {{{{tree.chosen}}}} to confirm; their estimates"
+                f"{where} were exploratory, computed on the rows the search used: {picks}"
+            )
+            analysis.append(
+                "The tested method was chosen out of these tries, so those estimates are not "
+                "evidence for the claim; the confirmation"
+                + (" in round {{tree.confirm_round}}" if "tree.confirm_round" in ledger else "")
+                + " tests the chosen direction on rows no try touched"
+            )
     exploratory = [a for a in spec.analyses if a.analysis_class == "exploratory"]
     if exploratory:
         analysis.append(

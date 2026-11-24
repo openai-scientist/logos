@@ -49,6 +49,8 @@ class ResearchTree(ContractModel):
     schema_id: Literal["logos.research_tree/v1"] = Field(RESEARCH_TREE, alias="schema")
     #: ``{part: "exploration" | "all", n: int}``: the rows the tree was computed on.
     rows: dict[str, Any] = Field(default_factory=dict)
+    #: The round of the run the tree was computed in. Absent on a tree saved without it.
+    round: int | None = None
     nodes: list[TreeNode] = Field(default_factory=list)
     #: ``{tried, good, buggy, dropped, open, chosen}``.
     counts: dict[str, int] = Field(default_factory=dict)

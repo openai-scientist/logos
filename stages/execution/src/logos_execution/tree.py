@@ -10,6 +10,7 @@ its hypothesis outranks is dropped with that reason."""
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -17,7 +18,7 @@ from logos_engine.harness import Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 
-from logos_execution import search
+from logos_execution import names, search
 from logos_execution.workspace import limits_of, mapping, put
 
 KEY = "tree"
@@ -463,6 +464,7 @@ def research_tree(ws: Workspace) -> dict[str, Any]:
     body = {
         "schema": "logos.research_tree/v1",
         "rows": found["rows"],
+        "round": ws.ctx.request.round,
         "nodes": nodes,
         "counts": counts_of(nodes),
         "multiplicity": {"method": "BH", "tests": tests},
@@ -477,6 +479,21 @@ def research_tree(ws: Workspace) -> dict[str, Any]:
             return body
     except ImportError:
         return body
+
+
+def explored_tree(ws: Workspace) -> dict[str, Any] | None:
+    """The tree of the explore round the Platform handed to this confirm round, as the contract's
+    ``ResearchTree`` dump; None when none came or the file is not a tree."""
+    file = ws.ctx.input(names.TREE) if hasattr(ws.ctx, "input") else None
+    if file is None:
+        return None
+    try:
+        from logos_contract.tree import ResearchTree
+
+        found = json.loads(file.path.read_bytes())
+        return ResearchTree.model_validate(found).model_dump(mode="json", by_alias=True)
+    except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+        return None
 
 
 def tree_summary(ws: Workspace) -> dict[str, Any]:

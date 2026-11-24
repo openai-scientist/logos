@@ -28,6 +28,7 @@
       "status": "buggy"
     }
   ],
+  "round": 1,
   "rows": {
     "n": 36,
     "part": "exploration"

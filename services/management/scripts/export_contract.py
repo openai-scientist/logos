@@ -615,6 +615,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "ResearchTree": {
             "rows": {"part": "exploration", "n": 36},
+            "round": 1,
             "nodes": [
                 {
                     "node_id": "n1",
