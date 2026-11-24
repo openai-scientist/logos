@@ -298,7 +298,9 @@ async def _decide(
     recommended = QUESTION if asked else TOP
     default = list(asked) if asked else [top]
     if proposal:
-        options = [_PROPOSED, *options]
+        # a gate holds three options: the top gap is left out when the question's own are offered,
+        # and the researcher can still name it with the ids
+        options = [_PROPOSED, *(o for o in options if not (asked and o.id == TOP))]
         recommended, default = PROPOSAL, list(proposal[0])
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
