@@ -396,6 +396,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
     assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert states.pop("confirmations") == "green"  # no question left unasked
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
@@ -518,7 +519,7 @@ async def test_no_free_text_value_reaches_a_prompt_an_upload_or_the_run_folder(t
     ]
     uploads = [c for _, c in h.platform.artifacts.values()]
     everything = b" ".join(uploads + stored + [m.encode() for m in model.seen])
-    assert model.seen and b"remark" not in everything and b"zq" not in everything
+    assert model.seen and b"about topic" not in everything
 
 
 # -- public data ----------------------------------------------------------------------------------
