@@ -7,9 +7,7 @@ their first line. The engine never submits the manuscript."""
 from __future__ import annotations
 
 import hashlib
-import io
 import json
-import zipfile
 
 from logos_engine import RunContext, StepResult
 
@@ -50,6 +48,7 @@ from logos_writing.steps.common import (
     stage_event,
     statements_brief,
     tree_of,
+    zip_files,
 )
 from logos_writing.steps.draft import figure_titles
 from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
@@ -87,18 +86,6 @@ DECIDING_STEPS = (
 
 
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
-
-
-def _zip(files: dict[str, bytes]) -> bytes:
-    bundle = io.BytesIO()
-    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in sorted(files):
-            z.writestr(
-                zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)),
-                files[name],
-                zipfile.ZIP_DEFLATED,
-            )
-    return bundle.getvalue()
 
 
 def intended_use(frame) -> list[str]:
@@ -374,7 +361,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         PAPER_JSON: paper.model_dump(mode="json"),
         OPEN_ISSUES: issues,
         SHEET: {"rows": rows},
-        PACKAGE_ZIP: _zip(files),
+        PACKAGE_ZIP: zip_files(files),
     }
     gaps = [f"{r.gate} ({r.owner}): {r.message}" for r in readiness.reasons] + format_gaps
     gaps += lay_gaps

@@ -224,6 +224,22 @@ async def test_auto_runs_all_seventeen_stages_and_every_value_and_citation_trace
     assert "run.gate_opened" not in h.platform.types()
 
 
+async def test_the_package_a_run_leaves_before_its_final_checks_carries_its_figures(auto_run):
+    """The draft step delivers its package at once; the run publishes it if it stops there."""
+    _, h = auto_run
+    drafts = [
+        zipfile.ZipFile(io.BytesIO(b))
+        for m, b in h.platform.artifacts.values()
+        if m.filename == "SubmissionPackage.zip"
+    ]
+    with drafts[0] as z:  # the first upload is the draft step's
+        paper = z.read("paper.md").decode()
+        assert paper.startswith("> **Draft — not checked")
+        images = re.findall(r"!\[[^\]]*\]\((figures/[^)]+\.png)\)", paper)
+        assert images and set(images) <= set(z.namelist())
+        assert all(z.read(name)[1:4] == b"PNG" for name in images)
+
+
 async def test_the_data_report_sets_the_ceiling_from_the_frame(auto_run):
     files, h = auto_run
     report = json.loads(files["DataReport.json"][1])

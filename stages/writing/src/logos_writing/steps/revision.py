@@ -41,9 +41,9 @@ from logos_writing.steps.common import (
     CHANGE_LOG,
     DRAFT_2,
     ISSUES,
+    PACKAGE_ZIP,
     PAPER,
     PAPER_JSON,
-    UNCHECKED,
     ask,
     brief,
     case_of,
@@ -53,7 +53,7 @@ from logos_writing.steps.common import (
     stage_event,
     statements_brief,
 )
-from logos_writing.steps.draft import figure_titles, neutralize
+from logos_writing.steps.draft import figure_titles, neutralize, unchecked_paper
 from logos_writing.steps.guard import faults_of
 from logos_writing.steps.readback import contracts_of
 from logos_writing.tokens import cite_keys, token_keys
@@ -667,18 +667,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         summary=f"Round {round_}: {len(diffs)} sentences patched for {len(issues)} issues"
         + ("; reviewing again" if again else ""),
     )
+    unchecked, package, undrawn = unchecked_paper(ctx, frame, paper)
+    gaps += undrawn
     return StepResult(
         outputs={
             DRAFT_2: after_md,
-            PAPER: markdown(
-                paper,
-                frame.ledger,
-                frame.sources,
-                tabs,
-                figs,
-                banner=UNCHECKED,
-                polish=frame.polish,
-            ),
+            PAPER: unchecked,
+            PACKAGE_ZIP: package,
             CHANGE_LOG: {"rounds": log},
             RESPONSE_LETTER: response_letter(log),
             PAPER_JSON: paper.model_dump(mode="json"),
