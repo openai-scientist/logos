@@ -9,7 +9,7 @@ class ExperimentDesignSettings(BaseModel):
     continue_tasks: bool = True
     continue_on_no_progress: bool = False
     # the task of the lock states one design objective in place of the judge-and-improve list
-    design_outcome_task: bool = False
+    outcome_tasks: bool = False
     alpha: float = Field(0.05, gt=0, lt=1)  # level of every test of the plan
     min_power: float = Field(0.8, gt=0, lt=1)  # below it a hypothesis is labelled exploratory
     power_reps: int = Field(200, ge=1)  # fresh twins run to measure power, bias and coverage
