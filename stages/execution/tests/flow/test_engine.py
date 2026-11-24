@@ -231,7 +231,7 @@ async def test_a_full_run_posts_unseals_judges_and_publishes(tmp_path):
         }
         assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
         assert len(h.platform.unseal_log) == 1
-        assert h.platform.unseal_log[0].approved_by == "auto"
+        assert h.platform.unseal_log[0].approved_by == "user"
         states = last_states(h)
         # a confirm round has no tree and no choice of findings: those two items do not apply
         assert len(states) == 14, states
@@ -481,8 +481,9 @@ async def test_execution_asks_no_stage_question_and_no_question_shows_an_estimat
         numbers = _estimate_texts(h.platform.envelope)
         bundle = uploaded(h)["evidence_bundle.json"][1].decode()
     assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
-    # the unseal asks nothing; no question before the claim acceptance shows an estimate (the
-    # matcher finds the numbers where they are written, and in the acceptance questions)
+    # the unseal question shows no estimate either; no question before the claim acceptance
+    # shows an estimate (the matcher finds the numbers where they are written, and in the
+    # acceptance questions)
     accepts = [i for i, a in enumerate(asked) if ACCEPT_WORDS in a]
     assert accepts
     assert [n for n in numbers if n in bundle]

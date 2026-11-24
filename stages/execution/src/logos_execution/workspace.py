@@ -192,8 +192,8 @@ def sealed(ws: Workspace) -> bool:
 
 def all_rows_chosen(ws: Workspace) -> bool:
     """Whether the locked plan records the researcher's choice of every row with no confirmation
-    part for every hypothesis: the Platform then holds no confirmatory seal, and the results open
-    without a question."""
+    part for every hypothesis: the Platform then holds no confirmatory seal, and code calls the
+    unseal itself (the tool still asks the researcher first)."""
     hypotheses = AnalysisPlan.model_validate(ws.get("plan")).hypotheses
     return bool(hypotheses) and all(
         (h.get("split_choice") or {}).get("kind") == SplitKind.exploratory_all for h in hypotheses

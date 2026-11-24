@@ -1,5 +1,6 @@
 {
-  "approved_by": "auto",
+  "approval_gate_id": "ask_user-3",
+  "approved_by": "user",
   "contract_status": {
     "confirmatory": "green"
   },

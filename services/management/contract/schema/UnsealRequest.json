@@ -2,6 +2,18 @@
   "$id": "urn:research-contract:UnsealRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "approval_gate_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approval Gate Id"
+    },
     "approved_by": {
       "enum": [
         "auto",

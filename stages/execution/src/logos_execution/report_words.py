@@ -597,6 +597,28 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Say in your own words what this claim means and what it does not mean.",
         "Hãy viết bằng lời của bạn kết luận này nghĩa là gì và không có nghĩa là gì.",
     ),
+    # the unseal gate: the researcher opens the results, the agent never does
+    "unseal_ask": (
+        "Open the sealed confirmatory results of lock {lock} now? {n} results are released at "
+        "once. This cannot be undone: once you have seen them, you cannot go back to not having "
+        "seen them.",
+        "Mở niêm phong kết quả xác nhận của bản khóa {lock} bây giờ? {n} kết quả được mở cùng "
+        "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.",
+    ),
+    "unseal_approve": ("Open the results", "Mở kết quả"),
+    "unseal_approve_does": (
+        "Code releases every result of the lock; the verdicts are judged by the rules of the plan.",
+        "Mã mở mọi kết quả của bản khóa; các phán quyết được xét theo quy tắc của kế hoạch.",
+    ),
+    "unseal_not_now": ("Not now", "Chưa mở"),
+    "unseal_not_now_does": (
+        "The results stay sealed and the run does not go on to the verdicts.",
+        "Kết quả vẫn được niêm phong và lần chạy không đi tiếp tới các phán quyết.",
+    ),
+    "unseal_why": (
+        "opening the results is your decision, so the run does not take it for you.",
+        "mở kết quả là quyết định của bạn, nên lần chạy không tự quyết thay bạn.",
+    ),
     "run_computed": ("computed", "đã tính"),
     "run_not_computed": ("no estimate was computed", "không tính được ước lượng"),
     "run_blind_end": (
