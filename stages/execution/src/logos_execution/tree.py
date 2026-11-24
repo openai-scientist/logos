@@ -5,8 +5,9 @@ readable file.
 A node is stored with what the runner computed (estimate, held-out diagnostics, error type and
 phase) and nothing a model wrote but a digit-free note. Status, ``p_bh`` and the one-line sentence
 of a node are derived from the stored nodes each time they are read, so they always agree with the
-whole tree: ``p_bh`` is Benjamini-Hochberg over every test tried, and a node that a better one of
-its hypothesis outranks is dropped with that reason."""
+whole tree: ``p_bh`` is Benjamini-Hochberg over every test tried. A node with a higher held-out
+loss than another of its hypothesis keeps its status and says so in its reason: the held-out loss
+measures prediction, so it hides no node from the researcher."""
 
 from __future__ import annotations
 
@@ -53,7 +54,7 @@ _WORDS = {
         "p": "adjusted p {p}",
         "failed": "failed: {error}",
         "idea": "idea not run (the node cap was reached)",
-        "outranked": "outranked by {by}",
+        "outranked": "higher held-out error than {by}",
         "no_fit": "no held-out fit was computed for it",
         "above": "does not pass the false discovery level",
         "status": {
@@ -84,7 +85,7 @@ _WORDS = {
         "p": "p hiệu chỉnh {p}",
         "failed": "lỗi: {error}",
         "idea": "ý tưởng chưa chạy (đã hết số nút cho phép)",
-        "outranked": "kém hơn {by}",
+        "outranked": "sai số trên hàng giữ lại cao hơn {by}",
         "no_fit": "chưa tính được độ khớp trên hàng giữ lại cho nút này",
         "above": "không qua mức kiểm soát khám phá sai",
         "status": {
@@ -119,7 +120,7 @@ add_sentences(
             "execution.node.open": "not run, the cap on tries was reached",
             "execution.node.fit_better": "it fits the held-out rows better than the earlier tries",
             "execution.node.fit_worse": "it fits the held-out rows worse than the best earlier try",
-            "execution.node.outranked": "a better try of this hypothesis exists",
+            "execution.node.outranked": "another try of this hypothesis has a lower held-out error",
             "execution.node.above_fdr": "it does not pass the false discovery level",
         },
         "vi": {
@@ -133,7 +134,8 @@ add_sentences(
             "execution.node.open": "chưa chạy vì đã hết số lần thử cho phép",
             "execution.node.fit_better": "độ khớp trên hàng giữ lại tốt hơn các bản trước",
             "execution.node.fit_worse": "độ khớp trên hàng giữ lại kém hơn bản tốt nhất trước đó",
-            "execution.node.outranked": "đã có bản khác của giả thuyết này tốt hơn",
+            "execution.node.outranked": "đã có bản khác của giả thuyết này có sai số thấp hơn "
+            "trên hàng giữ lại",
             "execution.node.above_fdr": "không qua mức kiểm soát khám phá sai",
         },
     }
@@ -300,6 +302,19 @@ def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | 
     return chosen[0] if chosen else None
 
 
+def robust_anchor(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
+    """The node a sensitivity check of a hypothesis forks: the planned analysis when it ran, since
+    the confirmation round runs that program and a check around any other node would never be
+    confirmed; else the node ``best_of`` gives."""
+    planned = [
+        n
+        for n in found["nodes"]
+        if n["hypothesis_id"] == hid and n["ok"] and n["approach"] == REGISTRY
+        if n["stage"] == INITIAL
+    ]
+    return min(planned, key=lambda n: n["index"]) if planned else best_of(found, hid, settings)
+
+
 def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
     """The best node of each hypothesis of the tree and the rule that ranked it, in hypothesis
     order: ``{hypothesis_id, node_id, rule}``. A hypothesis no node of which has a held-out fit
@@ -365,8 +380,8 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                     reason = f"best:{top[1]}"
                 elif node["approach"] == REGISTRY:
                     reason = "baseline"
-                elif ranked:
-                    status, reason = DROPPED, f"outranked:{top[0]}"
+                elif ranked:  # a held-out loss ranks prediction, not the estimand: it stays kept
+                    reason = f"outranked:{top[0]}"
                 else:  # no node has a held-out fit to rank by: no best node, and the line says so
                     reason = NO_FIT
             elif node["approach"] == REGISTRY:

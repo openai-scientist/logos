@@ -3,7 +3,7 @@
 import pytest
 
 from logos_execution import tree
-from logos_execution.workspace import put
+from logos_execution.workspace import limits_of, put
 from tests.support import world
 
 SCORED = {"status": "scored"}
@@ -57,3 +57,35 @@ def test_the_tree_names_a_best_node_only_for_a_computed_held_out_fit(
     tried(ws, own_code_fit)
     assert [n["reason_code"] for n in tree.resolved(ws)] == reasons
     assert [b["node_id"] for b in tree.best_nodes(ws)] == [best]
+
+
+def test_a_node_that_loses_only_on_held_out_fit_is_still_offered_to_the_researcher(w):
+    """The loss ranks prediction, not the estimand: the losers stay kept and listed, and a
+    sensitivity check forks the planned analysis, not the node with the lowest loss."""
+    ctx, ws = world.prepared(w)
+    found = {"nodes": [], "stages": {}, "rows": {}, "language": "en", "chosen": [], "limits": []}
+    for approach, loss in ((tree.REGISTRY, None), (tree.CODE, 9.73), (tree.CODE, 9.31)):
+        scored = {"diagnostics": {**FITTED, "outcome_cv_loss": loss}, **SCORED}
+        fit = None if loss is None else scored
+        found["nodes"].append(
+            tree.new_node(
+                found,
+                stage=tree.INITIAL,
+                kind=tree.DRAFT,
+                hypothesis_id="H1",
+                approach=approach,
+                ran=True,
+                ok=True,
+                fit=fit,
+                p_raw=0.4,
+                estimate={"value": 0.1, "ci_low": -0.5, "ci_high": 0.7, "n_used": 300},
+            )
+        )
+    put(ws, tree.KEY, found)
+    assert [(n["status"], n["reason_code"]) for n in tree.resolved(ws)] == [
+        ("good", "baseline"),
+        ("good", "outranked:n03"),
+        ("good", "best:held_out_fit"),
+    ]
+    assert [n["node_id"] for n in tree.tree_summary(ws)["kept"]] == ["n01", "n02", "n03"]
+    assert tree.robust_anchor(found, "H1", limits_of(ws))["node_id"] == "n01"

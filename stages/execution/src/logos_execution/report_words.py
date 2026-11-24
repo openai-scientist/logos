@@ -1111,11 +1111,19 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Nút tốt nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ lại trong số "
         "các nút đã tính được độ khớp.",
     ),
+    "choose_best_lowest_error": (
+        "Lowest prediction error of {hid}: {node}, the node with the lowest held-out loss among "
+        "the nodes whose held-out fit was computed. This ranks prediction only, not the estimate "
+        "the question asks about, so every kept node above stays a candidate.",
+        "Sai số dự đoán thấp nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ "
+        "lại trong số các nút đã tính được độ khớp. Thứ hạng này chỉ nói về dự đoán, không nói "
+        "về ước lượng mà câu hỏi cần, nên mọi nút được giữ ở trên vẫn là ứng viên.",
+    ),
     "choose_best_no_held_out_fit": (
-        "No best node of {hid} yet: no node has a held-out fit computed inside the locked bounds, "
-        "so no try is ranked above the others.",
-        "Chưa có nút tốt nhất của {hid}: không nút nào tính được độ khớp trên các hàng giữ lại "
-        "trong giới hạn đã khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
+        "No node of {hid} has a held-out fit computed inside the locked bounds, so no try is "
+        "ranked above the others.",
+        "Không nút nào của {hid} tính được độ khớp trên các hàng giữ lại trong giới hạn đã "
+        "khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
     ),
     "choose_type_hint": (
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",

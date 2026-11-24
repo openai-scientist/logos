@@ -35,7 +35,8 @@
         "enum": [
           "no_exposure",
           "exposure_not_binary",
-          "no_covariate"
+          "no_covariate",
+          "exposure_not_numeric"
         ],
         "type": "string"
       },

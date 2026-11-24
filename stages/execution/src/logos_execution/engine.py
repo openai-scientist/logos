@@ -142,8 +142,8 @@ _REST = """
 - In an explore round you grow the experiment tree on the exploration rows with grow_tree: read
   the object tree between calls, pick the stage, give your own directions for the explore stage,
   and end the tree when more nodes would not help. Code makes each node, counts every test and
-  ranks a hypothesis's best node by held-out fit; steer by the science, never toward a larger
-  effect or a smaller p. Once the tree has ended, call choose_findings exactly once with your
+  ranks a hypothesis's nodes by held-out prediction error; steer by the science, never toward a
+  larger effect or a smaller p. Once the tree has ended, call choose_findings exactly once with your
   proposal of 0 to 2 findings and your reasons: the researcher approves it or changes it, and the
   round ends only after that choice exists. Their reply is the choice, never your proposal.
 
