@@ -1412,6 +1412,12 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, brief: bool =
     if h.get("origin") == STUDENT:
         # the claim the student stated needs no "earlier work" line: it says it is theirs
         line += ". This is the claim you stated; it is always selected."
+        if h.get("statement_by") == "agent":
+            said = (h.get("draft_estimand") or {}).get("student_quote")
+            line += (
+                f' Your words: "{_clip(str(said), 160)}". Written as: '
+                f'"{_clip(h["statement"], 240)}".'
+            )
         if problems := hypothesis_problems(h, current_workspace()):
             line += (
                 f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "

@@ -725,6 +725,62 @@ def _read(ctx: RunContext, args: ReadArgs) -> dict[str, Any]:
     return {"id": first["id"], "question_kind": args.question_kind}
 
 
+STATEMENT_TOOL = "write_student_statement"
+
+
+class StatementArgs(BaseModel):
+    hypothesis_id: str = Field(
+        description="The id of the hypothesis that holds the student's claim."
+    )
+    statement: str = Field(
+        min_length=20,
+        description="The claim as a scientific statement, in the language of the run: the "
+        "population, the contrast and the outcome in the meaning of the columns. It names the "
+        "exposure and the outcome column of the claim. It states the direction the student gave "
+        "and no other, and adds none the student did not give.",
+    )
+    direction: Literal["> 0", "< 0", "!= 0", "≈ 0"] = Field(
+        description="The direction your statement expresses; it must be the student's own."
+    )
+
+
+def _spelled(text: str) -> str:
+    return " ".join(text.lower().replace("_", " ").split())
+
+
+def _statement(ctx: RunContext, args: StatementArgs) -> dict[str, Any]:
+    """Replace the template statement of the student's claim by the agent's, after code checks
+    that it names the columns of the claim and states the student's direction. The student's words
+    stay in ``draft_estimand.student_quote``; claim key, columns and direction never change."""
+    ws = current_workspace()
+    if not (ws.get("limits") or {}).get("outcome_tasks"):
+        return {"error": "the statement of the student's claim is written by code in this run"}
+    found = [h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id]
+    if not found or found[0].get("origin") != STUDENT:
+        return {"error": f"{args.hypothesis_id} is not the student's claim"}
+    h = found[0]
+    if args.direction != h["prediction"]:
+        return {
+            "error": f"the student's direction is {h['prediction']}, not {args.direction}; "
+            "the statement states theirs and no other"
+        }
+    text = _spelled(args.statement)
+    columns = (*h["variables"]["exposure"], *h["variables"]["outcome"])
+    if missing := [c for c in columns if _spelled(c) not in text]:
+        return {
+            "error": f"the statement does not name the column {', '.join(missing)} of the claim; "
+            "name each column (its label may stand beside it)"
+        }
+    written = {**h, "statement": args.statement.strip(), "statement_by": "agent"}
+    with ws.exclusive():
+        ws.put(
+            "hypotheses",
+            [written if x["id"] == h["id"] else x for x in _hypotheses(ws)],
+            Actor.code,
+        )
+    return {"id": h["id"], "statement": written["statement"]}
+
+
 def student_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -749,5 +805,17 @@ def student_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             RECORD_CLAIM.name,
-        )
+        ),
+        HarnessTool(
+            Tool(
+                STATEMENT_TOOL,
+                "Write the student's claim as a scientific statement in place of the line code "
+                "wrote. Code keeps the columns, the direction and the student's words, and "
+                "refuses a statement that misses a column or states another direction.",
+                StatementArgs,
+                _statement,
+                mutates=True,
+            ),
+            RECORD_CLAIM.name,
+        ),
     ]
