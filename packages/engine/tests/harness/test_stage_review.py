@@ -574,6 +574,46 @@ async def test_only_the_researchers_accept_approves_what_the_stage_handed_over(
     assert bool(gaps) is gap_left
 
 
+@pytest.mark.parametrize(("second", "approved"), [("approve", ["ask_user-2"]), ("send_back", [])])
+async def test_a_note_sent_back_does_not_end_the_review_while_something_is_handed_over_unapproved(
+    tmp_path, second, approved
+):
+    given: list[str] = []
+
+    def approve(ws, gate_id):
+        given.append(gate_id)
+        ws.put("greeting", {"text": "Hello from the researcher"}, Actor.user)
+
+    spec = to_engine_spec(
+        replace(
+            TOY,
+            stage_review=True,
+            review_in_ask=True,
+            review_object="greeting",
+            on_stage_approved=approve,
+            stage_review_owes=lambda ws: not given,
+            fix=_seen_notes([], changes=False),  # answers the note: every request is closed
+        )
+    )
+    factory = FakeLLMFactory(tool_replies={"stage": STUBBORN_REPLIES})
+    async with EngineHarness(spec, tmp_path, client_factory=factory, token_cap=1000) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        gate = await _next_gate(h, run_id)
+        reply = await h.answer(
+            run_id, gate["gate_id"], action="answer", option_id="send_back", text="not this one"
+        )
+        assert reply.status_code == 200, reply.text
+        # the revision closed the request, yet the hand-over is still unapproved: asked again once
+        again = await _next_gate(h, run_id, gate["gate_id"])
+        reply = await h.answer(
+            run_id, again["gate_id"], action="answer", option_id=second, text="not this one"
+        )
+        assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+        assert len(h.platform.of_type("toy.ask_user")) == 2
+    assert given == approved
+
+
 #: A note of three numbered parts: one request each, closed three ways by the agent.
 TYPED = (
     "(1) Say hello to the whole class.",

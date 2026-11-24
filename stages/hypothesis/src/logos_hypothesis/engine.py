@@ -134,6 +134,7 @@ from logos_hypothesis.hypotheses import (
     selection_at_limit,
     selection_call,
     selection_gaps,
+    set_awaits_approval,
 )
 from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
@@ -568,6 +569,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         stage_review_summary=review_lines,
         stage_review_gate_lines=handed_set_lines,
         on_stage_approved=approve_handed_set,
+        stage_review_owes=set_awaits_approval,
         # only owed gates are asked: the counts and the agent-decided lines join the set question
         review_in_ask=True,
         # the counts of the search and the evidence map the researcher accepts open first
