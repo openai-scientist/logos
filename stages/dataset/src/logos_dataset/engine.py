@@ -47,6 +47,7 @@ from logos_engine.harness import (
 from logos_engine.harness.derive import Derive
 
 from logos_dataset import (
+    confirmations,
     consequences,
     dating,
     describe,
@@ -121,7 +122,9 @@ both), ask_population (who the question is about), confirm_timing (when each col
 recorded against the exposure), confirm_floor (whether the 0s of an outcome are real scores),
 confirm_provenance or set_provenance (where the data came from), confirm_sensitive,
 set_survey_design, confirm_rule, answer_word and confirm_key_meaning. A question you do not ask
-is published as the limit an away researcher leaves, so ask each one the contract names.
+is published as the limit an away researcher leaves, so ask each one the contract names; only
+the times are asked for you at the hand-off, when you have not, because they set whether the
+pair may claim an order or only an association.
 When another column could reasonably be the outcome, pass up to two as `alternatives` of
 define_outcome with what each would mean; the student chooses once and code keeps valid columns.
 
@@ -362,10 +365,14 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
     allows it; read the uploaded documentation for where the data came from; and phrase the
     consequences. The questions to the researcher about the times, the 0s and the source are the
-    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_provenance``): a question
-    nobody asked is published as the limit an away researcher leaves."""
+    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_provenance``): the agent picks
+    when to ask them. The times are owed: they set whether the pair may claim an order or only an
+    association, so a present researcher is asked here, once and with the same question, when the
+    agent did not. An away researcher is asked nothing and the 0s and the source nobody asked are
+    published as the limit."""
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
+    confirmations.ask_timing(ctx, ws)  # nothing for an away researcher or a column asked
     provenance_words.read_documents(ctx, ws)
     consequences.phrase(ctx, ws)
 
