@@ -75,6 +75,9 @@ def test_table_one_lists_the_outcome_only_once_the_results_are_unsealed(done, tm
     _, blind = world.prepared(world.tampered(world.build(tmp_path)))
     assert blind.get("table_one")["hypotheses"]["H1"]["groups"]  # the table was made
     assert "outcome" not in _table_one_roles(blind)
+    # the specification curve and the subgroup estimates read that outcome too: none before it
+    assert done[1].get("figure_sets")["hypotheses"]["H1"]["spec_curve"]["rows"]
+    assert blind.get("figure_sets") is None
 
 
 def test_a_confirm_round_states_the_search_that_chose_what_it_confirms(done):

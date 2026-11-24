@@ -748,7 +748,8 @@ class FigureData(_Open):
     #: estimate, ci_low, ci_high), ``distribution`` (group, n, q25, median, q75, mean, sd; q05 and
     #: q95 when the group is large enough to release them), ``proportion`` (group, level, n, p,
     #: ci_low, ci_high), ``flow`` (step, rows), ``tree`` (node_id, round, kind, status, estimate,
-    #: ci_low, ci_high), ``balance`` (covariate, smd_before, smd_after) or ``sensitivity`` (rows of
+    #: ci_low, ci_high), ``balance`` (covariate, smd; smd_before and smd_after when a figure
+    #: shows an adjustment) or ``sensitivity`` (rows of
     #: one of: forks as estimates, a binned permutation null, an E-value point and bound). A row
     #: holds computed values only. ``chart`` stays for readers that do not know ``kind``.
     #: Left out when absent, so a package of an older engine reads and dumps as it did.
@@ -758,6 +759,15 @@ class FigureData(_Open):
     ) = Field(default=None, exclude_if=lambda value: value is None)
     #: The null or margin line the rows are read against.
     reference: Number | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: How the rows of a ``sensitivity`` figure are laid out, so the paper draws the right one:
+    #: ``spec_curve`` (spec, estimate, ci_low, ci_high, n_covariates, planned, and ``included``,
+    #: the covariates of that subset joined by ``|``), ``permutation_null`` (bin_low, bin_high,
+    #: count for each bin of the permuted statistic, then a row of ``observed`` and ``p_value``)
+    #: or ``evalue`` (comparison_id, label, evalue_point, evalue_limit). A ``balance`` row holds
+    #: covariate, label, round and smd, read against ``reference``; an ``estimates`` row of role
+    #: ``subgroup`` holds covariate, level, label, n and the estimate, or a ``note`` and no number
+    #: for a level a group of which was too small to estimate. Left out when absent.
+    layout: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: What ci_low and ci_high are, for example "95% CI".
     interval: str | None = Field(default=None, exclude_if=lambda value: value is None)
 

@@ -524,7 +524,15 @@ def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
     body = build_package(ws)
     cited = {d["descriptive_id"]: d["value"] for d in body["results"]["descriptives"]}
     cited |= {c["comparison_id"]: c["estimate"] for c in body["results"]["comparisons"]}
-    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval")]
+    # a figure of the richer sets is computed series of its own, so it names the hypothesis it
+    # describes and repeats no other record
+    named = {h["hypothesis_id"] for h in body["protocol"]["specification"]["hypotheses"]}
+    sets = [f for f in body["figures"] if set(f["source_ids"]) <= named]
+    assert {(f["kind"], f.get("layout")) for f in sets} >= {
+        ("balance", None),
+        ("sensitivity", "spec_curve"),
+    }
+    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval") and f not in sets]
     intervals = [f for f in drawn if f["chart"] == "interval"]
     assert intervals and [f for f in drawn if f["chart"] == "bar"]
     for figure in drawn:
